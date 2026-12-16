@@ -91,3 +91,52 @@ an external repository issue after introducing independently frozen
 acceptance checks, then package a user-facing review UI. No claim of new
 paid inference, external benchmark performance, or provider hard spending
 caps is made by this prototype.
+
+## Structured model-action protocol (offline TLS validation)
+
+The new adapter uses a two-message observation with a compact cache of inspected
+files, edit results and test counts. It never replays raw model tool transcripts.
+It accepts exactly one complete allowed function call (`stop` or `tool_calls`),
+requires bounded reported usage, and refuses malformed JSON, extra arguments,
+truncation, wrong models and subsequent requests after a failure. Its controller
+limit is twelve model-shaped requests, 16,000 input bytes and 2,048 output tokens
+per request, within the existing 90-second session; individual TLS worker calls
+are limited to at most 15 seconds. The original research ledger and four-call
+cap are unchanged.
+
+The demo uses only an invented model identifier and an ephemeral HTTPS server
+on loopback. All ten responses are handwritten adaptive test doubles. The
+existing gateway writes a worst-case reservation before each contact, which the
+stub itself checks. Private raw synthetic material is discarded at exit; only
+the review patch, audit and synthetic summary remain. No original authorization,
+credential, real API, or historical ledger is used. The demo's illustrative
+reservation accounting is not billed spend. The unit integration test uses only
+known fixture code on the host, while the CLI uses the actual isolated sandbox.
+
+```sh
+python -B -W ignore::ResourceWarning -m unittest discover \
+  -s evals/repository-agent -p test_model_adapter.py
+umask 077
+ROOT=$(mktemp -d "$HOME/fusion-repository-model.XXXXXX")
+python -B evals/repository-agent/model_demo.py --output "$ROOT/review"
+```
+
+Expected output: `SYNTHETIC_TLS_REPOSITORY_WORKFLOW_NOT_MODEL_PERFORMANCE`,
+`REVIEW_REQUIRED`, ten synthetic requests and reservations, three local test
+runs, four passing tests, two changed files, zero paid requests. The review
+patch is not applied. Local test counts are not independent acceptance.
+
+### Next experiment proposal (not executable authorization)
+
+One separately approved repository task, maximum 12 provider attempts and
+$0.25 internal reserved exposure, no retries after a terminal failure, no
+automatic application or publication. This is a proposed upper bound, not a
+provider hard cap or a new live authorization. Before any live run, implement
+and test a repository-specific signed, one-use authorization and durable
+reservation lifecycle; bind the exact committed public repository snapshot,
+file scope, objective, controller hash, model snapshot, current verified price,
+deadline and acceptance suite. Review the selected source for data disclosure,
+keep private independent tests outside the model context and candidate sandbox,
+and establish the outcome against the frozen acceptance tests. Show the
+operator the exact scope and ask for explicit launch confirmation. Do not alter
+or reuse the original algorithm experiment's ledger or authorizations.
