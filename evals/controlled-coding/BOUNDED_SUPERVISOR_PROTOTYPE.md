@@ -22,9 +22,8 @@ and request/time/spending limits. The synthetic test exercises that gateway, not
 a replacement ledger. Tests use hand-written source, not live provider content.
 
 This is **not** a new authorized live experiment, a change to Run 6, or a
-replacement for the Fusion Pi runtime. It currently has no production network
-or sandbox adapter, no credential access, no operator launch command, and no
-live deployment. The caller-injected check must enforce isolation, deadline,
+replacement for the Fusion Pi runtime. It has an offline-only TLS and sandbox integration, no production network
+adapter, no credential access, no operator launch command, and no live deployment. The caller-injected check must enforce isolation, deadline,
 nonempty tests, and safe redaction of failure feedback; the controller checks
 deadlines before and after callbacks but cannot independently interrupt them.
 Actual provider behavior and independent grading through the new controller
@@ -32,4 +31,39 @@ are not established by these synthetic checks.
 
 ```sh
 PYTHONPATH=evals/controlled-coding python -B -m unittest -v test_bounded_supervisor
+```
+
+## Offline end-to-end candidate
+
+`bounded_offline.py` supplies an offline-only transport and sandbox checker.
+It creates a separate synthetic ledger and fresh TLS credentials in a new
+private output directory, routes scripted tool submissions through Fusion's
+existing HTTPS transport and ledger gateway, executes local tests in a no-network
+namespace, and passes only the solution patch to the unchanged independent grader.
+It never uses the operator's original ledger or live authority. Each variant
+requires a fresh directory. The local verdict is only untrusted local evidence;
+no hidden test result is returned to the generation controller.
+
+Run the following in an environment with functional Bubblewrap and seccomp
+(such as the previously validated Codespace):
+
+```sh
+umask 077
+ROOT=$(mktemp -d "$HOME/fusion-bounded-offline.XXXXXX")
+for task in merge-intervals parse-duration stable-toposort; do
+  for variant in correct wrong tamper repair; do
+    python -B evals/controlled-coding/bounded_offline.py \
+      --task "$task" --variant "$variant" --output "$ROOT/$task-$variant" || break 2
+  done
+done
+```
+
+A correct/repair control must pass independent grading. Wrong/tamper controls
+must be rejected. All controls are synthetic tests of the new protocol,
+not benchmark performance of an AI model. The prototype does not replace the Pi
+adapter or expose a paid launch path. Local TLS and hand-written fixture tests
+can be run without Bubblewrap with:
+
+```sh
+PYTHONPATH=evals/controlled-coding python -B -m unittest -v test_bounded_supervisor test_bounded_tls
 ```
