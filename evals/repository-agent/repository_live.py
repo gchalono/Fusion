@@ -27,7 +27,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT.parent/'controlled-coding'))
 from live_authorization import signed_document, private_file
 sys.path.insert(0,str(ROOT.parent/'planning-collector'))
-from gateway import Gateway, Artifacts, Policy, HTTPSForwarder
+from gateway import Gateway, Artifacts, Policy, HTTPSForwarder, Blocked
 
 MODEL='gpt-4.1-mini-2025-04-14'
 URL='https://api.openai.com/v1/chat/completions'
@@ -53,6 +53,30 @@ def record(path,value):
     fd=os.open(path.parent,os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
+
+
+class PrivateRepositoryArtifacts(Artifacts):
+    """Write-once gateway evidence with explicit 0600 permissions.
+
+    The historical gateway's generic writer relies on the process umask.
+    A filesystem default ACL can override that assumption. The repository
+    worker verifies ownership and mode on reservations, so use the existing
+    exclusive private writer before any bytes are persisted. Do not change
+    the historical gateway or its signed implementation bindings.
+    """
+    def __init__(self, root, *, secrets=()):
+        super().__init__(private_dir(root), offline=False, secrets=secrets)
+
+    def write(self, name, data):
+        if not name or Path(name).name!=name or name.startswith('.'):
+            raise Blocked('invalid_artifact_name')
+        if any(secret in data for secret in self.secrets):
+            raise Blocked('sensitive_raw_artifact')
+        private_new(self.root/name,data)
+        fd=os.open(self.root,os.O_DIRECTORY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+        return {'file':name,'sha256':digest(data),'bytes':len(data)}
 
 
 def private_dir(path):
@@ -316,7 +340,7 @@ def execute(root,document):
     stage='gateway_setup'
     transport=LiveTransport(root)
     try:
-        gateway=Gateway(policy(),Artifacts(out,offline=False),transport)
+        gateway=Gateway(policy(),PrivateRepositoryArtifacts(out),transport)
         def dispatch(raw,timeout):
             if transport.terminal or deadline<=time.monotonic():
                 raise Refused('live_deadline_or_terminal')

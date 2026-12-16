@@ -17,7 +17,7 @@ from model_adapter import ModelDriver
 import repo_acceptance
 import repository_live as live
 from repository_agent import capture, canonical, digest, git, Refused, unified
-from gateway import Gateway, Artifacts
+from gateway import Gateway, Blocked
 
 
 def trusted_probe(workspace,timeout,payload):
@@ -126,17 +126,59 @@ class AuthorityTests(unittest.TestCase):
         with self.assertRaises(Refused): live.authorize_contact(self.auth,1,raw)
         # Real gateway reservation implementation; the transport is a local
         # callable which exercises the worker gate but never contacts upstream.
+        synthetic_errors=[]
         def stub(url,forwarded):
-            live.record(out/'forward-0001.json',{'attempt':1,'request_sha256':digest(forwarded)})
-            self.assertEqual(live.authorize_contact(self.auth,1,forwarded),self.doc)
-            with self.assertRaises((Refused,FileExistsError)):
-                live.authorize_contact(self.auth,1,forwarded)
-            return 400,'application/json',b'{}'
-        g=Gateway(live.policy(),Artifacts(out),stub)
-        self.assertEqual(g.handle(raw)[0],400)
+            try:
+                live.record(out/'forward-0001.json',{'attempt':1,'request_sha256':digest(forwarded)})
+                self.assertEqual(live.authorize_contact(self.auth,1,forwarded),self.doc)
+                with self.assertRaises((Refused,FileExistsError)):
+                    live.authorize_contact(self.auth,1,forwarded)
+                return 400,'application/json',b'{}'
+            except Exception as error:
+                # Synthetic-only diagnostic: the gateway intentionally hides
+                # exceptions in production. Preserve the actual test failure.
+                synthetic_errors.append(error)
+                raise
+        old=os.umask(0)
+        try:
+            g=Gateway(live.policy(),live.PrivateRepositoryArtifacts(out),stub)
+            try:
+                self.assertEqual(g.handle(raw)[0],400)
+            except Blocked:
+                if synthetic_errors:
+                    raise synthetic_errors[0]
+                raise
+            for artifact in out.iterdir():
+                self.assertEqual(artifact.stat().st_mode&0o777,0o600,artifact.name)
+        finally:
+            os.umask(old)
         self.assertTrue((out/'contact-0001.json').is_file())
         self.assertEqual(g.budget.reserved,live.WORST)
         self.assertEqual(g.budget.calls,1)
+
+    def test_private_artifacts_refuse_overwrite_and_public_reservation(self):
+        out=live.claim(self.auth,self.doc)
+        old=os.umask(0)
+        try:
+            writer=live.PrivateRepositoryArtifacts(out,secrets=('SYNTHETIC_SECRET',))
+            artifact=writer.write('fixture.json',b'{}')
+            self.assertEqual(artifact['sha256'],digest(b'{}'))
+            self.assertEqual((out/'fixture.json').stat().st_mode&0o777,0o600)
+            with self.assertRaises(FileExistsError):
+                writer.write('fixture.json',b'changed')
+            self.assertEqual((out/'fixture.json').read_bytes(),b'{}')
+            with self.assertRaises(Blocked):
+                writer.write('sensitive.json',b'SYNTHETIC_SECRET')
+            with self.assertRaises(Blocked):
+                writer.write('../outside.json',b'{}')
+            # The worker continues to refuse externally made public records.
+            insecure=out/'insecure.json'
+            insecure.write_bytes(b'{}')
+            insecure.chmod(0o644)
+            with self.assertRaisesRegex(ValueError,'authorization_permissions'):
+                live.read_private(insecure)
+        finally:
+            os.umask(old)
 
     def test_unsettled_prior_attempt_blocks_next_contact(self):
         raw=self.raw_request()

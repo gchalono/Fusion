@@ -203,7 +203,11 @@ Do not launch until the precise preflight outcome has been reviewed and the
 operator separately approves the live run. The consumer must type the explicit
 launch phrase in a real terminal. The worker verifies a matching claim,
 durable reservation and forwarding receipt and writes a one-use contact
-receipt before the fixed HTTPS destination is reached. Valid responses have
+receipt before the fixed HTTPS destination is reached. Repository gateway
+artifacts are exclusively created with explicit owner-only 0600 permissions,
+including reservation records; this does not rely on filesystem umask or default
+ACL behavior. The worker still rejects externally supplied nonprivate records.
+Valid responses have
 provider-reported usage records; failed/ambiguous attempts retain their
 reservations. No automatic patch application, inference retry or publication.
 Measured billed spend is unknown until reconciled with the provider account.
