@@ -27,7 +27,7 @@ CODE_FILES = ('live.py', 'live-agent.mts', 'live-agent-outcome.mjs',
               'independent.py', 'harness.py', 'acceptance_runner.py', 'acceptance_worker.py',
               'live_authorization.py', 'reliability_authorization.py', 'reliability_operator.py', 'real_transport.py',
               '../planning-collector/gateway.py', 'bounded_live.py', 'bounded_supervisor.py',
-              'bounded_local.py', 'bounded_check_worker.py', 'grade_counts.py')
+              'bounded_local.py', 'bounded_check_worker.py', 'grade_counts.py', 'authority_revocation.py')
 
 
 def implementation_binding():
@@ -124,7 +124,9 @@ def _chain_v3(config, aggregate, *, historical=False):
     return root, b_renewal, run3_aggregate, run3, run4_aggregate, run4
 
 
-def _chain_v4(config, aggregate, *, historical=False):
+def _chain_v4(config, aggregate, *, historical=False, revoked_at=None):
+    if revoked_at is not None and not historical:
+        raise ValueError('revocation_historical_only')
     if aggregate.get('reliability_version') != 4:
         raise ValueError('reliability_scope_required')
     from live_authorization import signed_document
@@ -149,8 +151,9 @@ def _chain_v4(config, aggregate, *, historical=False):
             or run5.get('fixture_sha256') != fixture_binding(TASK)['derived_fixture_sha256']
             or not run5_aggregate['issued_at'] <= run5['issued_at'] < run5['expires_at'] <= run5_aggregate['expires_at']
             or not max(run5_aggregate['expires_at'], run5['expires_at']) <= aggregate['issued_at']
-            or not (aggregate['expires_at'] <= time.time() if historical else
-                    aggregate['issued_at'] <= time.time() < aggregate['expires_at'])
+            or not (aggregate['issued_at'] <= revoked_at < aggregate['expires_at']
+                    if revoked_at is not None else aggregate['expires_at'] <= time.time()
+                    if historical else aggregate['issued_at'] <= time.time() < aggregate['expires_at'])
             or aggregate.get('continues_nonce') != run5_aggregate['nonce']
             or aggregate.get('continues_sha256') != digest(run5_aggregate)
             or aggregate.get('predecessor_run_nonce') != run5['nonce']
@@ -174,11 +177,30 @@ def chain(config, aggregate):
             or aggregate.get('renewal_version') is not None or aggregate.get('renewal_run_id') != RUN7
             or aggregate.get('budget_semantics') != 'cumulative-existing-ledger'):
         raise ValueError('reliability_scope_required')
+    from authority_revocation import digest as revocation_digest, verify_revocation_binding
+    revocation_path = config.get('run6_revocation_authorization_file')
+    bound_nonce = aggregate.get('predecessor_revocation_nonce')
+    bound_digest = aggregate.get('predecessor_revocation_sha256')
+    if bool(revocation_path) != bool(bound_nonce and bound_digest) or (
+            not revocation_path and (bound_nonce is not None or bound_digest is not None)):
+        raise ValueError('revocation_reference_required')
+    revocation = None
+    if revocation_path:
+        revocation = signed_document(revocation_path, config['operator_public_key'],
+                                     permanent_revocation=True)
+        if (revocation['nonce'] != bound_nonce or revocation_digest(revocation) != bound_digest
+                or not revocation['issued_at'] <= aggregate['issued_at']):
+            raise ValueError('revocation_successor_binding_mismatch')
+    prior_time = ({'active_at':revocation['issued_at']} if revocation
+                  else {'expired_predecessor':True})
     run6_aggregate = signed_document(config['run6_reliability_aggregate_authorization_file'],
-                                     config['operator_public_key'], expired_predecessor=True)
+                                     config['operator_public_key'], **prior_time)
     run6 = signed_document(config['run6_run_authorization_file'],
-                           config['operator_public_key'], expired_predecessor=True)
-    earlier = _chain_v4(dict(config, run_id=RUN6), run6_aggregate, historical=True)
+                           config['operator_public_key'], **prior_time)
+    earlier = _chain_v4(dict(config, run_id=RUN6), run6_aggregate, historical=True,
+                        revoked_at=revocation['issued_at'] if revocation else None)
+    if revocation:
+        verify_revocation_binding(revocation, run6_aggregate, run6)
     root, run5 = earlier[0], earlier[-1]
     _validate_prior_run(run6,RUN6,run6_aggregate,root,RUN,task=TASK6,design=DESIGN6)
     digest = lambda value: hashlib.sha256(canonical(value)).hexdigest()
@@ -186,7 +208,7 @@ def chain(config, aggregate):
     if (run6.get('model') != run5.get('model')
             or run6.get('fixture_sha256') != fixture_binding(TASK6)['derived_fixture_sha256']
             or not run6_aggregate['issued_at'] <= run6['issued_at'] < run6['expires_at'] <= run6_aggregate['expires_at']
-            or not max(run6_aggregate['expires_at'],run6['expires_at']) <= aggregate['issued_at']
+            or (not revocation and not max(run6_aggregate['expires_at'],run6['expires_at']) <= aggregate['issued_at'])
             or not aggregate['issued_at'] <= time.time() < aggregate['expires_at']
             or aggregate.get('continues_nonce') != run6_aggregate['nonce']
             or aggregate.get('continues_sha256') != digest(run6_aggregate)
@@ -214,6 +236,18 @@ def receipts(db, config, aggregate, *, claimed=False):
     if len(history) == 10:
         run6_aggregate, run6 = history[8:10]
         predecessors.append((run6, RUN6))
+        from authority_revocation import KIND, verify_revocation_receipt
+        from live_authorization import signed_document
+        if config.get('run6_revocation_authorization_file'):
+            revocation = signed_document(config['run6_revocation_authorization_file'],
+                                         config['operator_public_key'], permanent_revocation=True)
+            if (revocation['nonce'] != aggregate.get('predecessor_revocation_nonce')
+                    or digest(revocation) != aggregate.get('predecessor_revocation_sha256')):
+                raise ValueError('revocation_successor_binding_mismatch')
+            verify_revocation_receipt(db, revocation, run6_aggregate, run6)
+        elif db.execute("SELECT 1 FROM live_authority WHERE kind=? AND run=?",
+                        (KIND, 'revoked-run:'+run6['nonce'])).fetchone():
+            raise ValueError('revocation_reference_required')
     for previous_run, expected_id in predecessors:
         if db.execute("SELECT digest FROM live_authority WHERE kind='run' AND nonce=? AND run=?",
                       (previous_run['nonce'], expected_id)).fetchone() != (digest(previous_run),):
@@ -273,6 +307,8 @@ def verify_ledger(config, contract, run, aggregate, *, unused=False, experiment_
                 or run_id not in stored.get('coding_run_ids', [])
                 or (experiment_data is not None and canonical(stored) != canonical(experiment_data))):
             raise ValueError('reliability_immutable_contract_mismatch')
+        from authority_revocation import refuse_revoked
+        refuse_revoked(db, run)
         receipts(db, config, aggregate)
         historical_runs = [('merge-intervals:A', 'INCOMPLETE'), ('merge-intervals:B', 'COMPLETE'),
                            (RUN3_RUN, 'INCOMPLETE'), (PREVIOUS_RUN, 'INCOMPLETE')]

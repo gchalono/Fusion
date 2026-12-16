@@ -81,7 +81,8 @@ def configuration(args):
             ('run5_aggregate_authorization', 'run5_reliability_aggregate_authorization_file'),
             ('run5_run_authorization', 'run5_run_authorization_file'),
             ('run6_aggregate_authorization', 'run6_reliability_aggregate_authorization_file'),
-            ('run6_run_authorization', 'run6_run_authorization_file')):
+            ('run6_run_authorization', 'run6_run_authorization_file'),
+            ('run6_revocation_authorization', 'run6_revocation_authorization_file')):
         if getattr(args, arg_name, None) is not None:
             config[config_name] = str(getattr(args, arg_name).absolute())
     return config
@@ -411,6 +412,7 @@ def main():
                         help='Expired Run 5 authorization, verified against its ledger receipt')
     parser.add_argument('--run6-aggregate-authorization', type=Path)
     parser.add_argument('--run6-run-authorization', type=Path)
+    parser.add_argument('--run6-revocation-authorization', type=Path)
     args = parser.parse_args()
     if args.followup_preflight:
         args.followup = True

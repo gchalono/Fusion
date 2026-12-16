@@ -126,7 +126,7 @@ def private_file(path):
     return path
 
 
-def signed_document(path, public_key, *, expired_predecessor=False):
+def signed_document(path, public_key, *, expired_predecessor=False, active_at=None, permanent_revocation=False):
     raw = private_file(path).read_bytes()
     if len(raw) > 32768:
         raise ValueError('authorization_size')
@@ -154,12 +154,20 @@ def signed_document(path, public_key, *, expired_predecessor=False):
     if result.returncode:
         raise ValueError('authorization_signature_invalid')
     now = time.time()
+    if sum((expired_predecessor, active_at is not None, permanent_revocation)) > 1:
+        raise ValueError('authorization_time_mode_conflict')
+    if active_at is not None and (type(active_at) not in (int, float)
+                                  or not math.isfinite(active_at) or active_at > now):
+        raise ValueError('authorization_reference_time')
     if (payload.get('schema') != 'fusion-live-v1' or payload.get('test_double') is not False
             or type(payload.get('issued_at')) not in (int, float)
             or type(payload.get('expires_at')) not in (int, float)
             or not math.isfinite(payload['issued_at']) or not math.isfinite(payload['expires_at'])
             or not payload['issued_at'] < payload['expires_at']
-            or not (payload['expires_at'] <= now if expired_predecessor else payload['issued_at'] <= now < payload['expires_at'])
+            or not (payload['expires_at'] <= now if expired_predecessor else
+                    (payload.get('kind') == 'terminal-authority-revocation' and payload['issued_at'] <= now)
+                    if permanent_revocation else
+                    payload['issued_at'] <= (now if active_at is None else active_at) < payload['expires_at'])
             or not re.fullmatch('[a-zA-Z0-9_-]{16,128}', payload.get('nonce', ''))):
         raise ValueError('authorization_context_or_time')
     return payload
@@ -240,6 +248,8 @@ def claim(ledger, run, aggregate, *, previous_aggregate=None, reliability_config
         db.execute('CREATE TABLE IF NOT EXISTS live_authority (kind TEXT NOT NULL, nonce TEXT PRIMARY KEY, digest TEXT NOT NULL, run TEXT UNIQUE)')
         db.execute("CREATE TRIGGER IF NOT EXISTS live_authority_no_update BEFORE UPDATE ON live_authority BEGIN SELECT RAISE(ABORT,'immutable_live_authority'); END")
         db.execute("CREATE TRIGGER IF NOT EXISTS live_authority_no_delete BEFORE DELETE ON live_authority BEGIN SELECT RAISE(ABORT,'immutable_live_authority'); END")
+        from authority_revocation import refuse_revoked
+        refuse_revoked(db, run)
         digest = lambda value: hashlib.sha256(canonical(value)).hexdigest()
         if aggregate.get('reliability_version') is not None:
             from reliability_authorization import receipts
@@ -272,6 +282,8 @@ def paid_gate(config, contract):
     import sqlite3
     from contextlib import closing
     with closing(sqlite3.connect(Path(config['ledger_path']).resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        from authority_revocation import refuse_revoked
+        refuse_revoked(db, run)
         if aggregate.get('reliability_version') is not None:
             from reliability_authorization import receipts
             receipts(db, config, aggregate, claimed=True)

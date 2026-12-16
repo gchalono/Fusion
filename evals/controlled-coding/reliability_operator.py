@@ -4,6 +4,10 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import json
+import sqlite3
+import tempfile
+from contextlib import closing
 import subprocess
 import sys
 import time
@@ -17,6 +21,7 @@ from reliability_authorization import (DESIGN, PREVIOUS_RUN, RUN, TASK, DESIGN6,
 ROOT = Path(__file__).resolve().parent
 AGGREGATE_NAME = 'aggregate-self-test-005'
 RUN_NAME = 'run-self-test-005'
+REVOCATION_NAME = 'revoke-self-test-006.json'
 
 
 def scope(args):
@@ -58,7 +63,87 @@ def command(args, mode):
     if getattr(args, 'run7', False):
         result.extend(['--run6-aggregate-authorization',str(auth/'aggregate-self-test-006.json'),
                        '--run6-run-authorization',str(auth/'run-self-test-006.json')])
+    if getattr(args, 'revoked_run6', False):
+        if not getattr(args,'run7',False):
+            raise ValueError('revocation_scope_required')
+        result.extend(['--run6-revocation-authorization',str(auth/REVOCATION_NAME)])
     return result
+
+
+def revoke_predecessor(args):
+    from authority_revocation import build_revocation, record_revocation
+    from reliability_authorization import receipts
+    if not getattr(args,'run7',False) or getattr(args,'revoked_run6',False) or not sys.stdin.isatty():
+        raise ValueError('private_run7_revocation_terminal_required')
+    auth = authority_directory(args.authority_dir)
+    if args.output.exists() or args.output.is_symlink():
+        raise ValueError('new_output_required')
+    for name in ('aggregate-self-test-007','run-self-test-007'):
+        if any((auth/(name+suffix)).exists() or (auth/(name+suffix)).is_symlink()
+               for suffix in ('.payload','.sig','.json')):
+            raise ValueError('successor_already_signed')
+    path = auth/REVOCATION_NAME
+    if path.exists() or path.is_symlink():
+        raise ValueError('revocation_artifact_exists_stop')
+    ledger_path = private_file(auth/'experiment.db').resolve()
+    private_file(auth/'operator-private.pem')
+    contract = Contract(auth/'contract.json')
+    pub = auth/'operator.pub'
+    prior_aggregate = signed_document(auth/'aggregate-self-test-006.json',pub)
+    prior_run = signed_document(auth/'run-self-test-006.json',pub)
+    if (prior_run.get('run_id') != RUN6 or prior_aggregate.get('reliability_version') != 4
+            or prior_run.get('contract_sha256') != contract.sha256
+            or prior_run.get('ledger_path') != str(ledger_path)
+            or prior_run.get('max_seconds') != 300):
+        raise ValueError('revocation_prior_scope')
+    config = dict(reliability=True,followup=False,run_id=RUN6,ledger_path=str(ledger_path),
+                  operator_public_key=str(pub),
+                  original_aggregate_authorization_file=str(auth/'aggregate.json'),
+                  previous_aggregate_authorization_file=str(auth/'aggregate-renewal-B.json'),
+                  run3_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-003.json'),
+                  run3_run_authorization_file=str(auth/'run-self-test-003.json'),
+                  previous_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-004.json'),
+                  previous_run_authorization_file=str(auth/'run-self-test-004.json'),
+                  run5_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-005.json'),
+                  run5_run_authorization_file=str(auth/'run-self-test-005.json'))
+    def check(db):
+        receipts(db,config,prior_aggregate,claimed=True)
+        stored = json.loads(db.execute('SELECT body FROM experiment_contract WHERE id=1').fetchone()[0])
+        if canonical({k:stored.get(k) for k in contract.data}) != canonical(contract.data):
+            raise ValueError('revocation_contract_mismatch')
+        for table in ('run_controls','live_authority','reservations','run_policies'):
+            if db.execute(f'SELECT 1 FROM {table} WHERE run=?',(RUN7,)).fetchone():
+                raise ValueError('revocation_successor_already_used')
+    with closing(sqlite3.connect(ledger_path.as_uri()+'?mode=ro',uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        check(db)
+        build_revocation(db,prior_aggregate,prior_run,secrets.token_hex(24))
+    consent = 'REVOKE TERMINATED RUN 6 AUTHORITY WITHOUT REFUND OR RETRY'
+    if input('Type '+consent+': ') != consent:
+        raise ValueError('operator_declined')
+    os.umask(0o077)
+    with closing(sqlite3.connect(ledger_path.as_uri()+'?mode=rw',uri=True)) as db:
+        db.execute('PRAGMA synchronous=FULL')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            check(db)
+            document = build_revocation(db,prior_aggregate,prior_run,secrets.token_hex(24))
+            with tempfile.TemporaryDirectory(prefix='fusion-revocation-') as tmp:
+                message = Path(tmp)/'message'
+                message.write_bytes(canonical(document))
+                result = subprocess.run(['openssl','pkeyutl','-sign','-rawin',
+                    '-inkey',str(auth/'operator-private.pem'),'-in',str(message)],
+                    capture_output=True,timeout=5)
+                if result.returncode or len(result.stdout) != 64:
+                    raise ValueError('revocation_signing_failed')
+            with path.open('xb') as output:
+                output.write(canonical(dict(payload=document,signature=result.stdout.hex())))
+                output.flush()
+                os.fsync(output.fileno())
+            if signed_document(path,pub,permanent_revocation=True) != document:
+                raise ValueError('revocation_signature_mismatch')
+            record_revocation(db,document,prior_aggregate,prior_run)
+    print('Prior authority revoked; documents and reservations preserved. No launch performed.')
 
 
 def sign(args):
@@ -78,8 +163,14 @@ def sign(args):
     contract = Contract(auth/'contract.json')
     original = signed_document(auth/'aggregate.json', auth/'operator.pub', expired_predecessor=True)
     prior_number = f'{version+1:03d}'
-    prior_aggregate = signed_document(auth/f'aggregate-self-test-{prior_number}.json', auth/'operator.pub', expired_predecessor=True)
-    prior_run = signed_document(auth/f'run-self-test-{prior_number}.json', auth/'operator.pub', expired_predecessor=True)
+    revocation = None
+    if getattr(args,'revoked_run6',False):
+        if version != 5:
+            raise ValueError('revocation_scope_required')
+        revocation = signed_document(auth/REVOCATION_NAME,auth/'operator.pub',permanent_revocation=True)
+    prior_time = {'active_at':revocation['issued_at']} if revocation else {'expired_predecessor':True}
+    prior_aggregate = signed_document(auth/f'aggregate-self-test-{prior_number}.json', auth/'operator.pub', **prior_time)
+    prior_run = signed_document(auth/f'run-self-test-{prior_number}.json', auth/'operator.pub', **prior_time)
     if (original['contract_sha256'] != contract.sha256
             or original['ledger_path'] != str(auth/'experiment.db')):
         raise ValueError('original_contract_and_ledger_required')
@@ -90,7 +181,7 @@ def sign(args):
     acknowledgment = 'AUTHORIZE FRESH SELF-TEST RUN WITHIN THE SAME CUMULATIVE TWO DOLLARS WITHOUT PROVIDER HARD CAP'
     if input('Type '+acknowledgment+': ') != acknowledgment:
         raise ValueError('operator_declined')
-    now = int(time.time())
+    now = time.time() if revocation else int(time.time())
     aggregate = dict(original, issued_at=now, expires_at=now+3600,
                      nonce=secrets.token_hex(24), reliability_version=version,
                      continues_nonce=prior_aggregate['nonce'],
@@ -126,6 +217,10 @@ def sign(args):
     if version == 5:
         config.update(run6_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-006.json'),
                       run6_run_authorization_file=str(auth/'run-self-test-006.json'))
+    if revocation:
+        aggregate.update(predecessor_revocation_nonce=revocation['nonce'],
+                         predecessor_revocation_sha256=hashlib.sha256(canonical(revocation)).hexdigest())
+        config['run6_revocation_authorization_file'] = str(auth/REVOCATION_NAME)
     chain(config, aggregate)
     retained = verify_ledger(config, contract, run, aggregate, unused=True)
     print('Retained reserved micro-USD:', retained)
@@ -149,15 +244,18 @@ def sign(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['sign', 'preflight', 'launch'])
+    parser.add_argument('action', choices=['sign', 'preflight', 'launch', 'revoke-predecessor'])
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--run7', action='store_true', help='Fresh bounded supervisor continuation')
     group.add_argument('--run6', action='store_true', help='Fresh stable-toposort:A continuation; requires expired Run 5 authority')
+    parser.add_argument('--revoked-run6',action='store_true',help='Require signed and ledger-recorded Run 6 revocation')
     parser.add_argument('--authority-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.action == 'sign':
+        if args.action == 'revoke-predecessor':
+            revoke_predecessor(args)
+        elif args.action == 'sign':
             sign(args)
         elif args.action == 'preflight':
             subprocess.run(command(args, '--reliability-preflight'), check=True)
