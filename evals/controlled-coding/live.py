@@ -79,7 +79,9 @@ def configuration(args):
             ('run3_aggregate_authorization', 'run3_reliability_aggregate_authorization_file'),
             ('run3_run_authorization', 'run3_run_authorization_file'),
             ('run5_aggregate_authorization', 'run5_reliability_aggregate_authorization_file'),
-            ('run5_run_authorization', 'run5_run_authorization_file')):
+            ('run5_run_authorization', 'run5_run_authorization_file'),
+            ('run6_aggregate_authorization', 'run6_reliability_aggregate_authorization_file'),
+            ('run6_run_authorization', 'run6_run_authorization_file')):
         if getattr(args, arg_name, None) is not None:
             config[config_name] = str(getattr(args, arg_name).absolute())
     return config
@@ -172,6 +174,10 @@ def execute(args, *, preflight=False):
     if (authority.get('fixture_sha256') != binding['derived_fixture_sha256']
             or authority.get('task_id') != args.task):
         raise ValueError('authorization_fixture_binding')
+    from reliability_authorization import DESIGN7
+    if authority.get('experiment_design') == DESIGN7:
+        from bounded_live import execute_verified
+        return execute_verified(args, config, contract, authority, aggregate, binding, preflight=preflight)
     for path in (args.runtime/'node_modules/tsx/dist/loader.mjs', args.runtime/'packages/core/dist/index.js'):
         if not path.is_file():
             raise ValueError('runtime_dependencies_not_built')
@@ -403,6 +409,8 @@ def main():
                         help='Expired Run 5 aggregate, verified as historical chain evidence')
     parser.add_argument('--run5-run-authorization', type=Path,
                         help='Expired Run 5 authorization, verified against its ledger receipt')
+    parser.add_argument('--run6-aggregate-authorization', type=Path)
+    parser.add_argument('--run6-run-authorization', type=Path)
     args = parser.parse_args()
     if args.followup_preflight:
         args.followup = True

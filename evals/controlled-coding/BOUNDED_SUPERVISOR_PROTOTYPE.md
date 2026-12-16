@@ -1,5 +1,8 @@
 # Bounded generation supervisor — offline development prototype
 
+This document describes the historical offline-only prototype. For the separately
+signed prospective live successor, see [Live Run 007](LIVE_RUN_007_RUNBOOK.md).
+
 The existing controlled Pi adapter retains full assistant tool-write arguments in
 the following prompt. That can cause rapid exhaustion of conservative aggregate
 token bounds even if the needed files have been produced. A redundant model

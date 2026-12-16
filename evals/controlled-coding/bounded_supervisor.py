@@ -1,7 +1,7 @@
-"""Offline prototype: bounded stateless file generation, no live transport.
+"""Bounded stateless file generation, no built-in transport.
 
 The existing Pi experiment and all historical authority remain unchanged. A
-caller supplies a synthetic gateway dispatcher and isolated local checker.
+caller supplies an authorized gateway dispatcher and isolated local checker.
 Passing local tests produces an ungraded candidate, not independent acceptance.
 """
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ class Candidate:
     repairs: int
     requests: int
     reserved_token_upper: int
-    classification: str = 'OFFLINE_PROTOTYPE_LOCALLY_TESTED_NOT_INDEPENDENTLY_GRADED'
+    classification: str = 'LOCALLY_TESTED_NOT_INDEPENDENTLY_GRADED'
 
 
 def _unique_object(pairs):
@@ -72,12 +72,12 @@ def _parse_response(status, content_type, raw, model):
         raise ValueError('supervised_invalid_submission') from None
 
 
-class OfflineSupervisor:
+class BoundedSupervisor:
     """One-shot sandbox-side protocol. No HTTP, credential or launch code here."""
 
-    def __init__(self, contract, *, synthetic_dispatch, isolated_check, monotonic=time.monotonic):
+    def __init__(self, contract, *, dispatch, isolated_check, monotonic=time.monotonic):
         self.contract = contract
-        self.dispatch = synthetic_dispatch
+        self.dispatch = dispatch
         self.check = isolated_check
         self.clock = monotonic
         self.requests = 0
@@ -114,7 +114,7 @@ class OfflineSupervisor:
         reserved = bounds['input_token_upper_bound'] + bounds['output_token_upper_bound']
         if self.tokens + reserved > RUN_TOKEN_LIMIT:
             raise ValueError('supervised_frozen_token_limit')
-        # Reserve locally before the synthetic dispatcher. Its independent gateway
+        # Reserve locally before the supplied dispatcher. Its independent gateway
         # must also enforce the actual experiment ledger, deadline and cost bound.
         self.tokens += reserved
         self.requests += 1
@@ -155,3 +155,10 @@ class OfflineSupervisor:
             if not checked.passed:
                 raise ValueError('supervised_local_tests_failed')
         return Candidate(solution, tests, repairs, self.requests, self.tokens)
+
+
+class OfflineSupervisor(BoundedSupervisor):
+    """Compatibility wrapper for the explicitly local synthetic integration."""
+
+    def __init__(self, contract, *, synthetic_dispatch, isolated_check, monotonic=time.monotonic):
+        super().__init__(contract, dispatch=synthetic_dispatch, isolated_check=isolated_check, monotonic=monotonic)

@@ -38,8 +38,7 @@ def parent():
         raise ValueError('local_check_output_too_large')
     counts = json.loads(raw)
     if (set(counts) != {'tests','skipped','failed','errors'}
-            or any(type(n) is not int or n < 0 for n in counts.values())
-            or counts['skipped'] + counts['failed'] + counts['errors'] > counts['tests']):
+            or any(type(n) is not int or not 0 <= n <= 10000 for n in counts.values())):
         raise ValueError('local_check_counts')
     print(json.dumps(counts))
 

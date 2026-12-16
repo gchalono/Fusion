@@ -11,7 +11,7 @@ import time
 from contract import Contract, canonical
 from live_authorization import private_file, signed_document
 from pilot import fixture_binding
-from reliability_authorization import (DESIGN, PREVIOUS_RUN, RUN, TASK, DESIGN6, RUN6, TASK6,
+from reliability_authorization import (DESIGN, PREVIOUS_RUN, RUN, TASK, DESIGN6, RUN6, TASK6, DESIGN7, RUN7, TASK7,
                                        chain, implementation_binding, verify_ledger)
 
 ROOT = Path(__file__).resolve().parent
@@ -20,6 +20,8 @@ RUN_NAME = 'run-self-test-005'
 
 
 def scope(args):
+    if getattr(args, 'run7', False):
+        return RUN7, TASK7, DESIGN7, RUN6, 5, 'aggregate-self-test-007', 'run-self-test-007'
     if getattr(args, 'run6', False):
         return RUN6, TASK6, DESIGN6, RUN, 4, 'aggregate-self-test-006', 'run-self-test-006'
     return RUN, TASK, DESIGN, PREVIOUS_RUN, 3, AGGREGATE_NAME, RUN_NAME
@@ -50,9 +52,12 @@ def command(args, mode):
             '--run3-aggregate-authorization', str(auth/'aggregate-self-test-003.json'),
             '--run3-run-authorization', str(auth/'run-self-test-003.json'),
             '--operator-public-key', str(auth/'operator.pub'), '--contract', str(auth/'contract.json')]
-    if getattr(args, 'run6', False):
+    if getattr(args, 'run6', False) or getattr(args, 'run7', False):
         result.extend(['--run5-aggregate-authorization', str(auth/'aggregate-self-test-005.json'),
                        '--run5-run-authorization', str(auth/'run-self-test-005.json')])
+    if getattr(args, 'run7', False):
+        result.extend(['--run6-aggregate-authorization',str(auth/'aggregate-self-test-006.json'),
+                       '--run6-run-authorization',str(auth/'run-self-test-006.json')])
     return result
 
 
@@ -72,7 +77,7 @@ def sign(args):
     private_file(auth/'operator-private.pem')  # Metadata only; OpenSSL signs in the human terminal.
     contract = Contract(auth/'contract.json')
     original = signed_document(auth/'aggregate.json', auth/'operator.pub', expired_predecessor=True)
-    prior_number = '005' if version == 4 else '004'
+    prior_number = f'{version+1:03d}'
     prior_aggregate = signed_document(auth/f'aggregate-self-test-{prior_number}.json', auth/'operator.pub', expired_predecessor=True)
     prior_run = signed_document(auth/f'run-self-test-{prior_number}.json', auth/'operator.pub', expired_predecessor=True)
     if (original['contract_sha256'] != contract.sha256
@@ -115,9 +120,12 @@ def sign(args):
                   run3_run_authorization_file=str(auth/'run-self-test-003.json'),
                   previous_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-004.json'),
                   previous_run_authorization_file=str(auth/'run-self-test-004.json'))
-    if version == 4:
+    if version >= 4:
         config.update(run5_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-005.json'),
                       run5_run_authorization_file=str(auth/'run-self-test-005.json'))
+    if version == 5:
+        config.update(run6_reliability_aggregate_authorization_file=str(auth/'aggregate-self-test-006.json'),
+                      run6_run_authorization_file=str(auth/'run-self-test-006.json'))
     chain(config, aggregate)
     retained = verify_ledger(config, contract, run, aggregate, unused=True)
     print('Retained reserved micro-USD:', retained)
@@ -142,7 +150,9 @@ def sign(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['sign', 'preflight', 'launch'])
-    parser.add_argument('--run6', action='store_true', help='Fresh stable-toposort:A continuation; requires expired Run 5 authority')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--run7', action='store_true', help='Fresh bounded supervisor continuation')
+    group.add_argument('--run6', action='store_true', help='Fresh stable-toposort:A continuation; requires expired Run 5 authority')
     parser.add_argument('--authority-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()

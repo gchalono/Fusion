@@ -15,6 +15,7 @@ import subprocess
 import sys
 import types
 import unittest
+from grade_counts import CountingResult
 
 request=json.loads(sys.stdin.read(1000000))
 if ctypes.CDLL(None).prctl(4,0)!=0:raise RuntimeError('grader_dumpability_guard_failed')
@@ -35,7 +36,7 @@ class Proxy(types.ModuleType):
         return invoke
 sys.modules['solution']=Proxy('solution')
 spec=importlib.util.spec_from_file_location('frozen_acceptance','/checks/test_acceptance.py');checks=importlib.util.module_from_spec(spec);spec.loader.exec_module(checks)
-suite=unittest.defaultTestLoader.loadTestsFromModule(checks);stream=io.StringIO();outcome=unittest.TextTestRunner(stream=stream,verbosity=2).run(suite)
-record={'classification':'INDEPENDENT_TEST_DOUBLE_PLUMBING_CHECK','tests':outcome.testsRun,'failed':len(outcome.failures),'errors':len(outcome.errors),'passed':outcome.testsRun-len(outcome.failures)-len(outcome.errors),'success':outcome.wasSuccessful(),'test_log':stream.getvalue()}
+suite=unittest.defaultTestLoader.loadTestsFromModule(checks);stream=io.StringIO();outcome=unittest.TextTestRunner(stream=stream,verbosity=2,resultclass=CountingResult).run(suite)
+record={'classification':'INDEPENDENT_TEST_DOUBLE_PLUMBING_CHECK','tests':outcome.testsRun,'failed':len(outcome.failures),'errors':len(outcome.errors),'passed':outcome.passed_cases,'success':outcome.wasSuccessful(),'test_log':stream.getvalue()}
 raw=json.dumps(record,sort_keys=True,separators=(',',':')).encode();tag=hmac.new(bytes.fromhex(request['grading_key']),raw,'sha256').hexdigest()
 print(json.dumps({'record':record,'authentication':tag}))

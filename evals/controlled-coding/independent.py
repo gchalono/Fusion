@@ -31,7 +31,7 @@ def evaluate_patch(task, patch, private_root, *, timeout=30):
     changed=subprocess.check_output(['git','diff','--name-only'],cwd=checkout,env=env,text=True).splitlines()
     if any(p!='solution.py' for p in changed):raise ValueError('patch_scope_violation')
     before=(ROOT/'fixtures'/task/'acceptance/test_acceptance.py').read_bytes();key=secrets.token_bytes(32)
-    mounts=[(ROOT/'acceptance_runner.py','/eval/acceptance_runner.py'),(ROOT/'acceptance_worker.py','/eval/acceptance_worker.py'),(ROOT/'fixtures'/task/'acceptance','/checks')]
+    mounts=[(ROOT/'acceptance_runner.py','/eval/acceptance_runner.py'),(ROOT/'acceptance_worker.py','/eval/acceptance_worker.py'),(ROOT/'grade_counts.py','/eval/grade_counts.py'),(ROOT/'fixtures'/task/'acceptance','/checks')]
     run=run_command(None,checkout,[sys.executable,'-B','/eval/acceptance_runner.py'],mounts=mounts,timeout=min(30,timeout),stdin=canonical({'grading_key':key.hex()}))
     (root/'grader-stderr.txt').write_bytes(run['stderr'])
     if run['exit_code']!=0 or run['timed_out']:return {'success':False,'infrastructure_failure':'isolated_grader_failed','exit_code':run['exit_code']}
