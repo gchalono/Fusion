@@ -94,7 +94,10 @@ def parse_action(raw, model, input_upper):
 
 class ModelDriver:
     """One request per action; compact, bounded state instead of replayed transcripts."""
-    def __init__(self,model,dispatch):
+    def __init__(self,model,dispatch,*,request_seconds=15):
+        if type(request_seconds) not in (int,float) or not 0<request_seconds<=30:
+            raise Refused('invalid_request_deadline')
+        self.request_seconds=request_seconds
         self.model=model
         self.dispatch=dispatch
         self.requests=0
@@ -162,7 +165,7 @@ class ModelDriver:
                 raise Refused('model_input_or_token_budget')
             self.requests+=1
             self.token_upper+=len(raw)+MAX_OUTPUT
-            status,kind,response=self.dispatch(raw,min(15,remaining))
+            status,kind,response=self.dispatch(raw,min(self.request_seconds,remaining))
             if status!=200 or kind.split(';',1)[0].strip().lower()!='application/json':
                 raise Refused('model_gateway_refused')
             action=parse_action(response,self.model,len(raw))

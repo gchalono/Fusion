@@ -140,3 +140,70 @@ keep private independent tests outside the model context and candidate sandbox,
 and establish the outcome against the frozen acceptance tests. Show the
 operator the exact scope and ask for explicit launch confirmation. Do not alter
 or reuse the original algorithm experiment's ledger or authorizations.
+
+## Separate one-run live repository fixture
+
+This is a new experiment, not a renewal or retry of the historical algorithm
+evaluation. The original ledger, signatures and caps are not changed. The
+fixture is the original synthetic support-queue package, not a public issue
+benchmark. The independent host oracle evaluates 24 privately generated
+behavioral cases; only case inputs (never oracle/expected values) enter the
+fresh no-network candidate probe. The candidate can still execute Python
+within its sandbox: acceptance is behavioral evidence, not certification
+against a compromised runtime or kernel.
+
+The designed live path uses the exact previously tested API snapshot
+`gpt-4.1-mini-2025-04-14`, which is deprecated with announced shutdown
+January 14, 2027. **Do not substitute a model or sign if current access or
+prices cannot be verified.** Documentation: model
+https://developers.openai.com/api/docs/models/gpt-4.1-mini; prices
+https://developers.openai.com/api/docs/pricing; shutdown
+https://developers.openai.com/api/docs/deprecations. On December 16, 2026,
+the published standard token prices were $0.40/M input and $1.60/M output.
+The internal reservation doubles those rates and adds 512 input tokens of
+framing allowance: 19,764 micro-USD/request, 237,168 micro-USD for 12
+requests, below the independently scoped $0.25 cap. These are conservative
+internal estimates, **not** a provider-enforced hard bill limit. The account
+operator must confirm current exact-snapshot access and prices. One initial
+300-second run (including independent grading), 30-second whole-request cap,
+12 attempts, no retries or resume. Once claimed, the authority is permanently
+consumed even after an incomplete run. Raw private artifacts and any real
+provider credential must never be published.
+
+Validation, with no paid contacts:
+
+```sh
+python -B -W ignore::ResourceWarning -m unittest discover \
+  -s evals/repository-agent -p test_repository_live.py
+python -B -W ignore::ResourceWarning -m unittest discover \
+  -s evals/repository-agent -p test_repository_acceptance_sandbox.py
+```
+
+The second command requires working actual Bubblewrap and seccomp; no fallback
+to host execution is available. The first suite uses test-only keys and a
+trusted exact-fixture checker. No real key is read during either test.
+
+The human-operated prepare command signs a separate manifest valid for 24
+hours; it binds the private committed fixture, case manifest, exact controller
+commit and source hashes, scope, pricing/account attestations, and budget. The
+operator key and provider credential may be **read** from the existing private
+authority directory, without changing anything there. A fixed new authority
+directory is created exactly once; it cannot be overwritten or automatically
+renewed. A separate preflight rechecks the signature, exact binding, baseline
+sandbox and negative acceptance control, before any launch. Running prepare
+or preflight makes no paid requests.
+
+```sh
+umask 077
+/usr/bin/python3 -B evals/repository-agent/repository_live.py prepare
+/usr/bin/python3 -B evals/repository-agent/repository_live.py preflight
+```
+
+Do not launch until the precise preflight outcome has been reviewed and the
+operator separately approves the live run. The consumer must type the explicit
+launch phrase in a real terminal. The worker verifies a matching claim,
+durable reservation and forwarding receipt and writes a one-use contact
+receipt before the fixed HTTPS destination is reached. Valid responses have
+provider-reported usage records; failed/ambiguous attempts retain their
+reservations. No automatic patch application, inference retry or publication.
+Measured billed spend is unknown until reconciled with the provider account.

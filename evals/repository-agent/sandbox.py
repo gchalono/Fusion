@@ -21,14 +21,26 @@ MAX_OUTPUT=8192
 
 
 def run_tests(workspace,timeout):
+    return _run_worker(workspace,timeout,'repo_test_worker.py',b'')
+
+
+def run_probe(workspace,timeout,payload):
+    if type(payload) is not bytes or len(payload)>65536:
+        raise Refused('probe_input_limit')
+    return _run_worker(workspace,timeout,'acceptance_probe.py',payload)
+
+
+def _run_worker(workspace,timeout,worker,payload):
     if not shutil.which('bwrap'):
         raise Refused('sandbox_unavailable')
-    with tempfile.TemporaryFile() as seccomp:
+    with tempfile.TemporaryFile() as seccomp, tempfile.TemporaryFile() as input_file:
+        input_file.write(payload)
+        input_file.seek(0)
         export_filter(seccomp)
         python=str(Path(sys.executable).resolve())
         command=namespace_command(None,workspace,[],seccomp_fd=seccomp.fileno(),
-                    command_override=[python,'-I','-B','/eval/repo_test_worker.py'],
-                    readonly_mounts=[(ROOT/'repo_test_worker.py','/eval/repo_test_worker.py')])
+                    command_override=[python,'-I','-B','/eval/'+worker],
+                    readonly_mounts=[(ROOT/worker,'/eval/'+worker)])
         # Replace only the trusted workspace bind, keeping all namespace and
         # seccomp settings intact. Candidate code may use sandbox-local /tmp,
         # but cannot modify even its disposable repository snapshot.
@@ -38,7 +50,7 @@ def run_tests(workspace,timeout):
             raise Refused('sandbox_workspace_mount_refused')
         command[mounts[0]]='--ro-bind'
         proc=subprocess.Popen(command,env={'PATH':os.defpath,'HOME':'/tmp'},
-                              stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              stdin=input_file,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               close_fds=True,pass_fds=(seccomp.fileno(),),start_new_session=True)
         out=bytearray()
         total=0

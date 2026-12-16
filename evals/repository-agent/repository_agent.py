@@ -177,7 +177,7 @@ class Session:
     fields={'list_files':set(),'read_file':{'path'},'replace_file':{'path','content'},
             'run_tests':set(),'submit':set()}
 
-    def __init__(self,snapshot,output,*,checker,objective='Synthetic local repository task',clock=time.monotonic):
+    def __init__(self,snapshot,output,*,checker,objective='Synthetic local repository task',clock=time.monotonic,max_seconds=MAX_SECONDS):
         if type(objective) is not str or not objective.strip() or len(objective.encode('utf-8'))>4096:
             raise Refused('objective_size_or_shape')
         self.objective=objective
@@ -187,7 +187,9 @@ class Session:
         self.output=Path(output)
         self.checker=checker
         self.clock=clock
-        self.deadline=clock()+MAX_SECONDS
+        if type(max_seconds) not in (int,float) or not 0<max_seconds<=300:
+            raise Refused('invalid_session_deadline')
+        self.deadline=clock()+max_seconds
         self.actions=[]
         self.read_bytes=0
         self.edits=0
@@ -208,7 +210,7 @@ class Session:
 
     def finish(self):
         changed=[p for p in self.snapshot.paths if self.base[p]!=self.files[p]]
-        record={'classification':'OFFLINE_REPOSITORY_WORKFLOW_NOT_MODEL_PERFORMANCE',
+        record={'classification':getattr(self,'classification','OFFLINE_REPOSITORY_WORKFLOW_NOT_MODEL_PERFORMANCE'),
                 'state':self.status,'base_commit':self.snapshot.commit,
                 'failure_code':self.failure_code,
                 'objective_sha256':digest(self.objective.encode('utf-8')),
@@ -216,7 +218,7 @@ class Session:
                 'source_manifest':{p:digest(self.base[p]) for p in self.snapshot.paths},
                 'candidate_manifest':{p:digest(self.files[p]) for p in self.snapshot.paths},
                 'local_tests':self.last_test,'test_runs':self.test_runs,
-                'independent_acceptance':None,'paid_model_requests':0}
+                'independent_acceptance':None,'paid_model_requests':None if getattr(self,'classification','')=='LIVE_REPOSITORY_LOCAL_REVIEW_ONLY' else 0}
         private_new(self.output/'audit.json',canonical(record))
         return record
 
@@ -336,7 +338,7 @@ def run_script(repo,includes,editable,actions,output,*,checker,objective='Synthe
     return session.finish()
 
 
-def run_controller(repo,includes,editable,output,*,objective,choose_action,checker):
+def run_controller(repo,includes,editable,output,*,objective,choose_action,checker,max_seconds=MAX_SECONDS,classification='OFFLINE_REPOSITORY_WORKFLOW_NOT_MODEL_PERFORMANCE'):
     """Drive a bounded session from structured observations.
 
     The injected driver is trusted local code for now. A future live adapter
@@ -345,7 +347,8 @@ def run_controller(repo,includes,editable,output,*,objective,choose_action,check
     """
     snapshot=capture(repo,includes,editable)
     out=make_output(repo,output)
-    session=Session(snapshot,out,checker=checker,objective=objective)
+    session=Session(snapshot,out,checker=checker,objective=objective,max_seconds=max_seconds)
+    session.classification=classification
     prior=None
     observation=None
     try:
