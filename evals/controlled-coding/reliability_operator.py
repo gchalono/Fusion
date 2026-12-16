@@ -41,6 +41,23 @@ def authority_directory(path):
     return auth
 
 
+def write_private_new(path, data):
+    """Exclusive, explicitly private creation, including on ACL-backed filesystems."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        # Do not depend on the process umask or inherited default ACL.
+        os.fchmod(fd, 0o600)
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('private_artifact_permissions')
+        with os.fdopen(fd, 'wb', closefd=False) as output:
+            output.write(data)
+            output.flush()
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def command(args, mode):
     auth = authority_directory(args.authority_dir)
     run_id, task, _, _, _, aggregate_name, run_name = scope(args)
@@ -130,16 +147,13 @@ def revoke_predecessor(args):
             document = build_revocation(db,prior_aggregate,prior_run,secrets.token_hex(24))
             with tempfile.TemporaryDirectory(prefix='fusion-revocation-') as tmp:
                 message = Path(tmp)/'message'
-                message.write_bytes(canonical(document))
+                write_private_new(message,canonical(document))
                 result = subprocess.run(['openssl','pkeyutl','-sign','-rawin',
                     '-inkey',str(auth/'operator-private.pem'),'-in',str(message)],
                     capture_output=True,timeout=5)
                 if result.returncode or len(result.stdout) != 64:
                     raise ValueError('revocation_signing_failed')
-            with path.open('xb') as output:
-                output.write(canonical(dict(payload=document,signature=result.stdout.hex())))
-                output.flush()
-                os.fsync(output.fileno())
+            write_private_new(path,canonical(dict(payload=document,signature=result.stdout.hex())))
             if signed_document(path,pub,permanent_revocation=True) != document:
                 raise ValueError('revocation_signature_mismatch')
             record_revocation(db,document,prior_aggregate,prior_run)
@@ -228,17 +242,14 @@ def sign(args):
     os.umask(0o077)
     for name, payload in ((aggregate_name, aggregate), (run_name, run)):
         message = auth/(name+'.payload')
-        with message.open('xb') as output:
-            output.write(canonical(payload))
+        write_private_new(message,canonical(payload))
         result = subprocess.run(['openssl', 'pkeyutl', '-sign', '-rawin',
                                  '-inkey', str(auth/'operator-private.pem'), '-in', str(message)],
                                 capture_output=True, timeout=300)
         if result.returncode or len(result.stdout) != 64:
             raise ValueError('human_signing_failed_preserve_partial_artifacts')
-        with (auth/(name+'.sig')).open('xb') as output:
-            output.write(result.stdout)
-        with (auth/(name+'.json')).open('xb') as output:
-            output.write(canonical(dict(payload=payload, signature=result.stdout.hex())))
+        write_private_new(auth/(name+'.sig'),result.stdout)
+        write_private_new(auth/(name+'.json'),canonical(dict(payload=payload,signature=result.stdout.hex())))
     print('Two new documents signed. Ledger and prior documents unchanged. Run preflight next; no launch performed.')
 
 

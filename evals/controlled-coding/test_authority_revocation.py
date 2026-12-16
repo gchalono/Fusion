@@ -1,6 +1,7 @@
 """Offline synthetic signed revocation regressions; no provider contacts."""
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 import time
@@ -171,7 +172,31 @@ class RevocationTests(unittest.TestCase):
                  'success':True,'tests':4,'passed':4,'failed':0,'errors':0}):
             r7.Run7Tests.test_actual_bounded_adapter_local_tls_and_sandbox(self)
 
+    def test_private_artifact_creation_with_permissive_umask_and_no_overwrite(self):
+        path = self.root/'fresh-private-artifact'
+        previous = os.umask(0)
+        try:
+            operator.write_private_new(path,b'synthetic')
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            with self.assertRaises(FileExistsError):
+                operator.write_private_new(path,b'replacement')
+            self.assertEqual(path.read_bytes(),b'synthetic')
+            link = self.root/'symlink-artifact'
+            link.symlink_to(path)
+            with self.assertRaises(FileExistsError):
+                operator.write_private_new(link,b'replacement')
+            self.assertEqual(path.read_bytes(),b'synthetic')
+        finally:
+            os.umask(previous)
+
     def test_explicit_operator_action_and_signing(self):
+        # Simulate a permissive OS file-creation policy where the operator's
+        # umask call is ineffective. Explicit 0600 creation must still work.
+        previous = os.umask(0)
+        self.addCleanup(os.umask,previous)
+        umask = patch.object(operator.os,'umask',return_value=0)
+        umask.start()
+        self.addCleanup(umask.stop)
         ledger = self.prepare()
         auth = self.root
         copied = {
@@ -203,6 +228,7 @@ class RevocationTests(unittest.TestCase):
             with patch('builtins.input',return_value='REVOKE TERMINATED RUN 6 AUTHORITY WITHOUT REFUND OR RETRY'):
                 operator.revoke_predecessor(args)
         self.assertTrue((auth/operator.REVOCATION_NAME).exists())
+        self.assertEqual((auth/operator.REVOCATION_NAME).stat().st_mode & 0o777,0o600)
         with patch.object(operator.sys.stdin,'isatty',return_value=True):
             with self.assertRaisesRegex(ValueError,'revocation_artifact_exists'):
                 operator.revoke_predecessor(args)
@@ -212,6 +238,9 @@ class RevocationTests(unittest.TestCase):
                  'SYNTHETIC model evidence','SYNTHETIC price evidence',
                  'AUTHORIZE FRESH SELF-TEST RUN WITHIN THE SAME CUMULATIVE TWO DOLLARS WITHOUT PROVIDER HARD CAP']):
             operator.sign(args)
+        for name in ('aggregate-self-test-007','run-self-test-007'):
+            for suffix in ('.payload','.sig','.json'):
+                self.assertEqual((auth/(name+suffix)).stat().st_mode & 0o777,0o600)
         config = dict(self.config,authorization_file=str(auth/'run-self-test-007.json'),
                       aggregate_authorization_file=str(auth/'aggregate-self-test-007.json'),
                       run6_revocation_authorization_file=str(auth/operator.REVOCATION_NAME))
