@@ -13,7 +13,7 @@ import sys
 import threading
 
 from bounded_local import isolated_checker
-from bounded_supervisor import BoundedSupervisor, MAX_REQUESTS
+from bounded_supervisor import BoundedSupervisor, MAX_REQUESTS, supervisor_failure_code
 from budget import AggregateBudget
 from contract import canonical
 from independent import evaluate_patch
@@ -130,7 +130,7 @@ def execute_verified(args,config,contract,authority,aggregate,binding,*,prefligh
         (root/'live-observation.json').write_bytes(canonical(result))
         ledger.control_run('coding',RUN7,'COMPLETE')
         return result
-    except BaseException:
+    except BaseException as error:
         abort.set()
         if transport: transport.abort()
         ledger.control_run('coding',RUN7,'INCOMPLETE')
@@ -139,7 +139,8 @@ def execute_verified(args,config,contract,authority,aggregate,binding,*,prefligh
             failure = safe_failure_code(getattr(gateway,'failure_code',None) or '', 'gateway_failure')
             (root/'failure-diagnostic.json').write_bytes(canonical({
                 'classification':'BOUNDED_LIVE_INCOMPLETE','run':RUN7,'stage':stage,
-                'gateway_failure_code':failure}))
+                'gateway_failure_code':failure,
+                'supervisor_failure_code':supervisor_failure_code(error)}))
         raise
     finally:
         if transport: transport.abort()

@@ -15,6 +15,26 @@ MAX_REQUESTS = 3  # solution, tests, at most one repair; no closing inference
 OUTPUT_ALLOWANCE = 1024
 MAX_FILE_BYTES = 8192
 
+# Controller failures are reported separately from gateway failures. Only
+# these fixed identifiers may appear in a private diagnostic.
+SUPERVISOR_FAILURES = frozenset({
+    'duplicate_submission_key', 'supervised_gateway_response_failed',
+    'supervised_response_shape', 'supervised_submission_required',
+    'supervised_submission_shape', 'supervised_file_size_or_content',
+    'supervised_invalid_submission', 'supervised_deadline',
+    'supervised_request_limit', 'supervised_frozen_token_limit',
+    'supervised_local_infrastructure_failure', 'supervised_local_tests_invalid',
+    'supervised_replay_refused', 'supervised_objective_size',
+    'supervised_local_tests_failed',
+})
+
+
+def supervisor_failure_code(error):
+    if type(error) not in (ValueError, TimeoutError) or len(error.args) != 1:
+        return None
+    code = error.args[0]
+    return code if type(code) is str and code in SUPERVISOR_FAILURES else None
+
 
 @dataclass(frozen=True)
 class LocalCheck:
@@ -54,13 +74,17 @@ def _parse_response(status, content_type, raw, model):
         choice = body['choices'][0]
         message = choice['message']
         calls = message['tool_calls']
-        if (choice['finish_reason'] != 'tool_calls' or message['role'] != 'assistant'
-                or len(calls) != 1 or message.get('content') not in (None, '')
+        # A completed provider response may carry 'stop' with one complete
+        # function call (observed in Run 7). Accept only that exact payload;
+        # pure text, truncation, filtering and malformed calls remain invalid.
+        if (choice['finish_reason'] not in ('tool_calls','stop') or message['role'] != 'assistant'
+                or not isinstance(calls,list) or len(calls) != 1
+                or message.get('content') not in (None, '')
                 or calls[0]['type'] != 'function'
                 or calls[0]['function']['name'] != 'submit_file'):
             raise ValueError('supervised_submission_required')
         args = json.loads(calls[0]['function']['arguments'], object_pairs_hook=_unique_object)
-        if set(args) != {'content'} or not isinstance(args['content'], str):
+        if not isinstance(args,dict) or set(args) != {'content'} or not isinstance(args['content'], str):
             raise ValueError('supervised_submission_shape')
         content = args['content']
         if not content.strip() or len(content.encode('utf-8')) > MAX_FILE_BYTES or '\x00' in content:

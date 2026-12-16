@@ -9,7 +9,7 @@ import threading
 import unittest
 
 from budget import AggregateBudget
-from bounded_supervisor import LocalCheck, OfflineSupervisor, RUN_TOKEN_LIMIT
+from bounded_supervisor import LocalCheck, OfflineSupervisor, RUN_TOKEN_LIMIT, _parse_response, supervisor_failure_code
 from contract import Contract, canonical
 import live
 
@@ -190,6 +190,55 @@ class SupervisorTests(unittest.TestCase):
                                       isolated_check=lambda *_: self.fail('must not grade'))
                 with self.assertRaises(ValueError): s.run(self.objective)
                 self.assertEqual(len(calls),1)
+
+    def stop_response(self, source=MODEL_SOURCE):
+        return dict(model=self.contract.data['model'], choices=[{
+            'finish_reason':'stop', 'message':{'role':'assistant','content':None,
+            'tool_calls':[{'id':'synthetic_call','type':'function','function':{
+                'name':'submit_file','arguments':json.dumps({'content':source})}}]}}],
+            usage={'prompt_tokens':300,'completion_tokens':800,'total_tokens':1100})
+
+    def test_observed_stop_with_one_complete_tool_call_through_gateway(self):
+        # Only handwritten fixtures: the observed metadata shape, not Run 7
+        # provider source. No historical artifact contents are incorporated.
+        s = self.prototype([self.stop_response(MODEL_SOURCE),self.stop_response(TEST_SOURCE)])
+        result = s.run(self.objective)
+        self.assertEqual((result.requests,result.repairs),(2,0))
+        self.assertEqual(result.solution,MODEL_SOURCE)
+        self.assertEqual(result.tests,TEST_SOURCE)
+        self.assertEqual(len(self.contacts),2)
+        self.assertEqual(result.reserved_token_upper,sum(sum(b) for b in self.bounds()))
+
+    def test_stop_does_not_admit_text_missing_wrong_or_multiple_calls(self):
+        for variant in ('text','missing_calls','multiple_calls','wrong_name','wrong_type',
+                        'extra_arg','non_object','duplicate_arg','invalid_python','truncated','filtered','unknown_finish'):
+            with self.subTest(variant=variant):
+                body = self.stop_response()
+                choice = body['choices'][0]
+                message = choice['message']
+                call = message['tool_calls'][0]
+                fn = call['function']
+                if variant == 'text': message['content'] = 'unexpected'
+                if variant == 'missing_calls': message['tool_calls'] = []
+                if variant == 'multiple_calls': message['tool_calls'].append(call.copy())
+                if variant == 'wrong_name': fn['name'] = 'other'
+                if variant == 'wrong_type': call['type'] = 'other'
+                if variant == 'extra_arg': fn['arguments'] = '{"content":"x=1","path":"extra"}'
+                if variant == 'non_object': fn['arguments'] = '["content"]'
+                if variant == 'duplicate_arg': fn['arguments'] = '{"content":"x=1","content":"x=2"}'
+                if variant == 'invalid_python': fn['arguments'] = '{"content":"syntax ?"}'
+                if variant == 'truncated': choice['finish_reason'] = 'length'
+                if variant == 'filtered': choice['finish_reason'] = 'content_filter'
+                if variant == 'unknown_finish': choice['finish_reason'] = 'other'
+                with self.assertRaises(ValueError):
+                    _parse_response(200,'application/json',canonical(body),self.contract.data['model'])
+
+    def test_diagnostic_only_returns_fixed_controller_identifiers(self):
+        self.assertEqual(supervisor_failure_code(ValueError('supervised_submission_required')),
+                         'supervised_submission_required')
+        self.assertIsNone(supervisor_failure_code(ValueError('synthetic private error contents')))
+        self.assertIsNone(supervisor_failure_code(TypeError('supervised_submission_required')))
+        self.assertIsNone(supervisor_failure_code(ValueError({'unexpected':'value'})))
 
     def test_deadline_expires_during_dispatch_without_follow_up(self):
         now = [0]
