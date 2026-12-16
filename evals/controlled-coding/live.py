@@ -25,6 +25,9 @@ from isolation import inference_socket
 from live_authorization import verify_authority, verify_followup_ledger, renewal_predecessor, claim
 from real_transport import RealTransport
 
+# Prospective live response allowance; the immutable 16k run cap is unchanged.
+LIVE_OUTPUT_TOKENS = 1024
+
 
 def _exception_family(error):
     if isinstance(error, TypeError): return 'type_error'
@@ -74,7 +77,9 @@ def configuration(args):
             ('previous_reliability_aggregate_authorization', 'previous_reliability_aggregate_authorization_file'),
             ('previous_run_authorization', 'previous_run_authorization_file'),
             ('run3_aggregate_authorization', 'run3_reliability_aggregate_authorization_file'),
-            ('run3_run_authorization', 'run3_run_authorization_file')):
+            ('run3_run_authorization', 'run3_run_authorization_file'),
+            ('run5_aggregate_authorization', 'run5_reliability_aggregate_authorization_file'),
+            ('run5_run_authorization', 'run5_run_authorization_file')):
         if getattr(args, arg_name, None) is not None:
             config[config_name] = str(getattr(args, arg_name).absolute())
     return config
@@ -85,7 +90,7 @@ def build_gateway(root, contract, ledger, run, transport, token, abort):
     rate = lambda key: int((Decimal(d[key])*1000000).to_integral_value(rounding=ROUND_CEILING))
     policy = Policy('OpenAI', d['model'], 'https://api.openai.com/v1/chat/completions',
                     ('api.openai.com',), 4, 120000, rate('input_usd_per_million'),
-                    rate('output_usd_per_million'), d['max_input_tokens'], 512, 512)
+                    rate('output_usd_per_million'), d['max_input_tokens'], LIVE_OUTPUT_TOKENS, LIVE_OUTPUT_TOKENS)
     artifacts = Artifacts(root, offline=False, secrets=(token,))
     artifacts.write('policy.json', canonical(asdict(policy)))
     bounds = threading.local()
@@ -189,7 +194,8 @@ def execute(args, *, preflight=False):
     if config.get('original_aggregate_authorization_file'):
         protected.append(Path(config['original_aggregate_authorization_file']))
     for key in ('previous_reliability_aggregate_authorization_file', 'previous_run_authorization_file',
-                'run3_reliability_aggregate_authorization_file', 'run3_run_authorization_file'):
+                'run3_reliability_aggregate_authorization_file', 'run3_run_authorization_file',
+                'run5_reliability_aggregate_authorization_file', 'run5_run_authorization_file'):
         if config.get(key):
             protected.append(Path(config[key]))
     for private in protected:
@@ -277,7 +283,7 @@ def execute(args, *, preflight=False):
         timer.start()
         stage = 'agent_execution'
         report = run_command(root/'gateway.sock', workspace,
-                             coding_command(args.runtime, contract.data['model']),
+                             [*coding_command(args.runtime, contract.data['model']), str(LIVE_OUTPUT_TOKENS)],
                              mounts=[(ROOT/'live-agent.mts', '/eval/coding-agent.mts'),
                                      (ROOT/'live-agent-outcome.mjs', '/eval/live-agent-outcome.mjs'),
                                      (ROOT/'self-test-session.mjs', '/eval/self-test-session.mjs'),
@@ -375,7 +381,7 @@ def main():
     mode.add_argument('--followup-preflight', action='store_true', help='Read-only B follow-up checks against the original ledger')
     mode.add_argument('--reliability-preflight', action='store_true', help='Read-only fresh-task self-test experiment checks')
     parser.add_argument('--followup', action='store_true', help='Use explicitly signed objective-only B follow-up authority')
-    parser.add_argument('--reliability', action='store_true', help='Use explicitly signed parse-duration self-test experiment authority')
+    parser.add_argument('--reliability', action='store_true', help='Use explicitly signed fresh-task self-test experiment authority')
     parser.add_argument('--task', choices=fixture_binding()['canonical_order'], required=True)
     parser.add_argument('--run', required=True)
     for name in ('runtime', 'output', 'ledger', 'authorization', 'aggregate-authorization', 'operator-public-key'):
@@ -393,6 +399,10 @@ def main():
                         help='Expired Run 3 aggregate, verified as historical chain evidence')
     parser.add_argument('--run3-run-authorization', type=Path,
                         help='Expired Run 3 authorization, verified against its ledger receipt')
+    parser.add_argument('--run5-aggregate-authorization', type=Path,
+                        help='Expired Run 5 aggregate, verified as historical chain evidence')
+    parser.add_argument('--run5-run-authorization', type=Path,
+                        help='Expired Run 5 authorization, verified against its ledger receipt')
     args = parser.parse_args()
     if args.followup_preflight:
         args.followup = True

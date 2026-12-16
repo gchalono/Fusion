@@ -1,4 +1,4 @@
-"""Run 5 continuation; all earlier authority and exposure remain durable."""
+"""Run 5 and Run 6 continuations; earlier authority and exposure remain durable."""
 import hashlib
 import json
 from pathlib import Path
@@ -14,6 +14,9 @@ PREVIOUS_RUN = 'parse-duration:B'
 RUN3_RUN = 'parse-duration:A'
 TASK = 'parse-duration'
 DESIGN = 'controlled-live-local-self-test-v1'
+RUN6 = 'stable-toposort:A'
+TASK6 = 'stable-toposort'
+DESIGN6 = 'controlled-live-adaptive-self-test-v2'
 ROOT = Path(__file__).resolve().parent
 CODE_FILES = ('live.py', 'live-agent.mts', 'live-agent-outcome.mjs',
               'self-test-session.mjs', 'execution.py', 'isolation.py',
@@ -51,8 +54,8 @@ def _validate_prior_run(document, expected_run, prior_aggregate, root, expected_
         raise ValueError('reliability_historical_binding_missing')
 
 
-def chain(config, aggregate):
-    """Verify root -> B renewal -> Run 3 -> Run 4 -> fresh Run 5 authority."""
+def _chain_v3(config, aggregate, *, historical=False):
+    """Verify root -> B renewal -> Run 3 -> Run 4 -> Run 5 authority."""
     from live_authorization import signed_document, validate_renewal
     if (config.get('reliability') is not True or config.get('followup')
             or config.get('run_id') != RUN or aggregate.get('reliability_version') != 3
@@ -104,7 +107,8 @@ def chain(config, aggregate):
             or not max(run3_aggregate['expires_at'], run3['expires_at']) <= run4_aggregate['issued_at']
             or not run4_aggregate['issued_at'] <= run4['issued_at'] < run4['expires_at'] <= run4_aggregate['expires_at']
             or not max(run4_aggregate['expires_at'], run4['expires_at']) <= aggregate['issued_at']
-            or not aggregate['issued_at'] <= time.time() < aggregate['expires_at']
+            or not (aggregate['expires_at'] <= time.time() if historical else
+                    aggregate['issued_at'] <= time.time() < aggregate['expires_at'])
             or aggregate.get('continues_nonce') != run4_aggregate['nonce']
             or aggregate.get('continues_sha256') != digest(run4_aggregate)
             or aggregate.get('predecessor_run_nonce') != run4['nonce']
@@ -116,15 +120,56 @@ def chain(config, aggregate):
     return root, b_renewal, run3_aggregate, run3, run4_aggregate, run4
 
 
+def chain(config, aggregate):
+    if aggregate.get('reliability_version') != 4:
+        return _chain_v3(config, aggregate)
+    from live_authorization import signed_document
+    from pilot import fixture_binding
+    if (type(aggregate.get('reliability_version')) is not int
+            or config.get('reliability') is not True or config.get('followup')
+            or config.get('run_id') != RUN6 or aggregate.get('renewal_version') is not None
+            or aggregate.get('renewal_run_id') != RUN6
+            or aggregate.get('budget_semantics') != 'cumulative-existing-ledger'):
+        raise ValueError('reliability_scope_required')
+    run5_aggregate = signed_document(config['run5_reliability_aggregate_authorization_file'],
+                                     config['operator_public_key'], expired_predecessor=True)
+    run5 = signed_document(config['run5_run_authorization_file'],
+                           config['operator_public_key'], expired_predecessor=True)
+    earlier = _chain_v3(dict(config, run_id=RUN), run5_aggregate, historical=True)
+    root, b_renewal, run3_aggregate, run3, run4_aggregate, run4 = earlier
+    _validate_prior_run(run5, RUN, run5_aggregate, root, PREVIOUS_RUN)
+    digest = lambda value: hashlib.sha256(canonical(value)).hexdigest()
+    root_fields = ('schema', 'kind', 'contract_sha256', 'ledger_path', 'authorized_spend_usd',
+                   'accept_no_provider_hard_cap')
+    if (run5.get('model') != run4.get('model')
+            or run5.get('fixture_sha256') != fixture_binding(TASK)['derived_fixture_sha256']
+            or not run5_aggregate['issued_at'] <= run5['issued_at'] < run5['expires_at'] <= run5_aggregate['expires_at']
+            or not max(run5_aggregate['expires_at'], run5['expires_at']) <= aggregate['issued_at']
+            or not aggregate['issued_at'] <= time.time() < aggregate['expires_at']
+            or aggregate.get('continues_nonce') != run5_aggregate['nonce']
+            or aggregate.get('continues_sha256') != digest(run5_aggregate)
+            or aggregate.get('predecessor_run_nonce') != run5['nonce']
+            or aggregate.get('predecessor_run_sha256') != digest(run5)
+            or aggregate.get('nonce') in tuple(d['nonce'] for d in (*earlier, run5_aggregate, run5))
+            or any(aggregate.get(k) != root.get(k) for k in root_fields)):
+        raise ValueError('reliability_run6_chain_mismatch')
+    return (*earlier, run5_aggregate, run5)
+
+
 def receipts(db, config, aggregate, *, claimed=False):
     from live_authorization import verify_aggregate_receipts
-    root, b_renewal, run3_aggregate, run3, run4_aggregate, run4 = chain(config, aggregate)
+    history = chain(config, aggregate)
+    root, b_renewal, run3_aggregate, run3, run4_aggregate, run4 = history[:6]
     verify_aggregate_receipts(db, b_renewal, root, claimed=True)
     digest = lambda value: hashlib.sha256(canonical(value)).hexdigest()
     if db.execute("SELECT nonce,digest,run FROM live_authority WHERE kind='aggregate-reliability'").fetchall() != [
             (run3_aggregate['nonce'], digest(run3_aggregate), 'aggregate-reliability:'+b_renewal['nonce'])]:
         raise ValueError('reliability_run3_aggregate_receipt_required')
-    for previous_run, expected_id in ((run3, RUN3_RUN), (run4, PREVIOUS_RUN)):
+    predecessors = [(run3, RUN3_RUN), (run4, PREVIOUS_RUN)]
+    if len(history) == 8:
+        run5_aggregate, run5 = history[6:]
+        predecessors.append((run5, RUN))
+    for previous_run, expected_id in predecessors:
         if db.execute("SELECT digest FROM live_authority WHERE kind='run' AND nonce=? AND run=?",
                       (previous_run['nonce'], expected_id)).fetchone() != (digest(previous_run),):
             raise ValueError('reliability_predecessor_run_unclaimed')
@@ -132,28 +177,36 @@ def receipts(db, config, aggregate, *, claimed=False):
         "SELECT nonce,digest,run FROM live_authority WHERE kind='aggregate-reliability-continuation' ORDER BY rowid").fetchall()
     run4_receipt = (run4_aggregate['nonce'], digest(run4_aggregate),
                     'aggregate-reliability-continuation:'+run3_aggregate['nonce'])
+    expected_history = [run4_receipt]
+    predecessor_aggregate = run4_aggregate
+    if len(history) == 8:
+        expected_history.append((run5_aggregate['nonce'], digest(run5_aggregate),
+                                 'aggregate-reliability-continuation:'+run4_aggregate['nonce']))
+        predecessor_aggregate = run5_aggregate
     current_receipt = (aggregate['nonce'], digest(aggregate),
-                       'aggregate-reliability-continuation:'+run4_aggregate['nonce'])
-    if continuation_receipts not in ([run4_receipt], [run4_receipt, current_receipt]):
+                       'aggregate-reliability-continuation:'+predecessor_aggregate['nonce'])
+    if continuation_receipts not in (expected_history, [*expected_history, current_receipt]):
         raise ValueError('reliability_continuation_fork_or_replay')
     collision = db.execute('SELECT kind,digest,run FROM live_authority WHERE nonce=?', (aggregate['nonce'],)).fetchone()
     expected_collision = ('aggregate-reliability-continuation', *current_receipt[1:])
     if collision and collision != expected_collision:
         raise ValueError('reliability_nonce_collision')
-    if claimed and continuation_receipts != [run4_receipt, current_receipt]:
+    if claimed and continuation_receipts != [*expected_history, current_receipt]:
         raise ValueError('unclaimed_reliability_authority')
-    return run4_aggregate
+    return predecessor_aggregate
 
 
 def verify_ledger(config, contract, run, aggregate, *, unused=False, experiment_data=None):
     from live_authorization import private_file
     from pilot import fixture_binding
-    binding = fixture_binding(TASK)
-    if (run.get('run_id') != RUN or run.get('task_id') != TASK
-            or run.get('experiment_design') != DESIGN
+    successor = aggregate.get('reliability_version') == 4
+    run_id, task, design, predecessor = (RUN6, TASK6, DESIGN6, RUN) if successor else (RUN, TASK, DESIGN, PREVIOUS_RUN)
+    binding = fixture_binding(task)
+    if (run.get('run_id') != run_id or run.get('task_id') != task
+            or run.get('experiment_design') != design
             or run.get('reliability_authorized') is not True
             or run.get('historical_phase2n_arm') is not False
-            or run.get('predecessor_run_id') != PREVIOUS_RUN
+            or run.get('predecessor_run_id') != predecessor
             or run.get('implementation_sha256') != implementation_binding()['sha256']
             or run.get('fixture_sha256') != binding['derived_fixture_sha256']):
         raise ValueError('reliability_design_or_implementation_mismatch')
@@ -165,13 +218,15 @@ def verify_ledger(config, contract, run, aggregate, *, unused=False, experiment_
         row = db.execute('SELECT body FROM experiment_contract WHERE id=1').fetchone()
         stored = json.loads(row[0]) if row else {}
         if (canonical({k: stored.get(k) for k in contract.data}) != canonical(contract.data)
-                or RUN not in stored.get('coding_run_ids', [])
+                or run_id not in stored.get('coding_run_ids', [])
                 or (experiment_data is not None and canonical(stored) != canonical(experiment_data))):
             raise ValueError('reliability_immutable_contract_mismatch')
         receipts(db, config, aggregate)
-        for identity, status in [('merge-intervals:A', 'INCOMPLETE'),
-                                 ('merge-intervals:B', 'COMPLETE'),
-                                 (RUN3_RUN, 'INCOMPLETE'), (PREVIOUS_RUN, 'INCOMPLETE')]:
+        historical_runs = [('merge-intervals:A', 'INCOMPLETE'), ('merge-intervals:B', 'COMPLETE'),
+                           (RUN3_RUN, 'INCOMPLETE'), (PREVIOUS_RUN, 'INCOMPLETE')]
+        if successor:
+            historical_runs.append((RUN, 'INCOMPLETE'))
+        for identity, status in historical_runs:
             if (db.execute("SELECT status FROM run_controls WHERE stage='coding' AND run=?", (identity,)).fetchone() != (status,)
                     or db.execute("SELECT COUNT(*) FROM live_authority WHERE kind='run' AND run=?", (identity,)).fetchone()[0] != 1):
                 raise ValueError('reliability_historical_runs_required')
@@ -183,7 +238,7 @@ def verify_ledger(config, contract, run, aggregate, *, unused=False, experiment_
             if min(run['expires_at'], aggregate['expires_at']) < time.time()+300:
                 raise ValueError('reliability_authority_expires_before_deadline')
             for table in ('run_controls', 'live_authority', 'reservations', 'run_policies'):
-                if db.execute(f'SELECT 1 FROM {table} WHERE run=?', (RUN,)).fetchone():
+                if db.execute(f'SELECT 1 FROM {table} WHERE run=?', (run_id,)).fetchone():
                     raise ValueError('reliability_run_already_used')
             if db.execute('SELECT 1 FROM live_authority WHERE nonce=?', (run['nonce'],)).fetchone():
                 raise ValueError('reliability_nonce_collision')

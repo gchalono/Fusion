@@ -376,6 +376,8 @@ class ReliabilityLiveTests(unittest.TestCase):
                     bounds = db.execute('SELECT input_upper,output_upper FROM request_bounds b JOIN reservations r ON r.id=b.reservation_id WHERE r.run=?', (RUN,)).fetchall()
                 self.fail(diagnostic[-4000:] + '\n' + (self.args.output/'termination.json').read_text() + '\n' + repr(contacts) + '\n' + repr(bounds) + '\n' + repr(attempted_bounds))
         self.assertEqual(len(contacts), 4)
+        self.assertEqual([c['max_tokens'] for c in contacts], [1024, 96, 768, 96])
+        self.assertLessEqual(sum(sum(bounds) for bounds in attempted_bounds), 16000)
         self.assertEqual(result['local_self_test'], {'localSelfTest':'passed', 'repairs':1})
         self.assertTrue(result['independent_acceptance']['success'])
         self.assertEqual(result['ledger']['reservations'][:len(prior)], prior)

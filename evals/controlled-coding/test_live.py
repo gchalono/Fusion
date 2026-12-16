@@ -272,6 +272,41 @@ class LiveTests(unittest.TestCase):
     def request(self):
         return canonical(dict(model=self.contract.data['model'], messages=[dict(role='user', content='SYNTHETIC')], max_tokens=16))
 
+    def test_live_output_limit_reserves_larger_response_and_refuses_above_cap(self):
+        ledger = self.ledger()
+        calls = []
+        def transport(url, raw):
+            calls.append(json.loads(raw)['max_tokens'])
+            response = dict(model=self.contract.data['model'],
+                            choices=[{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': 'synthetic'}}],
+                            usage={'prompt_tokens': 1, 'completion_tokens': 800, 'total_tokens': 801})
+            return 200, 'application/json', canonical(response)
+        gateway, abort = self.gateway(ledger, transport)
+        body = json.loads(self.request())
+        self.assertEqual(gateway.handle(canonical(dict(body, max_tokens=1024)))[0], 200)
+        with ledger.connect() as db:
+            bounds = db.execute('SELECT output_upper FROM request_bounds').fetchall()
+        self.assertEqual(bounds, [(1024,)])
+        with self.assertRaisesRegex(Exception, 'output_limit_intervention_forbidden'):
+            gateway.handle(canonical(dict(body, max_tokens=1025)))
+        self.assertEqual(calls, [1024])
+        self.assertTrue(abort.is_set())
+        self.assertEqual(len(ledger.snapshot()['reservations']), 1)
+
+    def test_larger_response_cannot_override_frozen_run_token_limit(self):
+        ledger = self.ledger()
+        ledger.reserve('coding', self.args.run, 6000, token_bounds=(14500, 0))
+        calls = []
+        gateway, abort = self.gateway(ledger, lambda *args: calls.append(args))
+        body = json.loads(self.request())
+        body['messages'][0]['content'] = 'x' * 1000
+        body['max_tokens'] = 1024
+        with self.assertRaisesRegex(Exception, 'frozen_coding_token_limit'):
+            gateway.handle(canonical(body))
+        self.assertFalse(calls)
+        self.assertTrue(abort.is_set())
+        self.assertEqual(len(ledger.snapshot()['reservations']), 1)
+
     def test_per_run_cap_prevents_transport(self):
         ledger = self.ledger()
         ledger.reserve('coding', self.args.run, 119999, token_bounds=(1, 1))
@@ -404,6 +439,7 @@ else:
         factory.assert_called_once_with(**self.config)
         self.assertTrue(result['independent_acceptance']['success'], result)
         self.assertEqual(len(contacts), 3)
+        self.assertEqual([c['max_tokens'] for c in contacts], [1024, 1024, 96])
         self.assertTrue(all(x['state'] == 'SETTLED' for x in result['ledger']['transitions'] if x['state'] in ('SETTLED', 'UNCERTAIN')))
         self.assertLessEqual(result['ledger']['reserved_exposure_micro_usd'], 120000)
         self.assertTrue(all(b'compat.js/utils/transcript' not in report['stderr'] for report in reports))

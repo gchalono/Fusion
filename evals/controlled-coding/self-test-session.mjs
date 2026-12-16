@@ -3,6 +3,38 @@ import {execFile} from 'node:child_process';
 
 export const SELF_TEST_PROMPT = `Implement spec. Derive/name boundary, empty/invalid and interaction unittest cases in local_self_test.py importing solution.py. Run via bash; inspect failures, fix code, keep assertions. Submit on pass. One repair; same caps. No model retries/private tests.`;
 
+// Explicit client-side response allowances; the gateway still independently
+// reserves the request and refuses aggregate token-budget violations.
+export const LIVE_SELF_TEST_PROMPT = `Implement spec. Write solution.py and local_self_test.py (unittest: boundary, empty/invalid, interactions). Supervisor runs tests. After writing files reply DONE. If repair requested fix code; keep assertions. No retries.`;
+
+export function liveOutputPayload(payload, model, maximum, filesReady) {
+  if (!payload || payload.model !== model || !Array.isArray(payload.messages))
+    throw new Error('unexpected_live_payload');
+  const fields = ['max_tokens', 'max_completion_tokens'].filter(k => k in payload);
+  if (fields.length !== 1 || !Number.isSafeInteger(payload[fields[0]]) || payload[fields[0]] < 1)
+    throw new Error('invalid_live_output_limit');
+  const messages = payload.messages;
+  const userIndex = messages.findLastIndex(m => m.role === 'user');
+  const content = messages[userIndex]?.content;
+  const text = typeof content === 'string' ? content :
+    Array.isArray(content) ? content.filter(p => p.type === 'text').map(p => p.text).join('') : '';
+  const repair = text.startsWith('Local self-tests failed.');
+  const assistantIndex = messages.findLastIndex(m => m.role === 'assistant');
+  const calls = messages[assistantIndex]?.tool_calls;
+  const results = messages.slice(assistantIndex + 1);
+  const close = filesReady && assistantIndex > userIndex && Array.isArray(calls) && calls.length > 0 &&
+    calls.every(c => {
+      if (c.function?.name !== 'write') return false;
+      try {
+        return ['solution.py','local_self_test.py','/work/solution.py','/work/local_self_test.py']
+          .includes(JSON.parse(c.function.arguments).path);
+      } catch { return false; }
+    }) && results.length === calls.length &&
+    calls.every(c => results.some(r => r.role === 'tool' && r.tool_call_id === c.id));
+  const cap = close ? 96 : repair ? 768 : maximum;
+  return {...payload, [fields[0]]: Math.min(payload[fields[0]], maximum, cap)};
+}
+
 const GATEWAY_FAILURES = new Set(['provider_http_error', 'provider_output_truncated',
   'provider_usage_missing_or_ambiguous', 'incomplete_live_stream', 'incomplete_live_response',
   'usage_exceeds_reserved_bound', 'invalid_usage', 'response_model_mismatch', 'unsupported_response',

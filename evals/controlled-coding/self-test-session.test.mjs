@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {modelFailureCode, runLocalTests, runSelfTestSession} from './self-test-session.mjs';
+import {liveOutputPayload, modelFailureCode, runLocalTests, runSelfTestSession} from './self-test-session.mjs';
 
 class ScriptedSession {
   constructor(step) { this.step = step; this.prompts = []; this.listeners = new Set(); this.aborts = 0; }
@@ -153,3 +153,31 @@ test('excessive local output is a tool failure, never a repair prompt', () => wo
   assert.equal(result.infrastructureFailure, true);
   assert.ok(result.feedback.length <= 8192);
 }));
+
+test('live client assigns larger generation and smaller closing allowances without changing messages', () => {
+  const model = 'synthetic';
+  const user = {role:'user',content:'objective'};
+  const write = {id:'w',function:{name:'write',arguments:JSON.stringify({path:'solution.py'})}};
+  const assistant = {role:'assistant',tool_calls:[write]};
+  const result = {role:'tool',tool_call_id:'w',content:'wrote file'};
+  const repair = {role:'user',content:'Local self-tests failed. Fix code'};
+  const caps = (messages, filesReady = true, limit = 1024) => {
+    const request = {model,messages,max_tokens:limit};
+    const shaped = liveOutputPayload(request,model,1024,filesReady);
+    assert.deepEqual(shaped.messages,messages);
+    assert.equal(request.max_tokens,limit);
+    return shaped.max_tokens;
+  };
+  assert.equal(caps([user]),1024);
+  assert.equal(caps([user,assistant,result],false),1024);
+  assert.equal(caps([user,assistant,result]),96);
+  assert.equal(caps([user,assistant,{...result,tool_call_id:'wrong'}]),1024);
+  assert.equal(caps([user,{role:'assistant',tool_calls:[{...write,function:{name:'read'}}]},result]),1024);
+  assert.equal(caps([user,assistant,result,repair]),768);
+  assert.equal(caps([user,assistant,result,repair,assistant,result]),96);
+  assert.equal(caps([user],true,64),64);
+  assert.equal(liveOutputPayload({model,messages:[user],max_completion_tokens:1024},model,1024,true).max_completion_tokens,1024);
+  assert.throws(()=>liveOutputPayload({model,messages:[user],max_tokens:1024,max_completion_tokens:1024},model,1024,true),/invalid_live_output_limit/);
+  const measuredInput = 2584+3370+3679+4182;
+  assert.ok(measuredInput + 1024+96+768+96 <= 16000);
+});
