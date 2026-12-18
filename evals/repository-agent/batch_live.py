@@ -94,18 +94,33 @@ def prepare(root,model_ref,price_ref):
     if git(ROOT.parent.parent,'status','--porcelain') or time.time()+legacy.VALIDITY>=legacy.DEPRECATION_CUTOFF:
         raise Refused('clean_current_implementation_required')
     prior_exposure(root.parent)
-    root.mkdir(mode=0o700,exist_ok=False)
-    private_new(root/'operator.pub',legacy.private_file(signer/'operator.pub').read_bytes())
-    demo.fixture_repo(root)
-    legacy.record(root/'cases.json',repo_acceptance.generate_cases(secrets.randbits(128)))
+    public_bytes=legacy.private_file(signer/'operator.pub').read_bytes()
+    # FNXC:RepositoryRepair 2026-12-18-22:04: A failed encrypted-key prompt
+    # is not a consumed run. Resume only the exact untouched unsigned fixture;
+    # preserve every existing file and never resume a claimed/signed authority.
+    if root.exists():
+        legacy.private_dir(root)
+        if (set(p.name for p in root.iterdir())!={'operator.pub','repo','cases.json'}
+                or legacy.private_file(root/'operator.pub').read_bytes()!=public_bytes):
+            raise Refused('existing_authority_not_unsigned_preparation')
+    else:
+        root.mkdir(mode=0o700,exist_ok=False)
+        private_new(root/'operator.pub',public_bytes)
+        demo.fixture_repo(root)
+        legacy.record(root/'cases.json',repo_acceptance.generate_cases(secrets.randbits(128)))
     issued=time.time()
     doc=binding(root,credential,model_ref,price_ref)
     doc.update(issued_at=issued,expires_at=issued+legacy.VALIDITY,nonce=secrets.token_hex(24))
     with tempfile.TemporaryDirectory(prefix='fusion-batch-sign-') as tmp:
         msg=Path(tmp)/'message'
         private_new(msg,canonical(doc))
-        sig=subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey',str(key),'-in',str(msg)],
-                           capture_output=True,timeout=5,check=True).stdout
+        # Encrypted operator keys can prompt on the terminal. Allow time for
+        # private human entry without copying the passphrase into logs or input.
+        try:
+            sig=subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey',str(key),'-in',str(msg)],
+                               capture_output=True,timeout=180,check=True).stdout
+        except (subprocess.SubprocessError,OSError):
+            raise Refused('operator_signing_failed_or_timed_out_unsigned_preparation_preserved') from None
     if len(sig)!=64:
         raise Refused('operator_signature_failed')
     legacy.record(root/'authorization.json',{'payload':doc,'signature':sig.hex()})

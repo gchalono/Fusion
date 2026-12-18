@@ -2,6 +2,10 @@
 import json
 from pathlib import Path
 import tempfile
+import os
+import sqlite3
+import subprocess
+from unittest.mock import patch
 import unittest
 
 import batch_repair as batch
@@ -89,6 +93,52 @@ class BatchRepairTests(unittest.TestCase):
         self.assertLessEqual(batch_live.CAP,80000)
         self.assertEqual(batch_live.policy().max_model_calls,3)
         self.assertEqual(batch_live.policy().output_ceiling,4096)
+
+    def test_interrupted_signature_can_resume_only_unsigned_fixture(self):
+        from repository_agent import private_new
+        home=self.root/'synthetic-home'
+        home.mkdir(mode=0o700)
+        signer=home/'fusion-first-live-authority'
+        signer.mkdir(mode=0o700)
+        private_new(signer/'provider-key',b'SYNTHETIC_NOT_A_PROVIDER_CREDENTIAL')
+        subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(signer/'operator-private.pem')],
+                       check=True,capture_output=True)
+        subprocess.run(['openssl','pkey','-in',str(signer/'operator-private.pem'),'-pubout',
+                        '-out',str(signer/'operator.pub')],check=True,capture_output=True)
+        for file in signer.iterdir():
+            file.chmod(0o600)
+        dbpath=signer/'experiment.db'
+        with sqlite3.connect(dbpath) as db:
+            db.execute('CREATE TABLE reservations (upper_micro INTEGER)')
+            db.execute('CREATE TABLE run_controls (status TEXT)')
+        dbpath.chmod(0o600)
+        old=home/'fusion-repository-live-authority-v1'/'run'
+        old.mkdir(parents=True,mode=0o700)
+        private_new(old/'reservation-0001.json',canonical({'attempt':1,'reserved_micro_usd':1000}))
+        root=batch_live.authority(home)
+        real_run=subprocess.run
+        def interrupt(cmd,*args,**kw):
+            if cmd[:3]==['openssl','pkeyutl','-sign']:
+                raise subprocess.TimeoutExpired(cmd,kw['timeout'])
+            return real_run(cmd,*args,**kw)
+        real_git=batch_live.git
+        def clean_checkout(repo,*args):
+            if Path(repo)==batch_live.ROOT.parent.parent and args==('status','--porcelain'):
+                return b''
+            return real_git(repo,*args)
+        prior=os.umask(0o077)
+        self.addCleanup(os.umask,prior)
+        with patch.object(batch_live,'git',side_effect=clean_checkout):
+            with patch.object(batch_live.subprocess,'run',side_effect=interrupt):
+                with self.assertRaisesRegex(Refused,'unsigned_preparation_preserved'):
+                    batch_live.prepare(root,'synthetic account','synthetic price')
+            cases=(root/'cases.json').read_bytes()
+            self.assertFalse((root/'authorization.json').exists())
+            doc=batch_live.prepare(root,'synthetic account','synthetic price')
+            self.assertEqual((root/'cases.json').read_bytes(),cases)
+            self.assertEqual(doc['run_id'],batch_live.RUN_ID)
+            with self.assertRaisesRegex(Refused,'existing_authority_not_unsigned_preparation'):
+                batch_live.prepare(root,'synthetic account','synthetic price')
 
     def test_actual_sandbox(self):
         # Run only in an environment able to create the repository test namespace.

@@ -42,3 +42,10 @@ On success the patch is at
 The sanitized outcome includes round count and independent grade; the raw
 requests and responses remain private. This is a live MVP for the original
 small Python fixture, not yet a general large-repository coding product.
+
+If the operator key is encrypted, enter its passphrase directly in the terminal
+when OpenSSL prompts (up to three minutes). Never put a passphrase into a chat,
+shell command, log, or repository. An interrupted signing prompt leaves the
+unsigned fixture and cases intact; repeating prepare is permitted only if the
+directory contains exactly those untouched unsigned inputs. A signed or
+claimed authority is never overwritten.
