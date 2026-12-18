@@ -211,3 +211,39 @@ Valid responses have
 provider-reported usage records; failed/ambiguous attempts retain their
 reservations. No automatic patch application, inference retry or publication.
 Measured billed spend is unknown until reconciled with the provider account.
+
+## Failure-guided repository controller (source-only successor)
+
+The offline guided mode gives the model an actionable failure identity matched
+against the committed, read-only public test catalog, alongside static assertion
+locations with string literals redacted. These are **not** independently
+verified runtime assertions; untrusted reported IDs only select original
+catalog entries. Unknown IDs never become model text. Private acceptance
+cases, tracebacks and exception messages remain outside the model context.
+
+After two consecutive unchanged failure signatures on edits to one file, the
+controller advises examining the original public test and other editable
+dependencies; the third stops the run. Testing identical candidate bytes twice
+is refused before invoking the checker again. The model protocol no longer
+advertises submission in guided mode; the controller reserves one local action
+to export a review-only patch upon passing current local tests. The original
+live run contract is unchanged and cannot be reused for this successor.
+
+Run the offline synthetic controls (local TLS test double, no paid inference):
+
+```sh
+python3 -B -W ignore::ResourceWarning -m unittest discover \
+  -s evals/repository-agent -p 'test_feedback_controller.py' -v
+```
+
+In a Linux environment with functional Bubblewrap/seccomp and loopback TLS,
+run the actual isolated local test and independent acceptance demonstration:
+
+```sh
+python3 -B -W ignore::ResourceWarning -m unittest discover \
+  -s evals/repository-agent -p 'test_repository_sandbox.py' -v
+```
+
+The real sandbox and independent acceptance must pass before designing
+a separately signed live successor; no host fallback, no automatic retry,
+no reused authority, and no applying the candidate to the source repository.

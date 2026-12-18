@@ -17,7 +17,7 @@ import tempfile
 import threading
 
 import demo
-from model_adapter import ModelDriver, MAX_INPUT, MAX_OUTPUT, MAX_REQUESTS, TOOLS, SYSTEM, unique_json
+from model_adapter import ModelDriver, MAX_INPUT, MAX_OUTPUT, MAX_REQUESTS, TOOLS, GUIDED_TOOLS, SYSTEM, FEEDBACK_SYSTEM, unique_json
 from repository_agent import Refused, git, canonical, private_new
 
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'controlled-coding'))
@@ -42,7 +42,7 @@ def contract_file(root):
     return path
 
 
-def start_stub(root, artifacts):
+def start_stub(root, artifacts, *, choose_action=None, system=SYSTEM):
     server_root=root/'stub'
     server_root.mkdir(mode=0o700)
     (server_root/'.offline-test').touch()
@@ -52,7 +52,8 @@ def start_stub(root, artifacts):
         '-keyout',str(server_root/'tls.key'),'-out',str(server_root/'tls.crt'),
         '-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],
         check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
-    choose=demo.adaptive_fixture_driver()
+    choose=demo.adaptive_fixture_driver() if choose_action is None else choose_action
+    expected_tools=GUIDED_TOOLS if system==FEEDBACK_SYSTEM else TOOLS
     contacts=[]
     class Stub(BaseHTTPRequestHandler):
         def log_message(self,*_): pass
@@ -74,7 +75,7 @@ def start_stub(root, artifacts):
                     or body['model']!=MODEL or body['max_tokens']!=MAX_OUTPUT
                     or body['stream'] is not False or body['store'] is not False
                     or body['parallel_tool_calls'] is not False or body['tool_choice']!='required'
-                    or body['tools']!=TOOLS or body['messages'][0]!={'role':'system','content':SYSTEM}
+                    or body['tools']!=expected_tools or body['messages'][0]!={'role':'system','content':system}
                     or len(body['messages'])!=2 or body['messages'][1]['role']!='user'):
                     raise ValueError
                 observation=unique_json(body['messages'][1]['content'])

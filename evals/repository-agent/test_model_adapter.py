@@ -85,6 +85,30 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(Refused): d(context())
         self.assertEqual(len(seen),4)
 
+    def test_guided_protocol_excludes_submit_and_sends_feedback_once(self):
+        from model_adapter import FEEDBACK_SYSTEM
+        calls=[]
+        actions=[reply('run_tests'),reply('list_files'),reply('submit')]
+        def dispatch(raw,timeout):
+            body=json.loads(raw)
+            self.assertEqual(body['messages'][0]['content'],FEEDBACK_SYSTEM)
+            self.assertNotIn('submit',[tool['function']['name'] for tool in body['tools']])
+            calls.append(json.loads(body['messages'][1]['content']))
+            return 200,'application/json',canonical(actions.pop(0))
+        driver=ModelDriver(MODEL,dispatch,guided=True)
+        driver({**context(),'repair_feedback':None})
+        feedback={'failures':[{'test_id':'fixture.Case.test_unique_failure'}]}
+        driver({**context('run_tests',{'tests':4,'passed':False,'public_test_feedback':feedback}),
+                'repair_feedback':feedback})
+        self.assertEqual(calls[-1]['last_tests'],{'tests':4,'passed':False})
+        self.assertEqual(calls[-1]['repair_feedback'],feedback)
+        self.assertEqual(json.dumps(calls[-1]).count('test_unique_failure'),1)
+        with self.assertRaisesRegex(Refused,'model_driver_refused'):
+            driver({**context('list_files',[]),'repair_feedback':feedback})
+        with self.assertRaisesRegex(Refused,'model_driver_terminal'):
+            driver({**context(),'repair_feedback':None})
+        self.assertEqual(len(calls),3)
+
     def test_bad_response_is_terminal_no_retry(self):
         calls=[]
         def dispatch(raw,timeout):

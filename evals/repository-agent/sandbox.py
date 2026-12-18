@@ -24,6 +24,10 @@ def run_tests(workspace,timeout):
     return _run_worker(workspace,timeout,'repo_test_worker.py',b'')
 
 
+def run_tests_feedback(workspace,timeout):
+    return _run_worker(workspace,timeout,'repo_test_worker.py',b'feedback-v1')
+
+
 def run_probe(workspace,timeout,payload):
     if type(payload) is not bytes or len(payload)>65536:
         raise Refused('probe_input_limit')

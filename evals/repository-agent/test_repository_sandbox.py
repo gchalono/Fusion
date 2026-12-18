@@ -31,6 +31,16 @@ class SandboxIntegration(unittest.TestCase):
         self.assertTrue(result['local_tests']['passed'])
         self.assertEqual([a['counts']['failed'] for a in result['actions'] if a['tool']=='run_tests'],[2,1,0])
 
+    def test_guided_demo_through_real_isolation_and_independent_probe(self):
+        from feedback_demo import execute, FAIL_ID
+        from sandbox import run_tests_feedback, run_probe
+        result=execute(self.root/'guided-review',checker=run_tests_feedback,probe=run_probe)
+        self.assertEqual(result['first_failed_test'],FAIL_ID)
+        self.assertEqual(result['local_tests']['tests'],4)
+        self.assertEqual(result['independent_passed'],24)
+        self.assertEqual(result['synthetic_requests'],8)
+        self.assertEqual(result['paid_model_requests'],0)
+
     def test_no_host_marker_git_metadata_or_inference_socket(self):
         marker=self.root/'outside-marker.txt'
         marker.write_text('synthetic marker only')
