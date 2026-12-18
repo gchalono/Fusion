@@ -61,7 +61,7 @@ def compare(cases,answers):
             'independent_acceptance':passed==len(cases)}
 
 
-def grade(snapshot,patch,cases,*,probe,timeout=25):
+def grade(snapshot,patch,cases,*,probe,timeout=25,compare_answers=compare):
     if type(patch) is not bytes or not 0<len(patch)<=524288:
         raise Refused('candidate_patch_size')
     if type(cases) is not list or not 1<=len(cases)<=64:
@@ -95,6 +95,6 @@ def grade(snapshot,patch,cases,*,probe,timeout=25):
         materialize(files,candidate)
         # No .git or hidden test oracle in the candidate namespace.
         answers=probe(candidate,timeout,canonical(cases))
-        result=compare(cases,answers)
+        result=compare_answers(cases,answers)
         return {**result,'case_manifest_sha256':digest(canonical(cases)),
                 'candidate_manifest':{p:digest(v) for p,v in files.items()}}

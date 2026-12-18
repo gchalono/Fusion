@@ -34,6 +34,15 @@ def run_probe(workspace,timeout,payload):
     return _run_worker(workspace,timeout,'acceptance_probe.py',payload)
 
 
+# FNXC:RepositoryBenchmark 2026-12-18-22:21:
+# The benchmark probe shares the existing networkless, read-only workspace.
+# Only generated input vectors are supplied; host oracle code stays outside.
+def run_benchmark_probe(workspace,timeout,payload):
+    if type(payload) is not bytes or len(payload)>65536:
+        raise Refused('probe_input_limit')
+    return _run_worker(workspace,timeout,'benchmark_probe.py',payload)
+
+
 def _run_worker(workspace,timeout,worker,payload):
     if not shutil.which('bwrap'):
         raise Refused('sandbox_unavailable')
