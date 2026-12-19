@@ -73,7 +73,8 @@ def freeze_inputs(spec, seed, out):
 
 
 def attempt(spec, *, root, seed, model, dispatch, checker, probe,
-            classification=CLASSIFICATION, expected=None, system=batch_repair.SYSTEM):
+            classification=CLASSIFICATION, expected=None, system=batch_repair.SYSTEM,
+            round_limit=batch_repair.ROUNDS):
     out = Path(root)
     out.mkdir(mode=0o700, exist_ok=False)
     vectors = freeze_inputs(spec, seed, out)
@@ -94,7 +95,7 @@ def attempt(spec, *, root, seed, model, dispatch, checker, probe,
                 raise Refused("benchmark_signed_fixture_mismatch")
             report = batch_repair.run_batch(repo, includes, editable, out/"review",
                 objective=spec.objective, model=model, dispatch=counted, checker=checker,
-                classification=classification, max_seconds=90, system=system)
+                classification=classification, max_seconds=90, system=system, round_limit=round_limit)
             result["local_passed"] = bool(report["local_tests"]["passed"])
             result["changed_files"] = report["changed_files"]
             verified = grade(snapshot, (out/"review/candidate.patch").read_bytes(), vectors,
