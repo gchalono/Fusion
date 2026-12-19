@@ -25,6 +25,23 @@ BOUNDING_SPAN = """def solve(intervals):
 """
 
 
+# Minimal independent reproduction of the observed in-place sorting bug, not
+# the original model response or any held-out examples.
+MUTATING_INTERVAL = """def solve(intervals):
+    intervals.sort()
+    total = 0
+    end = None
+    for left,right in intervals:
+        if end is None or left > end:
+            total += right-left
+            end = right
+        elif right > end:
+            total += right-end
+            end = right
+    return total
+"""
+
+
 MUTATING_MEDIAN = """def solve(data):
     if not data:
         return None
@@ -39,7 +56,7 @@ def allowlist():
     for spec in v2.CATALOG.values():
         for path in spec.baseline:
             permitted.setdefault(path,set()).update((spec.baseline[path],spec.repaired[path]))
-    permitted["solution.py"].update((BOUNDING_SPAN,MUTATING_MEDIAN))
+    permitted["solution.py"].update((BOUNDING_SPAN,MUTATING_MEDIAN,MUTATING_INTERVAL))
     return permitted
 
 
@@ -62,7 +79,7 @@ class SuccessorTests(unittest.TestCase):
         for old in TASK_BY_ID.values():
             new=v2.CATALOG[old.id]
             self.assertEqual(new.baseline,old.baseline)
-            self.assertEqual(new.objective,old.objective)
+            self.assertEqual(new.objective,old.objective+" Leave input data unchanged.")
             self.assertGreater(len(new.public_inputs),len(old.public_inputs))
             self.assertEqual(new.public_inputs[:len(old.public_inputs)],old.public_inputs)
 
@@ -106,6 +123,32 @@ class SuccessorTests(unittest.TestCase):
             self.assertEqual(len(requests),2)
             self.assertEqual(improved["state"],"REVIEW_REQUIRED")
             self.assertEqual(improved["independent_passed"],12)
+
+    def test_observed_interval_mutation_symptom_is_repaired(self):
+        old=TASK_BY_ID["interval-coverage"]
+        spec=v2.CATALOG[old.id]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trusted,"ALLOWED",allowlist()):
+            root=Path(tmp)
+            old_result=suite.attempt(old,root=root/"old",seed=19,model=suite.MODEL,
+                dispatch=lambda raw,remaining:reply(MUTATING_INTERVAL),
+                checker=trusted.trusted_check,probe=trusted.trusted_probe)
+            self.assertTrue(old_result["local_passed"])
+            self.assertEqual(old_result["state"],"INDEPENDENT_REJECTION")
+            rounds=[]
+            def dispatch(raw,remaining):
+                ctx=json.loads(json.loads(raw)["messages"][1]["content"])
+                rounds.append(ctx)
+                self.assertIn("Leave input data unchanged.",ctx["objective"])
+                if len(rounds)==1:
+                    return reply(MUTATING_INTERVAL)
+                self.assertGreater(ctx["test_feedback"]["counts"]["failed"],0)
+                self.assertTrue(ctx["test_feedback"]["failures"])
+                return reply(spec.repaired["solution.py"])
+            result=suite.attempt(spec,root=root/"new",seed=19,model=suite.MODEL,dispatch=dispatch,
+                checker=trusted.trusted_check,probe=trusted.trusted_probe,system=batch_repair.EDGE_CASE_SYSTEM)
+            self.assertEqual(len(rounds),2)
+            self.assertEqual(result["state"],"REVIEW_REQUIRED")
+            self.assertEqual(result["independent_passed"],12)
 
     def test_mutation_is_development_failure_and_repaired(self):
         spec=v2.CATALOG["median-value"]
