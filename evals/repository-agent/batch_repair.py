@@ -23,13 +23,26 @@ TOOLS = [{'type':'function','function':{'name':'replace_files',
         'required':['edits'],'additionalProperties':False}}}]
 
 
-def request(model, session, feedback, round_number):
+# FNXC:RepositoryRepair 2026-12-19-18:50:
+# A development profile can strengthen contract reasoning without changing
+# the v1 signed request protocol. Hidden acceptance inputs never enter it.
+EDGE_CASE_SYSTEM = SYSTEM + (
+    " Public tests are examples, not the full contract. Before replacing files, "
+    "reason about the required invariants and valid input domain. Check empty and "
+    "singleton inputs, boundaries, duplicates, ordering, negative or zero values "
+    "where permitted, and interactions between cases; preserve input state. "
+    "Implement the general rule rather than matching examples. If a development "
+    "test fails, reassess the algorithm and all related files rather than special-casing it."
+)
+
+
+def request(model, session, feedback, round_number, *, system=SYSTEM):
     state = {'objective':session.objective,
              'files':{p:session.files[p].decode() for p in session.snapshot.paths},
              'editable':sorted(session.snapshot.editable),
              'test_feedback':feedback,
              'remaining_rounds':ROUNDS-round_number+1}
-    raw = canonical({'model':model,'messages':[{'role':'system','content':SYSTEM},
+    raw = canonical({'model':model,'messages':[{'role':'system','content':system},
                    {'role':'user','content':canonical(state).decode()}],
                    'tools':TOOLS,'tool_choice':'required','parallel_tool_calls':False,
                    'stream':False,'store':False,'max_tokens':MAX_OUTPUT})
@@ -74,7 +87,8 @@ def parse(raw, model, editable, input_bound):
 
 
 def run_batch(repo, includes, editable, output, *, objective, model, dispatch, checker,
-              classification='OFFLINE_BATCH_REPAIR_NOT_MODEL_PERFORMANCE', max_seconds=300):
+              classification='OFFLINE_BATCH_REPAIR_NOT_MODEL_PERFORMANCE', max_seconds=300,
+              system=SYSTEM):
     snapshot=capture(repo,includes,editable)
     out=make_output(repo,output)
     catalog=public_catalog(snapshot)
@@ -95,7 +109,7 @@ def run_batch(repo, includes, editable, output, *, objective, model, dispatch, c
             raise Refused('baseline_already_passes')
         feedback={'counts':baseline,**detail}
         for round_number in range(1,ROUNDS+1):
-            raw=request(model,session,feedback,round_number)
+            raw=request(model,session,feedback,round_number,system=system)
             remaining=session.remaining()
             rounds+=1
             status,kind,response=dispatch(raw,min(60,remaining))
