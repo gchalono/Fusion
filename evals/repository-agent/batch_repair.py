@@ -36,12 +36,14 @@ EDGE_CASE_SYSTEM = SYSTEM + (
 )
 
 
-def request(model, session, feedback, round_number, *, system=SYSTEM):
+def request(model, session, feedback, round_number, *, system=SYSTEM, round_limit=ROUNDS):
+    if type(round_limit) is not int or not 1<=round_number<=round_limit<=ROUNDS:
+        raise Refused('batch_round_bound')
     state = {'objective':session.objective,
              'files':{p:session.files[p].decode() for p in session.snapshot.paths},
              'editable':sorted(session.snapshot.editable),
              'test_feedback':feedback,
-             'remaining_rounds':ROUNDS-round_number+1}
+             'remaining_rounds':round_limit-round_number+1}
     raw = canonical({'model':model,'messages':[{'role':'system','content':system},
                    {'role':'user','content':canonical(state).decode()}],
                    'tools':TOOLS,'tool_choice':'required','parallel_tool_calls':False,
@@ -88,7 +90,12 @@ def parse(raw, model, editable, input_bound):
 
 def run_batch(repo, includes, editable, output, *, objective, model, dispatch, checker,
               classification='OFFLINE_BATCH_REPAIR_NOT_MODEL_PERFORMANCE', max_seconds=300,
-              system=SYSTEM):
+              system=SYSTEM, round_limit=ROUNDS):
+    # FNXC:RepositoryRepair 2026-12-19-19:03:
+    # A suite may reserve one initial request per task and dynamically restrict
+    # extra repair rounds. Preserve the original three-round default.
+    if type(round_limit) is not int or not 1<=round_limit<=ROUNDS:
+        raise Refused('batch_round_bound')
     snapshot=capture(repo,includes,editable)
     out=make_output(repo,output)
     catalog=public_catalog(snapshot)
@@ -108,8 +115,8 @@ def run_batch(repo, includes, editable, output, *, objective, model, dispatch, c
         if baseline['passed']:
             raise Refused('baseline_already_passes')
         feedback={'counts':baseline,**detail}
-        for round_number in range(1,ROUNDS+1):
-            raw=request(model,session,feedback,round_number,system=system)
+        for round_number in range(1,round_limit+1):
+            raw=request(model,session,feedback,round_number,system=system,round_limit=round_limit)
             remaining=session.remaining()
             rounds+=1
             status,kind,response=dispatch(raw,min(60,remaining))
