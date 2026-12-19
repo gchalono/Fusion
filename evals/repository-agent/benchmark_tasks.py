@@ -21,6 +21,10 @@ class Task:
     public_inputs: tuple
     oracle: object
     sample: object
+    # FNXC:RepositoryBenchmark 2026-12-19-18:50:
+    # Successor public tests can assert the nonmutation invariant while
+    # preserving the original v1 frozen test source byte-for-byte.
+    check_unchanged: bool = False
 
 
 def source(body):
