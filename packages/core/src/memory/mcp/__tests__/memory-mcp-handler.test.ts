@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MemoryMcpHandler } from "../memory-mcp-handler.js";
 
 const backends = {
-  graphQuery: async () => [{ edge: { provenance: "extracted" } }], graphNeighbors: async () => [], graphShortestPath: async () => [], recallSearch: async () => [], recallAppend: async () => [{ id: "r" }],
+  graphQuery: async () => [{ edge: { provenance: "extracted" } }], graphNeighbors: async () => [], graphShortestPath: async () => [], graphRepositoryContext: async () => [{ files: [], omittedFiles: 0 }], recallSearch: async () => [], recallAppend: async () => [{ id: "r" }],
 };
 
 describe("MemoryMcpHandler", () => {
@@ -16,7 +16,7 @@ describe("MemoryMcpHandler", () => {
     });
     expect((init?.result as { serverInfo?: { version?: string } }).serverInfo?.version).not.toBe("");
     const calls = [
-      ["graph_query", {}], ["graph_neighbors", { nodeId: "n" }], ["graph_shortest_path", { fromId: "a", toId: "b" }], ["recall_search", { query: "q" }], ["recall_append", { kind: "decision", content: "c", source: { origin: "manual" } }],
+      ["graph_query", {}], ["graph_neighbors", { nodeId: "n" }], ["graph_shortest_path", { fromId: "a", toId: "b" }], ["graph_repository_context", { query: "routing", scopes: ["src"] }], ["recall_search", { query: "q" }], ["recall_append", { kind: "decision", content: "c", source: { origin: "manual" } }],
     ] as const;
     for (const [name, arguments_] of calls) {
       const result = await handler.handle({ jsonrpc: "2.0", id: name, method: "tools/call", params: { name, arguments: arguments_ } });

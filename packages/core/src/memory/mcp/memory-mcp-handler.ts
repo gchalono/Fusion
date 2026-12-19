@@ -14,6 +14,7 @@ function safeToolFailureMessage(tool: MemoryMcpToolName, error: unknown): string
   const category = error instanceof Error ? error.message.toLowerCase() : "";
   if (/(duplicate|dedup)/.test(category)) return "Recall entry was rejected as a duplicate";
   if (/(unavailable|connect|database|store)/.test(category)) return tool.startsWith("recall_") ? "Recall store is unavailable" : "Knowledge graph is unavailable";
+  if (tool === "graph_repository_context") return "Repository context failed; check indexed scope, seeds and budgets";
   return tool.startsWith("recall_") ? "Recall tool failed" : "Knowledge graph tool failed";
 }
 
@@ -49,9 +50,23 @@ export class MemoryMcpHandler {
     if (!validation.ok) return { jsonrpc: "2.0", id, error: { code: -32602, message: `Invalid ${validation.field}` } };
     const budget = await this.budget(name);
     try {
-      const method = ({ graph_query: "graphQuery", graph_neighbors: "graphNeighbors", graph_shortest_path: "graphShortestPath", recall_search: "recallSearch", recall_append: "recallAppend" } as const)[name];
-      const results = await this.backends[method](validation.value);
+      const method = ({ graph_query: "graphQuery", graph_neighbors: "graphNeighbors", graph_shortest_path: "graphShortestPath", graph_repository_context: "graphRepositoryContext", recall_search: "recallSearch", recall_append: "recallAppend" } as const)[name];
+      let effectiveArgs = validation.value;
+      /*
+       * FNXC:RepositoryContext 2026-12-19-23:43:
+       * Reserve the actual JSON envelope before requesting the byte-bounded map. UTF-8 bytes
+       * conservatively bound JS character length, so a successful map is never character-clipped.
+       * Too-small session caps are tool errors rather than malformed maps or missing seed files.
+       */
+      if (name === "graph_repository_context") {
+        const overhead = Buffer.byteLength(JSON.stringify({ tool: name, results: [], truncated: false, omittedCount: 0 }));
+        const maxBytes = Math.min((effectiveArgs.maxBytes as number | undefined) ?? 8000, budget === null ? 64000 : budget - overhead);
+        if (maxBytes < 256) throw new Error("Repository context budget too small");
+        effectiveArgs = { ...effectiveArgs, maxBytes };
+      }
+      const results = await this.backends[method](effectiveArgs);
       const serialized = serializeMemoryMcpResult(name, results, budget, validation.value.limit as number | undefined);
+      if (name === "graph_repository_context" && serialized.truncated) throw new Error("Repository context exceeded its budget");
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: serialized.text }] } };
     } catch (error) {
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: serializeMemoryMcpError(name, safeToolFailureMessage(name, error), budget) }], isError: true } };

@@ -1,7 +1,10 @@
+import { normalizeRelPath } from "../../knowledge-graph/graph-types.js";
+
 export const MEMORY_MCP_TOOL_NAMES = [
   "graph_query",
   "graph_neighbors",
   "graph_shortest_path",
+  "graph_repository_context",
   "recall_search",
   "recall_append",
 ] as const;
@@ -10,12 +13,30 @@ export type MemoryMcpToolName = typeof MEMORY_MCP_TOOL_NAMES[number];
 export const MEMORY_MCP_MAX_RESULTS = 100;
 
 const limit = { type: "integer", minimum: 1, maximum: MEMORY_MCP_MAX_RESULTS } as const;
+const contextPaths = { type: "array", maxItems: 64, items: { type: "string", minLength: 1, maxLength: 1024 } } as const;
+const contextFileBudget = { type: "integer", minimum: 1, maximum: 64 } as const;
+const contextByteBudget = { type: "integer", minimum: 256, maximum: 64000 } as const;
+
+function validContextPaths(input: unknown, allowRoot: boolean, required: boolean): boolean {
+  if (input === undefined) return !required;
+  if (!Array.isArray(input) || input.length > 64 || (required && !input.length)) return false;
+  return input.every(path => {
+    if (typeof path !== "string" || !path.trim() || path.length > 1024 || [...path].some(char => char.charCodeAt(0) < 32)) return false;
+    if (allowRoot && path === ".") return true;
+    try { normalizeRelPath(path); return true; } catch { return false; }
+  });
+}
+
+function validContextBudget(input: unknown, min: number, max: number): boolean {
+  return input === undefined || (typeof input === "number" && Number.isSafeInteger(input) && input >= min && input <= max);
+}
 
 /** MCP 2024-11-05 schemas are deliberately JSON Schema objects, not SDK-specific schemas. */
 export const MEMORY_MCP_TOOLS = [
   { name: "graph_query", description: "Query deterministic Fusion knowledge graph nodes.", inputSchema: { type: "object", properties: { filter: { type: "object" }, limit }, additionalProperties: false } },
   { name: "graph_neighbors", description: "Find graph neighbors while retaining edge provenance.", inputSchema: { type: "object", required: ["nodeId"], properties: { nodeId: { type: "string", minLength: 1 }, direction: { enum: ["in", "out", "both"] }, edgeKinds: { type: "array", items: { type: "string" } }, depth: { type: "integer", minimum: 0 }, limit }, additionalProperties: false } },
   { name: "graph_shortest_path", description: "Find a graph shortest path with provenance-bearing edges.", inputSchema: { type: "object", required: ["fromId", "toId"], properties: { fromId: { type: "string", minLength: 1 }, toId: { type: "string", minLength: 1 }, limit }, additionalProperties: false } },
+  { name: "graph_repository_context", description: "Before coding, find relevant indexed file paths, exported symbols, and import neighbors for a task. Scope is explicit, with . selecting the entire indexed project. The project graph may be stale relative to a task worktree: verify current files and follow task edit permissions. Read-only; no source text or model calls.", inputSchema: { type: "object", required: ["query", "scopes"], properties: { query: { type: "string", minLength: 1, maxLength: 4096 }, scopes: { ...contextPaths, minItems: 1 }, seedPaths: contextPaths, maxFiles: contextFileBudget, maxBytes: contextByteBudget }, additionalProperties: false } },
   { name: "recall_search", description: "Search persisted project recall.", inputSchema: { type: "object", required: ["query"], properties: { query: { type: "string", minLength: 1 }, kinds: { type: "array", items: { enum: ["decision", "preference", "solution"] } }, tags: { type: "array", items: { type: "string" } }, limit }, additionalProperties: false } },
   { name: "recall_append", description: "Append durable project recall, subject to deduplication.", inputSchema: { type: "object", required: ["kind", "content", "source"], properties: { kind: { enum: ["decision", "preference", "solution"] }, content: { type: "string", minLength: 1 }, source: { type: "object" }, tags: { type: "array", items: { type: "string" } }, graphNodeIds: { type: "array", items: { type: "string" } } }, additionalProperties: false } },
 ] as const;
@@ -32,6 +53,7 @@ export function validateMemoryMcpArguments(name: MemoryMcpToolName, args: unknow
     graph_query: ["filter", "limit"],
     graph_neighbors: ["nodeId", "direction", "edgeKinds", "depth", "limit"],
     graph_shortest_path: ["fromId", "toId", "limit"],
+    graph_repository_context: ["query", "scopes", "seedPaths", "maxFiles", "maxBytes"],
     recall_search: ["query", "kinds", "tags", "limit"],
     recall_append: ["kind", "content", "source", "tags", "graphNodeIds"],
   }[name];
@@ -48,6 +70,13 @@ export function validateMemoryMcpArguments(name: MemoryMcpToolName, args: unknow
     if (value.depth !== undefined && (!Number.isInteger(value.depth) || (value.depth as number) < 0)) return { ok: false, field: "depth" };
   }
   if (name === "graph_shortest_path" && (!nonEmpty("fromId") || !nonEmpty("toId"))) return { ok: false, field: !nonEmpty("fromId") ? "fromId" : "toId" };
+  if (name === "graph_repository_context") {
+    if (!nonEmpty("query") || (value.query as string).length > 4096) return { ok: false, field: "query" };
+    if (!validContextPaths(value.scopes, true, true)) return { ok: false, field: "scopes" };
+    if (!validContextPaths(value.seedPaths, false, false)) return { ok: false, field: "seedPaths" };
+    if (!validContextBudget(value.maxFiles, 1, 64)) return { ok: false, field: "maxFiles" };
+    if (!validContextBudget(value.maxBytes, 256, 64000)) return { ok: false, field: "maxBytes" };
+  }
   if (name === "recall_search") {
     if (!nonEmpty("query")) return { ok: false, field: "query" };
     if (!stringArray("tags")) return { ok: false, field: "tags" };

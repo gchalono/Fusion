@@ -296,7 +296,9 @@ See [Settings Reference](./settings-reference.md) for the `mcpServers` settings 
 
 ## Fusion memory built-in
 
-When MCP is enabled, Fusion automatically resolves the `fusion-memory` stdio server for project-rooted sessions. It exposes `graph_query`, `graph_neighbors`, and `graph_shortest_path` for the knowledge graph, plus `recall_search` and `recall_append` for durable recall. Graph edges preserve `provenance` (`extracted` or `inferred`) in JSON result text.
+When MCP is enabled, Fusion automatically resolves the `fusion-memory` stdio server for project-rooted sessions. It exposes `graph_query`, `graph_neighbors`, `graph_shortest_path`, and `graph_repository_context` for the knowledge graph, plus `recall_search` and `recall_append` for durable recall. Graph edges preserve `provenance` (`extracted` or `inferred`) in JSON result text.
+
+The repository-context tool accepts a task query, explicit repo-relative file or directory scopes ("." selects all indexed files), optional mandatory seedPaths, maxFiles (1–64), and maxBytes (256–64000). It returns one advisory map at results[0], with ranked file paths, symbols, extracted import relationships, and omittedFiles. It reads the default validated project graph without refreshing it; verify current source in the task worktree. Missing artifacts or seed/budget failures return a tool error. Successful maps are complete JSON under both the map byte limit and the memory tool's character cap. No source content, model request, or edit permission is conveyed.
 
 Its `initialize` response advertises a conformant `serverInfo` with both `name` and `version`. MCP clients validate this response against the SDK schema; a missing required field makes them retry and then skip the server with only an opaque error category. The dashboard stdio probe currently verifies only that the process starts, not the initialize handshake, so it cannot detect this class of protocol defect.
 
