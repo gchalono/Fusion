@@ -65,7 +65,8 @@ def freeze_inputs(spec, seed, out):
     return vectors
 
 
-def attempt(spec, *, root, seed, model, dispatch, checker, probe):
+def attempt(spec, *, root, seed, model, dispatch, checker, probe,
+            classification=CLASSIFICATION, expected=None):
     out = Path(root)
     out.mkdir(mode=0o700, exist_ok=False)
     vectors = freeze_inputs(spec, seed, out)
@@ -81,9 +82,12 @@ def attempt(spec, *, root, seed, model, dispatch, checker, probe):
             repo, includes, editable = fixture(spec, tmp)
             snapshot = capture(repo, includes, editable)
             result["baseline_manifest_sha256"] = digest(canonical({p: digest(v) for p,v in snapshot.files.items()}))
+            if expected is not None and (expected["source_sha256"] != result["baseline_manifest_sha256"] or
+                    expected["cases_sha256"] != result["case_manifest_sha256"]):
+                raise Refused("benchmark_signed_fixture_mismatch")
             report = batch_repair.run_batch(repo, includes, editable, out/"review",
                 objective=spec.objective, model=model, dispatch=counted, checker=checker,
-                classification=CLASSIFICATION, max_seconds=90)
+                classification=classification, max_seconds=90)
             result["local_passed"] = bool(report["local_tests"]["passed"])
             result["changed_files"] = report["changed_files"]
             verified = grade(snapshot, (out/"review/candidate.patch").read_bytes(), vectors,
@@ -94,9 +98,17 @@ def attempt(spec, *, root, seed, model, dispatch, checker, probe):
                 raise Refused("benchmark_provenance_mismatch")
             result["independent_passed"] = verified["passed"]
             result["state"] = "REVIEW_REQUIRED" if verified["independent_acceptance"] else "INDEPENDENT_REJECTION"
-    except (Refused, OSError):
-        # Never include arbitrary exception prose, model output or hidden values.
-        result["failure"] = "task_incomplete"
+    except (Refused, OSError) as error:
+        # FNXC:RepositoryBenchmark 2026-12-19-08:32:
+        # Stable controller codes distinguish exhausted rounds, invalid output,
+        # and a terminal gateway refusal without exposing arbitrary exceptions.
+        safe_codes = {"benchmark_gateway_blocked", "model_gateway_refused",
+                      "invalid_batch_model_response", "repair_round_limit",
+                      "unchanged_candidate", "baseline_already_passes",
+                      "benchmark_signed_fixture_mismatch", "benchmark_provenance_mismatch",
+                      "sandbox_unavailable", "sandbox_test_process_failed", "sandbox_test_timeout"}
+        code = error.args[0] if isinstance(error, Refused) and error.args else None
+        result["failure"] = code if type(code) is str and code in safe_codes else "task_incomplete"
     private_new(out/"result.json", canonical(result))
     return result
 
