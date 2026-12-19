@@ -52,3 +52,32 @@ reservation count separately from contact receipts (a receipt is written
 before transport, not proof of billing). It writes task-level outcomes and
 lists unattempted tasks even after a terminal gateway failure. Candidate
 patches are review-only. Do not publish private run artifacts or credentials.
+
+
+## Codespaces verification — December 19, 2026
+
+Verified implementation: `b2c27f287e70e1838660ad749b456bab1c1f3157`. Independently checked both origin URLs,
+matched the remote branch with `git ls-remote`, fetched that exact commit,
+and created a fresh isolated worktree. The worktree was clean before and
+after testing.
+
+- Full repository-agent unittest suite, with `FUSION_BENCHMARK_NAMESPACE_TEST=1`:
+  **69/69 passed**, 35.472 seconds, exit 0. This includes real Bubblewrap
+  tests and the scripted ten-task benchmark (120/120 independent cases).
+- Separate unsigned offline invocation of the launcher's preflight passed:
+  all ten deliberately failing baselines and all ten scripted positive
+  controls through actual isolation and independent grading; exit 0.
+- Read-only launcher status passed: 294,922 micro-USD historical reservations,
+  789,510 micro-USD maximum new internal reservation, 1,084,432 combined
+  micro-USD under the unchanged 2,000,000 internal cap. Provider hard cap
+  remains unconfirmed. No real provider requests or additional reservations
+  were made.
+- Credential-pattern scan of all four introduced blob versions passed with
+  zero findings. This is not a proof of secret absence. No authority, ledger,
+  source candidate, or production code was modified by the tests.
+
+These results verify repository-agent infrastructure; scripted reference
+repairs and transport doubles do not measure live model capability.
+Historical Phase 2N manifest mismatch and missing Phase 2M remain separate
+issues. Actual model access and prices must be confirmed and a separately
+signed/approved authority used before live inference.
