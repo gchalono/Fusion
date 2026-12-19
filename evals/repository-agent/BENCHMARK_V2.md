@@ -60,6 +60,18 @@ are covered by the scoped tests.
   not permit creating the network namespace; real sandbox validation
   must run in Codespaces.
 
+### Executed Codespaces verification
+
+At implementation commit `256f4ee8c13776d008e71d2f1b613aceb5bb691f`,
+using isolated worktree `/workspaces/Fusion-benchmark-repair-v2-codespace`,
+all 20 scoped tests passed (43.032 seconds), including both explicit
+real-network-namespace checks. The v2 check verified 60/60 authored
+positive controls and 720/720 independent cases; the original v1 check
+verified 10/10 and 120/120. No paid inference or production merge occurred.
+This is sandbox/controller infrastructure verification, not a new AI
+benchmark result. The Codespace reported low disk space (<10% available).
+
+
 ## Commands
 
 From `evals/repository-agent`:
