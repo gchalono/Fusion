@@ -28,11 +28,18 @@ MODEL = "synthetic-repair-control"
 
 def public_tests(spec):
     lines = ["import unittest", "from solution import solve", "", "class PublicTests(unittest.TestCase):"]
+    if spec.check_unchanged:
+        lines.insert(0,"from copy import deepcopy")
     for n, value in enumerate(spec.public_inputs):
         expected = spec.oracle(value)
         # Repr of trusted catalog inputs, not arbitrary user data.
-        lines += [f"    def test_case_{n:02d}(self):",
-                  f"        self.assertEqual(solve({value!r}), {expected!r})", ""]
+        lines.append(f"    def test_case_{n:02d}(self):")
+        if spec.check_unchanged:
+            lines += [f"        value = {value!r}", "        original = deepcopy(value)",
+                      f"        self.assertEqual(solve(value), {expected!r})",
+                      "        self.assertEqual(value, original)", ""]
+        else:
+            lines += [f"        self.assertEqual(solve({value!r}), {expected!r})", ""]
     return "\n".join(lines) + "\n"
 
 
@@ -66,7 +73,7 @@ def freeze_inputs(spec, seed, out):
 
 
 def attempt(spec, *, root, seed, model, dispatch, checker, probe,
-            classification=CLASSIFICATION, expected=None):
+            classification=CLASSIFICATION, expected=None, system=batch_repair.SYSTEM):
     out = Path(root)
     out.mkdir(mode=0o700, exist_ok=False)
     vectors = freeze_inputs(spec, seed, out)
@@ -87,7 +94,7 @@ def attempt(spec, *, root, seed, model, dispatch, checker, probe,
                 raise Refused("benchmark_signed_fixture_mismatch")
             report = batch_repair.run_batch(repo, includes, editable, out/"review",
                 objective=spec.objective, model=model, dispatch=counted, checker=checker,
-                classification=classification, max_seconds=90)
+                classification=classification, max_seconds=90, system=system)
             result["local_passed"] = bool(report["local_tests"]["passed"])
             result["changed_files"] = report["changed_files"]
             verified = grade(snapshot, (out/"review/candidate.patch").read_bytes(), vectors,
@@ -130,20 +137,26 @@ def scripted_dispatch(spec):
     return dispatch
 
 
-def run_offline(output, *, seed, selected=None, checker=run_tests_feedback, probe=run_benchmark_probe):
-    selected = list(TASK_BY_ID) if selected is None else list(selected)
-    if not selected or len(set(selected)) != len(selected) or not all(s in TASK_BY_ID for s in selected):
+def run_offline(output, *, seed, selected=None, checker=run_tests_feedback, probe=run_benchmark_probe,
+                catalog=None, system=batch_repair.SYSTEM, classification=CLASSIFICATION):
+    # FNXC:RepositoryBenchmark 2026-12-19-18:50:
+    # An offline successor may supply a separate catalog; the signed ten-task
+    # launcher continues to use its original fixture catalog and protocol.
+    catalog = TASK_BY_ID if catalog is None else catalog
+    selected = list(catalog) if selected is None else list(selected)
+    if not selected or len(set(selected)) != len(selected) or not all(s in catalog for s in selected):
         raise Refused("benchmark_task_selection")
     out = Path(output).absolute()
     out.mkdir(mode=0o700, exist_ok=False)
     results = []
     for task_id in selected:
-        spec = TASK_BY_ID[task_id]
+        spec = catalog[task_id]
         derived = int.from_bytes(hashlib.sha256(canonical([seed,task_id])).digest()[:16], "big")
         result = attempt(spec, root=out/task_id, seed=derived, model=MODEL,
-                         dispatch=scripted_dispatch(spec), checker=checker, probe=probe)
+                         dispatch=scripted_dispatch(spec), checker=checker, probe=probe,
+                         system=system, classification=classification)
         results.append(result)
-    summary = {"classification": CLASSIFICATION, "tasks": len(results),
+    summary = {"classification": classification, "tasks": len(results),
                "local_passed": sum(r["local_passed"] for r in results),
                "independent_accepted": sum(r["state"] == "REVIEW_REQUIRED" for r in results),
                "independent_cases": sum(r["independent_tests"] for r in results),
