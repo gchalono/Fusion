@@ -10,7 +10,9 @@ reported as a live performance improvement until a new authorized run.
   and original v1 public test bytes stay unchanged.
 - Ten previously exercised task definitions have expanded public development
   examples (boundaries, empty input, duplicates, negative values, ordering,
-  non-mutation). These examples were authored from the public objectives,
+  non-mutation). All successor task objectives explicitly require input
+  preservation, matching what independent acceptance measures.
+  These examples were authored from the public objectives,
   not from prior held-out vectors or model output.
 - Fifty new task IDs cover lists, stateful aggregation, text parsing,
   exact integer arithmetic, and related algorithmic contracts. They are
@@ -26,14 +28,20 @@ reported as a live performance improvement until a new authorized run.
 Original symptom: interval-coverage passed local tests but was rejected
 by independent acceptance in the first live run (4/12 cases).
 
-Exact regression of the failure class: a hand-authored bounding-span
-candidate satisfies the original overlapping/touching/zero-length tests
-but counts gaps as covered. It is deliberately not claimed to be the
-original live candidate, which was not inspected. The same candidate
-fails the enriched public suite, receives another bounded repair round
-with only public assertion details, and a scripted correct replacement
-passes 12/12 independent cases. A second regression exercises a candidate
-that mutates its input while returning a correct median.
+Root cause: the saved live candidate patch was inspected separately after
+the new examples were authored. It sorts the input interval list in place.
+The independent benchmark asserts unchanged inputs; the v1 public tests
+checked return values but not mutation, and this objective did not make
+input preservation explicit. No prior held-out vectors were read.
+
+Regression: an independently authored, correct interval-union algorithm
+that sorts in place passes v1 public tests but fails independent evaluation.
+The v2 public tests catch the mutation; the controller receives only
+public assertion details and the next scripted nonmutating replacement
+passes all 12 independent cases. A separate bounding-span regression
+catches disjoint gaps, and a median regression catches input mutation even
+when the correct value is returned. None of these controls is a live model
+output or evidence of improved live performance.
 
 Surface enumeration: original v1 request/manifest, v2 request profile,
 public baseline and candidate checks, bounded second round, independent
@@ -44,7 +52,7 @@ are covered by the scoped tests.
 
 - 60/60 authored positive controls and 720/720 independent cases in
   the trusted local authored-fixture test seam.
-- 17 scoped non-namespace tests passed (including the two repair
+- 18 scoped non-namespace tests passed (including the three repair
   regressions); two explicit namespace-only tests skipped.
 - Zero paid requests. The host-only seam is allowlisted for authored
   controls only and must never execute live model output.
