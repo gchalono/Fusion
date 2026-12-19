@@ -131,7 +131,7 @@ async function loadCommandHandlers() {
   const { runBackupCreate, runBackupList, runBackupRestore, runBackupCleanup } = await import("./commands/backup.js");
   const { runDbVacuum, runDbMigrate } = await import("./commands/db.js");
   const { runMemoryBackupCreate, runMemoryBackupList, runMemoryBackupRestore } = await import("./commands/memory-backup.js");
-  const { runKnowledgeGraphBuild } = await import("./commands/knowledge-graph.js");
+  const { runKnowledgeGraphBuild, runKnowledgeGraphContext, parseKnowledgeGraphContextArgs } = await import("./commands/knowledge-graph.js");
   const { runMissionCreate, runMissionList, runMissionShow, runMissionDelete, runMissionActivateSlice, runMissionLinkGoal, runMissionUnlinkGoal, runMissionGoals } = await import("./commands/mission.js");
   const { runGoalsList, runGoalsCreate, runGoalsArchive, runGoalsCitations } = await import("./commands/goals.js");
   const { runProjectList, runProjectAdd, runProjectRemove, runProjectShow, runProjectInfo, runProjectSetDefault, runProjectDetect } = await import("./commands/project.js");
@@ -236,6 +236,8 @@ async function loadCommandHandlers() {
     runMemoryBackupList,
     runMemoryBackupRestore,
     runKnowledgeGraphBuild,
+    runKnowledgeGraphContext,
+    parseKnowledgeGraphContextArgs,
     runMissionCreate,
     runMissionList,
     runMissionShow,
@@ -474,6 +476,8 @@ PR:
                              Restore memory from a backup directory snapshot
   fn knowledge-graph build [--force] [--dir <path>] [--json]
                              Build the deterministic knowledge graph
+  fn knowledge-graph context --query <objective> --scope <path> [options]
+                             Rank scoped file and symbol references
   fn plugin list | ls                List installed plugins
   fn plugin install <path-or-package> [--ai-scan] Install a plugin from path or package
   fn plugin add <path-or-package>     Alias for plugin install
@@ -788,6 +792,8 @@ export async function main() {
     runMemoryBackupList,
     runMemoryBackupRestore,
     runKnowledgeGraphBuild,
+    runKnowledgeGraphContext,
+    parseKnowledgeGraphContextArgs,
     runMissionCreate,
     runMissionList,
     runMissionShow,
@@ -2018,6 +2024,10 @@ export async function main() {
       }
 
       case "knowledge-graph": {
+        if (args[1] === "context") {
+          await runKnowledgeGraphContext({ ...parseKnowledgeGraphContextArgs(args.slice(2)), projectName });
+          break;
+        }
         const usage = "Usage: fn knowledge-graph build [--force] [--dir <path>] [--json]";
         const dirIndex = args.indexOf("--dir");
         const allowed = new Set(["build", "--force", "--dir", "--json"]);

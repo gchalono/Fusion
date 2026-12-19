@@ -1414,3 +1414,5 @@ Agent create/update payloads accept `roles` (a non-empty role-tag array) and opt
 ## Knowledge graph
 
 `fn knowledge-graph build [--force] [--dir <path>] [--json]` refreshes the deterministic, committable structure graph. `--force` bypasses incremental reuse; `--dir` overrides the project `knowledgeGraphDir`; `--json` prints build statistics as JSON.
+
+`fn knowledge-graph context --query <objective> --scope <path> [--scope <path>] [--seed <path>] [--max-files <n>] [--max-bytes <n>] [--dir <path>]` emits a byte-bounded JSON map of task-relevant indexed files and symbols. Build the graph on the current checkout first. Explicit scope is required; use `--scope .` for all indexed files. See [Task-specific repository context](./knowledge-graph.md).
