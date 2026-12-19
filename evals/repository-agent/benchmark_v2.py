@@ -36,9 +36,17 @@ EXTRA_PUBLIC = {
     "lexical-path": ("/a/../../b/../", "/a//b/./../c", "/.hidden/..name"),
     "latest-events": ([["a",5,"old"],["a",5,"new"],["a",4,"stale"]], [["b",-1,"x"],["a",-2,"y"]]),
 }
-OLD = tuple(replace(spec, public_inputs=spec.public_inputs+tuple(EXTRA_PUBLIC[spec.id]),
-                    check_unchanged=True) for spec in TASKS)
-CATALOG = {spec.id:spec for spec in (*OLD,*(replace(s,check_unchanged=True) for s in NEW_TASKS))}
+def development(spec, additional=()):
+    # FNXC:RepositoryBenchmark 2026-12-19-18:56:
+    # The live interval candidate sorted its input in place. Independent
+    # acceptance already checked nonmutation, but v1 did not consistently
+    # disclose that requirement. Make it explicit for every successor task.
+    return replace(spec, objective=spec.objective+" Leave input data unchanged.",
+                   public_inputs=spec.public_inputs+tuple(additional), check_unchanged=True)
+
+
+OLD = tuple(development(spec, EXTRA_PUBLIC[spec.id]) for spec in TASKS)
+CATALOG = {spec.id:spec for spec in (*OLD,*(development(s) for s in NEW_TASKS))}
 if len(CATALOG) != 60 or len(NEW_TASKS) != 50:
     raise RuntimeError("unexpected benchmark catalog size")
 
