@@ -118,7 +118,7 @@ def scripted(spec, arm, *, partial=False):
             original=request["context"]["files"][p]
             fixed=spec.repaired[p]
             if original==fixed: continue
-            if arm=="standalone":
+            if arm=="standalone" or (arm=="adaptive" and request.get("edit_format")=="replace_files"):
                 edits.append({"path":p,"content":fixed})
             else:
                 # Replace the function body, not the signature or other code.
@@ -129,25 +129,26 @@ def scripted(spec, arm, *, partial=False):
     return ScriptedRuntime(handler)
 
 
-def benchmark(output, *, seed, checker=run_tests_feedback, probe=run_benchmark_probe, limits=Limits()):
+def benchmark(output, *, seed, checker=run_tests_feedback, probe=run_benchmark_probe, limits=Limits(), adaptive=False):
     output=Path(output).absolute()
     if output.is_relative_to(Path(__file__).resolve().parents[2]):
         raise Refused("output_must_be_outside_source")
     output.mkdir(mode=0o700)
     results=[]
+    arms=("standalone","fusion","adaptive") if adaptive else ("standalone","fusion")
     for i,spec in enumerate(TASKS):
         vectors=cases(spec,seed+i)
         with tempfile.TemporaryDirectory(prefix="fusion-multifile-") as tmp:
             repo=Path(tmp)/"repo"
             snapshot=fixture(spec,repo)
-            for arm in ("standalone","fusion"):
+            for arm in arms:
                 result=run(repo,snapshot,spec.objective,vectors,output/f"{spec.id}-{arm}",
                            arm=arm,runtime=scripted(spec,arm,partial=True),checker=checker,
                            probe=probe,compare=lambda v,a:compare(spec,v,a),limits=limits)
                 results.append({"task":spec.id,**result})
     summary={"classification":"OFFLINE_SCRIPTED_MULTIFILE_NOT_MODEL_PERFORMANCE","tasks":len(TASKS),
              "paid_model_requests":0,"arms":{}}
-    for arm in ("standalone","fusion"):
+    for arm in arms:
         rows=[r for r in results if r["arm"]==arm]
         summary["arms"][arm]={"accepted":sum(r["state"]=="REVIEW_REQUIRED" for r in rows),
             "independent_passed":sum(r["independent_passed"] for r in rows),
@@ -162,7 +163,8 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--seed",type=int)
+    parser.add_argument("--adaptive",action="store_true",help="Include the adaptive context/edit-format control arm")
     args=parser.parse_args()
-    result=benchmark(args.output,seed=args.seed if args.seed is not None else secrets.randbits(128))
+    result=benchmark(args.output,seed=args.seed if args.seed is not None else secrets.randbits(128),adaptive=args.adaptive)
     print(json.dumps(result,sort_keys=True))
     raise SystemExit(int(any(a["accepted"]!=result["tasks"] for a in result["arms"].values())))

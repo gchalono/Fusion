@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 
 from context_engine import RepositoryContext
+from adaptive_policy import choose
 from surgical_edits import apply_edits
 from repository_agent import (Session, Refused, canonical, digest, fingerprint, git,
     make_output, private_new, MAX_EDITS, MAX_TOTAL_BYTES, valid_text, unified)
@@ -75,7 +76,7 @@ def checkpoint(session, round_number):
 
 def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, probe, compare,
         limits=Limits()):
-    if arm not in ("standalone","fusion") or type(runtime) is not ScriptedRuntime:
+    if arm not in ("standalone","fusion","adaptive") or type(runtime) is not ScriptedRuntime:
         raise Refused("offline_runtime_required")
     output = make_output(repo,output)
     context = RepositoryContext(snapshot)
@@ -106,16 +107,24 @@ def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, pr
             raise Refused("baseline_already_passes")
         for n in range(1,limits.requests+1):
             session.remaining()
-            if arm == "fusion":
-                bundle = context.retrieve(session.files,objective,limits.context_bytes,
-                                          focus=tuple(p for p in snapshot.paths if session.files[p]!=snapshot.files[p]))
+            focus=tuple(p for p in snapshot.paths if session.files[p]!=snapshot.files[p])
+            if arm == "adaptive":
+                route=choose(snapshot,session.files,context,objective,limits.context_bytes,focus=focus)
+                bundle,edit_format,mode=route.context,route.edit_format,route.mode
+            elif arm == "fusion":
+                bundle = context.retrieve(session.files,objective,limits.context_bytes,focus=focus)
+                edit_format,mode="surgical","ranked"
             else:
                 bundle = {"files":{p:valid_text(session.files[p]) for p in snapshot.paths},"map":{}}
                 if len(canonical(bundle)) > limits.context_bytes:
                     raise Refused("full_context_exceeds_budget")
+                edit_format,mode="replace_files","full"
             # Neither arm receives private inputs, expected outputs, or the other arm.
             request = {"objective":objective,"arm":arm,"context":bundle,"editable":sorted(snapshot.editable),
                        "feedback":{"counts":counts,**detail},"remaining_requests":limits.requests-n+1}
+            if arm=="adaptive":
+                request["edit_format"]=edit_format
+                result.setdefault("routes",[]).append({"context":mode,"edit_format":edit_format})
             result["requests"] += 1
             result["context_bytes"] += len(canonical(request))
             response = runtime.complete(request)
@@ -128,7 +137,7 @@ def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, pr
             result["edit_bytes"] += response_bytes
             remaining = MAX_EDITS-edit_operations
             candidate = (apply_edits(snapshot,session.files,response["edits"],remaining=remaining)
-                         if arm=="fusion" else replace_all(snapshot,session.files,response["edits"],remaining))
+                         if edit_format=="surgical" else replace_all(snapshot,session.files,response["edits"],remaining))
             edit_operations += len(response["edits"])
             changed = [p for p in snapshot.paths if candidate[p]!=session.files[p]]
             if not changed:
