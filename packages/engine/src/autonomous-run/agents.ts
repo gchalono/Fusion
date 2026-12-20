@@ -10,6 +10,7 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
 import type { BudgetGuard } from "./budget.js";
+import { ensureProxyAwareDispatcher } from "./network.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
 
@@ -30,6 +31,8 @@ export interface UsageTotals {
   /** All input tokens, cached included. */
   inputTokens: number;
   cachedInputTokens: number;
+  /** Input tokens written to the provider prompt cache (billed at the cache-write rate). Optional for state files written before 2026-12-20. */
+  cacheWriteTokens?: number;
   outputTokens: number;
   /** Cost: budget-guard pricing when a guard is active, else provider/registry-reported cost. */
   costUsd: number;
@@ -38,7 +41,7 @@ export interface UsageTotals {
 }
 
 export function emptyUsage(): UsageTotals {
-  return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 0 };
+  return { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 0 };
 }
 
 export interface AgentTurnResult {
@@ -122,9 +125,10 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       if (usage) {
         totals.inputTokens += (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
         totals.cachedInputTokens += usage.cacheRead ?? 0;
+        totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + (usage.cacheWrite ?? 0);
         totals.outputTokens += usage.output ?? 0;
       }
-      totals.costUsd += budget ? budget.settle(usage) : usage?.cost?.total ?? 0;
+      totals.costUsd += budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0;
       const text = assistantText(event.message).trim();
       if (text) options.onEvent?.({ role: options.role, type: "text", detail: text });
     }
@@ -207,6 +211,8 @@ function summarizeArgs(args: unknown): string {
 /** Default factory: a real Fusion agent session (Pi or a configured runtime) with role-appropriate tools. */
 export const createRoleAgent: RoleAgentFactory = async (options) => {
   const coding = options.role === "coder";
+  // FNXC:AutonomousRun 2026-12-20-23:22: importing the runtime clobbers Node's env-proxy dispatcher (see network.ts); repair it before any provider request.
+  ensureProxyAwareDispatcher();
   const created = await createResolvedAgentSession({
     cwd: options.cwd,
     // "merger" skips host fn_* extension tools, which would boot a PostgreSQL task store this one-shot run does not have.

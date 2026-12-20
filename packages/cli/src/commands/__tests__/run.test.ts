@@ -40,9 +40,9 @@ describe("parseRunArgs", () => {
   });
 
   it("builds the spending guard and duration limit, requiring prices", () => {
-    const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1.5", "--price-input", "0.1", "--price-output", "0.5", "--price-cached", "0.01", "--max-output-tokens", "8000", "--budget-ledger", "/tmp/l.json", "--budget-ceiling", "2", "--max-duration-minutes", "30"]);
+    const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1.5", "--price-input", "0.1", "--price-output", "0.5", "--price-cached", "0.01", "--price-cache-write", "0.125", "--long-context-threshold", "272000", "--price-long-input", "0.2", "--price-long-output", "0.75", "--max-output-tokens", "8000", "--budget-ledger", "/tmp/l.json", "--budget-ceiling", "2", "--max-duration-minutes", "30"]);
     expect(parsed.error).toBeUndefined();
-    expect(parsed.options?.budget).toEqual({ maxCostUsd: 1.5, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 8000, ledgerPath: "/tmp/l.json", ledgerCeilingUsd: 2 });
+    expect(parsed.options?.budget).toEqual({ maxCostUsd: 1.5, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01, cacheWritePer1M: 0.125, longContextThreshold: 272000, longInputPer1M: 0.2, longOutputPer1M: 0.75 }, maxOutputTokensPerCall: 8000, ledgerPath: "/tmp/l.json", ledgerCeilingUsd: 2 });
     expect(parsed.options?.maxDurationMs).toBe(30 * 60_000);
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1"]).error).toMatch(/--price-input/);
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);

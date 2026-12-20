@@ -51,14 +51,14 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   lines.push("");
 
-  lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|");
-  const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: 0 };
+  lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");
+  const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 };
   for (const role of ["planner", "coder", "reviewer"] as const) {
     const u = state.usage[role];
     for (const key of Object.keys(total) as Array<keyof typeof total>) total[key] += u[key] ?? 0;
-    lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
+    lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.cacheWriteTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
   }
-  lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
+  lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.cacheWriteTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
   const repairs = state.verifications.filter((v) => !v.passed).length;
   lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
   if (state.budget) {

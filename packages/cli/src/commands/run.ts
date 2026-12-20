@@ -33,6 +33,10 @@ Options:
   --price-input <usd>       USD per 1M input tokens (guard pricing)
   --price-output <usd>      USD per 1M output tokens (guard pricing)
   --price-cached <usd>      USD per 1M cached input tokens (default: input price)
+  --price-cache-write <usd> USD per 1M cache-write input tokens (default: 1.25x input price)
+  --long-context-threshold <tokens>  Input size above which long-context prices apply
+  --price-long-input <usd>  USD per 1M input tokens above the threshold
+  --price-long-output <usd> USD per 1M output tokens above the threshold
   --max-output-tokens <n>   Output-token cap written into every request (default 16000 with a guard)
   --budget-ledger <file>    Cumulative spend ledger shared by runs under one authorization
   --budget-ceiling <usd>    Total USD authorized across the ledger (default: --max-cost-usd)
@@ -50,7 +54,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes"]);
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes"]);
 const BOOL_FLAGS = new Set(["--no-review", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -100,7 +104,15 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       if (inputPer1M === undefined || outputPer1M === undefined) throw new Error("--max-cost-usd requires --price-input and --price-output (USD per 1M tokens)");
       budget = {
         maxCostUsd: maxCost,
-        pricing: { inputPer1M, outputPer1M, cachedInputPer1M: num("--price-cached") },
+        pricing: {
+          inputPer1M,
+          outputPer1M,
+          cachedInputPer1M: num("--price-cached"),
+          cacheWritePer1M: num("--price-cache-write"),
+          longContextThreshold: num("--long-context-threshold"),
+          longInputPer1M: num("--price-long-input"),
+          longOutputPer1M: num("--price-long-output"),
+        },
         maxOutputTokensPerCall: int("--max-output-tokens") ?? 16_000,
         ledgerPath: values.get("--budget-ledger"),
         ledgerCeilingUsd: num("--budget-ceiling"),

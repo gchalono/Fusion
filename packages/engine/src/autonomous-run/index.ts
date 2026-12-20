@@ -9,5 +9,6 @@ export type { AgentRole, ModelRef, RoleAgent, RoleAgentFactory, CreateRoleAgentO
 export { renderReport } from "./report.js";
 export { startFakeOpenAIServer, lastMessageText } from "./fake-openai-server.js";
 export type { FakeTurn, FakeToolCall, FakeScriptEntry, FakeRequest, FakeOpenAIServer, FakeRouter } from "./fake-openai-server.js";
+export { ensureProxyAwareDispatcher, proxyConfigured } from "./network.js";
 export { BudgetGuard, BudgetExceededError, BUDGET_REFUSAL } from "./budget.js";
 export type { BudgetOptions, BudgetSnapshot, ModelPricing } from "./budget.js";

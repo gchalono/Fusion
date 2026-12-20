@@ -15,6 +15,12 @@ export interface ModelPricing {
   inputPer1M: number;
   /** USD per 1M cached input tokens (defaults to the input rate). */
   cachedInputPer1M?: number;
+  /**
+   * USD per 1M input tokens written to the provider prompt cache.
+   * FNXC:AutonomousRun 2026-12-20-23:22: the first live GPT-6 Luna call reported 18k cache-write tokens billed at $0.125/M; charging them at the $0.10/M input rate undercharged by ~20%.
+   * Defaults to 1.25x the input rate so an unconfigured guard still errs high.
+   */
+  cacheWritePer1M?: number;
   /** USD per 1M output tokens (reasoning included). */
   outputPer1M: number;
   /** Optional long-context tier: applies when a request's input exceeds this many tokens. */
@@ -71,6 +77,8 @@ export interface SettleUsage {
   cacheRead?: number;
   cacheWrite?: number;
   output?: number;
+  /** Provider-reported total cost; the guard charges the larger of this and its own price computation. */
+  costUsd?: number;
 }
 
 function readLedger(path: string, ceiling: number): LedgerFile {
@@ -126,14 +134,16 @@ export class BudgetGuard {
     return this.limitUsd - s.committedUsd - s.pendingUsd;
   }
 
-  private rates(inputTokens: number): { input: number; cached: number; output: number } {
+  private rates(inputTokens: number): { input: number; cached: number; cacheWrite: number; output: number } {
     const p = this.options.pricing;
     const long = p.longContextThreshold !== undefined && inputTokens > p.longContextThreshold;
     const input = long ? p.longInputPer1M ?? p.inputPer1M : p.inputPer1M;
     const output = long ? p.longOutputPer1M ?? p.outputPer1M : p.outputPer1M;
     const cached = p.cachedInputPer1M ?? p.inputPer1M;
-    // Scale the cached rate with the long-context input multiplier.
-    return { input, cached: long && p.inputPer1M > 0 ? cached * (input / p.inputPer1M) : cached, output };
+    const cacheWrite = p.cacheWritePer1M ?? p.inputPer1M * 1.25;
+    // Scale cached and cache-write rates with the long-context input multiplier.
+    const scale = long && p.inputPer1M > 0 ? input / p.inputPer1M : 1;
+    return { input, cached: cached * scale, cacheWrite: cacheWrite * scale, output };
   }
 
   /** Conservative token estimate: real tokenizers average ~4 bytes/token for code and English. */
@@ -144,7 +154,8 @@ export class BudgetGuard {
   /** Reserve worst-case cost for one request, or refuse it. */
   reserve(estimatedInputTokens: number, maxOutputTokens: number): Reservation {
     const r = this.rates(estimatedInputTokens);
-    const usd = (estimatedInputTokens * r.input + maxOutputTokens * r.output) / 1_000_000;
+    // Any input token may be billed as a cache write, so reserve at the higher of the two rates.
+    const usd = (estimatedInputTokens * Math.max(r.input, r.cacheWrite) + maxOutputTokens * r.output) / 1_000_000;
     if (usd > this.remainingUsd() + 1e-12) {
       this.refusedCount += 1;
       this.persist();
@@ -162,7 +173,8 @@ export class BudgetGuard {
     const cacheRead = usage.cacheRead ?? 0;
     const cacheWrite = usage.cacheWrite ?? 0;
     const r = this.rates(input + cacheRead + cacheWrite);
-    return ((input + cacheWrite) * r.input + cacheRead * r.cached + (usage.output ?? 0) * r.output) / 1_000_000;
+    const computed = (input * r.input + cacheWrite * r.cacheWrite + cacheRead * r.cached + (usage.output ?? 0) * r.output) / 1_000_000;
+    return Math.max(computed, usage.costUsd ?? 0);
   }
 
   /**
@@ -174,7 +186,7 @@ export class BudgetGuard {
     const reservation = this.pending.get(id);
     if (!reservation) return 0;
     this.pending.delete(id);
-    const hasUsage = usage !== undefined && ((usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0)) > 0;
+    const hasUsage = usage !== undefined && ((usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)) > 0;
     const cost = hasUsage ? this.costOf(usage) : reservation.usd;
     this.committed += cost;
     this.settledCount += 1;

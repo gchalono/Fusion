@@ -251,6 +251,7 @@ class AutonomousRun {
     const total = this.state.usage[agent.role];
     total.inputTokens += now.inputTokens - before.inputTokens;
     total.cachedInputTokens += now.cachedInputTokens - before.cachedInputTokens;
+    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (now.cacheWriteTokens ?? 0) - (before.cacheWriteTokens ?? 0);
     total.toolCalls += now.toolCalls - before.toolCalls;
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
