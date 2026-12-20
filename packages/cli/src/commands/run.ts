@@ -26,6 +26,7 @@ Options:
   --max-repairs <n>         Verify/repair iterations (default 3)
   --max-review-rounds <n>   Independent review rounds (default 2)
   --no-review               Skip the independent review
+  --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
@@ -55,7 +56,7 @@ export interface ParsedRunArgs {
 }
 
 const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes"]);
-const BOOL_FLAGS = new Set(["--no-review", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+const BOOL_FLAGS = new Set(["--no-review", "--static-review", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
   const values = new Map<string, string>();
@@ -144,6 +145,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       maxRepairIterations: int("--max-repairs"),
       maxReviewRounds: int("--max-review-rounds"),
       skipReview: flags.has("--no-review"),
+      reviewMode: flags.has("--static-review") ? "static" : undefined,
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),

@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
@@ -20,7 +20,7 @@ import { createPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
 import { runShell, tailText, type CommandResult } from "./process.js";
 import {
-  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, REVIEWER_SYSTEM_PROMPT,
+  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
@@ -50,6 +50,8 @@ export interface AutonomousRunOptions {
   maxToolCallsPerTurn?: number;
   verifyTimeoutMs?: number;
   skipReview?: boolean;
+  /** "probe" (default): reviewer gets shell/write tools in a disposable copy of the workspace. "static": read-only reviewer on the workspace itself. */
+  reviewMode?: "probe" | "static";
   /** Application-level spending guard shared by every role (see budget.ts). */
   budget?: BudgetOptions;
   /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
@@ -232,9 +234,10 @@ class AutonomousRun {
     return this.state.completedPhases.includes(phase);
   }
 
-  private async agent(role: AgentRole, systemPrompt: string, cwd: string): Promise<RoleAgent> {
+  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly"): Promise<RoleAgent> {
     const coding = role === "coder";
     return this.factory({
+      tools,
       role,
       cwd,
       systemPrompt,
@@ -242,7 +245,7 @@ class AutonomousRun {
       thinkingLevel: this.options.thinkingLevel,
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
-      maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : 40),
+      maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       onEvent: (event) => { void this.emit(`agent-${event.type}`, event.detail, event.role); },
     });
   }
@@ -444,13 +447,17 @@ class AutonomousRun {
     const verificationText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
-    const reviewer = await this.agent("reviewer", REVIEWER_SYSTEM_PROMPT, ws.dir);
+    const probe = (this.options.reviewMode ?? "probe") === "probe";
+    const probeDir = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
+    if (probeDir) await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
+    const reviewer = await this.agent("reviewer", probe ? `${REVIEWER_SYSTEM_PROMPT}\n${PROBE_REVIEW_ADDENDUM}` : REVIEWER_SYSTEM_PROMPT, probeDir ?? ws.dir, probe ? "coding" : undefined);
     try {
       const prior = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior));
       return parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
     } finally {
       await reviewer.dispose();
+      if (probeDir) await rm(probeDir, { recursive: true, force: true });
     }
   }
 

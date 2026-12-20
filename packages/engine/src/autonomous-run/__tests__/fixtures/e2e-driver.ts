@@ -83,7 +83,8 @@ const scenarios: Record<string, Scenario> = {
         write("README.md", "# Calculator\n\n```python\nfrom calc import add, subtract\nsubtract(5, 3)  # 2\n```\n"),
         say("Documented usage.\nSTATUS: DONE"),
       ],
-      reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("approve")],
+      // The probing reviewer runs the code and writes a marker in its disposable copy; neither may reach the workspace or the pushed branch.
+      reviewer: [bash("echo probe > PROBE_MARKER && python3 -c 'import calc; print(calc.subtract(5, 3))'"), verdict("revise", ["README.md does not document subtract usage"]), verdict("approve")],
     },
     // Generous guard: proves every request passes through the pre-transport hook and is settled.
     options: { push: true, budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000 } },
@@ -177,6 +178,7 @@ const result = {
   roleSequence: seen,
   requestCount: server.requests.length,
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
+  reviewerProbeOutput: events.filter((e: string) => e.startsWith("agent-tool:") && e.includes("PROBE_MARKER")).length,
   reviewerSawCriteria: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("Acceptance criteria:")),
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),

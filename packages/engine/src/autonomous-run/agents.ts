@@ -77,6 +77,8 @@ export interface CreateRoleAgentOptions {
   onEvent?: AgentEventSink;
   /** Shared spending guard; when set every request is reserved before transport and auto-compaction (which bypasses the hook) is disabled. */
   budget?: BudgetGuard;
+  /** Tool set; defaults to "coding" for the coder and "readonly" otherwise. The probing reviewer gets "coding" inside a disposable copy. */
+  tools?: "coding" | "readonly";
 }
 
 /** The subset of Pi session events this wrapper consumes. */
@@ -217,7 +219,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
     cwd: options.cwd,
     // "merger" skips host fn_* extension tools, which would boot a PostgreSQL task store this one-shot run does not have.
     sessionPurpose: coding ? "merger" : options.role === "reviewer" ? "reviewer" : "triage",
-    tools: coding ? "coding" : "readonly",
+    tools: options.tools ?? (coding ? "coding" : "readonly"),
     systemPrompt: options.systemPrompt,
     customTools: [],
     mcpServers: [],

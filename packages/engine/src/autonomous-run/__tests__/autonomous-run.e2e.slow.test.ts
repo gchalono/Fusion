@@ -43,8 +43,10 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.verifications.map((v: any) => v.passed)).toEqual([false, true, true]);
     expect(r.state.reviews.map((v: any) => v.verdict)).toEqual(["revise", "approve"]);
     // Fresh reviewer each round, but the follow-up round is told what the first round asked for.
-    expect(r.reviewerSawPriorFinding).toEqual([false, true]);
-    expect(r.reviewerSawCriteria).toEqual([true, true]);
+    expect(r.reviewerSawPriorFinding).toEqual([false, false, true]); // round 1 = probe turn + verdict, round 2 carries the finding
+    expect(r.reviewerSawCriteria).toEqual([true, true, true]);
+    // Probing review ran a command, but only in its disposable copy: the exact pushed file list and a clean workspace prove isolation.
+    expect(r.reviewerProbeOutput).toBe(1);
     expect(r.report).toContain("Acceptance criteria (final review, round 2)");
     expect(r.files["calc.py"]).toContain("return a - b");
     expect(r.files["README.md"]).toContain("subtract");
