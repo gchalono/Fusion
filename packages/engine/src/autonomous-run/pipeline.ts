@@ -445,7 +445,8 @@ class AutonomousRun {
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
     const reviewer = await this.agent("reviewer", REVIEWER_SYSTEM_PROMPT, ws.dir);
     try {
-      const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText));
+      const prior = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+      const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior));
       return parseReview(result.text);
     } finally {
       await reviewer.dispose();

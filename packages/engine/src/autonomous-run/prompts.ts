@@ -49,6 +49,7 @@ You did not write this change. Judge whether the diff fully and correctly implem
 You have read-only tools; inspect files in the repository if the diff alone is not enough.
 Check: requirements coverage, correctness and edge cases, tests that genuinely exercise the new behavior, no weakened or deleted tests, no unrelated changes, no secrets, documentation when the assignment asks for it.
 Do not request stylistic nitpicks or optional extras; request revision only for real defects or missing requirements.
+Report EVERY blocking issue you find in this single pass. Revision rounds are limited, so an issue you hold back now may never get fixed.
 Respond with ONE fenced \`\`\`json block: {"verdict": "approve" | "revise", "summary": "<1-3 sentences>", "issues": ["specific, actionable problem", ...]}`;
 
 export function planningPrompt(task: string, inspection: RepoInspection): string {
@@ -80,8 +81,20 @@ export function statusNudgePrompt(): string {
   return `You stopped without the required final status line. If the assignment is not fully implemented and verified, continue working now. When finished, end with "STATUS: DONE" (or "STATUS: BLOCKED: <reason>").`;
 }
 
-export function reviewPrompt(task: string, plan: Plan, diff: string, verification: string): string {
-  return `Assignment from the operator:\n<assignment>\n${task}\n</assignment>\n\nPlan the coder followed:\n<plan>\n${formatPlan(plan)}\n</plan>\n\nIndependent verification result:\n<verification>\n${verification}\n</verification>\n\nDiff against the base commit:\n<diff>\n${diff}\n</diff>\n\nReview it and reply with the JSON verdict.`;
+export interface PriorReview {
+  round: number;
+  summary: string;
+  issues: string[];
+}
+
+/*
+FNXC:AutonomousRunReview 2026-12-20-23:35:
+The first live GPT-6 Luna run ended unapproved: each round used a fresh reviewer that sampled different issues (round 2 raised a defect that already existed in round 1), so findings drip-fed and never converged within the round limit.
+Each round keeps a fresh reviewer session for independence, but follow-up rounds receive the earlier findings and must first verify them, raising new issues only for requirement violations or regressions.
+*/
+export function reviewPrompt(task: string, plan: Plan, diff: string, verification: string, priorReviews: PriorReview[] = []): string {
+  const prior = priorReviews.length === 0 ? "" : `\n\nEarlier review rounds requested these changes, and the coder has since revised the work:\n<prior-reviews>\n${priorReviews.map((r) => `Round ${r.round}: ${r.summary}\n${r.issues.map((issue, i) => `  ${i + 1}. ${issue}`).join("\n")}`).join("\n")}\n</prior-reviews>\nFirst check whether each earlier issue is now resolved; list any that are not. Raise a NEW issue only if it violates a stated requirement or is a regression introduced by the revision, not a refinement the earlier rounds could have asked for.`;
+  return `Assignment from the operator:\n<assignment>\n${task}\n</assignment>\n\nPlan the coder followed:\n<plan>\n${formatPlan(plan)}\n</plan>\n\nIndependent verification result:\n<verification>\n${verification}\n</verification>\n\nDiff against the base commit:\n<diff>\n${diff}\n</diff>${prior}\n\nReview it and reply with the JSON verdict.`;
 }
 
 export function revisionPrompt(issues: string[], summary: string): string {

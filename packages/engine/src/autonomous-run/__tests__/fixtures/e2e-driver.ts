@@ -175,6 +175,8 @@ const result = {
   leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length },
   roleSequence: seen,
   requestCount: server.requests.length,
+  // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
+  reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);
