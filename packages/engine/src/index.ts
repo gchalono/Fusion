@@ -1294,3 +1294,6 @@ export {
   type ResolvedCliExecutorConfig,
   type LaunchCliTaskSessionOptions,
 } from "./cli-agent/task-session.js";
+
+// FNXC:AutonomousRun 2026-12-20-21:27: standalone `fn run` pipeline (clone -> plan -> code -> verify -> review -> commit/PR).
+export * from "./autonomous-run/index.js";

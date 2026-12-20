@@ -1,0 +1,125 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Fast unit coverage for `fn run` contracts: plan/review/status parsing (review fails closed), test-command detection, model refs, and the session wrapper's truncation continuation, tool cap and deadline.
+ */
+import { describe, expect, it } from "vitest";
+import { parseModelRef, wrapSession } from "../agents.js";
+import { detectCommands } from "../inspect.js";
+import { extractJson, parsePlan, parseReview, parseStatus } from "../prompts.js";
+import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
+
+describe("prompt contracts", () => {
+  it("parses a fenced JSON plan and falls back to raw text", () => {
+    const plan = parsePlan('Plan:\n```json\n{"title":"Add x","summary":"s","steps":["a","b"],"files":["x.py"],"verifyCommand":"pytest","installCommand":null}\n```', "task");
+    expect(plan).toMatchObject({ title: "Add x", steps: ["a", "b"], files: ["x.py"], verifyCommand: "pytest" });
+    expect(plan.installCommand).toBeUndefined();
+    const fallback = parsePlan("just do it", "Implement feature X\nmore");
+    expect(fallback.title).toBe("Implement feature X");
+    expect(fallback.steps).toEqual([]);
+  });
+
+  it("treats anything but an explicit approval as a revision request", () => {
+    expect(parseReview('```json\n{"verdict":"approve","summary":"ok","issues":[]}\n```').verdict).toBe("approve");
+    expect(parseReview('{"verdict":"revise","issues":["missing test"]}').issues).toEqual(["missing test"]);
+    const garbage = parseReview("looks good to me!");
+    expect(garbage.verdict).toBe("revise");
+    expect(garbage.issues).toHaveLength(1);
+    expect(parseReview('{"verdict":"revise"}').issues).toHaveLength(1);
+  });
+
+  it("finds the status line, including one spliced onto a sentence by a continuation", () => {
+    expect(parseStatus("work\nSTATUS: DONE")).toEqual({ status: "done" });
+    expect(parseStatus("added tests. STATUS: DONE")).toEqual({ status: "done" });
+    expect(parseStatus("**STATUS: BLOCKED: no network**")).toEqual({ status: "blocked", reason: "no network" });
+    expect(parseStatus("I wrote the files.")).toEqual({ status: "missing" });
+  });
+
+  it("extracts the last JSON block", () => {
+    expect(extractJson('```json\n{"a":1}\n```\ntext\n```json\n{"a":2}\n```')).toEqual({ a: 2 });
+    expect(extractJson("no json")).toBeUndefined();
+  });
+});
+
+describe("repository helpers", () => {
+  it("detects verification and install commands", () => {
+    expect(detectCommands(["package.json", "package-lock.json"], { "package.json": '{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"1"}}' })).toEqual({ verify: "npm test", install: "npm ci" });
+    expect(detectCommands(["package.json"], { "package.json": '{"scripts":{"test":"echo \\"Error: no test specified\\" && exit 1"}}' }).verify).toBeUndefined();
+    expect(detectCommands(["calc.py", "test_calc.py"], {})).toEqual({ verify: "python3 -m unittest discover -v" });
+    expect(detectCommands(["a.py", "tests/test_a.py", "pytest.ini"], { "pytest.ini": "[pytest]" }).verify).toBe("python3 -m pytest -q");
+    expect(detectCommands(["main.go", "go.mod"], { "go.mod": "module x" }).verify).toBe("go test ./...");
+    expect(detectCommands(["notes.txt"], {})).toEqual({});
+  });
+
+  it("normalizes repo specs and parses GitHub remotes", () => {
+    expect(normalizeRepoSpec("gchalono/test-app")).toBe("https://github.com/gchalono/test-app");
+    expect(parseGitHubRepo("https://github.com/gchalono/test-app.git")).toEqual({ owner: "gchalono", repo: "test-app" });
+    expect(parseGitHubRepo("git@github.com:o/r.git")).toEqual({ owner: "o", repo: "r" });
+    expect(parseGitHubRepo("/tmp/remote.git")).toBeUndefined();
+  });
+
+  it("parses provider/model refs", () => {
+    expect(parseModelRef("openai/gpt-4.1")).toEqual({ provider: "openai", modelId: "gpt-4.1" });
+    expect(parseModelRef("openrouter/anthropic/claude-sonnet-4")).toEqual({ provider: "openrouter", modelId: "anthropic/claude-sonnet-4" });
+    expect(parseModelRef(undefined)).toBeUndefined();
+    expect(() => parseModelRef("gpt-4.1")).toThrow(/provider\/model/);
+  });
+});
+
+type Listener = (event: any) => void;
+/** Minimal AgentSession double: each prompt replays the next scripted list of events. */
+function fakeSession(turns: Array<Array<any> | "hang">) {
+  const listeners: Listener[] = [];
+  let aborted = 0;
+  const session = {
+    subscribe(listener: Listener) {
+      listeners.push(listener);
+      return () => {};
+    },
+    async prompt() {
+      const turn = turns.shift();
+      if (turn === "hang" || turn === undefined) return new Promise<void>(() => {});
+      for (const event of turn) listeners.forEach((l) => l(event));
+    },
+    abort() {
+      aborted += 1;
+    },
+    dispose() {},
+  };
+  return { session: session as any, aborted: () => aborted };
+}
+const assistant = (text: string, stopReason = "stop", usage = { input: 10, output: 5, cost: { total: 0.01 } }) => ({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], stopReason, usage } });
+
+describe("wrapSession", () => {
+  const base = { role: "coder" as const, cwd: "/tmp", systemPrompt: "", turnTimeoutMs: 1000, maxToolCallsPerTurn: 3 };
+
+  it("continues truncated output and accumulates usage", async () => {
+    const { session } = fakeSession([[assistant("part one ", "length")], [assistant("part two\nSTATUS: DONE")]]);
+    const agent = wrapSession(session, base);
+    const result = await agent.prompt("go");
+    expect(result.continuations).toBe(1);
+    expect(result.text).toBe("part one part two\nSTATUS: DONE");
+    expect(result.error).toBeUndefined();
+    expect(agent.usage()).toMatchObject({ modelCalls: 2, inputTokens: 20, outputTokens: 10 });
+  });
+
+  it("aborts when the tool-call cap is exceeded", async () => {
+    const tool = { type: "tool_execution_start", toolName: "bash", args: { command: "ls" } };
+    const { session, aborted } = fakeSession([[tool, tool, tool, tool, assistant("x", "aborted")]]);
+    const result = await wrapSession(session, base).prompt("go");
+    expect(aborted()).toBeGreaterThan(0);
+    expect(result.error).toMatch(/tool call limit/);
+  });
+
+  it("aborts a hung turn at the deadline", async () => {
+    const { session, aborted } = fakeSession(["hang"]);
+    const result = await wrapSession(session, { ...base, turnTimeoutMs: 50 }).prompt("go");
+    expect(aborted()).toBe(1);
+    expect(result.error).toMatch(/deadline/);
+  });
+
+  it("reports provider errors", async () => {
+    const { session } = fakeSession([[{ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "429 rate limited" } }]]);
+    const result = await wrapSession(session, base).prompt("go");
+    expect(result).toMatchObject({ stopReason: "error", error: "429 rate limited" });
+  });
+});

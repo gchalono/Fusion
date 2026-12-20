@@ -1,0 +1,168 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Offline end-to-end scenario driver for `fn run`, executed in a child process with an isolated HOME (the Fusion provider registry reads ~/.fusion/settings.json, and worker threads cannot redirect homedir()).
+ * Everything is real except the model: real Pi agent sessions and tool loop, real file writes, real `python3 -m unittest` verification, real git clone/commit/push to a local bare "remote".
+ * The model is a scripted OpenAI-compatible server routed per role by system prompt.
+ * Usage: tsx e2e-driver.ts <scenario> <scratchDir>; prints one line `E2E_RESULT <json>`.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fake-openai-server.js";
+import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
+
+type Role = "planner" | "coder" | "reviewer";
+const [scenario, scratch] = process.argv.slice(2) as [string, string];
+
+function sh(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.com", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.com" } }).trim();
+}
+
+function makeRemote(seed: Record<string, string> | null): string {
+  const remote = join(scratch, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  if (seed) {
+    const work = join(scratch, "seed");
+    mkdirSync(work, { recursive: true });
+    sh(work, "init", "-q", "-b", "main");
+    for (const [file, content] of Object.entries(seed)) writeFileSync(join(work, file), content);
+    sh(work, "add", "-A");
+    sh(work, "commit", "-q", "-m", "seed");
+    sh(work, "push", "-q", remote, "main");
+  }
+  return remote;
+}
+
+function roleOf(request: FakeRequest): Role {
+  const system = JSON.stringify(request.messages.find((m) => m.role === "system" || m.role === "developer") ?? "");
+  if (system.includes("planning agent")) return "planner";
+  if (system.includes("review agent")) return "reviewer";
+  return "coder";
+}
+
+const plan = (verifyCommand: string | null) => ({
+  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null }) + "\n```",
+});
+const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
+const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
+const say = (text: string): FakeTurn => ({ text });
+const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", issues }) + "\n```" });
+
+const CALC = "def add(a, b):\n    return a + b\n";
+const CALC_BUGGY = CALC + "\n\ndef subtract(a, b):\n    return a + b\n";
+const CALC_FIXED = CALC + "\n\ndef subtract(a, b):\n    return a - b\n";
+const TEST = "import unittest\nfrom calc import add, subtract\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_subtract(self):\n        self.assertEqual(subtract(5, 3), 2)\n        self.assertEqual(subtract(-1, 1), -2)\n\n\nif __name__ == '__main__':\n    unittest.main()\n";
+const SEED = { "calc.py": CALC, "test_calc.py": "import unittest\nfrom calc import add\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n" };
+const TASK = "Add a subtract(a, b) function to the calculator with unit tests, and document usage in README.md.";
+
+interface Scenario {
+  seed: Record<string, string> | null;
+  task: string;
+  scripts: Record<Role, FakeTurn[]>;
+  options?: Partial<AutonomousRunOptions>;
+}
+
+const scenarios: Record<string, Scenario> = {
+  // Truncation continuation, failing verification -> repair, reviewer REVISE -> fix -> APPROVE, push.
+  happy: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [bash("ls && cat calc.py"), plan("python3 -m unittest discover -v")],
+      coder: [
+        write("calc.py", CALC_BUGGY),
+        write("test_calc.py", TEST),
+        { text: "I implemented subtract and added te", truncated: true },
+        say("sts. STATUS: DONE"),
+        // repair turn after independent verification fails
+        bash("python3 -m unittest discover 2>&1 | tail -5"),
+        { toolCalls: [{ name: "edit", arguments: { path: "calc.py", edits: [{ oldText: "def subtract(a, b):\n    return a + b", newText: "def subtract(a, b):\n    return a - b" }] } }] },
+        say("Fixed the operator.\nSTATUS: DONE"),
+        // revision turn after reviewer feedback
+        write("README.md", "# Calculator\n\n```python\nfrom calc import add, subtract\nsubtract(5, 3)  # 2\n```\n"),
+        say("Documented usage.\nSTATUS: DONE"),
+      ],
+      reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("approve")],
+    },
+    options: { push: true },
+  },
+  // Empty remote (fresh GitHub repo); coder forgets the status line once (premature-stop nudge).
+  "empty-remote": {
+    seed: null,
+    task: "Create a tiny Python module greet.py with greet(name) returning 'Hello, <name>!' and unit tests.",
+    scripts: {
+      planner: [plan(null)],
+      coder: [
+        write("greet.py", "def greet(name):\n    return f'Hello, {name}!'\n"),
+        write("test_greet.py", "import unittest\nfrom greet import greet\n\n\nclass T(unittest.TestCase):\n    def test_greet(self):\n        self.assertEqual(greet('Ada'), 'Hello, Ada!')\n"),
+        say("Created the module and tests."),
+        bash("python3 -m unittest -q"),
+        say("All tests pass.\nSTATUS: DONE"),
+      ],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true },
+  },
+  blocked: {
+    seed: SEED,
+    task: TASK,
+    scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
+  },
+  "repair-exhausted": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [write("calc.py", CALC_BUGGY), write("test_calc.py", TEST), say("STATUS: DONE"), say("I think it is fine.\nSTATUS: DONE")],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 1, push: true },
+  },
+};
+
+const selected = scenarios[scenario];
+if (!selected) throw new Error(`unknown scenario ${scenario}`);
+const remote = makeRemote(selected.seed);
+const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer] };
+const seen: Role[] = [];
+const server = await startFakeOpenAIServer((request) => {
+  const role = roleOf(request);
+  seen.push(role);
+  return queues[role].shift();
+});
+mkdirSync(join(process.env.HOME!, ".fusion"), { recursive: true });
+writeFileSync(join(process.env.HOME!, ".fusion", "settings.json"), JSON.stringify({
+  customProviders: [{ id: "fake", name: "fake", apiType: "openai-compatible", baseUrl: server.baseUrl, apiKey: "offline", models: [{ id: "scripted", name: "scripted", contextWindow: 64000, maxTokens: 4096 }] }],
+}));
+
+const events: string[] = [];
+const { state, reportPath } = await runAutonomousTask({
+  repo: remote,
+  task: selected.task,
+  runsRoot: join(scratch, "runs"),
+  models: { planner: { provider: "fake", modelId: "scripted" }, coder: { provider: "fake", modelId: "scripted" }, reviewer: { provider: "fake", modelId: "scripted" } },
+  plannerTurnTimeoutMs: 60_000,
+  coderTurnTimeoutMs: 60_000,
+  onEvent: (event) => events.push(`${event.type}:${event.message}`),
+  ...selected.options,
+});
+await server.close();
+
+const remoteBranches = sh(remote, "branch", "--format=%(refname:short)").split("\n").filter(Boolean);
+const ws = state.workspace?.dir;
+const read = (file: string) => (ws && existsSync(join(ws, file)) ? readFileSync(join(ws, file), "utf8") : null);
+const result = {
+  state,
+  events,
+  report: readFileSync(reportPath, "utf8"),
+  remoteBranches,
+  remoteBranchFiles: state.pushed && state.workspace ? sh(remote, "ls-tree", "--name-only", state.workspace.branch).split("\n") : [],
+  workspaceStatus: ws ? sh(ws, "status", "--porcelain") : null,
+  files: { "calc.py": read("calc.py"), "README.md": read("README.md"), "greet.py": read("greet.py") },
+  candidatePatchExists: existsSync(join(state.runDir, "candidate.patch")),
+  leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length },
+  roleSequence: seen,
+  requestCount: server.requests.length,
+};
+console.log(`E2E_RESULT ${JSON.stringify(result)}`);
+process.exit(0);

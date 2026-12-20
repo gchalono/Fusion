@@ -1,0 +1,11 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Public surface of the standalone autonomous run pipeline (`fn run`).
+ */
+export { runAutonomousTask, loadRunState, resolveRunDir, defaultRunsRoot, newRunId } from "./pipeline.js";
+export type { AutonomousRunOptions, AutonomousRunResult, RunState, RunEvent, RunOutcome, RunPhase } from "./pipeline.js";
+export { parseModelRef, createRoleAgent, wrapSession } from "./agents.js";
+export type { AgentRole, ModelRef, RoleAgent, RoleAgentFactory, CreateRoleAgentOptions, AgentTurnResult, UsageTotals } from "./agents.js";
+export { renderReport } from "./report.js";
+export { startFakeOpenAIServer, lastMessageText } from "./fake-openai-server.js";
+export type { FakeTurn, FakeToolCall, FakeScriptEntry, FakeRequest, FakeOpenAIServer, FakeRouter } from "./fake-openai-server.js";

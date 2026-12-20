@@ -1,0 +1,465 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * `fn run` — one-shot autonomous coding pipeline: repository + natural-language assignment in, verified and independently reviewed branch (optionally a pull request) plus a report out, with no human intervention.
+ * Lifecycle: prepare workspace -> inspect -> plan -> implement -> verify/repair loop -> independent review (revise loop) -> commit to a dedicated branch -> push / PR -> report.
+ * Design decisions:
+ * - Runs standalone (no PostgreSQL task store, dashboard or scheduler) so it works from a plain checkout; it reuses Fusion's agent-session runtime and provider registry.
+ * - The controller, not the coder, decides success: it runs the verification command itself and a separate reviewer session (optionally a different model) must approve the diff.
+ * - Every phase transition is persisted to `<runDir>/state.json` and `events.jsonl`, so a crashed or interrupted run can be inspected and resumed (`fn run --resume <runId>`).
+ * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
+ * - Commands run on the host with the operator's permissions; this is not a sandbox for hostile repositories.
+ */
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
+import { createPullRequest } from "./github.js";
+import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
+import { runShell, tailText, type CommandResult } from "./process.js";
+import {
+  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, REVIEWER_SYSTEM_PROMPT,
+  codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  type Plan, type ReviewVerdict,
+} from "./prompts.js";
+import { renderReport } from "./report.js";
+import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, type Workspace } from "./workspace.js";
+
+export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
+export type RunOutcome = "success" | "failed" | "blocked" | "unapproved";
+
+export interface AutonomousRunOptions {
+  repo: string;
+  task: string;
+  /** Root for run directories. Default: ~/.fusion/runs */
+  runsRoot?: string;
+  runId?: string;
+  branch?: string;
+  baseBranch?: string;
+  verifyCommand?: string;
+  installCommand?: string;
+  models?: Partial<Record<AgentRole, ModelRef>>;
+  thinkingLevel?: string;
+  maxRepairIterations?: number;
+  maxReviewRounds?: number;
+  /** Per agent turn wall-clock limits. */
+  coderTurnTimeoutMs?: number;
+  plannerTurnTimeoutMs?: number;
+  maxToolCallsPerTurn?: number;
+  verifyTimeoutMs?: number;
+  skipReview?: boolean;
+  push?: boolean;
+  pr?: boolean;
+  draftPr?: boolean;
+  /** Test seam: replaces real model sessions. */
+  agentFactory?: RoleAgentFactory;
+  onEvent?: (event: RunEvent) => void;
+}
+
+export interface RunEvent {
+  at: string;
+  phase: RunPhase;
+  type: string;
+  message: string;
+  role?: AgentRole;
+}
+
+export interface VerificationRecord {
+  iteration: number;
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  passed: boolean;
+  durationMs: number;
+  outputTail: string;
+}
+
+export interface ReviewRecord {
+  round: number;
+  verdict: ReviewVerdict["verdict"];
+  summary: string;
+  issues: string[];
+}
+
+export interface RunState {
+  version: 1;
+  runId: string;
+  runDir: string;
+  task: string;
+  repo: string;
+  createdAt: string;
+  updatedAt: string;
+  phase: RunPhase;
+  completedPhases: RunPhase[];
+  workspace?: Workspace;
+  inspection?: Pick<RepoInspection, "fileCount" | "isEmpty" | "detectedVerifyCommand" | "detectedInstallCommand" | "languages">;
+  plan?: Plan;
+  verifyCommand?: string;
+  installCommand?: string;
+  coderStatus?: { status: string; reason?: string };
+  verifications: VerificationRecord[];
+  reviews: ReviewRecord[];
+  filesChanged: string[];
+  commit?: string;
+  pushed?: boolean;
+  prUrl?: string;
+  outcome?: RunOutcome;
+  failureReason?: string;
+  usage: Record<AgentRole, UsageTotals>;
+  models: Partial<Record<AgentRole, string>>;
+  durationMs?: number;
+}
+
+export interface AutonomousRunResult {
+  state: RunState;
+  reportPath: string;
+}
+
+class RunFailure extends Error {
+  constructor(message: string, readonly outcome: RunOutcome = "failed") {
+    super(message);
+  }
+}
+
+export function defaultRunsRoot(): string {
+  return process.env.FUSION_RUNS_DIR ?? join(homedir(), ".fusion", "runs");
+}
+
+function slugify(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
+}
+
+export function newRunId(task: string): string {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-");
+  return `${stamp}-${slugify(task).slice(0, 24)}-${randomBytes(2).toString("hex")}`;
+}
+
+export async function loadRunState(runDir: string): Promise<RunState> {
+  return JSON.parse(await readFile(join(runDir, "state.json"), "utf8")) as RunState;
+}
+
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Resolve a `--resume` argument: an absolute/relative run directory or a run id under the runs root.
+ */
+export function resolveRunDir(value: string, runsRoot = defaultRunsRoot()): string {
+  if (existsSync(join(value, "state.json"))) return value;
+  const candidate = join(runsRoot, value);
+  if (existsSync(join(candidate, "state.json"))) return candidate;
+  throw new Error(`No run found for "${value}" (looked in ${value} and ${candidate})`);
+}
+
+export async function runAutonomousTask(options: AutonomousRunOptions): Promise<AutonomousRunResult> {
+  const runsRoot = options.runsRoot ?? defaultRunsRoot();
+  const runId = options.runId ?? newRunId(options.task);
+  const runDir = join(runsRoot, runId);
+  await mkdir(runDir, { recursive: true });
+  const now = new Date().toISOString();
+  const state: RunState = existsSync(join(runDir, "state.json"))
+    ? await loadRunState(runDir)
+    : {
+      version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
+      phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
+      usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
+      models: Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"])),
+    };
+  const resumed = state.completedPhases.length > 0;
+  return new AutonomousRun(options, state, resumed).execute();
+}
+
+class AutonomousRun {
+  private readonly factory: RoleAgentFactory;
+  private readonly started = Date.now();
+  private coder?: RoleAgent;
+
+  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean) {
+    this.factory = options.agentFactory ?? createRoleAgent;
+  }
+
+  private get runDir(): string {
+    return this.state.runDir;
+  }
+
+  private async save(): Promise<void> {
+    this.state.updatedAt = new Date().toISOString();
+    await writeFile(join(this.runDir, "state.json"), `${JSON.stringify(this.state, null, 2)}\n`);
+  }
+
+  private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
+    const event: RunEvent = { at: new Date().toISOString(), phase: this.state.phase, type, message, ...(role ? { role } : {}) };
+    this.options.onEvent?.(event);
+    await appendFile(join(this.runDir, "events.jsonl"), `${JSON.stringify(event)}\n`).catch(() => {});
+  }
+
+  private async enter(phase: RunPhase): Promise<void> {
+    this.state.phase = phase;
+    await this.save();
+    await this.emit("phase", phase);
+  }
+
+  private async complete(phase: RunPhase): Promise<void> {
+    if (!this.state.completedPhases.includes(phase)) this.state.completedPhases.push(phase);
+    await this.save();
+  }
+
+  private done(phase: RunPhase): boolean {
+    return this.state.completedPhases.includes(phase);
+  }
+
+  private async agent(role: AgentRole, systemPrompt: string, cwd: string): Promise<RoleAgent> {
+    const coding = role === "coder";
+    return this.factory({
+      role,
+      cwd,
+      systemPrompt,
+      model: this.options.models?.[role],
+      thinkingLevel: this.options.thinkingLevel,
+      turnTimeoutMs: coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000,
+      maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : 40),
+      onEvent: (event) => { void this.emit(`agent-${event.type}`, event.detail, event.role); },
+    });
+  }
+
+  private addUsage(agent: RoleAgent, before: UsageTotals): void {
+    const now = agent.usage();
+    const total = this.state.usage[agent.role];
+    total.inputTokens += now.inputTokens - before.inputTokens;
+    total.outputTokens += now.outputTokens - before.outputTokens;
+    total.costUsd += now.costUsd - before.costUsd;
+    total.modelCalls += now.modelCalls - before.modelCalls;
+  }
+
+  /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
+  private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
+    const before = agent.usage();
+    const result = await agent.prompt(prompt);
+    this.addUsage(agent, before);
+    await this.save();
+    if (result.error && result.stopReason === "error") throw new RunFailure(`${agent.role} model error: ${result.error}`);
+    return result;
+  }
+
+  async execute(): Promise<AutonomousRunResult> {
+    try {
+      if (this.resumed) await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ")}`);
+      const ws = await this.prepare();
+      const inspection = await inspectRepository(ws.dir);
+      await this.plan(ws, inspection);
+      await this.implementVerifyReview(ws);
+      await this.commit(ws);
+      await this.deliver(ws);
+      this.state.outcome ??= "success";
+      await this.enter("done");
+    } catch (error) {
+      const failure = error instanceof RunFailure ? error : new RunFailure(error instanceof Error ? error.message : String(error));
+      this.state.outcome = failure.outcome;
+      this.state.failureReason = failure.message;
+      await this.emit("failed", failure.message);
+      // Preserve whatever the coder produced so the operator can inspect it.
+      if (this.state.workspace && existsSync(this.state.workspace.dir)) {
+        const diff = await diffAgainstBase(this.state.workspace).catch(() => "");
+        if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
+      }
+    } finally {
+      await this.coder?.dispose();
+      this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
+      await this.save();
+    }
+    const reportPath = join(this.runDir, "report.md");
+    await writeFile(reportPath, renderReport(this.state));
+    await this.emit("report", reportPath);
+    return { state: this.state, reportPath };
+  }
+
+  private async prepare(): Promise<Workspace> {
+    if (this.done("preparing") && this.state.workspace && existsSync(this.state.workspace.dir)) return this.state.workspace;
+    await this.enter("preparing");
+    const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
+    const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
+    this.state.workspace = ws;
+    await this.emit("workspace", `${ws.repo} -> ${ws.dir} (base ${ws.baseBranch}${ws.remoteWasEmpty ? ", remote was empty" : ""}, branch ${ws.branch})`);
+    await this.complete("preparing");
+    return ws;
+  }
+
+  private async plan(ws: Workspace, inspection: RepoInspection): Promise<void> {
+    this.state.inspection = {
+      fileCount: inspection.fileCount, isEmpty: inspection.isEmpty, languages: inspection.languages,
+      detectedVerifyCommand: inspection.detectedVerifyCommand, detectedInstallCommand: inspection.detectedInstallCommand,
+    };
+    if (this.done("planning") && this.state.plan) return;
+    await this.enter("planning");
+    const planner = await this.agent("planner", PLANNER_SYSTEM_PROMPT, ws.dir);
+    try {
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection));
+      if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`);
+      this.state.plan = parsePlan(result.text, this.state.task);
+    } finally {
+      await planner.dispose();
+    }
+    // Operator flags win, then the planner's choice, then deterministic detection.
+    this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
+    this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
+    await writeFile(join(this.runDir, "plan.json"), `${JSON.stringify(this.state.plan, null, 2)}\n`);
+    await this.emit("plan", `${this.state.plan.title} (${this.state.plan.steps.length} steps; verify: ${this.state.verifyCommand ?? "none yet"})`);
+    await this.complete("planning");
+  }
+
+  private async coderTurn(prompt: string): Promise<void> {
+    const coder = this.coder!;
+    let result = await this.turn(coder, prompt);
+    let status = parseStatus(result.text);
+    // Premature termination guard: a turn that ends without the status line (or was cut off) gets bounded nudges to keep working.
+    for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
+      await this.emit("nudge", result.error ? `coder turn ended abnormally (${result.error}); asking it to continue` : "coder stopped without a status line; asking it to continue", "coder");
+      result = await this.turn(coder, statusNudgePrompt());
+      status = parseStatus(result.text);
+    }
+    this.state.coderStatus = status;
+    await this.save();
+    if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+  }
+
+  private installedManifestKey?: string;
+
+  private async maybeInstall(ws: Workspace): Promise<void> {
+    if (!this.state.installCommand) return;
+    const key = (await git(ws.dir, ["hash-object", ...["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"].filter((f) => existsSync(join(ws.dir, f)))])).output;
+    if (key === this.installedManifestKey) return;
+    await this.emit("install", this.state.installCommand);
+    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000 });
+    this.installedManifestKey = key;
+    if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
+  }
+
+  private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
+    if (!this.state.verifyCommand) {
+      // The coder may have created tests; try detection again before giving up on automated verification.
+      const inspection = await inspectRepository(ws.dir);
+      this.state.verifyCommand = inspection.detectedVerifyCommand ?? detectCommands(inspection.files, inspection.manifests).verify;
+      this.state.installCommand ??= inspection.detectedInstallCommand;
+      if (!this.state.verifyCommand) return undefined;
+      await this.emit("verify-detected", this.state.verifyCommand);
+    }
+    await this.maybeInstall(ws);
+    // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
+    const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
+    const result: CommandResult = await runShell(this.state.verifyCommand, {
+      cwd: ws.dir, timeoutMs: this.options.verifyTimeoutMs ?? 10 * 60_000, maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
+    }).finally(() => rm(pycache, { recursive: true, force: true }));
+    const record: VerificationRecord = {
+      iteration, command: this.state.verifyCommand, exitCode: result.exitCode, timedOut: result.timedOut,
+      passed: result.exitCode === 0 && !result.timedOut, durationMs: result.durationMs, outputTail: tailText(result.output, 6000),
+    };
+    this.state.verifications.push(record);
+    await writeFile(join(this.runDir, `verify-${this.state.verifications.length}.log`), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
+    await this.emit(record.passed ? "verify-passed" : "verify-failed", `${record.command} -> ${record.timedOut ? "timeout" : `exit ${record.exitCode}`} (${Math.round(record.durationMs / 1000)}s)`);
+    await this.save();
+    return record;
+  }
+
+  /** Verify; on failure feed the output back to the coder and retry, bounded by maxRepairIterations. */
+  private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
+    await this.enter("verifying");
+    const maxRepairs = this.options.maxRepairIterations ?? 3;
+    for (let iteration = 0; ; iteration++) {
+      const record = await this.verifyOnce(ws, iteration);
+      if (!record || record.passed) return record;
+      if (iteration >= maxRepairs) throw new RunFailure(`verification still failing after ${maxRepairs} repair attempts: ${record.command}`);
+      await this.enter("coding");
+      await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}`, "coder");
+      await this.coderTurn(repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut));
+      await this.enter("verifying");
+    }
+  }
+
+  private async implementVerifyReview(ws: Workspace): Promise<void> {
+    if (this.done("reviewing")) return;
+    this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
+    await this.enter("coding");
+    await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
+    let verification = await this.verifyWithRepairs(ws);
+    await this.complete("coding");
+
+    const maxRounds = this.options.skipReview ? 0 : this.options.maxReviewRounds ?? 2;
+    for (let round = 1; ; round++) {
+      const files = await changedFiles(ws);
+      this.state.filesChanged = files;
+      if (files.length === 0) throw new RunFailure("the coder finished without changing any files");
+      if (maxRounds === 0) break;
+      await this.enter("reviewing");
+      const verdict = await this.review(ws, verification);
+      this.state.reviews.push({ round, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues });
+      await this.emit("review", `round ${round}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
+      await this.save();
+      if (verdict.verdict === "approve") break;
+      if (round >= maxRounds) {
+        this.state.outcome = "unapproved";
+        await this.emit("unapproved", `reviewer did not approve after ${maxRounds} rounds; changes are committed locally but not pushed`);
+        break;
+      }
+      await this.enter("coding");
+      await this.coderTurn(revisionPrompt(verdict.issues, verdict.summary));
+      verification = await this.verifyWithRepairs(ws);
+    }
+    await this.complete("reviewing");
+  }
+
+  private async review(ws: Workspace, verification: VerificationRecord | undefined): Promise<ReviewVerdict> {
+    const diff = await diffAgainstBase(ws);
+    const diffForReview = diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[... diff truncated; ${diff.length - 60_000} more characters — inspect files directly ...]` : diff;
+    const verificationText = verification
+      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
+      : "No automated verification command exists for this repository; judge test adequacy yourself.";
+    const reviewer = await this.agent("reviewer", REVIEWER_SYSTEM_PROMPT, ws.dir);
+    try {
+      const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText));
+      return parseReview(result.text);
+    } finally {
+      await reviewer.dispose();
+    }
+  }
+
+  private async commit(ws: Workspace): Promise<void> {
+    if (this.done("committing") && this.state.commit) return;
+    await this.enter("committing");
+    const diff = await diffAgainstBase(ws);
+    await writeFile(join(this.runDir, "changes.patch"), diff);
+    const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
+    const message = `${title}\n\nAutonomous Fusion run ${this.state.runId}.\n\nAssignment:\n${this.state.task}\n`;
+    this.state.commit = await commitAll(ws.dir, message);
+    this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
+    await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
+    await this.complete("committing");
+  }
+
+  private async deliver(ws: Workspace): Promise<void> {
+    if (!this.options.push && !this.options.pr) return;
+    await this.enter("delivering");
+    const lastVerification = this.state.verifications[this.state.verifications.length - 1];
+    if (this.state.outcome === "unapproved" || (lastVerification && !lastVerification.passed)) {
+      await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
+      return;
+    }
+    if (!this.state.pushed) {
+      await pushBranch(ws, ws.remoteWasEmpty);
+      this.state.pushed = true;
+      await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
+      await this.save();
+    }
+    if (this.options.pr && !this.state.prUrl) {
+      const gh = parseGitHubRepo(ws.repo);
+      if (!gh) {
+        await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
+        return;
+      }
+      this.state.prUrl = await createPullRequest({
+        ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
+        body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
+      }, ws.dir);
+      await this.emit("pr", this.state.prUrl);
+    }
+    await this.complete("delivering");
+  }
+}
