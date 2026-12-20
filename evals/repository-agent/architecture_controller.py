@@ -1,4 +1,4 @@
-"""Experimental, offline-only orchestration seam; no model gateway or live CLI.
+"""Experimental orchestration seam; no model transport, credential loader or live CLI.
 
 FNXC:AdaptiveExecution 2026-12-20-07:39:
 Compare ranked surgical repair against full-context replacement with identical
@@ -41,6 +41,19 @@ class ScriptedRuntime:
         return self.handler(request)
 
 
+class SupervisedRuntime:
+    """FNXC:AdaptiveSupervisor 2026-12-20-19:56:
+    Only the separately authorized supervisor owns dispatch and counts.
+    Never label its contact attempts as confirmed billing.
+    """
+    def __init__(self, handler, contacts):
+        self.handler=handler
+        self.contacts=contacts
+
+    def complete(self, request, timeout):
+        return self.handler(request, timeout)
+
+
 def replace_all(snapshot, files, edits, remaining):
     if type(edits) is not list or not 1 <= len(edits) <= remaining:
         raise Refused("replacement_count")
@@ -76,8 +89,10 @@ def checkpoint(session, round_number):
 
 def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, probe, compare,
         limits=Limits()):
-    if arm not in ("standalone","fusion","adaptive") or type(runtime) is not ScriptedRuntime:
-        raise Refused("offline_runtime_required")
+    if arm not in ("standalone","fusion","adaptive") or type(runtime) not in (ScriptedRuntime,SupervisedRuntime):
+        raise Refused("unsupported_runtime")
+    supervised=type(runtime) is SupervisedRuntime
+    contacts_before=runtime.contacts() if supervised else 0
     output = make_output(repo,output)
     context = RepositoryContext(snapshot)
     catalog = public_catalog(snapshot)
@@ -98,6 +113,9 @@ def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, pr
         "paid_model_requests":0,"local_passed":False,"independent_passed":0,
         "independent_tests":len(vectors),"case_sha256":digest(canonical(vectors)),
         "baseline_sha256":fingerprint(snapshot.files),"failure":None}
+    if supervised:
+        result["classification"]="SUPERVISED_SYNTHETIC_REPOSITORY_REVIEW_ONLY"
+        result.pop("paid_model_requests")
     edit_operations = 0
     specification = Specification([Requirement("behavior",objective,("independent_cases",))])
     result["specification_sha256"] = specification.sha
@@ -127,7 +145,7 @@ def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, pr
                 result.setdefault("routes",[]).append({"context":mode,"edit_format":edit_format})
             result["requests"] += 1
             result["context_bytes"] += len(canonical(request))
-            response = runtime.complete(request)
+            response = (runtime.complete(request,session.remaining()) if supervised else runtime.complete(request))
             session.remaining()
             if type(response) is not dict or response.get("finish")!="complete" or set(response)!={"finish","edits"}:
                 raise Refused("truncated_or_invalid_response")
@@ -184,6 +202,8 @@ def run(repo, snapshot, objective, vectors, output, *, arm, runtime, checker, pr
         session.status="INCOMPLETE"
         session.failure_code=result["failure"]
     session.finish()
+    if supervised:
+        result["provider_contact_attempts_recorded"]=runtime.contacts()-contacts_before
     result["elapsed_ms"]=round((time.monotonic()-start)*1000)
     result["changed_files"]=[p for p in snapshot.paths if session.files[p]!=snapshot.files[p]]
     private_new(output/"result.json",canonical(result))
