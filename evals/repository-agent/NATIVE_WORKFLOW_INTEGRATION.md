@@ -73,3 +73,12 @@ The smoke goes through native GateNodeRunner, executeScriptWorkflowStep, and
 runConfiguredCommand with a fake store, using actual candidate verification.
 It is not a daemon/DB or whole-graph production run. Native model configuration
 is only checked at the launch/resume argument boundary, not a provider call.
+
+## Verified Codespaces checkpoint
+
+Source commit: `3b12a788f43724dab29e4c2bc9660ae4e3315530`, recovered in /workspaces/Fusion-architecture-adaptive on wip/native-architecture-validation from the fork; remote tip matched. Pre-existing historical artifact manifest/preflight remains unresolved; this is independent source development.
+
+- 33/33 targeted Python regression tests passed (47.247s), including 8/8 native worktree controls with the real isolated probe.
+- Native GateNodeRunner, executeScriptWorkflowStep and runConfiguredCommand: three dispatches with a fake store; correct candidate 12/12, wrong candidate and unauthorized entry blocked. Pi launch/resume arguments for openai/gpt-6-luna checked, no Pi process or provider request. Cached dependencies from run6 e8fbecd79; package manifests and pnpm lock unchanged, current engine source used, cached core lacks newer repository-context code. No full native daemon/DB or typecheck.
+- Browser suite 3/3 passing, 0 skipped, including real loopback journey on Playwright Core 1.60.0 / Chromium headless 148.0.7778.96; browser installed in temporary external directory only, not a production workflow browser gate or OS network-isolation proof.
+- No new paid requests or production settings changes. Main unchanged. Historical manifest failure not repaired. Native live runtime gateway binding, adaptive controller deployment, full graph lifecycle/merge proof and matched live evaluation remain pending.
