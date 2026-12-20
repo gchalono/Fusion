@@ -55,6 +55,8 @@ Reliability built into every agent turn: automatic continuation when output is t
 --runs-dir <dir>          Run state location (default ~/.fusion/runs or $FUSION_RUNS_DIR)
 --resume <run-id|dir>     Continue an interrupted run from its last completed phase
 --json                    Print final state as JSON
+--max-duration-minutes <n> Wall-clock limit for the whole run
+--max-cost-usd <usd>      Spending guard (requires --price-input and --price-output; see below)
 ```
 
 Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error.
@@ -70,6 +72,34 @@ fn run --repo o/r --task "..." --coder-model openai/gpt-4.1-mini --reviewer-mode
 ```
 
 Note: a Claude.ai / Claude Code subscription is not an Anthropic API key; `anthropic/...` models need API credentials.
+
+## Spending guard
+
+Paid runs should always be bounded:
+
+```bash
+fn run --repo o/r --task "..." --model openai/gpt-6-luna \
+  --max-cost-usd 0.50 --price-input 0.10 --price-output 0.50 --price-cached 0.01 --price-cache-write 0.125 \
+  --long-context-threshold 272000 --price-long-input 0.20 --price-long-output 0.75 \
+  --max-output-tokens 16000 --budget-ledger ~/.fusion/budget.json --budget-ceiling 2 --max-duration-minutes 45
+```
+
+- Prices are in USD per 1M tokens, and you must supply them; the guard never assumes registry prices. An unset cache-write price defaults to 1.25× the input price.
+- Every request is intercepted before it is sent:
+  - its output-token limit is capped at `--max-output-tokens`;
+  - its worst-case cost is reserved against the remaining budget, counting other in-flight reservations;
+  - a request that does not fit is refused, and the run ends `budget_exhausted` with its state preserved.
+- After each response, the reservation is replaced by the actual cost: the larger of the guard's own price computation and the provider-reported cost. A request that errors without usage keeps its full reservation.
+- `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization.
+- Auto-compaction is disabled under a guard, because compaction calls bypass the pre-transport hook.
+
+## Network proxies
+
+When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls.
+
+## Live validation
+
+The first live run, GPT-6 Luna building an expense-tracker CLI in `gchalono/test-app`, is recorded with full traces and metrics in [`docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/`](live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md).
 
 ## Run artifacts
 

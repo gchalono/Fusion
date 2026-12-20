@@ -18,6 +18,7 @@ clone → inspect → plan (read-only agent) → implement (coding agent) → co
 
 - **P0:** real external repo access (any git URL / `owner/repo` / local path, empty remotes supported), working CLI entry point, real file editing and shell via the Pi tool loop, push and PR creation.
 - **P1:** truncation continuation; per-turn deadline and tool cap; premature-stop guard (`STATUS: DONE|BLOCKED` contract plus bounded nudges); the controller verifies independently instead of trusting the coder; the reviewer fails closed; checkpointed `state.json` and `events.jsonl` with `--resume`; usage and cost per role; failed runs keep `candidate.patch`; only verified and approved work is pushed.
+- **Spending guard:** `--max-cost-usd` with explicit prices. Every request is intercepted before transport. Its output limit is capped, and its worst-case cost is reserved against the limit, pending requests included. A request that cannot fit is refused with `FUSION_BUDGET_EXHAUSTED`. Settlement charges actual usage and never less than the provider-reported cost; an errored request keeps its full reservation. A shared ledger (`--budget-ledger`, `--budget-ceiling`) caps cumulative spend across runs. `--max-duration-minutes` bounds wall-clock time.
 - **Provider-agnostic:** any `provider/model` Fusion supports (OpenAI, Anthropic, OpenRouter, Gemini, custom OpenAI/Anthropic-compatible endpoints), configurable per role (`--planner-model`, `--coder-model`, `--reviewer-model`).
 
 ## 3. Evidence (all measured in this session)
@@ -30,19 +31,27 @@ clone → inspect → plan (read-only agent) → implement (coding agent) → co
 | CLI e2e, scripted model | `tsx packages/cli/src/bin.ts run ... --push` against a local bare remote | exit 0, branch pushed, report written |
 | Regression | engine merge-gate suite `test:core` | 464/464 pass |
 | Regression | `run-static-gate-checks` (16 validators), FNXC date check, eslint and tsc on touched packages | pass |
-| **Live model run** | — | **NOT performed**: no authorized API credential in this environment |
+| **Live model run** | `fn run` with `openai/gpt-6-luna` on gchalono/test-app (expense-tracker CLI), see [`docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/`](docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md) | **Success**: https://github.com/gchalono/test-app/pull/1. Verified (8/8 tests), approved in review round 1, 8 model calls, 44 s, $0.0045. Independent audit confirms all 8 requirements. |
+
+The live validation found three orchestration defects, each fixed with regression coverage before the successful run:
+1. The Pi runtime's undici@8 replaced Node's proxy-aware dispatcher, so all model traffic bypassed `HTTPS_PROXY` (`98302f2f`).
+2. The guard billed cache-write tokens at the input rate and undercharged (`98302f2f`).
+3. Fresh reviewers drip-fed findings across rounds and never converged (`384fc5cc`; run 1 ended `unapproved` and was correctly not pushed).
+
+The cumulative ledger stands at $0.0365 of the $2 authorization; the estimated actual provider spend is about $0.015.
 
 The offline e2e replaces only the model; Pi sessions, tool execution, `python3 -m unittest`, and git clone, commit and push are real. It proves the plumbing, not model quality. Two real bugs were found this way and fixed: a stale `.pyc` masking a same-size edit during verification, and a status marker spliced onto a sentence by a truncation continuation.
 
 ## 4. Blockers
 
-1. **Live inference credential and spend authorization.** This container has no `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or similar. A Claude for Education or Claude Code subscription is not API access. The first real `fn run` on test-app needs an API key plus explicit approval for paid calls. Expected cost for a small task on a mid-tier model is roughly 20–60 model calls.
+1. ~~Live inference credential~~: resolved. The OpenAI key is a network secret on the `Fusion` cloud environment and the egress proxy injects it. Run with `OPENAI_API_KEY=proxy-injected`; the real key never enters the process. Further paid runs need fresh operator authorization: about $1.96 of the current $2 authorization remains.
 2. Building the full workspace needs `codeload.github.com/whiskeysockets/eslint-config`, a WhatsApp-plugin dev dependency that this sandbox's proxy blocks. Workaround: `pnpm install --frozen-lockfile --filter '!@fusion-plugin-examples/whatsapp-chat'`, then build with the same filter.
 
 ## 5. Next priorities
 
-1. Live run on test-app with an authorized key: `fn run --repo gchalono/test-app --task "<small CLI + tests>" --model <provider/model> --pr`. Then climb the ladder: multi-file feature, bug fix, test creation, refactor, small app.
-2. Tune prompts and limits from real transcripts in `events.jsonl` (tool caps, repair and review rounds, model choice per role).
-3. Optional sandboxing (container or bubblewrap) for untrusted repos; today commands run on the host.
-4. P2: plan decomposition into subtasks with parallel coders for large assignments; retrieval of repo context beyond the static tree; carrying failed-attempt learnings into the repair prompt.
-5. Decide what to keep from `evals/`. The signing, ledger and gateway layer was the main obstacle to running anything. Reuse its frozen task fixtures as `fn run` regression tasks rather than extending the ceremony.
+1. Climb the difficulty ladder on real repositories. The next assignment is in `docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md` § Next assignment: modify existing code under existing tests, rather than greenfield work.
+2. Review depth: a single cheap-model pass approved code with real but non-blocking weaknesses (case-sensitive summary buckets, float money, non-atomic writes). Consider a stronger reviewer model per role (`--reviewer-model`) or a requirements checklist the reviewer must tick item by item.
+3. Tune prompts and limits from real transcripts in `events.jsonl` (tool caps, repair and review rounds, model choice per role).
+4. Optional sandboxing (container or bubblewrap) for untrusted repos; today commands run on the host.
+5. P2: plan decomposition into subtasks with parallel coders for large assignments; retrieval of repo context beyond the static tree; carrying failed-attempt learnings into the repair prompt.
+6. Decide what to keep from `evals/`. The signing, ledger and gateway layer was the main obstacle to running anything. Reuse its frozen task fixtures as `fn run` regression tasks rather than extending the ceremony.
