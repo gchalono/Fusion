@@ -38,4 +38,13 @@ describe("parseRunArgs", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--model", "gpt-4.1"]).error).toMatch(/provider\/model/);
     expect(parseRunArgs(["--help"]).help).toBe(true);
   });
+
+  it("builds the spending guard and duration limit, requiring prices", () => {
+    const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1.5", "--price-input", "0.1", "--price-output", "0.5", "--price-cached", "0.01", "--max-output-tokens", "8000", "--budget-ledger", "/tmp/l.json", "--budget-ceiling", "2", "--max-duration-minutes", "30"]);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options?.budget).toEqual({ maxCostUsd: 1.5, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 8000, ledgerPath: "/tmp/l.json", ledgerCeilingUsd: 2 });
+    expect(parsed.options?.maxDurationMs).toBe(30 * 60_000);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1"]).error).toMatch(/--price-input/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);
+  });
 });

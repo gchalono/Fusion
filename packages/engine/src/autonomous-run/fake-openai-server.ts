@@ -18,6 +18,8 @@ export interface FakeTurn {
   toolCalls?: FakeToolCall[];
   /** Simulate output truncation (finish_reason "length"). */
   truncated?: boolean;
+  /** Override reported token usage (default 100 prompt / 20 completion). */
+  usage?: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number };
 }
 
 /** A turn, or a function deciding the turn from the incoming request body. */
@@ -89,7 +91,12 @@ export async function startFakeOpenAIServer(script: FakeScriptEntry[] | FakeRout
       function: { name: call.name, arguments: JSON.stringify(call.arguments) },
     }));
     const finishReason = turn.truncated ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop";
-    const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 };
+    const prompt = turn.usage?.prompt_tokens ?? 100;
+    const completion = turn.usage?.completion_tokens ?? 20;
+    const usage = {
+      prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion,
+      ...(turn.usage?.cached_tokens ? { prompt_tokens_details: { cached_tokens: turn.usage.cached_tokens } } : {}),
+    };
     const id = `chatcmpl-${requests.length}`;
     if (!body.stream) {
       res.writeHead(200, { "content-type": "application/json" });

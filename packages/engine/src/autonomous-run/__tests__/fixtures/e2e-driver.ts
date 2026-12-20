@@ -84,7 +84,8 @@ const scenarios: Record<string, Scenario> = {
       ],
       reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("approve")],
     },
-    options: { push: true },
+    // Generous guard: proves every request passes through the pre-transport hook and is settled.
+    options: { push: true, budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000 } },
   },
   // Empty remote (fresh GitHub repo); coder forgets the status line once (premature-stop nudge).
   "empty-remote": {
@@ -107,6 +108,17 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
+  },
+  // Spending guard: the planner's (scripted) usage leaves less than one worst-case coder reservation, so the coder request must be refused before transport.
+  budget: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 22000 } }],
+      coder: [write("calc.py", CALC_FIXED), say("STATUS: DONE")],
+      reviewer: [],
+    },
+    options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   "repair-exhausted": {
     seed: SEED,
@@ -163,6 +175,7 @@ const result = {
   leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length },
   roleSequence: seen,
   requestCount: server.requests.length,
+  outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);
 process.exit(0);

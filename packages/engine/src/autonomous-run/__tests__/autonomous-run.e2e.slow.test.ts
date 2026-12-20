@@ -50,6 +50,22 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.workspaceStatus).toBe("");
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
     expect(r.report).toContain("PASSED");
+    // Every request went through the spending guard's pre-transport hook, was capped, and was settled.
+    expect(r.state.budget.reservations).toBe(r.requestCount);
+    expect(r.state.budget.settled).toBe(r.requestCount);
+    expect(r.state.budget.pendingUsd).toBe(0);
+    expect(new Set(r.outputCaps)).toEqual(new Set([4000]));
+  });
+
+  it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
+    const r = runScenario("budget");
+    expect(r.state.outcome).toBe("budget_exhausted");
+    expect(r.requestCount).toBe(1);
+    expect(r.leftover.coder).toBe(2);
+    expect(r.state.budget.refused).toBeGreaterThanOrEqual(1);
+    expect(r.state.budget.committedUsd).toBeLessThanOrEqual(0.0115);
+    expect(r.outputCaps).toEqual([1000]);
+    expect(r.remoteBranches).toEqual(["main"]);
   });
 
   it("handles an empty remote, nudges a coder that stops without a status, and detects tests it created", () => {

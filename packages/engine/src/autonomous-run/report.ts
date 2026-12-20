@@ -51,12 +51,29 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   lines.push("");
 
-  lines.push("## Model usage (provider-reported)", "", "| Role | Model | Calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|---|");
+  lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|");
+  const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: 0 };
   for (const role of ["planner", "coder", "reviewer"] as const) {
     const u = state.usage[role];
-    lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
+    for (const key of Object.keys(total) as Array<keyof typeof total>) total[key] += u[key] ?? 0;
+    lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
   }
-  lines.push("");
+  lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
+  const repairs = state.verifications.filter((v) => !v.passed).length;
+  lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
+  if (state.budget) {
+    const b = state.budget;
+    lines.push(
+      "## Spending guard",
+      "",
+      `- Limit for this run: $${b.limitUsd.toFixed(4)} (prior ledger spend $${b.priorLedgerUsd.toFixed(4)})`,
+      `- Committed: $${b.committedUsd.toFixed(6)}; still reserved (unsettled): $${b.pendingUsd.toFixed(6)}`,
+      `- Requests reserved: ${b.reservations}, settled: ${b.settled}, refused: ${b.refused}`,
+      `- Prices (USD / 1M tokens): input ${b.pricing.inputPer1M}, cached ${b.pricing.cachedInputPer1M ?? b.pricing.inputPer1M}, output ${b.pricing.outputPer1M}; output cap ${b.maxOutputTokensPerCall} tokens/call`,
+      "- Costs are computed from provider-reported tokens at these prices; they are not a billing statement.",
+      "",
+    );
+  }
   if (options.forPullRequest) lines.push("_Generated autonomously by `fn run`. Review before merging._");
   return `${lines.join("\n")}\n`;
 }

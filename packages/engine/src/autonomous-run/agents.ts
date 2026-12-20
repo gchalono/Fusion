@@ -9,6 +9,7 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
+import type { BudgetGuard } from "./budget.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
 
@@ -26,14 +27,18 @@ export function parseModelRef(value: string | undefined): ModelRef | undefined {
 }
 
 export interface UsageTotals {
+  /** All input tokens, cached included. */
   inputTokens: number;
+  cachedInputTokens: number;
   outputTokens: number;
+  /** Cost: budget-guard pricing when a guard is active, else provider/registry-reported cost. */
   costUsd: number;
   modelCalls: number;
+  toolCalls: number;
 }
 
 export function emptyUsage(): UsageTotals {
-  return { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0 };
+  return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 0 };
 }
 
 export interface AgentTurnResult {
@@ -67,6 +72,8 @@ export interface CreateRoleAgentOptions {
   maxToolCallsPerTurn: number;
   maxContinuations?: number;
   onEvent?: AgentEventSink;
+  /** Shared spending guard; when set every request is reserved before transport and auto-compaction (which bypasses the hook) is disabled. */
+  budget?: BudgetGuard;
 }
 
 /** The subset of Pi session events this wrapper consumes. */
@@ -94,12 +101,15 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   const totals = emptyUsage();
   const maxContinuations = options.maxContinuations ?? 3;
   // Mutated from the session event callback; kept in an object so control-flow narrowing does not assume it is unchanged.
+  const budget = options.budget;
+  if (budget) installBudgetHook(session, budget);
   const turn: { lastAssistant?: { content?: unknown; stopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string } = { toolCalls: 0 };
 
   const unsubscribe = session.subscribe((raw) => {
     const event = raw as unknown as SessionEventLike;
     if (event.type === "tool_execution_start") {
       turn.toolCalls += 1;
+      totals.toolCalls += 1;
       options.onEvent?.({ role: options.role, type: "tool", detail: `${event.toolName}${summarizeArgs(event.args)}` });
       if (turn.toolCalls > options.maxToolCallsPerTurn && !turn.abortReason) {
         turn.abortReason = `tool call limit (${options.maxToolCallsPerTurn}) exceeded`;
@@ -111,9 +121,10 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       totals.modelCalls += 1;
       if (usage) {
         totals.inputTokens += (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+        totals.cachedInputTokens += usage.cacheRead ?? 0;
         totals.outputTokens += usage.output ?? 0;
-        totals.costUsd += usage.cost?.total ?? 0;
       }
+      totals.costUsd += budget ? budget.settle(usage) : usage?.cost?.total ?? 0;
       const text = assistantText(event.message).trim();
       if (text) options.onEvent?.({ role: options.role, type: "text", detail: text });
     }
@@ -166,6 +177,21 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       unsubscribe?.();
       await Promise.resolve((session as { dispose?: () => unknown }).dispose?.()).catch(() => {});
     },
+  };
+}
+
+/**
+ * FNXC:AutonomousRunBudget 2026-12-20-22:05:
+ * Fail closed: a budgeted session without the pre-transport hook could spend unaccounted money, so refuse to run it.
+ */
+function installBudgetHook(session: AgentSession, budget: BudgetGuard): void {
+  const agent = (session as unknown as { agent?: { onPayload?: (payload: unknown, model: unknown) => unknown } }).agent;
+  if (!agent) throw new Error("budget guard requires a Pi agent session with a payload hook");
+  (session as unknown as { setAutoCompactionEnabled?: (enabled: boolean) => void }).setAutoCompactionEnabled?.(false);
+  const previous = agent.onPayload;
+  agent.onPayload = async (payload: unknown, model: unknown) => {
+    const value = previous ? ((await previous.call(agent, payload, model)) ?? payload) : payload;
+    return budget.guardPayload(value as Record<string, unknown>);
   };
 }
 

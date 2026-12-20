@@ -15,6 +15,7 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
+import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
 import { runShell, tailText, type CommandResult } from "./process.js";
@@ -27,7 +28,7 @@ import { renderReport } from "./report.js";
 import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
-export type RunOutcome = "success" | "failed" | "blocked" | "unapproved";
+export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "budget_exhausted" | "timed_out";
 
 export interface AutonomousRunOptions {
   repo: string;
@@ -49,6 +50,10 @@ export interface AutonomousRunOptions {
   maxToolCallsPerTurn?: number;
   verifyTimeoutMs?: number;
   skipReview?: boolean;
+  /** Application-level spending guard shared by every role (see budget.ts). */
+  budget?: BudgetOptions;
+  /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
+  maxDurationMs?: number;
   push?: boolean;
   pr?: boolean;
   draftPr?: boolean;
@@ -108,6 +113,7 @@ export interface RunState {
   failureReason?: string;
   usage: Record<AgentRole, UsageTotals>;
   models: Partial<Record<AgentRole, string>>;
+  budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
   durationMs?: number;
 }
 
@@ -172,9 +178,27 @@ class AutonomousRun {
   private readonly factory: RoleAgentFactory;
   private readonly started = Date.now();
   private coder?: RoleAgent;
+  private readonly budget?: BudgetGuard;
+  private readonly deadline?: number;
 
   constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean) {
     this.factory = options.agentFactory ?? createRoleAgent;
+    if (options.maxDurationMs) this.deadline = this.started + options.maxDurationMs;
+    if (options.budget) {
+      const budgetOptions = options.budget;
+      this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
+        this.state.budget = { ...snapshot, maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
+      });
+      this.state.budget = { ...this.budget.snapshot(), maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
+    }
+  }
+
+  /** Remaining wall-clock budget, clamped to `fallback`; throws once the run deadline has passed. */
+  private clampToDeadline(fallback: number): number {
+    if (this.deadline === undefined) return fallback;
+    const remaining = this.deadline - Date.now();
+    if (remaining <= 0) throw new RunFailure(`maximum run duration (${Math.round((this.options.maxDurationMs ?? 0) / 60_000)} min) exceeded`, "timed_out");
+    return Math.min(fallback, remaining);
   }
 
   private get runDir(): string {
@@ -215,7 +239,8 @@ class AutonomousRun {
       systemPrompt,
       model: this.options.models?.[role],
       thinkingLevel: this.options.thinkingLevel,
-      turnTimeoutMs: coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000,
+      turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
+      budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : 40),
       onEvent: (event) => { void this.emit(`agent-${event.type}`, event.detail, event.role); },
     });
@@ -225,6 +250,8 @@ class AutonomousRun {
     const now = agent.usage();
     const total = this.state.usage[agent.role];
     total.inputTokens += now.inputTokens - before.inputTokens;
+    total.cachedInputTokens += now.cachedInputTokens - before.cachedInputTokens;
+    total.toolCalls += now.toolCalls - before.toolCalls;
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
     total.modelCalls += now.modelCalls - before.modelCalls;
@@ -232,10 +259,13 @@ class AutonomousRun {
 
   /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
+    this.clampToDeadline(1);
     const before = agent.usage();
     const result = await agent.prompt(prompt);
     this.addUsage(agent, before);
     await this.save();
+    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted");
+    if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
     if (result.error && result.stopReason === "error") throw new RunFailure(`${agent.role} model error: ${result.error}`);
     return result;
   }
@@ -346,7 +376,7 @@ class AutonomousRun {
     // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
     const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
     const result: CommandResult = await runShell(this.state.verifyCommand, {
-      cwd: ws.dir, timeoutMs: this.options.verifyTimeoutMs ?? 10 * 60_000, maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
+      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
     }).finally(() => rm(pycache, { recursive: true, force: true }));
     const record: VerificationRecord = {
       iteration, command: this.state.verifyCommand, exitCode: result.exitCode, timedOut: result.timedOut,

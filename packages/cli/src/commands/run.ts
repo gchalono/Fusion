@@ -29,6 +29,14 @@ Options:
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
+  --max-cost-usd <usd>      Spending guard: refuse any request whose worst-case cost would exceed this (needs prices)
+  --price-input <usd>       USD per 1M input tokens (guard pricing)
+  --price-output <usd>      USD per 1M output tokens (guard pricing)
+  --price-cached <usd>      USD per 1M cached input tokens (default: input price)
+  --max-output-tokens <n>   Output-token cap written into every request (default 16000 with a guard)
+  --budget-ledger <file>    Cumulative spend ledger shared by runs under one authorization
+  --budget-ceiling <usd>    Total USD authorized across the ledger (default: --max-cost-usd)
+  --max-duration-minutes <n> Wall-clock limit for the whole run
   --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
   --json                    Print the final run state as JSON
   --quiet                   Only print the final summary`;
@@ -42,7 +50,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume"]);
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes"]);
 const BOOL_FLAGS = new Set(["--no-review", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -73,6 +81,34 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     return n;
   };
   try {
+    const num = (name: string): number | undefined => {
+      const raw = values.get(name);
+      if (raw === undefined) return undefined;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
+      return n;
+    };
+    /*
+    FNXC:AutonomousRunBudget 2026-12-20-22:05:
+    Paid live runs must be bounded by an operator-authorized dollar limit. Prices are required with --max-cost-usd so the guard never runs with unknown (zero) pricing.
+    */
+    const maxCost = num("--max-cost-usd");
+    let budget: AutonomousRunOptions["budget"];
+    if (maxCost !== undefined) {
+      const inputPer1M = num("--price-input");
+      const outputPer1M = num("--price-output");
+      if (inputPer1M === undefined || outputPer1M === undefined) throw new Error("--max-cost-usd requires --price-input and --price-output (USD per 1M tokens)");
+      budget = {
+        maxCostUsd: maxCost,
+        pricing: { inputPer1M, outputPer1M, cachedInputPer1M: num("--price-cached") },
+        maxOutputTokensPerCall: int("--max-output-tokens") ?? 16_000,
+        ledgerPath: values.get("--budget-ledger"),
+        ledgerCeilingUsd: num("--budget-ceiling"),
+      };
+    } else if (values.has("--budget-ledger") || values.has("--budget-ceiling")) {
+      throw new Error("--budget-ledger/--budget-ceiling require --max-cost-usd");
+    }
+    const maxMinutes = num("--max-duration-minutes");
     let task = values.get("--task");
     if (!task && values.has("--task-file")) task = readFileSync(values.get("--task-file")!, "utf8");
     const resume = values.get("--resume");
@@ -100,6 +136,8 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
       runsRoot: values.get("--runs-dir"),
+      budget,
+      maxDurationMs: maxMinutes !== undefined ? Math.round(maxMinutes * 60_000) : undefined,
     };
     return { options, resume, json, quiet };
   } catch (error) {
