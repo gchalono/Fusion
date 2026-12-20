@@ -70,3 +70,7 @@ Pi execution or merge gate. Full native Pi egress isolation and production
 integration are not established. The older artifact validation issue is still
 unresolved. The unit tests exercise the worker with an in-process fake HTTP
 forwarder, not the subprocess-to-provider path.
+
+## Verified Codespaces checkpoint
+
+Source commit f81357b344300e4494f999fe2b6f829627a82e7d fetched from the fork into the separate validation worktree. Scan passed all six introduced source blobs. Combined regression suite: 56/56 passed in 50.696 seconds. Isolated pilot: 8/8 accepted, 96/96 independent cases, 8 mock dispatches, zero paid requests. Full unsigned paired control: 100/100 trials accepted, 1200/1200 independent cases, 100 mock reservations and dispatches, zero paid requests, no terminal failure; 37.493 seconds wall time. Standalone summed wire bytes 298081; adaptive 257591 (13.58 percent fewer). These are authored-control results, not AI accuracy, provider tokens, latency or cost. Read-only reconciliation returned 2337641 micro-USD prior reservations; new maximum internal reservation 799092 micro-USD. Authenticated model metadata lookup confirmed access to gpt-6-luna; published standard short-context pricing verified against official model and pricing pages. No paid inference, signed authority, or production settings change was made in this checkpoint.
