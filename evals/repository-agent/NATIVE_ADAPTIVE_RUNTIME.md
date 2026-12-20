@@ -76,3 +76,7 @@ native merge-door content-bound proof or a replacement for Browser Verification.
 executeScriptWorkflowStep and runConfiguredCommand with a simulated task store.
 It tests the correct form submission, a mutated wrong app and unauthorized
 file. Native browser smoke validation pending Codespaces recovery.
+
+## Verified Codespaces checkpoint
+
+Source commit 6bd4956941fdf5e5aa07f1e15081c352cac11fee fetched from the fork and recovered in /workspaces/Fusion-native-adaptive-runtime. Remote tip matched. Scan passed all seven introduced source blobs. Recovered suite: 38/38 tests passed in 62.819 seconds, including the native worktree gate and fifty-pair wire rehearsal. The real Chromium native browser smoke dispatched three gates: correct form accepted, wrong output and unexpected file blocked; zero provider requests. Cached run6 engine dependency installation and temporary headless browser were reused; loader used current engine source, fake store, not full graph or daemon. Temporary dependency links were removed. Historical preflight still failed; no production workflow or live model configuration was changed.
