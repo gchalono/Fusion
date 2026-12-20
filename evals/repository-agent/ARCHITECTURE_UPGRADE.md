@@ -130,3 +130,12 @@ performance improvement has been established. Larger, more realistic fixtures
 and a separately authorized model run are needed. The local host's namespace
 probe was denied, so these results are authored-only subprocess controls,
 not verification of the live sandbox's execution boundary.
+
+## Fresh Codespaces validation
+
+Implementation: `8c716ea0819160d3d2c60a6383f66f260aff0438`. GitHub tip matched git ls-remote; recovered into `/workspaces/Fusion-architecture-upgrade`. Secret scan passed (9 introduced blobs, no findings).
+
+- 19/19 offline unit/control tests passed (11 new plus 8 Luna regression tests).
+- Real existing Bubblewrap/seccomp benchmark workers: 4/4 accepted in each arm, 48/48 independent cases per arm, 8 scripted requests per arm, zero paid requests. Same case manifests across arms; fresh seed. Request and edit byte totals matched the authored-only control totals above.
+- Standalone workflow_verifier CLI on the repaired order-rollup candidate passed 12/12 independently generated cases using a fresh private seed.
+- No native workflow, production config, provider budget, or historical evidence was changed. Full historical artifact recovery remains incomplete.
