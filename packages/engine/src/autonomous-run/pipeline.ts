@@ -177,6 +177,21 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
   return new AutonomousRun(options, state, resumed).execute();
 }
 
+/** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
+export const MAX_GRACE_REVIEW_ROUNDS = 2;
+
+/*
+FNXC:AutonomousRunReview 2026-12-20-23:55:
+The third Assignment 2 run converged (10 -> 6 -> 2 legitimate findings) but hit the 3-round limit one fix short and was discarded as unapproved.
+When the limit is reached, grant one extra revise-and-review round if the latest round has strictly fewer issues than the one before, up to MAX_GRACE_REVIEW_ROUNDS; a reviewer that keeps raising as many or more issues still stops at the limit.
+*/
+export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>, maxRounds: number): boolean {
+  if (maxRounds < 1 || reviews.length < 2) return false;
+  if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
+  const [previous, latest] = reviews.slice(-2);
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length < previous!.issues.length;
+}
+
 class AutonomousRun {
   private readonly factory: RoleAgentFactory;
   private readonly started = Date.now();
@@ -429,11 +444,12 @@ class AutonomousRun {
       await this.emit("review", `round ${round}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
       await this.save();
       if (verdict.verdict === "approve") break;
-      if (round >= maxRounds) {
+      if (round >= maxRounds && !grantGraceRound(this.state.reviews, maxRounds)) {
         this.state.outcome = "unapproved";
         await this.emit("unapproved", `reviewer did not approve after ${maxRounds} rounds; changes are committed locally but not pushed`);
         break;
       }
+      if (round >= maxRounds) await this.emit("review-grace", `review findings are converging (${this.state.reviews.slice(-2).map((r) => r.issues.length).join(" -> ")} issues); granting one extra revision round`);
       await this.enter("coding");
       await this.coderTurn(revisionPrompt(verdict.issues, verdict.summary));
       verification = await this.verifyWithRepairs(ws);

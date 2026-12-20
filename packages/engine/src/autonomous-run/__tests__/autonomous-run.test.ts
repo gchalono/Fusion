@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
 import { extractJson, parsePlan, parseReview, parseStatus, STANDARD_CRITERIA } from "../prompts.js";
+import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS } from "../pipeline.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -151,5 +152,24 @@ describe("wrapSession", () => {
     const { session } = fakeSession([[{ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "429 rate limited" } }]]);
     const result = await wrapSession(session, base).prompt("go");
     expect(result).toMatchObject({ stopReason: "error", error: "429 rate limited" });
+  });
+});
+
+describe("review convergence grace", () => {
+  const round = (n: number, verdict = "revise") => ({ verdict, issues: Array.from({ length: n }, (_, i) => `issue ${i}`) });
+
+  it("grants an extra round only while findings strictly decrease, up to the grace cap", () => {
+    expect(grantGraceRound([round(10), round(6), round(2)], 3)).toBe(true);
+    expect(grantGraceRound([round(10), round(6), round(2), round(1)], 3)).toBe(true);
+    // Cap: maxRounds + MAX_GRACE_REVIEW_ROUNDS reviews already happened.
+    expect(grantGraceRound([round(10), round(6), round(2), round(1), round(0, "revise")], 3)).toBe(false);
+    expect(MAX_GRACE_REVIEW_ROUNDS).toBe(2);
+  });
+
+  it("refuses when findings are flat or growing, or there is no trend yet", () => {
+    expect(grantGraceRound([round(3), round(3)], 2)).toBe(false);
+    expect(grantGraceRound([round(1), round(2)], 2)).toBe(false);
+    expect(grantGraceRound([round(2)], 1)).toBe(false);
+    expect(grantGraceRound([round(2), round(1)], 0)).toBe(false);
   });
 });
