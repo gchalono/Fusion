@@ -5,8 +5,38 @@
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
-import { extractJson, parsePlan, parseReview, parseStatus } from "../prompts.js";
+import { extractJson, parsePlan, parseReview, parseStatus, STANDARD_CRITERIA } from "../prompts.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
+
+describe("acceptance-criteria review contract", () => {
+  const criteria = ["add command stores cents", "README documents budgets"];
+  const review = (body: object) => "```json\n" + JSON.stringify(body) + "\n```";
+
+  it("appends the standard criteria to every plan, including unparseable ones", () => {
+    const plan = parsePlan(review({ title: "t", summary: "s", steps: [], files: [], acceptanceCriteria: ["a", "b"] }), "task");
+    expect(plan.acceptanceCriteria).toEqual(["a", "b", ...STANDARD_CRITERIA]);
+    expect(parsePlan("no json", "task").acceptanceCriteria).toEqual([...STANDARD_CRITERIA]);
+  });
+
+  it("approves only when every criterion is explicitly met", () => {
+    const allMet = parseReview(review({ verdict: "approve", summary: "ok", criteria: [{ id: 1, met: true, evidence: "test_add" }, { id: 2, met: true, evidence: "README" }], issues: [] }), criteria);
+    expect(allMet.verdict).toBe("approve");
+    expect(allMet.criteria).toHaveLength(2);
+  });
+
+  it("turns an approval with an unmet, missing or non-boolean criterion into a revision naming it", () => {
+    const unmet = parseReview(review({ verdict: "approve", criteria: [{ id: 1, met: true }, { id: 2, met: false, evidence: "no budget section" }], issues: [] }), criteria);
+    expect(unmet.verdict).toBe("revise");
+    expect(unmet.issues).toEqual(["Acceptance criterion 2 not met: README documents budgets — no budget section"]);
+    const missing = parseReview(review({ verdict: "approve", criteria: [{ id: 1, met: true }] }), criteria);
+    expect(missing.verdict).toBe("revise");
+    expect(missing.issues[0]).toMatch(/criterion 2 was not assessed/);
+    const stringly = parseReview(review({ verdict: "approve", criteria: [{ id: 1, met: "true" }, { id: 2, met: true }] }), criteria);
+    expect(stringly.verdict).toBe("revise");
+    // Without criteria the legacy contract still holds.
+    expect(parseReview(review({ verdict: "approve", issues: [] })).verdict).toBe("approve");
+  });
+});
 
 describe("prompt contracts", () => {
   it("parses a fenced JSON plan and falls back to raw text", () => {

@@ -49,6 +49,16 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push(`- round ${r.round}: **${r.verdict}** — ${r.summary || "(no summary)"}`);
     r.issues.forEach((issue) => lines.push(`  - ${issue}`));
   }
+  const criteria = state.plan?.acceptanceCriteria ?? [];
+  const last = state.reviews[state.reviews.length - 1];
+  if (criteria.length > 0 && last) {
+    lines.push("", `### Acceptance criteria (final review, round ${last.round})`, "", "| # | Criterion | Met | Evidence |", "|---|---|---|---|");
+    const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+    criteria.forEach((criterion, i) => {
+      const result = last.criteria?.find((c) => c.id === i + 1);
+      lines.push(`| ${i + 1} | ${cell(criterion)} | ${result ? (result.met ? "yes" : "**no**") : "not assessed"} | ${cell(result?.evidence ?? "")} |`);
+    });
+  }
   lines.push("");
 
   lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");

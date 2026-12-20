@@ -46,7 +46,8 @@ const plan = (verifyCommand: string | null) => ({
 const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
 const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
 const say = (text: string): FakeTurn => ({ text });
-const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", issues }) + "\n```" });
+// Approvals report every acceptance criterion as met (ids beyond the plan's criteria are ignored by the parser).
+const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
 
 const CALC = "def add(a, b):\n    return a + b\n";
 const CALC_BUGGY = CALC + "\n\ndef subtract(a, b):\n    return a + b\n";
@@ -176,6 +177,7 @@ const result = {
   roleSequence: seen,
   requestCount: server.requests.length,
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
+  reviewerSawCriteria: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("Acceptance criteria:")),
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };

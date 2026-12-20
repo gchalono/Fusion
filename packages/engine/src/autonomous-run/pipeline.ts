@@ -22,7 +22,7 @@ import { runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, REVIEWER_SYSTEM_PROMPT,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type Plan, type ReviewVerdict,
+  type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { renderReport } from "./report.js";
 import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, type Workspace } from "./workspace.js";
@@ -85,6 +85,7 @@ export interface ReviewRecord {
   verdict: ReviewVerdict["verdict"];
   summary: string;
   issues: string[];
+  criteria?: CriterionResult[];
 }
 
 export interface RunState {
@@ -421,7 +422,7 @@ class AutonomousRun {
       if (maxRounds === 0) break;
       await this.enter("reviewing");
       const verdict = await this.review(ws, verification);
-      this.state.reviews.push({ round, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues });
+      this.state.reviews.push({ round, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria });
       await this.emit("review", `round ${round}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
       await this.save();
       if (verdict.verdict === "approve") break;
@@ -447,7 +448,7 @@ class AutonomousRun {
     try {
       const prior = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior));
-      return parseReview(result.text);
+      return parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
     } finally {
       await reviewer.dispose();
     }

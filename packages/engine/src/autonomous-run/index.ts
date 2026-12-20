@@ -4,6 +4,7 @@
  */
 export { runAutonomousTask, loadRunState, resolveRunDir, defaultRunsRoot, newRunId } from "./pipeline.js";
 export type { AutonomousRunOptions, AutonomousRunResult, RunState, RunEvent, RunOutcome, RunPhase } from "./pipeline.js";
+export { STANDARD_CRITERIA, formatCriteria } from "./prompts.js";
 export { parseModelRef, createRoleAgent, wrapSession } from "./agents.js";
 export type { AgentRole, ModelRef, RoleAgent, RoleAgentFactory, CreateRoleAgentOptions, AgentTurnResult, UsageTotals } from "./agents.js";
 export { renderReport } from "./report.js";

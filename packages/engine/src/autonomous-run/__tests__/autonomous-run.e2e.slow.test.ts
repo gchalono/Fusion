@@ -44,6 +44,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reviews.map((v: any) => v.verdict)).toEqual(["revise", "approve"]);
     // Fresh reviewer each round, but the follow-up round is told what the first round asked for.
     expect(r.reviewerSawPriorFinding).toEqual([false, true]);
+    expect(r.reviewerSawCriteria).toEqual([true, true]);
+    expect(r.report).toContain("Acceptance criteria (final review, round 2)");
     expect(r.files["calc.py"]).toContain("return a - b");
     expect(r.files["README.md"]).toContain("subtract");
     expect(r.remoteBranches).toContain(r.state.workspace.branch);
