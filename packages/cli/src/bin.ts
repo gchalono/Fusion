@@ -312,6 +312,9 @@ fn — AI-orchestrated task board
 Usage:
   fn                                  Launch the dashboard (same as fn dashboard)
   fn init [opts]                      Initialize a new fn project (--name, --path, --git)
+  fn run --repo <url|owner/repo|path> --task "<assignment>" [--model p/m] [--verify cmd] [--pr]
+                                      Autonomously plan, implement, test, review and commit an assignment
+                                      on a fresh clone (see fn run --help)
   fn onboard [--force] [--skip-onboarding]
                                       Run onboarding on demand; auto-launch runs before interactive commands when central DB is missing,
                                       and auto-skips for serve/daemon, non-TTY, --skip-onboarding, and FUSION_SKIP_ONBOARDING
@@ -675,6 +678,12 @@ export async function main() {
    * Built-in guide rendering follows it but bypasses Pi setup and cwd reads,
    * because it has no Pi consumer and must complete without generic bootstrap.
    */
+  // FNXC:AutonomousRun 2026-12-20-21:27: `fn run --help` shows the run-specific option list rather than the global help.
+  if (args[0] === "run" && (args.includes("--help") || args.includes("-h"))) {
+    const { RUN_USAGE } = await import("./commands/run.js");
+    console.log(RUN_USAGE);
+    process.exit(0);
+  }
   if (args.includes("--help") || args.includes("-h")) {
     configurePiPackage();
     console.log(HELP);
@@ -696,7 +705,7 @@ export async function main() {
   const hasJsonFlag = args.includes("--json");
   const hasHelpOrVersionFlag = args.some((arg) => ["--help", "-h", "--version", "-v"].includes(arg));
   const selectedCommand = !args[0] || args[0].startsWith("-") ? "dashboard" : args[0];
-  const isExemptCommand = ["serve", "daemon", "dashboard", "desktop", "chat"].includes(selectedCommand);
+  const isExemptCommand = ["serve", "daemon", "dashboard", "desktop", "chat", "run"].includes(selectedCommand);
   // FNXC:CliQuietMode 2026-07-16-00:00: Recompute effective state on every
   // invocation. JSON and help/version are requested results; live commands,
   // including the bare/dashboard Ink TUI path, must retain their UI output.
@@ -863,6 +872,12 @@ export async function main() {
 
   try {
     switch (command) {
+      case "run": {
+        // FNXC:AutonomousRun 2026-12-20-21:27: standalone autonomous pipeline; needs no registered project or running engine.
+        const { runRunCommand } = await import("./commands/run.js");
+        process.exitCode = await runRunCommand([...args.slice(1), ...(quiet ? ["--quiet"] : [])]);
+        break;
+      }
       case "init": {
         // Parse init options
         const nameIdx = args.indexOf("--name");

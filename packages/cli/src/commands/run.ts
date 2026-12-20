@@ -1,0 +1,158 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * `fn run --repo <url|owner/repo|path> --task "<assignment>"` — the simple entry point to Fusion as an autonomous coding agent.
+ * Requirements (operator): provide a repository and a natural-language assignment; Fusion clones it, plans, implements, runs tests, repairs failures, gets an independent review, commits to a dedicated branch, optionally pushes and opens a PR, and prints a report — without human intervention.
+ * Models are selectable per role (planner / coder / reviewer) so planning, coding and review can use different providers or models.
+ * Exit codes: 0 success, 1 failed/blocked/unapproved, 2 usage error.
+ */
+import { readFileSync } from "node:fs";
+import { parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+
+export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
+       fn run --resume <run-id|run-dir> [options]
+
+Options:
+  --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
+  --task <text>             Natural-language assignment (or --task-file <path>)
+  --model <provider/model>  Model for all roles (default: Fusion's configured default model)
+  --planner-model <p/m>     Override the planning model
+  --coder-model <p/m>       Override the coding model
+  --reviewer-model <p/m>    Override the independent review model
+  --thinking <level>        Thinking level for all roles (off|low|medium|high)
+  --verify <command>        Shell command that must pass (default: planner choice / detected tests)
+  --install <command>       Dependency install command run before verification
+  --branch <name>           Branch to create (default: fusion/<task-slug>-<id>)
+  --base <branch>           Base branch to clone and target (default: remote default branch)
+  --max-repairs <n>         Verify/repair iterations (default 3)
+  --max-review-rounds <n>   Independent review rounds (default 2)
+  --no-review               Skip the independent review
+  --push                    Push the branch when verified and approved
+  --pr                      Push and open a GitHub pull request (implies --push)
+  --draft                   Open the pull request as a draft
+  --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
+  --json                    Print the final run state as JSON
+  --quiet                   Only print the final summary`;
+
+export interface ParsedRunArgs {
+  options?: AutonomousRunOptions;
+  resume?: string;
+  json: boolean;
+  quiet: boolean;
+  error?: string;
+  help?: boolean;
+}
+
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume"]);
+const BOOL_FLAGS = new Set(["--no-review", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+
+export function parseRunArgs(argv: string[]): ParsedRunArgs {
+  const values = new Map<string, string>();
+  const flags = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const [name, inline] = arg.startsWith("--") && arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
+    if (VALUE_FLAGS.has(name)) {
+      const value = inline ?? argv[++i];
+      if (value === undefined) return { json: false, quiet: false, error: `${name} requires a value` };
+      values.set(name, value);
+    } else if (BOOL_FLAGS.has(name)) {
+      flags.add(name);
+    } else {
+      return { json: false, quiet: false, error: `Unknown option for fn run: ${arg}` };
+    }
+  }
+  const json = flags.has("--json");
+  const quiet = flags.has("--quiet");
+  if (flags.has("--help") || flags.has("-h")) return { json, quiet, help: true };
+
+  const int = (name: string): number | undefined => {
+    const raw = values.get(name);
+    if (raw === undefined) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer`);
+    return n;
+  };
+  try {
+    let task = values.get("--task");
+    if (!task && values.has("--task-file")) task = readFileSync(values.get("--task-file")!, "utf8");
+    const resume = values.get("--resume");
+    const repo = values.get("--repo");
+    if (!resume && (!repo || !task?.trim())) return { json, quiet, error: "fn run requires --repo and --task (or --resume)" };
+    const all = parseModelRef(values.get("--model"));
+    const models = {
+      planner: parseModelRef(values.get("--planner-model")) ?? all,
+      coder: parseModelRef(values.get("--coder-model")) ?? all,
+      reviewer: parseModelRef(values.get("--reviewer-model")) ?? all,
+    };
+    const options: AutonomousRunOptions = {
+      repo: repo ?? "",
+      task: task?.trim() ?? "",
+      models: Object.fromEntries(Object.entries(models).filter(([, ref]) => ref)) as AutonomousRunOptions["models"],
+      thinkingLevel: values.get("--thinking"),
+      verifyCommand: values.get("--verify"),
+      installCommand: values.get("--install"),
+      branch: values.get("--branch"),
+      baseBranch: values.get("--base"),
+      maxRepairIterations: int("--max-repairs"),
+      maxReviewRounds: int("--max-review-rounds"),
+      skipReview: flags.has("--no-review"),
+      push: flags.has("--push") || flags.has("--pr"),
+      pr: flags.has("--pr"),
+      draftPr: flags.has("--draft"),
+      runsRoot: values.get("--runs-dir"),
+    };
+    return { options, resume, json, quiet };
+  } catch (error) {
+    return { json, quiet, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function printEvent(event: RunEvent): void {
+  const time = event.at.slice(11, 19);
+  const who = event.role ? `${event.role}` : event.phase;
+  if (event.type === "agent-text") {
+    const text = event.message.length > 400 ? `${event.message.slice(0, 400)}…` : event.message;
+    console.log(`${time} [${who}] ${text.replace(/\n+/g, "\n           ")}`);
+  } else if (event.type === "agent-tool") {
+    console.log(`${time} [${who}] → ${event.message}`);
+  } else if (event.type === "phase") {
+    console.log(`${time} ── ${event.message} ──`);
+  } else {
+    console.log(`${time} [${who}] ${event.type}: ${event.message}`);
+  }
+}
+
+export async function runRunCommand(argv: string[]): Promise<number> {
+  const parsed = parseRunArgs(argv);
+  if (parsed.help) {
+    console.log(RUN_USAGE);
+    return 0;
+  }
+  if (parsed.error || !parsed.options) {
+    console.error(parsed.error ?? "invalid arguments");
+    console.error(RUN_USAGE);
+    return 2;
+  }
+  let options = parsed.options;
+  if (parsed.resume) {
+    const runDir = resolveRunDir(parsed.resume, options.runsRoot);
+    const previous = await loadRunState(runDir);
+    const parent = runDir.slice(0, runDir.length - previous.runId.length - 1);
+    options = { ...options, repo: previous.repo, task: previous.task, runId: previous.runId, runsRoot: parent };
+  }
+  const result = await runAutonomousTask({
+    ...options,
+    onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
+  });
+  const { state } = result;
+  if (parsed.json) {
+    console.log(JSON.stringify(state, null, 2));
+  } else {
+    console.log("");
+    console.log(`Outcome: ${state.outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`);
+    if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
+    if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
+    console.log(`Report: ${result.reportPath}`);
+  }
+  return state.outcome === "success" ? 0 : 1;
+}

@@ -24,7 +24,8 @@ export interface AutoLaunchDecision {
 export function shouldAutoLaunchOnboarding(input: AutoLaunchInput): AutoLaunchDecision {
   const env = input.env ?? process.env;
 
-  if (input.command === "serve" || input.command === "daemon") {
+  // FNXC:AutonomousRun 2026-12-20-21:27: `fn run` is an unattended one-shot pipeline; an interactive onboarding prompt would block it.
+  if (input.command === "serve" || input.command === "daemon" || input.command === "run") {
     return { launch: false, reason: "command-skip" };
   }
 
