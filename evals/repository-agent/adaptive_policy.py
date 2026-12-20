@@ -24,7 +24,14 @@ def choose(snapshot, files, index, objective, byte_budget, focus=()):
     if len(canonical(full)) <= byte_budget * 0.75:
         bundle,mode = full,"full"
     else:
-        bundle,mode = index.retrieve(files,objective,byte_budget,focus=focus),"ranked"
+        # FNXC:AdaptiveContext 2026-12-20-19:24:
+        # Greedily filling the original cap can make ranked context larger than
+        # full context. Aim for 60%, but retain every known required dependency
+        # even when that raises the target. Never exceed the caller's hard cap.
+        required = index.required_paths(files)
+        needed = len(canonical({"files":{p:valid_text(files[p]) for p in required},"map":{}}))
+        target = min(byte_budget,max(needed,int(byte_budget*0.60)))
+        bundle,mode = index.retrieve(files,objective,target,focus=focus,include_dependencies=True),"ranked"
     # A response containing the whole file is generally simpler when the
     # aggregate editable source is tiny; never escalate requests or models.
     size = sum(len(files[p]) for p in snapshot.editable)

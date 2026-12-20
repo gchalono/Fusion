@@ -100,12 +100,29 @@ class RepositoryContext:
                 scores[p] += sum(prev[q] / max(1, len(graph[q])) for q in neighbours)*0.15
         return sorted(scores, key=lambda p:(-scores[p], p))
 
-    def retrieve(self, files, objective, max_bytes, focus=()):
+    def required_paths(self, files):
+        """FNXC:AdaptiveContext 2026-12-20-19:24:
+        Never omit the known transitive import closure of editable code and
+        public tests to meet a context target. Dynamic imports remain unknown.
+        """
+        self.refresh(files)
+        graph = self.dependencies()
+        required = set(self.editable) | {p for p in self.scope if p.startswith("tests/")}
+        pending = list(required)
+        while pending:
+            for dependency in graph[pending.pop()]:
+                if dependency not in required:
+                    required.add(dependency)
+                    pending.append(dependency)
+        return frozenset(required)
+
+    def retrieve(self, files, objective, max_bytes, focus=(), *, include_dependencies=False):
         if type(max_bytes) is not int or not 1 <= max_bytes <= 262144:
             raise Refused("context_budget")
         self.refresh(files)
         ranked = self.rank(objective, focus)
-        required = sorted(self.editable | {p for p in self.scope if p.startswith("tests/")})
+        required = sorted(self.required_paths(files) if include_dependencies else
+                          self.editable | {p for p in self.scope if p.startswith("tests/")})
         # Required source and public tests are complete; unrelated source is ranked.
         bundle = {"files": {p: valid_text(files[p]) for p in required}, "map": {}}
         if len(canonical(bundle)) > max_bytes:
