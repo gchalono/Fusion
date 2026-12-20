@@ -57,3 +57,7 @@ one-use authority and a trusted transport-worker validation seam are still
 needed before any paid execution. No live launcher or production model routing
 was enabled by this change. The historical artifact preflight failure remains
 unresolved.
+
+## Verified Codespaces checkpoint
+
+Source commit eea3b3752eeb2e21fd4c38e3e930a4792af2ac28 fetched and verified against the fork in a separate validation worktree. Credential-pattern scan passed all five introduced source blobs. Isolated pilot: 8/8 trials accepted at the independent review gate, 96/96 independent cases passed, eight mock requests and zero paid requests. Combined regression suite: 42/42 passed in 50.211 seconds. The full wire rehearsal reproduced all four stratum byte totals, 50 matched pairs and 100 mock dispatches with zero paid requests. The pilot used the actual isolated tests and independent probe but authored responses; it is not evidence of model quality. Main and production configuration remained untouched. No historical artifact recovery or live authorization was attempted.
