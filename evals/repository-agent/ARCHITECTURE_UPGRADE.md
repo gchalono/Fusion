@@ -209,3 +209,12 @@ model-aware budget reservations/escalation, real concurrent native tasks,
 actual application browser tests and project-wide learning integration.
 Neither the earlier nor this incremental branch enables paid inference or
 automatic merge.
+
+## Second increment — fresh Codespaces validation
+
+Implementation: `53a00f5158cebaa4a4fa13da2eafbd833ae94d26`. Recovered into `/workspaces/Fusion-architecture-adaptive` on a separate validation branch. GitHub and git ls-remote matched. Secret scan passed across all twenty introduced blob versions.
+
+- Python: 25/25 passed (17 new controls and 8 Luna regressions).
+- Actual existing Bubblewrap/seccomp workers, fresh paired seed: 4/4 tasks, 48/48 independent checks, and 8 scripted requests per arm across standalone, always-mapped and adaptive arms (144/144 checks total). Byte totals matched the earlier local controls.
+- Node: two browser controls passed; one real loopback journey skipped because Playwright core was not installed in the Codespace. Actual browser integration remains unvalidated.
+- Paid inference: zero. Source worktree clean after tests. No historical artifacts or native workflow settings altered.
