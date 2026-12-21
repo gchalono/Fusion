@@ -147,8 +147,8 @@ export function objectsDirOf(ws: Pick<Workspace, "dir">): string {
  * Git LFS and other filter drivers are therefore not applied by the controller.
  */
 export interface PrivateGit {
-  run(args: string[], maxOutputChars?: number): Promise<CommandResult>;
-  ok(args: string[]): Promise<string>;
+  run(args: string[], maxOutputChars?: number, input?: string): Promise<CommandResult>;
+  ok(args: string[], options?: { input?: string }): Promise<string>;
 }
 
 /** `indexFile` overrides the private index (used only to rewrite the workspace index without reading it). */
@@ -169,11 +169,11 @@ export async function withPrivateGit<T>(objectsDir: string, workTree: string, at
       "-c", "core.untrackedCache=false", "-c", "core.filemode=true", "-c", "core.symlinks=true", "-c", "core.ignorecase=false", "-c", "core.quotePath=true",
       "-c", "diff.suppressBlankEmpty=false", `--attr-source=${attrSource}`,
     ];
-    const run = (args: string[], maxOutputChars = 20_000) => runProcess("git", [...options, ...args], { cwd: workTree, env, timeoutMs: 300_000, maxOutputChars }, ["git", ...args].join(" "));
+    const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...options, ...args], { cwd: workTree, env, timeoutMs: 300_000, maxOutputChars, input }, ["git", ...args].join(" "));
     return await fn({
       run,
-      ok: async (args) => {
-        const result = await run(args);
+      ok: async (args, options) => {
+        const result = await run(args, undefined, options?.input);
         if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
         return result.output.trim();
       },
@@ -181,6 +181,57 @@ export async function withPrivateGit<T>(objectsDir: string, workTree: string, at
   } finally {
     await rm(gitDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-18:23:
+ * Re-review of the audit fixes: the delivery clone sits in the run directory, which model-driven commands (or a process they left running) can write, and its own .git/config was honoured by the credentialed push (a planted `remote.origin.receivepack`, `credential.helper` or `url.*.insteadOf` ran code or redirected the push).
+ * Every delivery git operation that matters now runs from a fresh private git dir: no repository config at all, hooks and fsmonitor off, only the delivery clone's object store (content-addressed, so it can make an operation fail but not run code).
+ * The operator's global and system git config are still honoured, because push credentials normally come from there and the operator, not the run, controls them.
+ * Pushes and remote reads name the repository URL recorded at preparation, never a remote name.
+ */
+async function withDeliveryGit<T>(deliveryDir: string, fn: (g: PrivateGit) => Promise<T>): Promise<T> {
+  const gitDir = await mkdtemp(join(tmpdir(), "fusion-delivery-git-"));
+  try {
+    const init = await runProcess("git", ["init", "-q", "--bare", "--template=", gitDir], { cwd: tmpdir(), timeoutMs: 60_000 });
+    if (init.exitCode !== 0) throw new GitError("could not create a private git dir for delivery", init);
+    const env: NodeJS.ProcessEnv = { GIT_DIR: gitDir, GIT_INDEX_FILE: join(gitDir, "index"), GIT_OBJECT_DIRECTORY: join(deliveryDir, ".git", "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: "", GIT_TERMINAL_PROMPT: "0" };
+    const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...NO_HOOKS, ...args], { cwd: tmpdir(), env, timeoutMs: 10 * 60_000, maxOutputChars, input }, ["git", ...args].join(" "));
+    return await fn({
+      run,
+      ok: async (args, options) => {
+        const result = await run(args, undefined, options?.input);
+        if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
+        return result.output.trim();
+      },
+    });
+  } finally {
+    await rm(gitDir, { recursive: true, force: true });
+  }
+}
+
+/** `git commit`'s default message cleanup for -m: trailing whitespace removed, runs of blank lines collapsed, leading/trailing blank lines dropped. */
+function cleanMessage(message: string): string {
+  const lines = message.split("\n").map((line) => line.replace(/\s+$/, ""));
+  const out: string[] = [];
+  for (const line of lines) if (line || (out.length && out[out.length - 1] !== "")) out.push(line);
+  while (out.length && out[out.length - 1] === "") out.pop();
+  return `${out.join("\n")}\n`;
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-18:23:
+ * Re-review of the audit fixes: the controller's private git applies no filter drivers, so a repository whose attributes assign one (Git LFS above all) would show every filtered file as changed and deliver full contents in place of pointers.
+ * Such repositories are refused before any model runs; returns the base commit's .gitattributes files that assign a filter.
+ */
+export async function filterAttributeFiles(dir: string, commit: string): Promise<string[]> {
+  // FNXC:AutonomousRunDelivery 2026-12-21-19:35: independent review of #33 (D1). Listing every path and reading each blob went through the 20 KB output cap, so in any real repository the root .gitattributes was cut off and nothing was refused.
+  // git grep searches the base commit's attribute files directly (-a: never skip a file as binary); truncation can then only shorten a non-empty list, never empty it, and an error fails closed.
+  const found = await runProcess("git", [...NO_HOOKS, "grep", "-l", "-z", "-a", "--no-textconv", "-E", "^[[:space:]]*[^#[:space:]].*[[:space:]]filter=[^[:space:]]", commit, "--", ".gitattributes", "*/.gitattributes"], { cwd: dir, timeoutMs: 10 * 60_000 });
+  if (found.exitCode === 1 && found.output.trim() === "") return [];
+  if (found.exitCode !== 0) throw new GitError(`could not check ${commit}'s .gitattributes files for filter drivers`, found);
+  const hits = found.output.split("\0").map((entry) => entry.replace(/^\[\.\.\. \d+ earlier characters omitted \.\.\.\]\n/, "")).filter(Boolean).map((entry) => (entry.startsWith(`${commit}:`) ? entry.slice(commit.length + 1) : entry));
+  return hits.length > 0 ? hits : ["(unreadable .gitattributes listing)"];
 }
 
 /**
@@ -230,13 +281,35 @@ async function renderDiff(dir: string, args: string[]): Promise<string> {
   return result.output;
 }
 
-async function fullDiff(ws: Workspace, extra: string[]): Promise<string> {
+async function stagedDiff(g: PrivateGit, baseCommit: string, extra: string[]): Promise<string> {
+  const result = await g.run(["diff", "--cached", ...PINNED_DIFF, ...extra, baseCommit], MAX_DIFF_CHARS);
+  if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
+  return result.output;
+}
+
+async function fullDiff(ws: Workspace, extra: string[], workTree = ws.dir): Promise<string> {
+  return withPrivateGit(objectsDirOf(ws), workTree, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    return stagedDiff(g, ws.baseCommit, extra);
+  });
+}
+
+/**
+ * FNXC:AutonomousRunReview 2026-12-21-19:37:
+ * Independent review of #33 (D4): the review fingerprint, the diff shown to the reviewer and the manifest were three separate stagings of the live tree, so a process swapping content between them could have the reviewer read one tree while another was fingerprinted.
+ * All three now come from ONE staging, so they describe the same tree by construction; approval still requires the live tree to match this fingerprint.
+ */
+export async function reviewView(ws: Workspace): Promise<{ fingerprint: string; diff: string; manifest: ManifestEntry[] }> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
-    const result = await g.run(["diff", "--cached", ...PINNED_DIFF, ...extra, ws.baseCommit], MAX_DIFF_CHARS);
-    if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
-    return result.output;
+    const fingerprint = createHash("sha256").update(await stagedDiff(g, ws.baseCommit, ["--binary"])).digest("hex");
+    return { fingerprint, diff: await stagedDiff(g, ws.baseCommit, []), manifest: await stagedManifest(g, ws.baseCommit) };
   });
+}
+
+/** `diffFingerprint` of another work tree (a probe copy of the workspace) against the same base and object store. */
+export async function workTreeFingerprint(ws: Workspace, workTree: string): Promise<string> {
+  return createHash("sha256").update(await fullDiff(ws, ["--binary"], workTree)).digest("hex");
 }
 
 /** Full diff of the working tree (including untracked files) against the base commit. */
@@ -272,16 +345,28 @@ export interface ManifestEntry {
 export async function diffManifest(ws: Workspace): Promise<ManifestEntry[]> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
-    const numstat = (await g.ok(["diff", "--cached", "--numstat", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
-    const statuses = (await g.ok(["diff", "--cached", "--name-status", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
+    return stagedManifest(g, ws.baseCommit);
+  });
+}
+
+async function stagedManifest(g: PrivateGit, baseCommit: string): Promise<ManifestEntry[]> {
+  {
+    // FNXC:AutonomousRunReview 2026-12-21-19:37: like the diff, the manifest is never cut by the default 20 KB output cap (a large change would silently lose files).
+    const numstat = (await stagedDiff(g, baseCommit, ["--numstat", "-z"])).split("\0").filter(Boolean);
+    const statuses = (await stagedDiff(g, baseCommit, ["--name-status", "-z"])).split("\0").filter(Boolean);
     const status = new Map<string, string>();
     for (let i = 0; i + 1 < statuses.length; i += 2) status.set(statuses[i + 1]!, statuses[i]!);
     return numstat.map((line) => {
-      const [added, deleted, path] = line.split("\t") as [string, string, string];
+      // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review found paths containing a TAB were truncated at it; numstat -z puts exactly two TAB-separated counts before the raw path.
+      const first = line.indexOf("\t");
+      const second = line.indexOf("\t", first + 1);
+      const added = line.slice(0, first);
+      const deleted = line.slice(first + 1, second);
+      const path = line.slice(second + 1);
       const binary = added === "-" && deleted === "-";
       return { path, status: status.get(path) ?? "M", added: binary ? 0 : Number(added), deleted: binary ? 0 : Number(deleted), binary };
     });
-  });
+  }
 }
 
 export async function changedFiles(ws: Workspace): Promise<string[]> {
@@ -324,37 +409,50 @@ export async function prepareDeliveryClone(ws: Workspace, dir: string): Promise<
     // The base is the controller's empty root commit, which exists only in the workspace: fetch it (objects are verified on transfer) and check it is still exactly that.
     await mkdir(dir, { recursive: true });
     await gitOk(dir, ["init", "-q", "-b", ws.baseBranch]);
-    await gitOk(dir, ["remote", "add", "origin", ws.repo]);
-    await gitOk(dir, ["fetch", "-q", "--no-tags", ws.dir, ws.baseCommit]);
-    const base = await gitOk(dir, ["cat-file", "-p", ws.baseCommit]);
+    // FNXC:AutonomousRunDelivery 2026-12-21-19:35: independent review of #33 (D2). This fetch read the delivery clone's own config, so a planted `url.<ws>.insteadOf = ext::…` ran code; it now runs from the private delivery git like every other delivery operation, and no remote is configured (pushes name the URL).
+    const base = await withDeliveryGit(dir, async (g) => {
+      await g.ok(["fetch", "-q", "--no-tags", "--no-write-fetch-head", ws.dir, ws.baseCommit]);
+      return g.ok(["cat-file", "-p", ws.baseCommit]);
+    });
     if (!base.startsWith(`tree ${EMPTY_TREE}\n`) || /^parent /m.test(base)) throw new GitError(`base commit ${ws.baseCommit} is not the empty root commit created for this run`);
     await gitOk(dir, ["update-ref", `refs/heads/${ws.baseBranch}`, ws.baseCommit]);
   } else {
     const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-checkout", ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
     if (clone.exitCode !== 0) throw new GitError(`could not clone ${ws.repo} for delivery`, clone);
     if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) {
-      await git(dir, ["fetch", "-q", "--no-tags", "origin", ws.baseCommit], 5 * 60_000);
+      await withDeliveryGit(dir, (g) => g.run(["fetch", "-q", "--no-tags", "--no-write-fetch-head", ws.repo, ws.baseCommit]));
       if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) throw new GitError(`base commit ${ws.baseCommit} is no longer available from ${ws.repo}`);
     }
   }
-  await gitOk(dir, ["checkout", "-q", "-b", ws.branch, ws.baseCommit]);
+  // No checkout: the delivery commit is built in the object store, so nothing reads or writes the clone's working tree (no filters, no attributes).
+  await gitOk(dir, ["update-ref", `refs/heads/${ws.branch}`, ws.baseCommit]);
+  await gitOk(dir, ["symbolic-ref", "HEAD", `refs/heads/${ws.branch}`]);
   return { ...ws, dir };
 }
 
 /** Apply the approved binary patch in the delivery clone and commit it (hooks disabled); returns the commit. */
 export async function commitApprovedPatch(delivery: Workspace, patchFile: string, message: string): Promise<string> {
-  await gitOk(delivery.dir, ["apply", "--index", "--binary", "--whitespace=nowarn", patchFile]);
-  const hasName = (await git(delivery.dir, ["config", "user.name"])).exitCode === 0;
-  await gitOk(delivery.dir, [...(hasName ? [] : IDENTITY), "commit", "-q", "--no-verify", "-m", message]);
-  return gitOk(delivery.dir, ["rev-parse", "HEAD"]);
+  const commit = await withDeliveryGit(delivery.dir, async (g) => {
+    await g.ok(["read-tree", delivery.baseCommit]);
+    await g.ok(["apply", "--cached", "--binary", "--whitespace=nowarn", patchFile]);
+    const tree = await g.ok(["write-tree"]);
+    // The operator's configured identity (global config) when there is one, else a Fusion identity; the clone's own config is never read.
+    const hasName = (await g.run(["config", "user.name"])).exitCode === 0;
+    // FNXC:AutonomousRunDelivery 2026-12-21-19:35: independent review of #33. The message went through a file in the run directory, which run commands can write and which the fingerprint does not cover; it is now passed on stdin.
+    return g.ok([...(hasName ? [] : IDENTITY), "commit-tree", tree, "-p", delivery.baseCommit], { input: cleanMessage(message) });
+  });
+  await gitOk(delivery.dir, ["update-ref", `refs/heads/${delivery.branch}`, commit]);
+  return commit;
 }
 
 /** Push exactly `commit` to the run branch (and the base branch of a once-empty remote), then read the remote branch head back. */
 export async function pushBranch(delivery: Workspace, commit: string, includeBase: boolean): Promise<void> {
-  if (includeBase) await gitOk(delivery.dir, ["push", "-q", "origin", `${delivery.baseCommit}:refs/heads/${delivery.baseBranch}`], 5 * 60_000);
-  await gitOk(delivery.dir, ["push", "-q", "origin", `${commit}:refs/heads/${delivery.branch}`], 5 * 60_000);
-  const remote = await gitOk(delivery.dir, ["ls-remote", "origin", `refs/heads/${delivery.branch}`], 2 * 60_000);
-  const head = remote.split(/\s+/)[0];
-  if (head !== commit) throw new GitError(`pushed ${commit} but the remote branch ${delivery.branch} points at ${head || "nothing"}`);
+  await withDeliveryGit(delivery.dir, async (g) => {
+    if (includeBase) await g.ok(["push", "-q", delivery.repo, `${delivery.baseCommit}:refs/heads/${delivery.baseBranch}`]);
+    await g.ok(["push", "-q", delivery.repo, `${commit}:refs/heads/${delivery.branch}`]);
+    const remote = await g.ok(["ls-remote", delivery.repo, `refs/heads/${delivery.branch}`]);
+    const head = remote.split(/\s+/)[0];
+    if (head !== commit) throw new GitError(`pushed ${commit} but the remote branch ${delivery.branch} points at ${head || "nothing"}`);
+  });
 }
 

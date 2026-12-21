@@ -62,6 +62,9 @@ describe("probe heuristics", () => {
     expect(probeErrorProblem("sh: 1: pytset: not found\n", dir)).toMatch(/not found/);
     expect(probeErrorProblem("/bin/sh: line 3: jq: command not found\n", dir)).toMatch(/not found/);
     expect(probeErrorProblem("zsh: command not found: pytset\n", dir)).toMatch(/not found/);
+    // Re-review R9: a script's own missing command is the probe's fault, wherever the script lives.
+    expect(probeErrorProblem("./run.sh: line 3: pytest: command not found\n", dir)).toMatch(/not found/);
+    expect(probeErrorProblem("/w/scripts/check.sh: line 12: jq: command not found\n", dir)).toMatch(/not found/);
     // The application's own messages are genuine failures, not the probe's fault.
     expect(probeErrorProblem("Error: record not found\n", dir)).toBeUndefined();
     expect(probeErrorProblem("calc: subcommand 'mul': command not found\n", dir)).toBeUndefined();

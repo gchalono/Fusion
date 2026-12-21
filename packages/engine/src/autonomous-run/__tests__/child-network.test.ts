@@ -83,10 +83,12 @@ async function fakeUpstream(status = "200 Connection Established"): Promise<{ ur
 
 describe("isDeniedHost", () => {
   it.each(["api.openai.com", "API.OpenAI.com.", "eastus.openai.azure.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai", "bedrock-runtime.us-east-1.amazonaws.com", "custom-llm.example.net",
-    "us-central1-aiplatform.googleapis.com", "myres.cognitiveservices.azure.com", "proj.services.ai.azure.com", "chatgpt.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "models.github.ai"])("denies %s", (host) => {
+    "us-central1-aiplatform.googleapis.com", "myres.cognitiveservices.azure.com", "proj.services.ai.azure.com", "chatgpt.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "models.github.ai",
+    // Re-review R4: mTLS endpoints, regional Vertex mTLS and the Copilot proxy.
+    "generativelanguage.mtls.googleapis.com", "aiplatform.mtls.googleapis.com", "europe-west4-aiplatform.mtls.googleapis.com", "copilot-proxy.githubusercontent.com"])("denies %s", (host) => {
     expect(isDeniedHost(host, ["custom-llm.example.net"])).toBe(true);
   });
-  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1", "storage.googleapis.com", "aiplatform.googleapis.com.evil.example", "blob.core.windows.net"])("allows %s", (host) => {
+  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1", "storage.googleapis.com", "aiplatform.googleapis.com.evil.example", "blob.core.windows.net", "raw.githubusercontent.com", "storage.mtls.googleapis.com"])("allows %s", (host) => {
     expect(isDeniedHost(host)).toBe(false);
   });
 });
@@ -171,6 +173,13 @@ describe("untrustedChildEnv", () => {
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
     expect(env.PATH).toBeUndefined();
     expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
+  });
+
+  it("blanks database passwords, DSNs, webhooks and CI job tokens (re-review R4)", () => {
+    const secrets = { MYSQL_PWD: "p", SENTRY_DSN: "https://k@o.ingest.sentry.io/1", SLACK_WEBHOOK_URL: "https://hooks.slack.com/x", CI_JOB_JWT: "j", PGPASSFILE: "/root/.pgpass", PGPASSWORD: "p" };
+    const env = untrustedChildEnv({ home: "/runs/x/child-home", base: { HOME: "/root", ...secrets, LANG: "C.UTF-8" } });
+    for (const key of Object.keys(secrets)) expect(env[key], key).toBe("");
+    expect(env.LANG).toBeUndefined();
   });
 
   it("keeps toolchains installed in the real home reachable and gives commands a git identity", () => {
@@ -261,5 +270,47 @@ describe("pipeline: untrusted commands run restricted", () => {
       if (saved === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = saved;
     }
+  });
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-21-18:41:
+   * Re-review R11b: only the first MAX_RECORDED_REFUSALS refusals are recorded; the run must still close with one event that counts the rest, or the excess vanishes from the record.
+   */
+  it("records the first refusals of a retrying command individually and closes with one event counting the rest", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "fusion-isolation-repo-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "value.txt"), "1\n");
+    // Sequential CONNECTs, each waiting for the 403, so every attempt reaches the filter.
+    writeFileSync(join(repo, "retry.js"), [
+      "const net = require('node:net');",
+      "const proxy = new URL(process.env.HTTPS_PROXY);",
+      `let left = ${MAX_RECORDED_REFUSALS + 3};`,
+      "const once = () => { if (left-- === 0) return; const s = net.connect(Number(proxy.port), proxy.hostname, () => s.write('CONNECT api.openai.com:443 HTTP/1.1\\r\\nHost: api.openai.com:443\\r\\n\\r\\n')); s.once('data', () => { s.destroy(); once(); }); s.on('error', () => once()); };",
+      "once();",
+    ].join("\n") + "\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+    const events: string[] = [];
+    await runAutonomousTask({
+      repo, task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-isolation-runs-")),
+      isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: "node retry.js && grep -q 42 value.txt",
+      agentFactory: async (options: CreateRoleAgentOptions) => ({
+        role: options.role,
+        prompt: async () => {
+          if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+          if (options.role === "coder") {
+            writeFileSync(join(options.cwd, "value.txt"), "42\n");
+            return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
+          }
+          return { text: approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
+        },
+        usage: () => emptyUsage(),
+        dispose: async () => {},
+      }) as unknown as RoleAgent,
+      onEvent: (e) => events.push(`${e.type}:${e.message}`),
+    });
+    const refused = events.filter((e) => e.startsWith("egress-refused:"));
+    expect(refused.filter((e) => e.includes("api.openai.com"))).toHaveLength(MAX_RECORDED_REFUSALS);
+    expect(refused.filter((e) => /further refused request/.test(e))).toEqual([expect.stringMatching(/^egress-refused:3 further refused request\(s\)/)]);
   });
 });
