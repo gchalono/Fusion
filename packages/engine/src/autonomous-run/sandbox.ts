@@ -10,7 +10,7 @@
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { toolchainHomes } from "./child-network.js";
 import { runProcess, type CommandResult, type RunCommandOptions } from "./process.js";
 
@@ -158,11 +158,23 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
   }
   const args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
   const remount: string[] = [];
+  const hidden: string[] = [];
   for (const [op, p] of ops) {
-    if (op === "h") { args.push("--tmpfs", p); remount.push(p); }
+    if (op === "h") { args.push("--tmpfs", p); remount.push(p); hidden.push(p); }
     else if (op === "t") args.push("--tmpfs", p);
-    else if (op === "w") args.push("--bind", p, p);
-    else if (op === "r") args.push("--ro-bind", p, p);
+    else if (op === "w" || op === "r") {
+      // A worktree can be re-exposed below a hidden parent. Recreate only
+      // empty mount-point directories inside that tmpfs before binding it.
+      const parent = hidden.filter((h) => p.startsWith(`${h}${sep}`)).sort((a, b) => b.length - a.length)[0];
+      if (parent) {
+        let current = parent;
+        for (const part of relative(parent, p).split(sep).slice(0, -1)) {
+          current = join(current, part);
+          args.push("--dir", current);
+        }
+      }
+      args.push(op === "w" ? "--bind" : "--ro-bind", p, p);
+    }
     else args.push("--ro-bind-try", "/dev/null", p);
   }
   for (const p of remount) args.push("--remount-ro", p);

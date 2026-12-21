@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { NO_SANDBOX_NOTE, parseFindings, validateFindings } from "../findings.js";
-import { detectSandbox, runSandboxed, sandboxEnv, sandboxOperations, sandboxSelfTest, type SandboxCapability } from "../sandbox.js";
+import { detectSandbox, runSandboxed, sandboxEnv, sandboxInvocation, sandboxOperations, sandboxSelfTest, type SandboxCapability } from "../sandbox.js";
 
 const finding = (reproduction: string, file = "fixture.py") => parseFindings([{ id: "F1", severity: "major", kind: "reproducible", criteria: [1], file, line: 1, summary: "sum wrong", expected: "3", actual: "?", reproduction, acceptance: "add correct" }], 1, 1)!;
 
@@ -84,6 +84,27 @@ describe("sandboxOperations", () => {
     expect(() => sandboxOperations({ cwd: "/elsewhere", writable: ["/w/copy"] }, {})).toThrow(/not inside a writable directory/);
     expect(ops.some(([, p]) => p === "/")).toBe(false);
     expect(sandboxOperations({ cwd: "/w", writable: ["/w"], hide: ["/"] }, { HOME: "/" }).some(([, p]) => p === "/")).toBe(false);
+  });
+});
+
+describe("bubblewrap hidden-parent overlays", () => {
+  it("recreates only the worktree mount point after hiding its parent", () => {
+    const result = sandboxInvocation(
+      { kind: "bwrap", executable: "/usr/bin/bwrap" },
+      "touch marker",
+      { cwd: "/work/projects/task", writable: ["/work/projects/task"], hide: ["/work/projects"] },
+      "/tmp/stage",
+      { HOME: "/home/controller" },
+    );
+    const args = result.args;
+    const hidden = args.findIndex((value, i) => value === "--tmpfs" && args[i + 1] === "/work/projects");
+    const created = args.findIndex((value, i) => value === "--dir" && args[i + 1] === "/work/projects/task");
+    const bind = args.findIndex((value, i) => value === "--bind" && args[i + 1] === "/work/projects/task");
+    expect(hidden).toBeGreaterThanOrEqual(0);
+    expect(created).toBeGreaterThan(hidden);
+    expect(bind).toBeGreaterThan(created);
+    expect(args[bind + 1]).toBe("/work/projects/task");
+    expect(bind).toBeLessThan(args.indexOf("--chdir"));
   });
 });
 
