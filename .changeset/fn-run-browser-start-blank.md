@@ -2,6 +2,6 @@
 "@runfusion/fusion": patch
 ---
 
-summary: `fn run` browser review no longer contacts google.com when Chromium starts; review traffic stays local.
+summary: `fn run` browser review no longer lets Chromium contact Google at startup on Linux and macOS.
 category: fix
-dev: `agentBrowserEnv` appends a positional `about:blank` to `AGENT_BROWSER_ARGS`; covered by `browser-network-isolation.slow.test.ts`.
+dev: `agentBrowserEnv` appends `about:blank`; `writeChromiumLauncher` merges offline `--disable-features`; covered by `browser-network-isolation.slow.test.ts`.
