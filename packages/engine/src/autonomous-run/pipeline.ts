@@ -1283,14 +1283,20 @@ class AutonomousRun {
     const hash = createHash("sha256");
     for (const f of ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"]) {
       const path = join(ws.dir, f);
-      hash.update(`${f}\0${existsSync(path) ? createHash("sha256").update(await readFile(path)).digest("hex") : "-"}\0`);
+      // FNXC:AutonomousRunSandbox 2026-12-21-22:04: Never follow a worker-created link or block on a FIFO in the controller.
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && (!entry.isFile() || entry.size > 16 * 1024 * 1024)) throw new RunFailure("unsafe installation manifest " + f);
+      hash.update(`${f}\0${entry ? createHash("sha256").update(await readFile(path)).digest("hex") : "-"}\0`);
     }
     const key = hash.digest("hex");
     if (key === this.installedManifestKey) return;
     await this.emit("install", this.state.installCommand);
     const result = await this.runIsolatedShell(this.state.installCommand, ws.dir, { timeoutMs: 15 * 60_000 });
+    if (result.exitCode !== 0 || result.timedOut) {
+      await this.emit("install-failed", tailText(result.output, 2000));
+      throw new RunFailure("worker installation failed", "failed", true);
+    }
     this.installedManifestKey = key;
-    if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
   }
 
   /**
@@ -1829,7 +1835,10 @@ class AutonomousRun {
     if (this.state.installCommand) {
       const result = await this.runIsolatedShell(this.state.installCommand, dir, { timeoutMs: this.clampToDeadline(15 * 60_000) });
       install = { command: this.state.installCommand, exitCode: result.exitCode, timedOut: result.timedOut };
-      if (result.exitCode !== 0) await this.emit("install-failed", `clean checkout: ${tailText(result.output, 2000)}`);
+      if (result.exitCode !== 0 || result.timedOut) {
+        await this.emit("install-failed", "clean checkout " + tailText(result.output, 2000));
+        throw new RunFailure("clean worker installation failed", "failed", true);
+      }
     }
     const { record, result } = await this.runVerifyCommand(dir, this.state.verifications.length);
     this.state.cleanVerification = { commit, dir, ...(install ? { install } : {}), record, excluded };

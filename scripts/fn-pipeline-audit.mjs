@@ -26,7 +26,7 @@ try{
   ]}]};
   const models=Object.fromEntries(["planner","coder","reviewer"].map(role=>[role,{provider:"openai",modelId:"fixture"}]));
   process.env.OPENAI_API_KEY="synthetic";
-  let calls=0, wrong=false;
+  let calls=0, wrong=false, link=false;
   globalThis.fetch=async (url,init)=>{
     const {messages}=JSON.parse(init.body);
     const system=messages[0].content;
@@ -36,7 +36,7 @@ try{
     if(system.startsWith("You are the planning agent"))message.content=JSON.stringify({title:"Double",summary:"Double",steps:["edit"],files:["app.py"],acceptanceCriteria:[criterion],verifyCommand:"python3 -c 'assert True'"});
     else if(system.startsWith("You are the independent review"))message.content=JSON.stringify({verdict:"approve",summary:"reviewed",criteria:[1,2,3].map(id=>({id,met:true,evidence:"assert True"})),findings:[]});
     else if(messages.at(-1).role==="user"){
-      const command="printf 'import sys\\nprint(int(sys.argv[1])*"+(wrong?"3":"2")+")\\n' > app.py";
+      const command=(link?"ln -s ../budget.json package.json && ":"")+"printf 'import sys\\nprint(int(sys.argv[1])*"+(wrong?"3":"2")+")\\n' > app.py";
       message={role:"assistant",content:null,tool_calls:[{id:"call1",type:"function",function:{name:"worker",arguments:JSON.stringify({command})}}]};
     }
     return Response.json({model:"fixture",usage:{prompt_tokens:20,completion_tokens:2},choices:[{message,finish_reason:message.tool_calls?"tool_calls":"stop"}]});
@@ -65,7 +65,16 @@ try{
   assert.equal(calls,0);
   const absent=await run("absent",{sourceScope:{...scope,checks:[]}});
   assert.equal(absent.outcome,"failed");assert.equal(calls,0);
-  const result=await run("correct");
+  const isolationTest="sh -c 'test ! -r ../budget.json && test ! -r /etc/passwd && test -z \"$OPENAI_API_KEY\" && python3 -I -c \"import sys; sys.exit(0)\"'";
+  link=true;
+  const trap=await run("manifest",{installCommand:isolationTest});
+  link=false;
+  assert.match(trap.failureReason ?? "",/unsafe installation manifest/);
+  const failedInstall=await run("failedInstall",{installCommand:"exit 125"});
+  assert.match(failedInstall.failureReason ?? "",/worker installation failed/);
+  assert.equal(failedInstall.approval,undefined);
+  const result=await run("correct",{installCommand:isolationTest,verifyCommand:isolationTest+" && python3 -I -c 'assert True'"});
+  assert.equal(result.cleanVerification.install.exitCode,0);
   assert.equal(result.outcome,"success",result.failureReason);
   assert.equal(result.budget.reservations,result.budget.settled);
   assert.equal(result.approval.tree,execFileSync("git",["rev-parse","HEAD^{tree}"],{cwd:join(result.runDir,"delivery"),encoding:"utf8"}).trim());
