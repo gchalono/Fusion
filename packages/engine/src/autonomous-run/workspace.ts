@@ -58,7 +58,7 @@ export function parseGitHubRepo(url: string): { owner: string; repo: string } | 
 }
 
 /** Untracked build/cache output that must never land in an autonomous commit. */
-export const GENERATED_ARTIFACTS = ["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "node_modules/", ".venv/", "venv/", ".coverage", "coverage/", ".DS_Store", ".pi/", ".fusion/"];
+export const GENERATED_ARTIFACTS = ["__pycache__/", "*.pyc", "*.tsbuildinfo", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "node_modules/", ".venv/", "venv/", ".next/", ".nuxt/", ".eslintcache", ".coverage", "coverage/", ".DS_Store", ".pi/", ".fusion/"];
 
 const IDENTITY = ["-c", "user.name=Fusion", "-c", "user.email=fusion@users.noreply.github.com"];
 

@@ -201,7 +201,7 @@ describe("controller reads of the working tree ignore the workspace's git state"
 
   it("never reviews or delivers generated artifacts such as node_modules, virtualenvs or bytecode", async () => {
     const r = await deliver((ws) => {
-      for (const file of ["node_modules/pkg/index.js", ".venv/bin/activate", "__pycache__/m.cpython-312.pyc", "lib/x.pyc", ".pytest_cache/v", "coverage/lcov.info"]) {
+      for (const file of ["node_modules/pkg/index.js", ".venv/bin/activate", "__pycache__/m.cpython-312.pyc", "lib/x.pyc", ".pytest_cache/v", "coverage/lcov.info", "tsconfig.tsbuildinfo", ".next/cache/build.json", "packages/app/.nuxt/build.json", ".eslintcache"]) {
         mkdirSync(join(ws, file, ".."), { recursive: true });
         writeFileSync(join(ws, file), "generated\n");
       }
