@@ -145,7 +145,8 @@ export async function runBrowserReview(options: {
   const chromium = findChromium();
   // Sessions are isolated by the per-round socket directory, so short names suffice.
   const socketDir = await shortSocketDir();
-  const executablePath = chromium ? await writeChromiumLauncher(socketDir, chromium) : undefined;
+  // The caller's cleanup runs only once this function returns, so a failed launcher write removes the socket directory itself.
+  const executablePath = chromium ? await writeChromiumLauncher(socketDir, chromium).catch(async (error: unknown) => { await rm(socketDir, { recursive: true, force: true }).catch(() => {}); throw error; }) : undefined;
   let server: AppServer | undefined;
   let broker: BrowserBroker | undefined;
   let wrapper: string | undefined;

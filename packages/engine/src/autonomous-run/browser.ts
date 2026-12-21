@@ -203,7 +203,7 @@ export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePat
     AGENT_BROWSER_ALLOWED_DOMAINS: config.allowedDomains || "localhost,127.0.0.1",
     AGENT_BROWSER_SOCKET_DIR: config.socketDir,
     ...(config.executablePath ? { AGENT_BROWSER_EXECUTABLE_PATH: config.executablePath } : {}),
-    // Review traffic stays local: no Chromium background networking (component updates, safe-browsing, sync).
+    // Suppress Chromium background networking (component updates, safe-browsing, sync); best effort through launch arguments, not a security boundary.
     // FNXC:AutonomousRun 2026-12-21-08:29:
     // agent-browser launches Chromium with no start URL, so Chromium opens its default start page, which connects to www.google.com:443 even with background networking disabled.
     // The trailing about:blank is a positional start URL that replaces that page; the review then navigates to the local app as before.
@@ -215,7 +215,8 @@ export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePat
 
 /*
 FNXC:AutonomousRun 2026-12-21-08:46:
-Review Chromium may talk only to the app under test.
+Review Chromium should contact nothing but the app under test.
+FNXC:AutonomousRun 2026-12-21-09:27: this is best-effort traffic suppression through Chromium launch arguments, not containment or a security boundary: it depends on agent-browser passing the arguments through and on Chromium honouring them, and does not cover direct UDP (STUN, mDNS).
 Stock Chromium still reaches Google with background networking disabled and an about:blank start page: a network-time query (clients2.google.com) and search/omnibox preconnects (www.google.com:443).
 Those are switched off only by features in --disable-features, which AGENT_BROWSER_ARGS cannot carry (comma-split) and which Chromium honours only once (the last occurrence wins, so a second switch would drop agent-browser's own list).
 So each review round runs Chromium through a launcher script that merges every --disable-features it is given with OFFLINE_DISABLED_FEATURES into one switch, and points the component updater and the Google push service at a closed local port.

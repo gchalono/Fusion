@@ -8,10 +8,10 @@
  * pure enforcement (start failure, smoke problems, incomplete checks, console errors, approve -> revise), the controller broker
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, mergeEvidenceRetry, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
@@ -134,9 +134,12 @@ describe("browser discovery", () => {
 });
 
 describe("offline Chromium launcher", () => {
+  const launcherDirs: string[] = [];
+  afterAll(() => launcherDirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
   // A fake Chromium (in a directory whose name needs shell quoting) that prints each argument it receives on its own line.
   const launcher = async () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-chromium-"));
+    launcherDirs.push(dir);
     const realDir = join(dir, "it's real");
     mkdirSync(realDir);
     const real = join(realDir, "chrome");
