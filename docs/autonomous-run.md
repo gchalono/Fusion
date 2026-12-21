@@ -240,7 +240,27 @@ Limitations:
 - Trade-off candidate commits ("not approved; not pushed") carry the run marker but no trailers.
 
 **Provider failures are classified.**
-A run that ends on a provider error records `failureClass` in `state.json` and in the report. The classes are `policy_refusal`, `auth`, `rate_limit`, `network`, `context_exhaustion`, `budget` and `unknown`. The class is inferred from the provider's error text.
+A run that ends on a provider error records `failureClass` and `failureEvidence` in `state.json` and in the report.
+
+The classes are:
+- `policy_refusal`;
+- `auth`;
+- `rate_limit`;
+- `network` (transient: connection failures, timeouts, 408, 5xx, overloaded);
+- `malformed_response` (unparseable or structurally invalid provider output);
+- `context_exhaustion`;
+- `budget`;
+- `unknown`.
+
+Structured evidence decides the class before wording does. `failureEvidence.basis` names the signal that decided it:
+1. `stop_reason`: the provider's raw stop reason, which Pi keeps as `rawStopReason` (for example `content_filter`, `refusal`, `SAFETY`, `guardrail_intervened`);
+2. `error_code` or `http_status`: the error body's `code` or `type`, and the HTTP status, from Pi's error rendering (`<status>: <JSON body>`, `<prefix> (<status>): <body>`, or the SDK's own message such as the OpenAI SDK's `<status> <text>` and @google/genai's `got status: <status>` or raw JSON with a numeric `code` and a `status` name like `RESOURCE_EXHAUSTED`); generic policy wording next to transport-failure wording (`ECONNRESET`, `timed out`, `please retry`) is not refusal evidence;
+3. `message_text`: wording;
+4. `runtime_guard`: Fusion's own refusal guard (see below).
+
+Explicit policy evidence wins over every other signal: a refusal stop reason, a policy error code, or wording that only a refusal uses ("flagged as potentially violating", "input was flagged for", "requires moderation"). A refusal delivered with a 5xx status, or worded "please retry your request", is still a refusal.
+
+Generic policy words ("usage policy", "content policy", "safety system") also appear in transient errors, such as a rate-limit message that points to a usage policy, or a gateway timeout in an upstream safety system. They count as a refusal only when nothing structured says the failure is transient: no non-policy error code, and no HTTP 408, 429 or 5xx status. A refusal latch on a transient error would otherwise suppress a legitimate retry. The trade-off: a provider that refuses with a 5xx status and only generic wording is treated as transient, so it gets the session's ordinary retries (at most 4 requests) before the run stops with a recoverable failure.
 
 A **policy refusal** is terminal:
 - the event log records `provider-refusal`;
@@ -248,21 +268,35 @@ A **policy refusal** is terminal:
 - Fusion never retries, rephrases or reroutes the request to another provider;
 - the operator reviews the assignment and starts a new run.
 
-Missing or invalid credentials (`auth`) stay resumable once the credential is configured. Rate-limit and network failures stay resumable.
+Missing or invalid credentials (`auth`) stay resumable once the credential is configured. Rate-limit, network, malformed-response and unknown failures stay resumable.
 
-Refusal wordings covered:
-- OpenAI usage-policy flags and `content_filter`;
-- Azure content-management policy;
-- Anthropic content-filtering errors, and `refusal` and `sensitive` stops;
-- Gemini safety, prohibited-content, blocklist and SPII stops.
+**Refusals are stopped at the runtime boundary.**
+Pi retries failed requests at three layers. None of them recognizes a policy refusal:
+1. transport retries (`retry.provider.maxRetries` in the Pi settings) retry by HTTP status alone;
+2. session auto-retry matches status digits and retry wording anywhere in the error text;
+3. compaction and summary calls retry with the same predicate.
+
+Before this guard, a 503 response carrying an OpenAI usage-policy refusal cost 4 provider requests in `fn run`'s session configuration (session auto-retry 3; transport retries unset). With transport retries also configured it cost 12 (3 transport attempts × 4 session attempts).
+
+Each `fn run` session is now guarded:
+- Transport retries are pinned off. They are unset in `fn run` today, so this is defence in depth. The session layer still retries transient failures and rate limits, and each of its attempts passes the spending guard. Transport retries would bypass the spending guard, because it runs once per request.
+- Pi's retry decision is vetoed for policy refusals. `failureEvidence.retriesSuppressed` counts the vetoes.
+- After a refusal, every later request that goes through Pi's stream function (turns, compaction and branch summaries) is refused before transport, with the error "fn run blocked this provider request: the session already received a provider policy refusal". `failureEvidence.requestsBlocked` counts them. Blocked requests are not counted as model calls.
+- Pi's prompt-cache warmer, which replays the conversation outside the stream function, is turned off when the guard latches.
+- A refusal latched during a turn decides that turn's outcome, even if the turn ended differently. Examples: a refused compaction summary followed by a context-overflow error, a refusal arriving as the turn deadline aborts, or a refused compaction after a successful response. Otherwise `--resume` would re-send the refused content from a fresh session.
+- A Pi runtime that has retry machinery but no retry decision the guard can veto is refused, rather than run unguarded.
+
+The offline tests drive a real Pi session against a local provider that counts HTTP requests, with all three retry layers enabled (transport retries switched on in the test). A terminal refusal costs exactly one request. Transient failures and rate limits are still retried and recover.
 
 A state file written before this classification existed is checked by its failure text, so an older refused run cannot be resumed either.
 
 Limitations:
-- A refusal worded only in free text that matches none of these wordings (for example an Anthropic refusal explanation) is classified `unknown` and stays resumable.
+- A refusal reported only as free text, with no refusal stop reason, error code or recognized wording, is classified `unknown`. It stays resumable and is reported for operator review; Fusion does not guess.
+- The guard relies on Pi's internal `AgentSession._isRetryableError` method and on `agent.streamFunction` (Pi 1.1.0). If a future Pi version removes the method but keeps auto-retry, sessions are refused instead of running unguarded. A request-level refusal hook upstream in Pi would remove this dependency.
+- Runtimes other than Pi (CLI runtimes) are not covered by the retry veto. Their own retry behavior is unchanged.
 - `budget` appears only for spending refusals during a model turn.
 
-The runtime's own transient-error retry acts before Fusion sees the error. A refusal message that also contains a transport token such as `503` or `timeout` could still be retried by the runtime before Fusion classifies it.
+For Pi sessions, the refusal guard described above stops the runtime's own retries for policy refusals. Runtimes other than Pi keep their own retry behavior, so a refusal message that also contains a transport token such as `503` could still be retried there before Fusion classifies it.
 
 **Not recovered:**
 - The interrupted coder session's conversation is not restored. The replay relies on the files on disk and the restated instruction.

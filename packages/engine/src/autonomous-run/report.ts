@@ -18,7 +18,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   lines.push(
     `- **Outcome:** ${outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`,
     ...(state.provenance ? [`- **Provenance:** engine ${state.provenance.engineVersion ?? "unknown"} @ ${state.provenance.engineRevision}; task sha256 ${state.provenance.taskSha256.slice(0, 16)}…${state.provenance.parentRunId ? `; parent run ${state.provenance.parentRunId}` : ""}${options.forPullRequest ? "" : `; manifest ${state.provenance.manifest}`}`] : []),
-    ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}`] : []),
+    ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}${evidenceNote(state.failureEvidence)}`] : []),
     `- **Run:** \`${state.runId}\``,
     `- **Repository:** ${state.repo}`,
   );
@@ -165,4 +165,13 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   if (options.forPullRequest) lines.push("_Generated autonomously by `fn run`. Review before merging._");
   return `${lines.join("\n")}\n`;
+}
+
+/** Report suffix naming the signal behind a provider failure class and what the refusal guard did. */
+function evidenceNote(evidence: RunState["failureEvidence"]): string {
+  if (!evidence) return "";
+  const parts = [`evidence: ${evidence.basis.replace("_", " ")}${evidence.detail ? ` \`${evidence.detail}\`` : ""}`];
+  if (evidence.retriesSuppressed) parts.push(`runtime retries suppressed: ${evidence.retriesSuppressed}`);
+  if (evidence.requestsBlocked) parts.push(`requests blocked before transport: ${evidence.requestsBlocked}`);
+  return `; ${parts.join("; ")}`;
 }

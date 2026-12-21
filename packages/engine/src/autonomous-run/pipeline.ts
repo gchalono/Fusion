@@ -30,7 +30,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
-import { classifyProviderError, type ProviderFailureClass } from "./provider-errors.js";
+import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
@@ -197,6 +197,8 @@ export interface RunState {
   failureRecoverable?: boolean;
   /** Provider failure class when the run ended on a model/provider error (see provider-errors.ts); a policy refusal is terminal. */
   failureClass?: ProviderFailureClass;
+  /** Which provider signal decided `failureClass` and what the session's refusal guard did (Pi retries vetoed, requests refused before transport). */
+  failureEvidence?: { basis: ProviderFailureBasis; detail?: string; retriesSuppressed?: number; requestsBlocked?: number };
   provenance?: ProvenanceSummary;
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
@@ -482,6 +484,7 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
     state.failureReason = undefined;
     state.failureRecoverable = undefined;
     state.failureClass = undefined;
+    state.failureEvidence = undefined;
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
     if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = "unapproved";
   }
@@ -674,16 +677,26 @@ class AutonomousRun {
     const result = await agent.prompt(prompt);
     this.addUsage(agent, before);
     await this.save();
-    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
-    // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
+    const failure = result.failure ?? (result.error && result.stopReason === "error" ? { failureClass: classifyProviderError(result.error), basis: "message_text" as const } : undefined);
+    const failureClass = failure?.failureClass;
+    const recordEvidence = () => {
+      if (!failure) return;
+      const guard = agent.refusalGuard?.();
+      this.state.failureEvidence = { basis: failure.basis, ...(failure.detail ? { detail: failure.detail } : {}), ...(guard?.retriesSuppressed ? { retriesSuppressed: guard.retriesSuppressed } : {}), ...(guard?.requestsBlocked ? { requestsBlocked: guard.requestsBlocked } : {}) };
+    };
     // FNXC:AutonomousRunProviderFailures 2026-12-21-06:03: the refusal check precedes the deadline check, so a refusal arriving after the deadline is not relabelled as a resumable timeout.
-    const failureClass = result.error && result.stopReason === "error" ? classifyProviderError(result.error) : undefined;
     if (failureClass === "policy_refusal") {
+      recordEvidence();
       await this.emit("provider-refusal", `${agent.role}: the provider refused the request on policy grounds; the run stops for operator review`, agent.role);
       throw new RunFailure(`${agent.role} provider refusal: ${result.error}`, "failed", false, failureClass);
     }
+    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
     if (result.error && result.stopReason === "error") {
+      recordEvidence();
       throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true, failureClass);
     }
     return result;
