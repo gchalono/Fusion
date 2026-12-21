@@ -1084,7 +1084,7 @@ class AutonomousRun {
     const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
-      if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
+      if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       this.state.plan = parsePlan(result.text, this.state.task);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
