@@ -877,3 +877,19 @@ The second-sighting timing artifact [`11358593242`](https://github.com/Runfusion
 | FN-9510: documented six-file engine-default arrangement | **passed** in 8.6s |
 
 The assertion counts `createFnAgent` calls after a resume and observed zero only in broad shard/multi-file execution. FN-9510 traced the production `task:updated` listener through its synchronous single-flight claim, pause/dependency admission, active session/graph re-check, resume log, and graph-owned execution handoff; no reachable resume invariant violation was found. No timeout was widened, no retry added, and no assertion relaxed. This is therefore a file-level quarantine rather than a product repair, with healthy coverage intentionally excluded until the 14-day deletion deadline.
+
+---
+
+## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
+
+- **Status:** First sighting, recorded 2026-12-21 rather than quarantined: the file holds 27 end-to-end `fn run` scenarios. A second sighting is an ordinary on-sight quarantine.
+- **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts`
+- **Exact test:** `fn run offline end-to-end (scripted model, real runtime) > requires browser evidence for frontend criteria and treats the controller smoke check as authoritative`
+- **Observed tree/SHA:** local worktree of branch `fn-run/repo-map` at `693ecb59` plus uncommitted repo-map changes. Those changes do not touch browser review.
+- **Observed failure:** timed out at 30304 ms during `npx vitest run src/autonomous-run/__tests__/` (7 files, 135 tests, about 5.5 minutes).
+- **Reproduction data:**
+  - Full directory run: **failed** (1 failed / 134 passed).
+  - The same directory run 15 minutes earlier, without the round-2 repo-map changes: **passed** (133/133).
+  - The test alone with `-t "requires browser evidence"`: **passed**.
+
+The scenario starts a real app server and real headless Chromium through `agent-browser` for each probe review round, so its wall-clock time depends on machine load. During the isolated pass, Chromium still attempted connections to `www.google.com` and `redirector.gvt1.com`, which the sandbox proxy refused, even though its background networking is disabled. Making Chromium fully offline is a candidate root-cause repair for the browser-review owner. No timeout was widened, no retry added, and no assertion relaxed.

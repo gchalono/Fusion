@@ -107,6 +107,13 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunRepoMap 2026-12-21-02:48: report what the ranked repository map cost (tokens, build time) and which files it ranked first, so its effect can be compared with --no-repo-map runs.
+  if (state.repoMap) {
+    lines.push("## Repository map", "");
+    if ("disabledReason" in state.repoMap) lines.push(`No repository map: ${state.repoMap.disabledReason}.`, "");
+    else lines.push(`- ${state.repoMap.tokens} tokens (estimated) from ${state.repoMap.tagCount} symbol tags over ${state.repoMap.files}${state.repoMap.truncated ? "+ (only the first 5000 paths were mapped)" : ""} files, built in ${state.repoMap.seconds.toFixed(2)}s; given to planner and coder${options.forPullRequest ? "" : " (`repo-map.txt`)"}.`, `- Top-ranked files: ${state.repoMap.topFiles.join(", ")}`, "");
+  }
+
   // FNXC:AutonomousRunBrowserReview 2026-12-21-02:26: frontend runs report the controller smoke results, the reviewer's browser commands and every criterion the controller turned unmet for missing or contradicting browser evidence.
   if (state.frontend) {
     lines.push("## Browser review", "");

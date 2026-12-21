@@ -45,7 +45,9 @@
     "dist/droid-cli/**",
     "dist/plugins/**",
     "skill/**",
-    "README.md"
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses/**"
   ],
   "scripts": {
     "dev": "tsx src/bin.ts",

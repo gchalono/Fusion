@@ -117,6 +117,15 @@ describe("browser review flag", () => {
   });
 });
 
+describe("repository map flags", () => {
+  it("keeps the map on by default, turns it off with --no-repo-map and sets its budget", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.repoMap).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-repo-map"]).options?.repoMap).toBe(false);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--repo-map-tokens", "2048"]).options?.repoMapTokens).toBe(2048);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--repo-map-tokens", "-1"]).error).toMatch(/--repo-map-tokens/);
+  });
+});
+
 describe("runRunCommand exit codes", () => {
   const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
   const quiet = ["--repo", "x", "--task", "y", "--quiet"];

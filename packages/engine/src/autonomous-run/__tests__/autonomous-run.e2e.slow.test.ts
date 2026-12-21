@@ -350,9 +350,23 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("stops honestly when the coder is blocked", () => {
     const r = runScenario("blocked");
     expect(r.state.outcome).toBe("blocked");
+    // The ranked repository map reaches planner and coder and is kept with the run.
+    expect(r.state.repoMap.tokens).toBeGreaterThan(0);
+    expect(r.repoMapFile).toContain("calc.py:");
+    expect(r.plannerSawRepoMap).toBe(true);
+    expect(r.coderSawRepoMap).toBe(true);
     expect(r.state.failureReason).toContain("missing credentials");
     expect(r.state.commit).toBeUndefined();
     expect(r.remoteBranches).toEqual(["main"]);
+  });
+
+  it("keeps the no-repo-map baseline available (--no-repo-map)", () => {
+    const r = runScenario("blocked-no-repo-map");
+    expect(r.state.outcome).toBe("blocked");
+    expect(r.state.repoMap).toEqual({ disabledReason: "--no-repo-map" });
+    expect(r.plannerSawRepoMap).toBe(false);
+    expect(r.coderSawRepoMap).toBe(false);
+    expect(r.repoMapFile).toBeUndefined();
   });
 
   it("fails without pushing when repairs are exhausted, preserving the candidate patch", () => {

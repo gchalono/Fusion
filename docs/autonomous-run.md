@@ -86,6 +86,51 @@ Only the coder escalates: the live session is switched in place (Pi's `setThinki
 
 A resumed run keeps the policy it started with. `--thinking` or `--thinking-ladder` flags on resume that disagree with it are reported (`reasoning-options-ignored`) and not applied. A run started before adaptive reasoning existed adopts the resume flags, and its per-level usage covers only turns after the resume. `--thinking` accepts `auto` or a level (case-insensitive); a fixed level combined with `--thinking-ladder` is a usage error.
 
+## Repository map
+
+Before planning, `fn run` builds a ranked map of the repository and gives it to the planner and the coder, next to the file overview. The map lists the definitions most relevant to the assignment, each with the enclosing class line. Its default budget is 1024 tokens, set with `--repo-map-tokens`. The map is kept in `repo-map.txt`, and `report.md` has a "Repository map" section with its size and build time. `--no-repo-map` (or `--repo-map-tokens 0`) is the baseline: the prompts are then exactly the pre-map prompts.
+
+The ranking is a TypeScript port of [Aider](https://github.com/Aider-AI/aider)'s `repomap.py` (Apache-2.0; attribution in `packages/engine/src/autonomous-run/repomap.ts`):
+- Every file is a node. For each identifier that is both defined and referenced, there is an edge from referencing file to defining file. Its weight is sqrt(reference count) times Aider's identifier weights.
+- A personalized PageRank (as in networkx) is biased toward files and identifiers the assignment mentions.
+- Rank is distributed to (file, definition) pairs. The entries are fitted to the budget with Aider's binary search.
+
+Tags come from parsers Fusion already ships, instead of new tree-sitter grammars:
+- the TypeScript compiler for JS/TS;
+- Python's `ast` module for Python.
+
+Other languages contribute file names only.
+
+Two deviations from Aider apply by default, and both were measured:
+- English stop-words are not counted as identifiers mentioned by the assignment.
+- Files that define a mentioned identifier get teleport bias. Aider takes this focus from the files in its chat, and `fn run` has none at planning time.
+
+Other differences from Aider, which change neither the faithful ranking's quality nor its intent:
+- Files such as README, manifests and CI configuration are listed first, by name. This uses a short subset of Aider's `special.py`, without `.env` or credential files.
+- An identifier defined in more than 50 files (`__init__`, `get`, `render`) adds no reference edges; its definitions are ranked as unreferenced. Otherwise one such name adds an edge per referencer per definer. This bounds the worst identifiers; identifiers with 6–50 definers still add edges per definer, as in Aider.
+- TS/JS references are call, `new`, type and `extends`/`implements` names, not every identifier. `module.exports = function name() {}` defines `name`, not `exports`.
+- A Python module-level assignment of any case is shown as `name = …`, so its value (`api_key = "..."`) never reaches a prompt or `repo-map.txt`. In other languages, ALL-CAPS constant lines are redacted the same way.
+- Files over 400 KB, `.min.js` and `.d.ts` files are not parsed. A file the parsers cannot handle loses only its own definitions.
+
+The map is repository content. The prompt says so, and a `</repo_map>` in the repository cannot close the map's tag.
+
+Offline relevance benchmark (no inference, 61 tasks):
+- **Tasks:** 15 recent fix commits each from click, httpx, attrs and axios, plus the parse assignment.
+- **Assignment text:** the commit message with conventional-commit scopes and issue references removed. The GitHub issue text was not reachable from the benchmark environment.
+- **Gold:** the non-test source files each fix changed.
+
+| | file overview only | Aider ranking | Fusion ranking (default) |
+|---|---|---|---|
+| gold file ranked first | – | 3 / 61 | 8 / 61 |
+| gold file in the top 3 | – | 11 / 61 | 18 / 61 |
+| median rank of the first gold file | 103 (alphabetical) | 10 | 7 |
+| gold files listed (overview) or shown with definitions (map) | 69% (names only) | 63% | 63% |
+| gold files in the top 10 | – | 44% | 49% |
+| prompt tokens (median) | 2,767 | +1,033 | +1,002 |
+| map build time (median) | – | 0.24 s | 0.22 s |
+
+The map is additive to the overview. Its gain is largest where the overview's 400-file walk never reaches the code: axios's `lib/` is 0% listed in the overview and 29% shown in the map. Axios stays weak: its functions are mostly anonymous default exports, which contribute no definitions, and its median first-gold rank is 78 of about 200 files. Whether the map improves task completion is measured in live paired runs (see the benchmark notes).
+
 ## Browser-enabled review (frontend changes)
 
 When the assignment changes a web frontend, the planner declares how to serve it: `"frontend": {"start": "<command serving on {port}>", "url": "http://127.0.0.1:{port}/<page>", "criteria": [<frontend criterion ids>]}`. The URL must be on `127.0.0.1` or `localhost` and contain `:{port}`. The controller then adds a standard criterion: the changed pages load without console or uncaught page errors, stay usable at a 375px viewport without horizontal scrolling, and handle errors visibly. In every probe review round:
