@@ -34,13 +34,13 @@ import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-en
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { partitionReviewDiff } from "./review-diff.js";
-import { detectRepairStagnation, detectReviewStagnation, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
+import { detectRepairStagnation, detectReviewStagnation, failureMeasurement, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, diffManifest, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, diffManifest, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -234,6 +234,23 @@ export interface RunState {
   resumes?: ResumeRecord[];
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   approval?: { diffSha256: string; round: number; at: string };
+  /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
+  cleanVerification?: CleanVerification;
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-19:12:
+ * Codex acceptance (F2): files ignored by the repository's .gitignore are neither fingerprinted nor delivered, so a workspace verification can pass only because of a file the delivered commit does not contain.
+ * The verification whose pass gates delivery is therefore re-run on a clean checkout of exactly the delivery commit (base commit + approved patch, no ignored or untracked files), written from the controller-owned delivery clone's objects.
+ * Generated dependency directories (node_modules, virtualenvs, caches) are not copied: the run's install command, if any, is re-run in the checkout so they are rebuilt from the delivered manifests. Inputs outside the tree are shared as-is and are not covered: the run's Python environment, package caches and toolchains.
+ * Ignored inputs present in the workspace are listed in the state and report as excluded from what was delivered and from the clean verification.
+ */
+export interface CleanVerification {
+  commit: string;
+  dir: string;
+  install?: { command: string; exitCode: number | null; timedOut: boolean };
+  record: VerificationRecord;
+  excluded: IgnoredInputs;
 }
 
 /**
@@ -1142,6 +1159,25 @@ class AutonomousRun {
     await this.emit("verify-rejected", `\`${command}\` only sets an exit status and cannot verify anything; continuing without automated verification`);
   }
 
+  /** Run the verify command in `cwd` with the untrusted child environment; a run that collected no tests is a failure. */
+  private async runVerifyCommand(cwd: string, iteration: number): Promise<{ record: VerificationRecord; result: CommandResult }> {
+    const command = this.state.verifyCommand!;
+    // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
+    const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
+    const result: CommandResult = await runShell(command, {
+      cwd, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
+    }).finally(() => rm(pycache, { recursive: true, force: true }));
+    // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
+    const record: VerificationRecord = {
+      iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
+      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      ...(noTests ? { noTests: true } : {}),
+    };
+    return { record, result };
+  }
+
   private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
     if (!this.state.verifyCommand) {
       // The coder may have created tests; try detection again before giving up on automated verification.
@@ -1153,19 +1189,7 @@ class AutonomousRun {
       await this.emit("verify-detected", this.state.verifyCommand);
     }
     await this.maybeInstall(ws);
-    // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
-    const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
-    const result: CommandResult = await runShell(this.state.verifyCommand, {
-      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
-    }).finally(() => rm(pycache, { recursive: true, force: true }));
-    // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
-    const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
-    const record: VerificationRecord = {
-      iteration, command: this.state.verifyCommand, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
-      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
-      ...(noTests ? { noTests: true } : {}),
-    };
+    const { record, result } = await this.runVerifyCommand(ws.dir, iteration);
     this.state.verifications.push(record);
     await writeFile(join(this.runDir, `verify-${this.state.verifications.length}.log`), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
     await this.emit(record.passed ? "verify-passed" : "verify-failed", `${record.command} -> ${record.timedOut ? "timeout" : `exit ${record.exitCode}`} (${Math.round(record.durationMs / 1000)}s)`);
@@ -1187,10 +1211,13 @@ class AutonomousRun {
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
       const failingTests = Boolean(record && !record.passed);
+      const measurement = failingTests ? failureMeasurement(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
       attempts.push({
         diffSha256: await diffFingerprint(ws),
         outcome: failingTests ? "tests" : "differential",
         signature: failingTests ? failureSignature(record!.outputTail, record!.exitCode, record!.timedOut) : differential ? failureSignature(differential.coderText, 1, false) : undefined,
+        // Differential reports embed generated inputs, whose numbers are not a measured objective.
+        ...(measurement ? { measurement } : {}),
       });
       // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
       if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
@@ -1719,8 +1746,9 @@ class AutonomousRun {
     const deliveryDir = join(this.runDir, "delivery");
     const adopted = await this.interruptedCommit(ws, deliveryDir, marker, fingerprint);
     if (adopted) {
-      this.state.commit = adopted;
       await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
+      await this.verifyCleanSnapshot(ws, deliveryDir, adopted);
+      this.state.commit = adopted;
     } else {
       // A trade-off candidate commit in the workspace never reaches the delivered branch: the delivery commit is built on the base commit from the approved patch alone (tradeoff-<id>.patch keeps the candidate).
       const delivery = await prepareDeliveryClone(ws, deliveryDir);
@@ -1728,12 +1756,45 @@ class AutonomousRun {
       if (await commitFingerprint(delivery.dir, ws.baseCommit, commit) !== fingerprint) {
         throw new RunFailure(`refusing to commit: the delivery commit ${commit.slice(0, 12)} does not reproduce the ${approval ? "approved" : "candidate"} change`);
       }
+      await this.verifyCleanSnapshot(ws, deliveryDir, commit);
       this.state.commit = commit;
     }
     await mirrorDeliveredCommit(ws, deliveryDir, this.state.commit);
     this.state.filesChanged = (await git(deliveryDir, ["diff", "--name-only", "--no-renames", ws.baseCommit, this.state.commit])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
     await this.complete("committing");
+  }
+
+  /** Whether delivery of `commit` is gated on a clean-snapshot verification: an approved change with a passing automated verification. */
+  private cleanVerificationRequired(): boolean {
+    return Boolean(this.state.approval && this.state.verifyCommand && this.state.verifications.at(-1)?.passed);
+  }
+
+  /** See CleanVerification. A failure is terminal: the approved change does not pass on its own, and nothing is delivered. */
+  private async verifyCleanSnapshot(ws: Workspace, deliveryDir: string, commit: string): Promise<void> {
+    if (!this.cleanVerificationRequired()) return;
+    const previous = this.state.cleanVerification;
+    if (previous?.commit === commit && previous.record.passed) return;
+    const excluded = await ignoredInputs(ws);
+    const dir = join(this.runDir, "clean-verify");
+    await rm(dir, { recursive: true, force: true });
+    await snapshotBase(join(deliveryDir, ".git", "objects"), commit, dir);
+    await this.emit("clean-verify", `re-running \`${this.state.verifyCommand}\` on a clean checkout of ${commit.slice(0, 12)}${excluded.other.length ? `; ignored inputs not delivered: ${excluded.other.slice(0, 10).join(", ")}${excluded.other.length > 10 || excluded.truncated ? ", ..." : ""}` : ""}`);
+    let install: CleanVerification["install"];
+    if (this.state.installCommand) {
+      const result = await runShell(this.state.installCommand, { cwd: dir, timeoutMs: this.clampToDeadline(15 * 60_000), env: this.childEnv() });
+      install = { command: this.state.installCommand, exitCode: result.exitCode, timedOut: result.timedOut };
+      if (result.exitCode !== 0) await this.emit("install-failed", `clean checkout: ${tailText(result.output, 2000)}`);
+    }
+    const { record, result } = await this.runVerifyCommand(dir, this.state.verifications.length);
+    this.state.cleanVerification = { commit, dir, ...(install ? { install } : {}), record, excluded };
+    await writeFile(join(this.runDir, "clean-verify.log"), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
+    await this.emit(record.passed ? "clean-verify-passed" : "clean-verify-failed", `${record.command} -> ${record.timedOut ? "timeout" : `exit ${record.exitCode}`} (${Math.round(record.durationMs / 1000)}s)`);
+    await this.save();
+    if (!record.passed) {
+      const inputs = excluded.other.length ? `; it depends on ignored files present only in the workspace, which are not delivered: ${excluded.other.slice(0, 20).join(", ")}${excluded.other.length > 20 || excluded.truncated ? ", ..." : ""}` : excluded.generated.length ? `; generated files present only in the workspace (not delivered${install ? "" : ", and no install command rebuilds them"}): ${excluded.generated.slice(0, 10).join(", ")}` : "";
+      throw new RunFailure(`refusing to commit: the approved change passes verification in the workspace but fails it on a clean checkout of the delivery commit ${commit.slice(0, 12)}${inputs}; see ${join(this.runDir, "clean-verify.log")}`, "failed", false);
+    }
   }
 
   /**
@@ -1763,6 +1824,9 @@ class AutonomousRun {
       return;
     }
     await this.assertApproved(ws, "deliver");
+    if (this.cleanVerificationRequired() && !(this.state.cleanVerification?.commit === this.state.commit && this.state.cleanVerification?.record.passed)) {
+      throw new RunFailure(`refusing to deliver: commit ${this.state.commit?.slice(0, 12)} has no passing verification on a clean checkout; start a new run`, "failed", false);
+    }
     // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
     const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
     const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
