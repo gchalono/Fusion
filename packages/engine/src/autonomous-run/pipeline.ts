@@ -10,7 +10,7 @@
  * - Commands run on the host with the operator's permissions; this is not a sandbox for hostile repositories.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } 
 import { createPullRequest, findOpenPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { buildRepoMap } from "./repomap.js";
+import { assertSpendingPolicy } from "./spending-policy.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -323,6 +324,16 @@ function effectiveFailureClass(state: Pick<RunState, "failureRecoverable" | "fai
   return undefined;
 }
 
+/** The role models a stored run recorded ("provider/model", or "default"), for the spending policy of a resume. */
+function storedModels(runDir: string): AutonomousRunOptions["models"] {
+  try {
+    const stored = (JSON.parse(readFileSync(join(runDir, "state.json"), "utf8")) as { models?: Record<string, string> }).models ?? {};
+    return Object.fromEntries(Object.entries(stored).filter(([, ref]) => ref.includes("/")).map(([role, ref]) => [role, { provider: ref.slice(0, ref.indexOf("/")), modelId: ref.slice(ref.indexOf("/") + 1) }]));
+  } catch {
+    return undefined;
+  }
+}
+
 /** A `--resume` of a run that may not continue; thrown before anything is saved. */
 /** Controller-observed grounds override only an unsubstantiated-rejection escalation; a judgment escalation stays for the operator. */
 function clearUnsubstantiated(v: ReviewVerdict): Pick<ReviewVerdict, "escalation" | "escalationKind"> {
@@ -486,6 +497,8 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
   const runsRoot = options.runsRoot ?? defaultRunsRoot();
   const runId = options.runId ?? newRunId(options.task);
   const runDir = join(runsRoot, runId);
+  // A resume without model flags runs on the models recorded at the start.
+  assertSpendingPolicy({ ...options, models: options.models ?? storedModels(runDir) });
   await mkdir(runDir, { recursive: true });
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
