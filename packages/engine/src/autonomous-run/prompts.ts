@@ -6,6 +6,7 @@
  * The coder must never weaken or delete tests to make verification pass; the pipeline re-runs verification itself and an independent reviewer inspects the diff.
  */
 import { formatInspection, type RepoInspection } from "./inspect.js";
+import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
 
 export interface Plan {
   title: string;
@@ -28,7 +29,12 @@ export interface CriterionResult {
 }
 
 export interface ReviewVerdict {
-  verdict: "approve" | "revise";
+  verdict: "approve" | "revise" | "tradeoff";
+  /** Present when verdict is "tradeoff": a validated requirement-conflict claim. */
+  tradeoff?: TradeoffClaim;
+  /** Present when the reviewer was asked to assess a coder's conflict claim. */
+  conflictGenuine?: boolean;
+  conflictAssessment?: string;
   summary: string;
   issues: string[];
   /** Per-criterion judgement, aligned with Plan.acceptanceCriteria (1-based ids). */
@@ -66,6 +72,13 @@ Respond with ONE fenced \`\`\`json block and nothing else after it, shaped as:
 The verifyCommand must exit 0 only when the work is correct. Prefer commands that need no network access beyond the package registry.
 ${DIFFERENTIAL_PLANNER_GUIDE}`;
 
+/*
+FNXC:AutonomousRunTradeoff 2026-12-21-01:24:
+A requirement conflict is reported with evidence and alternatives, after implementing the recommended alternative so a concrete candidate is preserved for the operator.
+An independent reviewer must confirm the conflict before the run stops; a refuted claim sends the coder back to work.
+*/
+export const CONFLICT_GUIDE = `- Requirement conflicts: if, after a genuine attempt, two acceptance criteria cannot both be satisfied by ANY reasonable implementation (not merely by your current approach), implement the alternative you recommend, then end with a fenced json block {"conflict": {"conflictingCriteria": [<criterion ids>], "description": "<why every reasonable implementation must violate one of them>", "evidence": ["<command you ran and what it showed>", ...], "alternatives": [{"id": "A", "description": "...", "satisfies": [ids], "violates": [ids], "consequences": "..."}, {"id": "B", ...}], "recommendation": {"alternative": "A", "rationale": "..."}, "implemented": "A"}} followed by the CONFLICT status line. An independent reviewer will check the claim; do not use it to avoid hard work.`;
+
 export const CODER_SYSTEM_PROMPT = `You are the coding agent of Fusion, an autonomous software engineering system, working inside a git checkout (your current directory).
 Implement the assignment completely using your tools: read files, write/edit files, and run shell commands.
 Rules:
@@ -78,7 +91,8 @@ Rules:
 - Do not run git commit, git push, or change git configuration: the controller commits for you.
 - Do not stop early. Keep working until the implementation is complete and verified, or you are genuinely blocked.
 - Large files: write them with the write tool in reasonable sizes; use edit for incremental changes.
-End your final message with exactly one line: "STATUS: DONE" when finished, or "STATUS: BLOCKED: <reason>" if you cannot proceed.`;
+${CONFLICT_GUIDE}
+End your final message with exactly one line: "STATUS: DONE" when finished, "STATUS: CONFLICT: <one line>" for a proven requirement conflict (see above), or "STATUS: BLOCKED: <reason>" if you cannot proceed.`;
 
 export const REVIEWER_SYSTEM_PROMPT = `You are the independent review agent of Fusion, an autonomous software engineering system.
 You did not write this change. Judge whether the diff fully and correctly implements the operator's assignment.
@@ -88,7 +102,8 @@ Do not request stylistic nitpicks or optional extras; request revision only for 
 Report EVERY blocking issue you find in this single pass. Revision rounds are limited, so an issue you hold back now may never get fixed.
 You will be given numbered acceptance criteria. Judge EACH one against the actual code and tests, citing concrete evidence (file, function or test name). A criterion is met only if the evidence shows it; when in doubt it is not met.
 Respond with ONE fenced \`\`\`json block: {"verdict": "approve" | "revise", "summary": "<1-3 sentences>", "criteria": [{"id": 1, "met": true | false, "evidence": "<where/how>"}, ...], "issues": ["specific, actionable problem", ...]}
-Approve only if every criterion is met.`;
+Approve only if every criterion is met.
+If, and only if, the remaining unmet criteria cannot ALL be satisfied by any reasonable implementation (a genuine requirement conflict, shown with evidence such as probes you ran), use "verdict": "tradeoff" and add "tradeoff": {"conflictingCriteria": [ids], "description": "...", "evidence": ["..."], "alternatives": [{"id": "A", "description": "...", "satisfies": [ids], "violates": [ids], "consequences": "..."}, ...], "recommendation": {"alternative": "A", "rationale": "..."}, "implemented": "<id of the alternative the current change implements>"}. The operator then decides; do not use it for defects the coder can fix.`;
 
 /*
 FNXC:AutonomousRunReview 2026-12-20-23:48:
@@ -247,6 +262,12 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
     if (!result) unmet.push(`Acceptance criterion ${index + 1} was not assessed by the reviewer: ${criterion}`);
     else if (!result.met) unmet.push(`Acceptance criterion ${index + 1} not met: ${criterion}${result.evidence ? ` — ${result.evidence}` : ""}`);
   });
+  // A trade-off verdict counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives); otherwise it fails closed to revise.
+  const tradeoff = verdictText === "tradeoff" ? parseTradeoffClaim(json?.tradeoff, criteria.length || Number.MAX_SAFE_INTEGER) : undefined;
+  const conflictFields = { conflictGenuine: typeof json?.conflictGenuine === "boolean" ? json.conflictGenuine : undefined, conflictAssessment: str(json?.conflictAssessment) };
+  if (tradeoff) {
+    return { verdict: "tradeoff", tradeoff, criteria: results, summary: str(json?.summary) ?? "", issues: [...issues, ...unmet.filter((u) => !issues.includes(u))], raw: text, ...conflictFields };
+  }
   // Fail closed: anything that is not an explicit approval with every criterion met is a revision request.
   const verdict = (verdictText === "approve" || verdictText === "approved") && unmet.length === 0 ? "approve" : "revise";
   if (verdict === "revise") issues.push(...unmet.filter((u) => !issues.includes(u)));
@@ -256,16 +277,41 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
     summary: str(json?.summary) ?? (json ? "" : "Reviewer did not return a parseable verdict."),
     issues: verdict === "revise" && issues.length === 0 ? [json ? "Reviewer requested revision without specific issues; re-check requirements coverage and tests." : "Reviewer response was not parseable; re-verify the implementation against the assignment."] : issues,
     raw: text,
+    ...conflictFields,
   };
 }
 
+/** Appended to the review prompt when the coder raised a conflict: the reviewer must independently confirm or refute it. */
+export function conflictAssessmentRequest(claim: TradeoffClaim, criteria: readonly string[]): string {
+  return `\n\nThe coder reported a REQUIREMENT CONFLICT instead of satisfying every criterion:\n<conflict-claim>\n${JSON.stringify(claim, null, 2)}\n</conflict-claim>\nConflicting criteria: ${claim.conflictingCriteria.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join(" | ")}\nAssess the claim independently BEFORE judging the criteria: is it true that no reasonable implementation can satisfy all of these criteria together? Try to find one (think about other designs, run probes). Add to your JSON: "conflictGenuine": true | false and "conflictAssessment": "<your reasoning and evidence>". If it is not genuine, explain concretely how all criteria can be met.`;
+}
+
+export function conflictRefutedPrompt(assessment: string): string {
+  return `An independent reviewer examined your requirement-conflict claim and found it NOT genuine:\n${assessment}\n\nSatisfy every acceptance criterion as the reviewer describes (or another way), rerun the tests, and finish with the STATUS line.`;
+}
+
+/** First prompt for a fresh coder after the operator resolved a trade-off on resume. */
+export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffReport, decision: OperatorDecision, implementedAlready: boolean): string {
+  return [
+    `Assignment from the operator (including the operator's decision):\n<assignment>\n${task}\n</assignment>`,
+    `Implementation plan:\n<plan>\n${formatPlan(plan)}\n</plan>`,
+    `This run paused for a requirement conflict (${report.id}): ${report.description}\nThe operator chose alternative ${decision.choice}${decision.note ? ` with this note: ${decision.note}` : ""}.`,
+    implementedAlready
+      ? "The working tree already implements this alternative. Check it against the decision and the plan, make any adjustment the decision implies (tests included), rerun the tests and finish with the STATUS line."
+      : "The working tree implements a different alternative. Change the implementation to the chosen alternative, with tests, rerun them and finish with the STATUS line.",
+  ].join("\n\n");
+}
+
 /** Parse the coder's final status line. */
-export function parseStatus(text: string): { status: "done" | "blocked" | "missing"; reason?: string } {
+export function parseStatus(text: string): { status: "done" | "blocked" | "conflict" | "missing"; reason?: string } {
   const lines = text.trim().split("\n").map((l) => l.trim()).filter(Boolean).reverse();
   for (const line of lines.slice(0, 5)) {
     // The marker usually stands alone, but a truncation continuation can splice it onto the end of a sentence.
-    const match = line.replace(/[*`]/g, "").match(/(?:^|\s)STATUS:\s*(DONE|BLOCKED)(?::\s*(.*))?$/i);
-    if (match) return match[1]!.toUpperCase() === "DONE" ? { status: "done" } : { status: "blocked", reason: match[2] || "unspecified" };
+    const match = line.replace(/[*`]/g, "").match(/(?:^|\s)STATUS:\s*(DONE|BLOCKED|CONFLICT)(?::\s*(.*))?$/i);
+    if (!match) continue;
+    const kind = match[1]!.toUpperCase();
+    if (kind === "DONE") return { status: "done" };
+    return { status: kind === "CONFLICT" ? "conflict" : "blocked", reason: match[2] || "unspecified" };
   }
   return { status: "missing" };
 }

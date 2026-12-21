@@ -148,6 +148,57 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.candidatePatchExists).toBe(true);
   });
 
+  it("pauses a confirmed requirement conflict as tradeoff_required, preserves the candidate, and resumes from a validated decision", () => {
+    const r = runScenario("tradeoff");
+    const p = r.paused;
+    expect(p.state.outcome).toBe("tradeoff_required");
+    expect(p.state.interrupt.payload.raisedBy).toBe("coder");
+    expect(p.state.interrupt.payload.confirmation).toContain("CONFIRMED_BY_REVIEWER");
+    expect(p.remoteBranches).toEqual(["main"]);
+    expect(p.candidateCommitInBranch).toBe(true);
+    expect(p.tradeoffMd).toContain("## Conflicting requirements");
+    expect(p.tradeoffMd).toContain("Differential check FAILED");
+    expect(p.tradeoffMd).toContain("--decision");
+    expect(p.resumeWithoutDecision).toMatch(/^DecisionError: .*waiting for an operator decision/);
+    expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
+    expect(p.stateUnchangedAfterInvalid).toBe(true);
+    expect(r.reviewerAskedToAssess[0]).toBe(true);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.pushed).toBe(true);
+    expect(r.state.interrupt).toBeUndefined();
+    expect(r.state.decisions.map((d: any) => d.choice)).toEqual(["A"]);
+    expect(r.state.differential.spec.permitted.map((rule: any) => rule.id)).toContain("operator-sign-rule");
+    expect(r.state.differentials.at(-1).passed).toBe(true);
+    expect(r.coderSawDecision).toBe(true);
+    expect(r.reviewerSawOperatorDecision).toBe(true);
+    expect(r.state.task).toContain("OPERATOR_NOTE");
+    expect(r.files["calc.py"]).toContain("a - b");
+    expect(r.report).toContain("## Requirement conflicts and operator decisions");
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("sends the coder back to work when the reviewer refutes its conflict claim", () => {
+    const r = runScenario("tradeoff-refuted");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.tradeoffs).toBeUndefined();
+    expect(r.state.reviews[0].conflictGenuine).toBe(false);
+    expect(r.events.some((e: string) => e.startsWith("conflict-refuted:"))).toBe(true);
+    expect(r.coderSawRefutation).toBe(true);
+    expect(r.state.differentials.at(-1).passed).toBe(true);
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("lets the reviewer raise a trade-off and ends the run as failed when the operator rejects every alternative", () => {
+    const r = runScenario("tradeoff-reviewer");
+    expect(r.paused.state.outcome).toBe("tradeoff_required");
+    expect(r.paused.state.interrupt.payload.raisedBy).toBe("reviewer");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/operator rejected every alternative/);
+    expect(r.remoteBranches).toEqual(["main"]);
+    // No model request after the rejection: planner, three coder steps and one review, all before the pause.
+    expect(r.roleSequence).toEqual(["planner", "coder", "coder", "coder", "reviewer"]);
+  });
+
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");

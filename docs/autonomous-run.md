@@ -31,7 +31,7 @@ From a source checkout without a global install, use `node packages/cli/bin.mjs 
 | prepare | controller | Fresh clone into `~/.fusion/runs/<run-id>/repo`, new branch `fusion/<slug>-<id>`. An **empty** remote gets an empty `Initial commit` on `main` so a PR has a base. Your own checkout is never touched. Python projects get a per-run virtual environment (`<run-dir>/venv`), activated for every agent shell and for verification, so installs never touch the host interpreter (`--host-python` opts out). A read-only checkout of the base commit is placed at `<run-dir>/base` for differential checks. |
 | inspect | controller | Deterministic file tree, manifests, README excerpt, detected test/install command. |
 | plan | planner agent (read-only tools) | Returns a JSON plan: steps, files, `verifyCommand`, `installCommand` and numbered **acceptance criteria**. Two standard criteria (observable-result tests; maintainable, uncompressed code) are always appended. |
-| implement | coder agent (read/write/edit/bash) | Must end with `STATUS: DONE` or `STATUS: BLOCKED: <reason>`. A turn that ends without it gets up to two "keep going" nudges (premature-stop guard). |
+| implement | coder agent (read/write/edit/bash) | Must end with `STATUS: DONE`, `STATUS: CONFLICT: <line>` (see [Requirement conflicts](#requirement-conflicts-tradeoff_required)) or `STATUS: BLOCKED: <reason>`. A turn that ends without it gets up to two "keep going" nudges (premature-stop guard). |
 | verify | controller | Runs the verification command **itself** — the coder's claims are not trusted. Failure output goes back to the coder (`--max-repairs`, default 3). If no command is known, test detection is re-run after coding. When a [behavioral differential](#behavioral-differential) is configured, it runs after the tests pass and its counterexamples drive repairs the same way. |
 | review | fresh reviewer agent per round (can be a different model) | Works in a **disposable copy** of the workspace with shell access and must probe runtime behavior itself (`--static-review` gives a read-only reviewer instead). A second disposable checkout of the base commit lets it diff-test behavior that must be preserved. It judges every acceptance criterion with evidence; an approval with any unmet or unassessed criterion becomes `revise`. Later rounds see earlier findings and verify them first. Revisions ask for invariant-level fixes across every code path. Round limit `--max-review-rounds` (default 2), plus up to 2 grace rounds: one per round while the finding count strictly decreases, and one **redesign** round when it stalls (flat or growing), in which the coder gets every finding from every round and must redesign from the root cause. |
 | commit | controller | One commit on the run branch. Generated artifacts (`__pycache__`, `node_modules`, …) are excluded via `.git/info/exclude`. |
@@ -54,6 +54,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --push | --pr [--draft]   Deliver verified+approved work
 --runs-dir <dir>          Run state location (default ~/.fusion/runs or $FUSION_RUNS_DIR)
 --resume <run-id|dir>     Continue an interrupted run from its last completed phase
+--decision <json> | --decision-file <path>   With --resume: answer a pending requirement-conflict decision
 --json                    Print final state as JSON
 --max-duration-minutes <n> Wall-clock limit for the whole run
 --max-cost-usd <usd>      Spending guard (requires --price-input and --price-output; see below)
@@ -67,7 +68,19 @@ Reliability built into every agent turn: automatic continuation when output is t
 --host-python             Do not create a per-run Python virtual environment
 ```
 
-Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error.
+Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error (including an invalid `--decision`), `3` paused for an operator decision (`tradeoff_required`).
+
+## Requirement conflicts (`tradeoff_required`)
+
+Some assignments contain requirements that no reasonable implementation can satisfy together (for example "remove the catastrophic backtracking" and "keep every existing match result" when one degenerate input only matched because of the backtracking). Instead of ending such a run as an ordinary failure, `fn run` can pause it for a decision:
+
+1. The coder implements the alternative it recommends and ends with a JSON claim (conflicting criterion ids, why, reproducible evidence, at least two alternatives with what each satisfies and violates, a recommendation) and `STATUS: CONFLICT: <line>`. A malformed claim is treated as `DONE`, and at most 2 claims per run are assessed.
+2. Tests must still pass. If only the behavioral differential still differs, the claim goes to review instead of another repair.
+3. The independent reviewer must confirm the claim (`conflictGenuine`) after trying to find an implementation that satisfies everything. A refuted claim goes back to the coder with the reviewer's reasoning. The reviewer can also raise a trade-off itself (`"verdict": "tradeoff"`).
+4. A confirmed conflict ends the run as `tradeoff_required` (exit 3). The candidate is committed on the local run branch (never pushed) and saved as `tradeoff-<id>.patch`; `<run-dir>/tradeoff.md` presents the conflicting criteria, the evidence, the latest differential, the alternatives and the recommendation, and `tradeoff.json` holds the interrupt with its JSON response schema.
+5. Resume with a decision: `fn run --resume <run> --decision '{"choice":"A","note":"...","permitted":[{"id":"...","reason":"...","when":"..."}]}'`. The decision is validated before anything is saved (an invalid one exits 2 and can be given again). A choice is recorded in the assignment and appended to every criterion the chosen alternative violates; `permitted` rules are added to the differential spec; a fresh coder then continues from the preserved candidate through verification and review. `"choice":"reject"` ends the run as failed.
+
+The pause/resume pattern follows LangGraph's `interrupt()` / `Command(resume=...)` (MIT): a payload for the human, a deterministic interrupt id, a response schema, validation before the resume value is stored, and resumption from the persisted checkpoint (`state.json`).
 
 ## Behavioral differential
 
@@ -127,7 +140,7 @@ Live GPT-6 Luna runs, each with full traces, metrics and an independent audit:
 
 ## Run artifacts
 
-`~/.fusion/runs/<run-id>/` contains `state.json` (phase checkpoints, verification and review records, usage), `events.jsonl` (full progress log including tool calls), `plan.json`, `verify-N.log`, `changes.patch` (or `candidate.patch` when the run fails), `report.md` (also used as the PR body) and the `repo/` workspace.
+`~/.fusion/runs/<run-id>/` contains `state.json` (phase checkpoints, verification and review records, usage), `events.jsonl` (full progress log including tool calls), `plan.json`, `verify-N.log`, `changes.patch` (or `candidate.patch` when the run fails), `tradeoff.md` / `tradeoff.json` / `tradeoff-<id>.patch` when paused for a decision, `report.md` (also used as the PR body) and the `repo/` workspace.
 
 ## Safety
 

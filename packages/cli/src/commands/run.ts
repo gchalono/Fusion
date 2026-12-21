@@ -3,10 +3,14 @@
  * `fn run --repo <url|owner/repo|path> --task "<assignment>"` — the simple entry point to Fusion as an autonomous coding agent.
  * Requirements (operator): provide a repository and a natural-language assignment; Fusion clones it, plans, implements, runs tests, repairs failures, gets an independent review, commits to a dedicated branch, optionally pushes and opens a PR, and prints a report — without human intervention.
  * Models are selectable per role (planner / coder / reviewer) so planning, coding and review can use different providers or models.
- * Exit codes: 0 success, 1 failed/blocked/unapproved, 2 usage error.
+ * Exit codes: 0 success, 1 failed/blocked/unapproved, 2 usage error (including an invalid --decision), 3 paused for an operator decision (tradeoff_required).
+ *
+ * FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+ * A run paused on a confirmed requirement conflict is resumed with `--resume <run> --decision '<json>'` (or --decision-file); the decision is validated before anything is saved, so an invalid one can simply be corrected and given again.
  */
 import { readFileSync } from "node:fs";
-import { parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { join } from "node:path";
+import { DecisionError, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -30,6 +34,8 @@ Options:
   --host-python             Use the host Python instead of a per-run virtual environment
   --differential <spec.json> Behavioral differential spec (base vs candidate); overrides the planner's
   --no-differential         Ignore planner-authored differential specs (baseline comparison)
+  --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
+  --decision-file <path>    Same, read from a file
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
@@ -58,7 +64,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential"]);
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file"]);
 const BOOL_FLAGS = new Set(["--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -130,6 +136,16 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     const resume = values.get("--resume");
     const repo = values.get("--repo");
     if (!resume && (!repo || !task?.trim())) return { json, quiet, error: "fn run requires --repo and --task (or --resume)" };
+    const decisionText = values.get("--decision") ?? (values.has("--decision-file") ? readFileSync(values.get("--decision-file")!, "utf8") : undefined);
+    if (decisionText !== undefined && !resume) return { json, quiet, error: "--decision/--decision-file require --resume" };
+    let decision: unknown;
+    if (decisionText !== undefined) {
+      try {
+        decision = JSON.parse(decisionText);
+      } catch {
+        return { json, quiet, error: "--decision must be valid JSON, e.g. '{\"choice\":\"A\"}'" };
+      }
+    }
     const all = parseModelRef(values.get("--model"));
     const models = {
       planner: parseModelRef(values.get("--planner-model")) ?? all,
@@ -152,6 +168,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       isolatePython: flags.has("--host-python") ? false : undefined,
       differentialSpec: values.has("--differential") ? JSON.parse(readFileSync(values.get("--differential")!, "utf8")) : undefined,
       differential: flags.has("--no-differential") ? false : undefined,
+      decision,
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
@@ -198,10 +215,19 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     const parent = runDir.slice(0, runDir.length - previous.runId.length - 1);
     options = { ...options, repo: previous.repo, task: previous.task, runId: previous.runId, runsRoot: parent };
   }
-  const result = await runAutonomousTask({
-    ...options,
-    onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
-  });
+  let result: Awaited<ReturnType<typeof runAutonomousTask>>;
+  try {
+    result = await runAutonomousTask({
+      ...options,
+      onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
+    });
+  } catch (error) {
+    if (error instanceof DecisionError) {
+      console.error(error.message);
+      return 2;
+    }
+    throw error;
+  }
   const { state } = result;
   if (parsed.json) {
     console.log(JSON.stringify(state, null, 2));
@@ -210,7 +236,9 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     console.log(`Outcome: ${state.outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`);
     if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
     if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
+    if (state.outcome === "tradeoff_required") console.log(`Decision required: ${join(state.runDir, "tradeoff.md")}`);
     console.log(`Report: ${result.reportPath}`);
   }
+  if (state.outcome === "tradeoff_required") return 3;
   return state.outcome === "success" ? 0 : 1;
 }

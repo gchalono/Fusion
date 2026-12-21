@@ -168,10 +168,10 @@ During fresh initialization, Fusion also installs the bundled `fusion` skill int
 ## `fn run`
 
 ```
-fn run --repo <url|owner/repo|path> --task "<assignment>" [--model provider/model] [--verify <cmd>] [--push | --pr] [--resume <run-id>]
+fn run --repo <url|owner/repo|path> --task "<assignment>" [--model provider/model] [--verify <cmd>] [--push | --pr] [--resume <run-id>] [--decision <json>]
 ```
 
-Standalone autonomous pipeline: clones the repository into `~/.fusion/runs/<run-id>/repo`, plans, implements, runs verification itself, repairs failures, gets an independent review (optionally a different model per role via `--planner-model`, `--coder-model`, `--reviewer-model`), commits to a `fusion/...` branch and, when asked and only for verified + approved work, pushes and opens a pull request. Needs no dashboard, engine or registered project. Paid runs can be bounded with `--max-cost-usd` plus prices (`--price-input`, `--price-output`, `--price-cached`, `--price-cache-write`), a cross-run `--budget-ledger`/`--budget-ceiling`, and `--max-duration-minutes`. `--differential <spec.json>` compares base and candidate behavior on generated inputs (planner-authored specs are used unless `--no-differential`). Full guide: [`docs/autonomous-run.md`](./autonomous-run.md).
+Standalone autonomous pipeline: clones the repository into `~/.fusion/runs/<run-id>/repo`, plans, implements, runs verification itself, repairs failures, gets an independent review (optionally a different model per role via `--planner-model`, `--coder-model`, `--reviewer-model`), commits to a `fusion/...` branch and, when asked and only for verified + approved work, pushes and opens a pull request. Needs no dashboard, engine or registered project. Paid runs can be bounded with `--max-cost-usd` plus prices (`--price-input`, `--price-output`, `--price-cached`, `--price-cache-write`), a cross-run `--budget-ledger`/`--budget-ceiling`, and `--max-duration-minutes`. `--differential <spec.json>` compares base and candidate behavior on generated inputs (planner-authored specs are used unless `--no-differential`). A run whose requirements genuinely conflict pauses as `tradeoff_required` (exit 3) with `tradeoff.md` in the run directory; continue it with `--resume <run> --decision '{"choice":"A"}'`. Full guide: [`docs/autonomous-run.md`](./autonomous-run.md).
 
 ## `fn onboard`
 
