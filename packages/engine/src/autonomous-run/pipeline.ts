@@ -23,7 +23,7 @@ import { runProcess, runShell, tailText, type CommandResult } from "./process.js
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  codingPrompt, compactionAnchor, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
@@ -1476,7 +1476,8 @@ class AutonomousRun {
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
-      let verdict = await this.substantiateFindings(ws, reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1));
+      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1));
+      let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
@@ -1501,6 +1502,8 @@ class AutonomousRun {
         let parsed: ReturnType<typeof parseReview> | undefined;
         try {
           parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? []) : undefined;
+          // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
+          if (parsed?.malformed?.length) parsed = undefined;
         } catch {
           parsed = undefined;
         }
@@ -1531,6 +1534,30 @@ class AutonomousRun {
    * Independent review fixes: a judgment escalation wins over other grounds (fixing them cannot settle it); a rejection without findings gets the re-check and its free-text issues reach the operator; re-check ids are labelled `R<n>r-F<m>`.
    * Reviewer commands are untrusted: they run only in probe review mode, in a fresh workspace copy, with credential-named env vars blanked and a deadline re-read per command; exit 126/127 is "could not run", never confirmation.
    */
+  /**
+   * FNXC:AutonomousRunReview 2026-12-21-11:00:
+   * Audit finding "malformed or contradictory reviewer responses": a verdict that is not usable (see parseReview) is never approved and never forwarded to the coder as issues it cannot act on.
+   * If the answer held JSON, the same reviewer session is asked once to restate it consistently (no new review, no other model); a second unusable answer escalates to the operator.
+   * An answer without any JSON object may be a refusal: it is escalated at once and never re-requested, so no retry is ever sent after a refusal.
+   */
+  private async repairMalformedReview(reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
+    if (!first.malformed?.length) return first;
+    const escalate = (v: ReviewVerdict, repaired: boolean): ReviewVerdict => ({
+      ...v, verdict: "revise", issues: [], findings: undefined, escalationKind: "malformed",
+      escalation: `the reviewer's answer is not a usable verdict${repaired ? " after one format repair request" : " and contains no JSON, so it was not re-requested"}: ${v.malformed!.join("; ")}`,
+    });
+    if (first.noVerdictJson) {
+      await this.emit("review-malformed", `no JSON verdict in the reviewer's answer; escalating without re-requesting it`, "reviewer");
+      return escalate(first, false);
+    }
+    await this.emit("review-malformed", `${first.malformed.join("; ")}; asking the reviewer once to restate its verdict`, "reviewer");
+    const retry = await this.turn(reviewer, malformedReviewRequest(first.malformed));
+    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1);
+    if (!second.malformed?.length) return second;
+    await this.emit("review-malformed", `still not a usable verdict: ${second.malformed.join("; ")}; escalating to the operator`, "reviewer");
+    return escalate(second, true);
+  }
+
   private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.findings || first.verdict === "tradeoff") return first;
     const criteria = this.state.plan!.acceptanceCriteria ?? [];
@@ -1554,7 +1581,7 @@ class AutonomousRun {
       // Re-check ids use their own round label so they never collide with the first answer's ids.
       const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
-      if (parsed?.findings && parsed.verdict !== "tradeoff") {
+      if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
         ({ verdict, assessment } = await check(parsed));
         for (const f of assessment.refuted) if (!falsePositives.some((p) => p.id === f.id)) falsePositives.push(f);
       }

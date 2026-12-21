@@ -48,8 +48,12 @@ export interface ReviewVerdict {
   findings?: ReviewFinding[];
   /** Set by the controller when the operator must decide (see AutonomousRun.substantiateFindings). */
   escalation?: string;
-  /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it). */
-  escalationKind?: "judgment" | "unsubstantiated";
+  /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it); malformed: no usable verdict after at most one format repair. */
+  escalationKind?: "judgment" | "unsubstantiated" | "malformed";
+  /** Why the reviewer's answer is not a usable verdict (empty or absent when it is); such a verdict is never an approval. */
+  malformed?: string[];
+  /** The answer held no JSON object at all (possibly a refusal): it is escalated, never re-requested. */
+  noVerdictJson?: boolean;
   /** Free-text "issues" of a structured verdict: shown to the reviewer in the re-check and to the operator, never forwarded as validated grounds. */
   reviewerIssues?: string[];
   /** Findings the controller refuted this round (their reproduction exited 0 on the candidate). */
@@ -305,7 +309,12 @@ export function parsePlan(text: string, task: string): Plan {
   };
 }
 
-function parseCriteria(value: unknown): CriterionResult[] {
+/**
+ * FNXC:AutonomousRunReview 2026-12-21-11:00:
+ * Audit finding "malformed or contradictory reviewer responses": a criterion reported twice was decided by its first entry, so `[{id:1, met:true}, {id:1, met:false}]` counted as met.
+ * Duplicates are merged fail-closed (met only if every entry says met) and reported as a contradiction.
+ */
+function parseCriteria(value: unknown, problems: string[] = []): CriterionResult[] {
   if (!Array.isArray(value)) return [];
   const results: CriterionResult[] = [];
   for (const entry of value) {
@@ -314,23 +323,59 @@ function parseCriteria(value: unknown): CriterionResult[] {
     const id = typeof record.id === "number" ? record.id : Number(record.id);
     if (!Number.isInteger(id) || id < 1) continue;
     // Only a literal boolean true counts as met.
+    const met = record.met === true;
     const browser = strList(record.browser);
-    results.push({ id, met: record.met === true, evidence: str(record.evidence) ?? "", ...(browser.length ? { browser } : {}) });
+    const earlier = results.find((r) => r.id === id);
+    if (earlier) {
+      if (earlier.met !== met) problems.push(`criterion ${id} is reported both met and unmet`);
+      earlier.met &&= met;
+      continue;
+    }
+    results.push({ id, met, evidence: str(record.evidence) ?? "", ...(browser.length ? { browser } : {}) });
   }
   return results;
 }
+
+/** Every JSON object in the answer that carries a "verdict" field, in order (fenced blocks first, then the outermost braces). */
+function verdictObjects(text: string): Record<string, unknown>[] {
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1]!);
+  const objects: Record<string, unknown>[] = [];
+  for (const candidate of fenced) {
+    try {
+      const value = JSON.parse(candidate.trim());
+      if (value && typeof value === "object" && !Array.isArray(value) && "verdict" in value) objects.push(value as Record<string, unknown>);
+    } catch {
+      // not JSON
+    }
+  }
+  return objects;
+}
+
+const VERDICTS = new Set(["approve", "approved", "revise", "tradeoff"]);
 
 /**
  * Parse the reviewer verdict. With `criteria` (the plan's acceptance criteria), every criterion must be reported as met;
  * an unmet or missing criterion turns any verdict into a revision whose issues name the criterion.
  */
+/*
+FNXC:AutonomousRunReview 2026-12-21-11:00:
+Audit finding "malformed or contradictory reviewer responses": an approval that also listed issues was approved, several verdict blocks were decided by the last one, and an unparseable answer became a generic revision the coder could not act on.
+`malformed` lists every such problem; a malformed verdict is never an approval (it fails closed to revise), and the pipeline asks the same reviewer once to restate it, or escalates to the operator (see AutonomousRun.repairMalformedReview).
+*/
 export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0): ReviewVerdict {
   const json = extractJson(text);
+  const malformed: string[] = [];
   const findings = parseFindings(json?.findings, criteria.length || Number.MAX_SAFE_INTEGER, round);
   const findingsField = findings ? { findings, reviewerIssues: strList(json?.issues) } : {};
   const verdictText = (str(json?.verdict) ?? "").toLowerCase();
-  const results = parseCriteria(json?.criteria);
+  if (!json) malformed.push("the answer contains no JSON verdict");
+  else if (!VERDICTS.has(verdictText)) malformed.push(`"verdict" is ${json.verdict === undefined ? "missing" : JSON.stringify(json.verdict)}, not one of "approve", "revise" or "tradeoff"`);
+  const blocks = [...new Set(verdictObjects(text).map((o) => String(o.verdict).toLowerCase().replace(/^approved$/, "approve")))];
+  if (blocks.length > 1) malformed.push(`the answer contains several verdict blocks that disagree (${blocks.join(", ")})`);
+  const results = parseCriteria(json?.criteria, malformed);
   const issues = strList(json?.issues);
+  if ((verdictText === "approve" || verdictText === "approved") && issues.length) malformed.push(`the verdict is "approve" but it lists ${issues.length} issue(s)`);
+  const malformedField = malformed.length ? { malformed, ...(json ? {} : { noVerdictJson: true }) } : {};
   const unmet: string[] = [];
   criteria.forEach((criterion, index) => {
     const result = results.find((r) => r.id === index + 1);
@@ -342,11 +387,11 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
   // A reviewer trade-off must concern a criterion it actually judged unmet; otherwise it is a punt and fails closed to revise.
   const tradeoff = claimed && claimed.conflictingCriteria.some((id) => results.find((c) => c.id === id)?.met !== true) ? claimed : undefined;
   const conflictFields = { conflictGenuine: typeof json?.conflictGenuine === "boolean" ? json.conflictGenuine : undefined, conflictAssessment: str(json?.conflictAssessment) };
-  if (tradeoff) {
+  if (tradeoff && !malformed.length) {
     return { verdict: "tradeoff", tradeoff, criteria: results, summary: str(json?.summary) ?? "", issues: [...issues, ...unmet.filter((u) => !issues.includes(u))], raw: text, ...conflictFields, ...findingsField };
   }
-  // Fail closed: anything that is not an explicit approval with every criterion met is a revision request.
-  const verdict = (verdictText === "approve" || verdictText === "approved") && unmet.length === 0 ? "approve" : "revise";
+  // Fail closed: anything that is not an explicit, well-formed approval with every criterion met is a revision request.
+  const verdict = (verdictText === "approve" || verdictText === "approved") && unmet.length === 0 && !malformed.length ? "approve" : "revise";
   if (verdict === "revise") issues.push(...unmet.filter((u) => !issues.includes(u)));
   return {
     verdict,
@@ -356,7 +401,13 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
     raw: text,
     ...conflictFields,
     ...findingsField,
+    ...malformedField,
   };
+}
+
+/** Sent once to the same reviewer session when its answer held JSON that is not a usable verdict. */
+export function malformedReviewRequest(problems: readonly string[]): string {
+  return `Your answer could not be used as a verdict:\n${problems.map((p, i) => `${i + 1}. ${p}`).join("\n")}\n\nDo not change your assessment because of this message; restate it consistently. Reply with exactly ONE fenced \`\`\`json block in the format from your instructions: "verdict" is "approve" or "revise" (or a well-formed "tradeoff"), each criterion id appears once, and an approval lists no issues (put any concern that should block approval in a finding and use "revise").`;
 }
 
 /** Appended to the review prompt when the coder raised a conflict: the reviewer must independently confirm or refute it. */
