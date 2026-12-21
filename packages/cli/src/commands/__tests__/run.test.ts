@@ -58,6 +58,13 @@ describe("parseRunArgs", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);
   });
 
+  it("--allow-unsandboxed-commands is an explicit opt-in, off by default", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.allowUnsandboxedCommands).toBeUndefined();
+    const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--allow-unsandboxed-commands"]);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options?.allowUnsandboxedCommands).toBe(true);
+  });
+
   // Regression: --differential was handled but missing from the value-flag set, so every use was rejected as an unknown option (found by the first operator-spec benchmark run).
   it("reads an operator differential spec file and disables planner specs with --no-differential", () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-run-args-"));

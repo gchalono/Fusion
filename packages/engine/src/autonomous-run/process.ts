@@ -21,6 +21,11 @@ export interface RunCommandOptions {
   env?: NodeJS.ProcessEnv;
   /** Written to stdin, which is then closed; stdin is not connected when absent. */
   input?: string;
+  /**
+   * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+   * false: the child gets exactly `env` (sandboxed commands receive an allowlisted environment, nothing inherited from the controller). Default true: `env` is merged over the controller's environment.
+   */
+  inheritEnv?: boolean;
 }
 
 /** Keep the tail: failures are usually reported at the end of test output. */
@@ -53,7 +58,7 @@ export function runProcess(file: string, args: string[], options: RunCommandOpti
   return new Promise((resolve) => {
     const child = spawn(file, args, {
       cwd: options.cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", CI: process.env.CI ?? "1", ...options.env },
+      env: options.inheritEnv === false ? { ...options.env } : { ...process.env, GIT_TERMINAL_PROMPT: "0", CI: process.env.CI ?? "1", ...options.env },
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
