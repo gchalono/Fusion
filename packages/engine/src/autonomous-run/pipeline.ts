@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
-import { createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
+import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
@@ -575,6 +575,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (requested.decision !== undefined && !prior) throw new DecisionError(`run ${runId} is not waiting for a decision`);
   const decided = prior && requested.decision !== undefined ? applyOperatorDecision(prior, requested.decision) : undefined;
   const decision = decided?.decisions!.at(-1);
+  if (prior && decision?.choice !== "reject") await revalidateSavedPr(prior, Boolean(options.draftPr));
   if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted);
   if (decision?.choice !== "reject") {
     assertSpendingPolicy(options);
@@ -647,6 +648,19 @@ export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: 
   if (reviews.length < 2) return false;
   const [previous, latest] = reviews.slice(-2);
   return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
+}
+
+// FNXC:AutonomousRunDelivery 2026-12-21-22:02: Check saved delivery before resuming any paid work, and again at delivery.
+async function revalidateSavedPr(state: RunState, draft: boolean): Promise<void> {
+  if (state.prUrl === undefined) return;
+  const ws = state.workspace;
+  const gh = ws && parseGitHubRepo(ws.repo);
+  if (!ws || !gh || !state.commit || !state.pushed || !matchesPullRepository(state.prUrl, gh)) {
+    throw new RunFailure("saved pull request does not match the original delivery");
+  }
+  const saved = await fetchPullRequest(state.prUrl, state.runDir);
+  const problems = pullRequestMismatch(saved, { ...gh, head: ws.branch, base: ws.baseBranch, commit: state.commit, draft });
+  if (problems.length) throw new RunFailure(`refusing to resume saved pull request ${state.prUrl}: ${problems.join("; ")}`);
 }
 
 class AutonomousRun {
@@ -1898,13 +1912,7 @@ class AutonomousRun {
         throw new RunFailure(`refusing to continue delivery: origin/${ws.branch} now points at ${remoteHead || "nothing"}, not the delivered commit ${this.state.commit}; inspect the remote branch and start a new run`);
       }
     }
-    if (this.options.pr && this.state.prUrl) {
-      const gh = parseGitHubRepo(ws.repo);
-      if (!gh) throw new RunFailure("refusing to resume pull request delivery for a non-GitHub repository");
-      const savedPr = await fetchPullRequest(this.state.prUrl, delivery.dir);
-      const problems = pullRequestMismatch(savedPr, { ...gh, head: ws.branch, base: ws.baseBranch, commit: this.state.commit, draft: Boolean(this.options.draftPr), state: "open" });
-      if (problems.length > 0) throw new RunFailure(`refusing to resume saved pull request ${this.state.prUrl}: ${problems.join("; ")}`);
-    }
+    await revalidateSavedPr(this.state, Boolean(this.options.draftPr));
     if (this.options.pr && !this.state.prUrl) {
       const gh = parseGitHubRepo(ws.repo);
       if (!gh) {

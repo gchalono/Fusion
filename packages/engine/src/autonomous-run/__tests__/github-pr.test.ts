@@ -84,7 +84,7 @@ jq -c "$expr" "${dir}/response.json"
   it("creation returns head SHA, head repository and branch, base and draft state", async () => {
     writeFileSync(join(dir, "response.json"), JSON.stringify(pr()));
     const info = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body: "b", draft: true }, dir);
-    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true });
+    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false });
     expect(args()).toEqual(expect.arrayContaining(["repos/acme/app/pulls", "head=fusion/run-1", "base=main", "draft=true"]));
     expect(pullRequestMismatch(info, EXPECTED)).toEqual([]);
   });
@@ -104,7 +104,7 @@ jq -c "$expr" "${dir}/response.json"
   it("recovery adopts only the open pull request whose head is the run's commit, with its full details", async () => {
     writeFileSync(join(dir, "response.json"), JSON.stringify([pr({ html_url: "https://github.com/acme/app/pull/1", head: { sha: "d".repeat(40), ref: "fusion/run-1", repo: { full_name: "acme/app" } } }), pr()]));
     const info = await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir);
-    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true });
+    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false });
     expect(args()[1]).toBe(`repos/acme/app/pulls?state=open&head=${encodeURIComponent("acme:fusion/run-1")}`);
     writeFileSync(join(dir, "response.json"), JSON.stringify([pr({ head: { sha: "d".repeat(40), ref: "fusion/run-1", repo: { full_name: "acme/app" } } })]));
     expect(await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir)).toBeUndefined();

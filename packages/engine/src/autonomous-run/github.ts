@@ -41,7 +41,7 @@ function toInfo(data: unknown): PullRequestInfo | undefined {
   const base = (d.base ?? {}) as Record<string, unknown>;
   const repo = (head.repo ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === "string" ? v : "");
-  const url = str(d.url) || str(d.html_url);
+  const url = str(d.html_url) || str(d.url);
   if (!url.startsWith("http")) return undefined;
   return {
     url,
@@ -97,14 +97,23 @@ export async function findOpenPullRequest(request: Pick<PullRequestRequest, "own
   return gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
 }
 
+// FNXC:AutonomousRunDelivery 2026-12-21-22:02: Bind the target repository and number independently of the source branch.
+const pullUrl = /^https:\/\/github\.com\/([A-Za-z0-9_-][A-Za-z0-9_.-]*)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)$/;
+export function matchesPullRepository(url: string, repository: { owner: string; repo: string }): boolean {
+  const parts = pullUrl.exec(url);
+  return !!parts && ![".", ".."].includes(parts[2]!) &&
+    parts[1]!.toLowerCase() === repository.owner.toLowerCase() && parts[2]!.toLowerCase() === repository.repo.toLowerCase();
+}
+
 /** Re-read saved PR metadata from GitHub; a saved URL is only a locator, never proof of current state. */
 export async function fetchPullRequest(url: string, cwd: string): Promise<PullRequestInfo> {
-  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:\/)?$/.exec(url);
+  const match = pullUrl.exec(url);
   if (!match) throw new Error("saved pull request URL is not a canonical GitHub pull URL");
   const [, owner, repo, number] = match;
   const result = await runProcess("gh", ["api", `repos/${owner}/${repo}/pulls/${number}`, "--jq", INFO_JQ], { cwd, timeoutMs: 60_000 });
   const info = result.exitCode === 0 ? parseInfo(result.output) : undefined;
   if (!info) throw new Error(`could not revalidate saved pull request: ${result.output.trim().slice(0, 300) || "GitHub metadata unavailable"}`);
+  if (url.toLowerCase() !== info.url.toLowerCase()) throw new Error("saved pull request identity changed");
   return info;
 }
 
@@ -121,6 +130,7 @@ export interface ExpectedPullRequest {
 /** Every way `info` differs from the pull request the run delivered; empty when it matches exactly. */
 export function pullRequestMismatch(info: PullRequestInfo, expected: ExpectedPullRequest): string[] {
   const problems: string[] = [];
+  if (!matchesPullRepository(info.url, expected)) problems.push("pull request URL does not match target repository");
   if (info.headSha !== expected.commit) problems.push(`head is ${info.headSha || "unknown"}, not the delivered commit ${expected.commit}`);
   if (info.headRepo.toLowerCase() !== `${expected.owner}/${expected.repo}`.toLowerCase()) problems.push(`head repository is ${info.headRepo || "unknown"}, not ${expected.owner}/${expected.repo}`);
   if (info.headRef !== expected.head) problems.push(`head branch is ${info.headRef || "unknown"}, not ${expected.head}`);
