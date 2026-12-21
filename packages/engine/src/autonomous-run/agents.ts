@@ -97,6 +97,8 @@ export interface CreateRoleAgentOptions {
   budget?: BudgetGuard;
   /** Tool set; defaults to "coding" for the coder and "readonly" otherwise. The probing reviewer gets "coding" inside a disposable copy. */
   tools?: "coding" | "readonly";
+  /** FNXC:AutonomousRunIsolation 2026-12-21-11:26: overrides merged into every shell the agent spawns (credential scrub, scratch HOME, egress filter; child-network.ts). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** The subset of Pi session events this wrapper consumes. */
@@ -438,6 +440,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
     defaultThinkingLevel: options.thinkingLevel ?? "off",
     // FNXC:AutonomousRunSessions 2026-12-21-05:07: discover host Pi extensions once per fn run process (~0.9 s per session otherwise) and replay their provider registrations into each session.
     extensionProviders: "process-cached",
+    ...(options.env ? { taskEnv: options.env } : {}),
     skillSelection: { projectRootDir: options.cwd, requestedSkillNames: [], sessionPurpose: coding ? "merger" : "triage" },
   } as Parameters<typeof createResolvedAgentSession>[0]);
   return wrapSession(created.session, options);

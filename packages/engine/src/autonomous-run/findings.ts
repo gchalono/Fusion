@@ -10,6 +10,7 @@
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { untrustedChildEnv } from "./child-network.js";
 import { probeErrorProblem, probeScopeProblem } from "./probes.js";
 import { runShell, tailText, type CommandResult, type RunCommandOptions } from "./process.js";
 
@@ -147,9 +148,8 @@ export const MAX_REPRODUCTIONS_PER_ROUND = 8;
  * Reviewer commands never receive credential-like environment variables (provider keys, tokens, passwords): their values are blanked for the command.
  * This narrows what an untrusted command can read; it is not a sandbox.
  */
-const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i;
 export function scrubbedEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.keys(env).filter((name) => CREDENTIAL_ENV.test(name)).map((name) => [name, ""]));
+  return untrustedChildEnv({ base: env });
 }
 
 /** Run every blocking reproducible finding's command against a fresh copy of the candidate and record the observed result. */
