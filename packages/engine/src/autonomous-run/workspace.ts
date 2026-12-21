@@ -93,6 +93,18 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
   return { dir: options.dir, repo, baseBranch, branch: options.branch, remoteWasEmpty: !hasHead, baseCommit };
 }
 
+/*
+FNXC:AutonomousRunReview 2026-12-21-00:29:
+In Assignment 4b (parse catastrophic backtracking) every revision passed the suite and the upstream held-out test, yet silently broke inputs that used to match (single-character left-aligned values, multi-space separators, a crash on custom fill); nobody could cheaply run the original code side by side.
+A detached checkout of the base commit gives the coder and the reviewer an unmodified reference implementation for differential checks of behavior that must be preserved.
+*/
+/** Create (or reuse) a detached checkout of the workspace's base commit at `dest`, outside the working tree so it is never committed. */
+export async function snapshotBase(repoDir: string, baseCommit: string, dest: string): Promise<string> {
+  if (existsSync(join(dest, ".git"))) return dest;
+  await gitOk(repoDir, ["worktree", "add", "-q", "--detach", dest, baseCommit], 120_000);
+  return dest;
+}
+
 /** Full diff of the working tree (including untracked files) against the base commit. */
 export async function diffAgainstBase(ws: Workspace): Promise<string> {
   await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);

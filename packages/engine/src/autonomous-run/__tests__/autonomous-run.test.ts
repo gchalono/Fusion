@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
-import { extractJson, parsePlan, parseReview, parseStatus, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
-import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS } from "../pipeline.js";
+import { extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
+import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled } from "../pipeline.js";
 import { isPythonProject } from "../python-env.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
@@ -175,6 +175,36 @@ describe("review convergence grace", () => {
     expect(grantGraceRound([round(1), round(2)], 2)).toBe(false);
     expect(grantGraceRound([round(2)], 1)).toBe(false);
     expect(grantGraceRound([round(2), round(1)], 0)).toBe(false);
+  });
+});
+
+describe("stalled review redesign", () => {
+  const round = (n: number, verdict = "revise") => ({ verdict, issues: Array.from({ length: n }, (_, i) => `issue ${i}`) });
+
+  it("detects flat or growing findings, but not converging, approved or single rounds", () => {
+    expect(reviewStalled([round(4), round(3), round(3)])).toBe(true);
+    expect(reviewStalled([round(2), round(5)])).toBe(true);
+    expect(reviewStalled([round(4), round(3)])).toBe(false);
+    expect(reviewStalled([round(3), round(0, "approve")])).toBe(false);
+    expect(reviewStalled([round(3)])).toBe(false);
+  });
+
+  it("hands the coder every finding from every round, the base commit and the reference checkout", () => {
+    const prompt = redesignPrompt(
+      [{ round: 1, summary: "slow", issues: ["left alignment still quadratic"] }, { round: 2, summary: "regression", issues: ["single-character values no longer match"] }],
+      "cf27a9b",
+      "/runs/x/base",
+    );
+    expect(prompt).toContain("left alignment still quadratic");
+    expect(prompt).toContain("single-character values no longer match");
+    expect(prompt).toContain("git diff cf27a9b");
+    expect(prompt).toContain("/runs/x/base");
+    expect(prompt).toMatch(/ROOT CAUSE/);
+  });
+
+  it("offers the reference checkout in ordinary revisions only when one exists", () => {
+    expect(revisionPrompt(["x"], "s", "/runs/x/base")).toContain("/runs/x/base");
+    expect(revisionPrompt(["x"], "s")).not.toContain("unmodified checkout");
   });
 });
 

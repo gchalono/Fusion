@@ -2,7 +2,7 @@
  * FNXC:AutonomousRun 2026-12-20-21:27:
  * Public surface of the standalone autonomous run pipeline (`fn run`).
  */
-export { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS } from "./pipeline.js";
+export { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled } from "./pipeline.js";
 export { runAutonomousTask, loadRunState, resolveRunDir, defaultRunsRoot, newRunId } from "./pipeline.js";
 export type { AutonomousRunOptions, AutonomousRunResult, RunState, RunEvent, RunOutcome, RunPhase } from "./pipeline.js";
 export { STANDARD_CRITERIA, formatCriteria } from "./prompts.js";

@@ -20,13 +20,13 @@ import { createPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
 import { runShell, tailText, type CommandResult } from "./process.js";
 import {
-  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT,
+  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
-import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, type Workspace } from "./workspace.js";
+import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "budget_exhausted" | "timed_out";
@@ -123,6 +123,10 @@ export interface RunState {
   durationMs?: number;
   /** Per-run Python virtual environment, when one was created. */
   pythonEnv?: string;
+  /** Read-only checkout of the base commit offered to the coder for differential checks (see snapshotBase). */
+  baseSnapshot?: string;
+  /** Redesign revisions already requested after a stalled review (at most one per run). */
+  redesignRounds?: number;
 }
 
 export interface AutonomousRunResult {
@@ -195,6 +199,17 @@ export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues
   if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
   const [previous, latest] = reviews.slice(-2);
   return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length < previous!.issues.length;
+}
+
+/*
+FNXC:AutonomousRunReview 2026-12-21-00:29:
+Assignment 4b stalled at 4 -> 3 -> 3 findings and ended unapproved while each revision stacked another workaround; flat or growing findings are the signature of a wrong approach, not of a nearly finished one.
+A stalled review triggers one redesign revision (redesignPrompt) per run; when the stall happens at the round limit it may use one grace round, still within maxRounds + MAX_GRACE_REVIEW_ROUNDS.
+*/
+export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>): boolean {
+  if (reviews.length < 2) return false;
+  const [previous, latest] = reviews.slice(-2);
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
 }
 
 class AutonomousRun {
@@ -331,6 +346,17 @@ class AutonomousRun {
 
   private restoreEnv?: () => void;
 
+  /** Offer the coder a read-only checkout of the base commit; skipped for an empty remote, best-effort otherwise. */
+  private async prepareBaseSnapshot(ws: Workspace): Promise<void> {
+    if (ws.remoteWasEmpty || this.state.baseSnapshot) return;
+    try {
+      this.state.baseSnapshot = await snapshotBase(ws.dir, ws.baseCommit, join(this.runDir, "base"));
+      await this.emit("base-snapshot", `unmodified base checkout at ${this.state.baseSnapshot}`);
+    } catch (error) {
+      await this.emit("base-snapshot-unavailable", error instanceof Error ? error.message : String(error));
+    }
+  }
+
   private async isolateToolchain(ws: Workspace): Promise<void> {
     if (this.options.isolatePython === false || !isPythonProject(ws.dir)) return;
     const env = await createPythonEnv(join(this.runDir, "venv"));
@@ -447,6 +473,7 @@ class AutonomousRun {
 
   private async implementVerifyReview(ws: Workspace): Promise<void> {
     if (this.done("reviewing")) return;
+    await this.prepareBaseSnapshot(ws);
     this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
     await this.enter("coding");
     await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
@@ -465,14 +492,25 @@ class AutonomousRun {
       await this.emit("review", `round ${round}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
       await this.save();
       if (verdict.verdict === "approve") break;
-      if (round >= maxRounds && !grantGraceRound(this.state.reviews, maxRounds)) {
+      const trend = this.state.reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
+      const redesign = reviewStalled(this.state.reviews) && (this.state.redesignRounds ?? 0) === 0;
+      const converging = grantGraceRound(this.state.reviews, maxRounds);
+      const withinGraceCap = this.state.reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
+      if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
         this.state.outcome = "unapproved";
-        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} convergence grace` : ""}); changes are committed locally but not pushed`);
+        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
-      if (round >= maxRounds) await this.emit("review-grace", `review findings are converging (${this.state.reviews.slice(-2).map((r) => r.issues.length).join(" -> ")} issues); granting one extra revision round`);
+      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       await this.enter("coding");
-      await this.coderTurn(revisionPrompt(verdict.issues, verdict.summary));
+      if (redesign) {
+        this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
+        await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
+        const findings = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+        await this.coderTurn(redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot));
+      } else {
+        await this.coderTurn(revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot));
+      }
       verification = await this.verifyWithRepairs(ws);
     }
     await this.complete("reviewing");
@@ -485,16 +523,23 @@ class AutonomousRun {
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
     const probe = (this.options.reviewMode ?? "probe") === "probe";
-    const probeDir = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
-    if (probeDir) await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
-    const reviewer = await this.agent("reviewer", probe ? `${REVIEWER_SYSTEM_PROMPT}\n${PROBE_REVIEW_ADDENDUM}` : REVIEWER_SYSTEM_PROMPT, probeDir ?? ws.dir, probe ? "coding" : undefined);
+    // Probe layout: <root>/work is a disposable copy of the workspace; <root>/base an unmodified checkout of the base commit for differential checks.
+    const probeRoot = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
+    const probeDir = probeRoot ? join(probeRoot, "work") : undefined;
+    let probeBase: string | undefined;
+    if (probeRoot && probeDir) {
+      await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
+      if (this.state.baseSnapshot) probeBase = await snapshotBase(probeDir, ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
+    }
+    const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
+    const reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
     try {
       const prior = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior));
       return parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
     } finally {
       await reviewer.dispose();
-      if (probeDir) await rm(probeDir, { recursive: true, force: true });
+      if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
     }
   }
 

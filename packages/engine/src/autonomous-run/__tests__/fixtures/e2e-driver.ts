@@ -123,6 +123,32 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
+  // Stalled review (1 -> 1 finding at the round limit) earns one redesign round; coder and probing reviewer both read the unmodified base checkout.
+  stall: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        write("calc.py", CALC_FIXED),
+        write("test_calc.py", TEST),
+        say("STATUS: DONE"),
+        // round-1 revision: a non-fix, so round 2 repeats the finding (stall)
+        say("Checked it.\nSTATUS: DONE"),
+        // redesign revision: differential check against the base checkout, then the real fix
+        bash("diff ../base/calc.py calc.py || true"),
+        write("README.md", "# Calculator\n\n```python\nfrom calc import subtract\nsubtract(5, 3)  # 2\n```\n"),
+        say("Redesigned.\nSTATUS: DONE"),
+      ],
+      reviewer: [
+        bash("grep -c subtract ../base/calc.py || echo BASE_HAS_NO_$((1))SUBTRACT"),
+        verdict("revise", ["README.md does not document subtract usage"]),
+        verdict("revise", ["README.md still lacks subtract usage"]),
+        verdict("approve"),
+      ],
+    },
+    options: { maxReviewRounds: 2, push: true },
+  },
   "repair-exhausted": {
     seed: SEED,
     task: TASK,
@@ -185,6 +211,10 @@ const result = {
   reviewerProbeOutput: events.filter((e: string) => e.startsWith("agent-tool:") && e.includes("PROBE_MARKER")).length,
   reviewerSawCriteria: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("Acceptance criteria:")),
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
+  coderSawRedesign: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("NOT converging")),
+  coderSawBaseDiff: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("> def subtract")),
+  reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),
+  reviewerToldOfBase: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("UNMODIFIED checkout of the base revision")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);

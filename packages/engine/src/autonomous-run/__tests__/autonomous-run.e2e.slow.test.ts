@@ -67,6 +67,25 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(new Set(r.outputCaps)).toEqual(new Set([4000]));
   });
 
+  it("answers a stalled review with one redesign round and gives coder and reviewer the unmodified base checkout", () => {
+    const r = runScenario("stall");
+    expect(r.state.outcome).toBe("success");
+    // One scripted finding plus the unmet-criterion issues the criteria contract adds: a flat 3 -> 3 trend.
+    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([3, 3, 0]);
+    expect(r.events.some((e: string) => e.startsWith("review-grace:") && e.includes("redesign"))).toBe(true);
+    expect(r.state.redesignRounds).toBe(1);
+    // Only the revision after the stall is a redesign, and it carries every earlier finding.
+    expect(r.coderSawRedesign.lastIndexOf(false)).toBeLessThan(r.coderSawRedesign.indexOf(true));
+    expect(r.state.baseSnapshot).toBe(`${r.state.runDir}/base`);
+    expect(r.coderSawBaseDiff).toBe(true);
+    expect(r.reviewerSawBase).toBe(true);
+    expect(r.reviewerToldOfBase.every(Boolean)).toBe(true);
+    // The base checkout lives outside the working tree: never committed or pushed.
+    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "test_calc.py"]);
+    expect(r.workspaceStatus).toBe("");
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");
