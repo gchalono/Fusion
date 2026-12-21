@@ -18,6 +18,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest, findOpenPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
+import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { assertSpendingPolicy } from "./spending-policy.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
@@ -129,6 +130,8 @@ export interface VerificationRecord {
   passed: boolean;
   durationMs: number;
   outputTail: string;
+  /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
+  noTests?: boolean;
 }
 
 export interface ReviewRecord {
@@ -960,6 +963,7 @@ class AutonomousRun {
       this.state.plan = parsePlan(result.text, this.state.task);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
+      await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
       const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview, toolingProblem: () => browserToolingProblem(this.options.agentBrowser) });
@@ -1083,12 +1087,25 @@ class AutonomousRun {
     if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
   }
 
+  /**
+   * FNXC:AutonomousRunProbes 2026-12-21-11:14:
+   * A planner-proposed or detected verify command that only sets an exit status (`true`, `exit 0`, `echo ok`) would pass any candidate; it is dropped and the run proceeds as if none existed (the reviewer judges tests itself, and is told so).
+   * An operator's --verify is trusted as given.
+   */
+  private async rejectTrivialVerifyCommand(): Promise<void> {
+    const command = this.state.verifyCommand;
+    if (!command || this.options.verifyCommand !== undefined || !isTrivialCommand(command)) return;
+    this.state.verifyCommand = undefined;
+    await this.emit("verify-rejected", `\`${command}\` only sets an exit status and cannot verify anything; continuing without automated verification`);
+  }
+
   private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
     if (!this.state.verifyCommand) {
       // The coder may have created tests; try detection again before giving up on automated verification.
       const inspection = await inspectRepository(ws.dir);
       this.state.verifyCommand = inspection.detectedVerifyCommand ?? detectCommands(inspection.files, inspection.manifests).verify;
       this.state.installCommand ??= inspection.detectedInstallCommand;
+      await this.rejectTrivialVerifyCommand();
       if (!this.state.verifyCommand) return undefined;
       await this.emit("verify-detected", this.state.verifyCommand);
     }
@@ -1098,9 +1115,13 @@ class AutonomousRun {
     const result: CommandResult = await runShell(this.state.verifyCommand, {
       cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
     }).finally(() => rm(pycache, { recursive: true, force: true }));
+    // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command: this.state.verifyCommand, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut, durationMs: result.durationMs, outputTail: tailText(result.output, 6000),
+      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      ...(noTests ? { noTests: true } : {}),
     };
     this.state.verifications.push(record);
     await writeFile(join(this.runDir, `verify-${this.state.verifications.length}.log`), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);

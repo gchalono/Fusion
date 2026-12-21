@@ -192,7 +192,7 @@ describe("evidence-backed reviewer findings", () => {
   });
 
   it("does not count a command that cannot run (exit 127) as a confirmed defect", async () => {
-    const broken = finding({ reproduction: "no-such-tool-xyz --check" });
+    const broken = finding({ reproduction: "no-such-tool-xyz --check value.txt" });
     const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [broken]), verdict("approve", [])] });
     expect(reviewerPrompts).toHaveLength(2);
     expect(reviewerPrompts[1]).toContain("could not run");
