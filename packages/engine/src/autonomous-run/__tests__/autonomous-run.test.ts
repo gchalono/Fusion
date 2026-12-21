@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
-import { extractJson, parsePlan, parseReview, parseStatus, STANDARD_CRITERIA } from "../prompts.js";
+import { extractJson, parsePlan, parseReview, parseStatus, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
 import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS } from "../pipeline.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
@@ -171,5 +171,14 @@ describe("review convergence grace", () => {
     expect(grantGraceRound([round(1), round(2)], 2)).toBe(false);
     expect(grantGraceRound([round(2)], 1)).toBe(false);
     expect(grantGraceRound([round(2), round(1)], 0)).toBe(false);
+  });
+});
+
+describe("revision prompt", () => {
+  it("asks for invariant-level fixes across every path, not only the reported example", () => {
+    const prompt = revisionPrompt(["budget FOOD then expense food shows two spellings"], "spelling");
+    expect(prompt).toContain("1. budget FOOD then expense food shows two spellings");
+    expect(prompt).toMatch(/invariant/);
+    expect(prompt).toMatch(/EVERY code path/);
   });
 });

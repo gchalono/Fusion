@@ -136,8 +136,13 @@ export function reviewPrompt(task: string, plan: Plan, diff: string, verificatio
   return `Assignment from the operator:\n<assignment>\n${task}\n</assignment>\n\nPlan the coder followed:\n<plan>\n${formatPlan(plan)}\n</plan>\n\nIndependent verification result:\n<verification>\n${verification}\n</verification>\n\nDiff against the base commit:\n<diff>\n${diff}\n</diff>${prior}\n\nJudge every acceptance criterion listed in the plan above (ids 1-${plan.acceptanceCriteria?.length ?? 0}), then reply with the JSON verdict.`;
 }
 
+/*
+FNXC:AutonomousRunReview 2026-12-21-00:00:
+In the fourth Assignment 2 run the coder fixed each reported case where it was observed (category spelling patched separately in add, budgets and list), so every review round found the same rule broken on another path and the review never converged.
+Revisions must name the general invariant behind each finding, enforce it in one shared place for every path that touches it, and test the invariant across those paths.
+*/
 export function revisionPrompt(issues: string[], summary: string): string {
-  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nAddress every issue, rerun the tests, and finish with the STATUS line.`;
+  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nFor each issue, first state the general rule (invariant) it shows is violated, then find EVERY code path that touches that rule (creation, listing, updates, imports, summaries, data loaded from older formats, ...) and enforce it in one shared place rather than patching only the reported example. Add tests that check the invariant across those paths, not just the reported case.\nAddress every issue, rerun the tests, and finish with the STATUS line.`;
 }
 
 /** Extract the last JSON object from a fenced block (or a bare object) in model text. */

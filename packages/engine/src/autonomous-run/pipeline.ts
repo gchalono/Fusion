@@ -446,7 +446,7 @@ class AutonomousRun {
       if (verdict.verdict === "approve") break;
       if (round >= maxRounds && !grantGraceRound(this.state.reviews, maxRounds)) {
         this.state.outcome = "unapproved";
-        await this.emit("unapproved", `reviewer did not approve after ${maxRounds} rounds; changes are committed locally but not pushed`);
+        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} convergence grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
       if (round >= maxRounds) await this.emit("review-grace", `review findings are converging (${this.state.reviews.slice(-2).map((r) => r.issues.length).join(" -> ")} issues); granting one extra revision round`);
