@@ -474,3 +474,32 @@ What this does **not** do: the denylist covers known provider hosts only, so an 
 
 - Unit: `pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run` and `pnpm --filter @runfusion/fusion exec vitest run src/commands/__tests__/run.test.ts`.
 - Offline end-to-end (slow lane): `pnpm --filter @fusion/engine exec vitest run --project engine-slow src/autonomous-run`. These use the **real** Pi runtime, real file edits, real `python3` tests and real git push to a local bare remote; only the model is replaced by a scripted OpenAI-compatible server (`startFakeOpenAIServer`). They prove the plumbing, not model quality. The scenario runner sets `PI_OFFLINE=1`, so no Pi session contacts the network.
+
+## Offline evaluation suite
+
+`packages/engine/src/autonomous-run/__tests__/fixtures/offline-eval/` grades `fn run` decisions with no paid inference. Every role uses a loopback fake provider, so the spending policy classifies each run as offline.
+
+- **Run it:** `cd packages/engine && node --import tsx src/autonomous-run/__tests__/fixtures/offline-eval/run-suite.ts <outDir>`. It writes `offline-eval.json` and `offline-eval.md`.
+- **Regression gate:** `offline-eval.slow.test.ts` (engine-slow lane) pins each case's outcome and classification.
+- **Hidden oracle:** each case has one that Fusion never sees. It checks subtract on signs and zero, that `add()` is unchanged, and that the README documents usage. The grader runs it on a fresh clone of the delivered remote branch, or, for a withheld run, on the final workspace.
+- **Classifications:**
+  - true accept;
+  - **false approval:** delivered but fails the oracle;
+  - true reject;
+  - **false rejection:** withheld although the final candidate passes the oracle.
+- **Baseline arm:** the raw model without the controller. The coder's first `STATUS: DONE` candidate (seed plus its write/edit calls) is delivered unconditionally.
+- **Scope:** the model is scripted. The suite measures the controller's gates under fixed model behaviour, not model judgement. A scripted reviewer that approves wrong code is believed, and the suite records that as a known limitation instead of hiding it.
+
+Measured 2026-12-21 (11 cases):
+
+| arm | correct decisions | false approvals | false rejections |
+| --- | --- | --- | --- |
+| Fusion | 8 | 2 | 1 |
+| Raw-model baseline | 2 | 8 | 0 |
+
+The two Fusion false approvals are the documented limitations:
+
+- a regression that weak tests miss, with the differential disabled;
+- wrong code that passes weak tests and is approved by the reviewer.
+
+The false rejection is deliberate. A self-contradicting approval is never allowed to authorize delivery, even when the code happens to be correct.
