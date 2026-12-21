@@ -24,12 +24,12 @@ const EXPECTED = { owner: "acme", repo: "app", head: "fusion/run-1", base: "main
 const pr = (over: Record<string, unknown> = {}) => ({
   html_url: "https://github.com/acme/app/pull/7", draft: true, state: "open", merged: false,
   head: { sha: COMMIT, ref: "fusion/run-1", repo: { full_name: "acme/app" } },
-  base: { ref: "main" },
+  base: { ref: "main", repo: {full_name: "acme/app"} },
   ...over,
 });
 
 describe("pullRequestMismatch", () => {
-  const info: PullRequestInfo = { url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false };
+  const info: PullRequestInfo = { url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRepo: "acme/app", baseRef: "main", draft: true, state: "open", merged: false };
 
   it("accepts exactly the delivered pull request", () => {
     expect(pullRequestMismatch(info, EXPECTED)).toEqual([]);
@@ -45,7 +45,7 @@ describe("pullRequestMismatch", () => {
     expect(pullRequestMismatch({ ...info, draft: true }, { ...EXPECTED, draft: false })).toEqual(["draft is true, but a ready pull request was requested"]);
     expect(pullRequestMismatch({ ...info, state: "closed" }, EXPECTED)).toContain("pull request state is closed, not open");
     expect(pullRequestMismatch({ ...info, merged: true }, EXPECTED)).toContain("pull request merged state is true, not false");
-    expect(pullRequestMismatch({ url: info.url, headSha: "", headRepo: "", headRef: "", baseRef: "", draft: undefined, state: "", merged: undefined }, EXPECTED)).toHaveLength(7);
+    expect(pullRequestMismatch({ url: info.url, headSha: "", headRepo: "", headRef: "", baseRepo: "", baseRef: "", draft: undefined, state: "", merged: undefined }, EXPECTED)).toHaveLength(8);
   });
 });
 
@@ -84,13 +84,13 @@ jq -c "$expr" "${dir}/response.json"
   it("creation returns head SHA, head repository and branch, base and draft state", async () => {
     writeFileSync(join(dir, "response.json"), JSON.stringify(pr()));
     const info = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body: "b", draft: true }, dir);
-    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false });
+    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRepo: "acme/app", baseRef: "main", draft: true, state: "open", merged: false });
     expect(args()).toEqual(expect.arrayContaining(["repos/acme/app/pulls", "head=fusion/run-1", "base=main", "draft=true"]));
     expect(pullRequestMismatch(info, EXPECTED)).toEqual([]);
   });
 
   it("a pull request GitHub opened differently is reported as drift, not accepted by its URL", async () => {
-    writeFileSync(join(dir, "response.json"), JSON.stringify(pr({ draft: false, base: { ref: "release" }, head: { sha: "c".repeat(40), ref: "fusion/run-1", repo: { full_name: "fork/app" } } })));
+    writeFileSync(join(dir, "response.json"), JSON.stringify(pr({ draft: false, base: { ref: "release", repo: {full_name: "acme/app"} }, head: { sha: "c".repeat(40), ref: "fusion/run-1", repo: { full_name: "fork/app" } } })));
     const info = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body: "b", draft: true }, dir);
     expect(pullRequestMismatch(info, EXPECTED)).toHaveLength(4);
   });
@@ -104,7 +104,7 @@ jq -c "$expr" "${dir}/response.json"
   it("recovery adopts only the open pull request whose head is the run's commit, with its full details", async () => {
     writeFileSync(join(dir, "response.json"), JSON.stringify([pr({ html_url: "https://github.com/acme/app/pull/1", head: { sha: "d".repeat(40), ref: "fusion/run-1", repo: { full_name: "acme/app" } } }), pr()]));
     const info = await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir);
-    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false });
+    expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRepo: "acme/app", baseRef: "main", draft: true, state: "open", merged: false });
     expect(args()[1]).toBe(`repos/acme/app/pulls?state=open&head=${encodeURIComponent("acme:fusion/run-1")}`);
     writeFileSync(join(dir, "response.json"), JSON.stringify([pr({ head: { sha: "d".repeat(40), ref: "fusion/run-1", repo: { full_name: "acme/app" } } })]));
     expect(await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir)).toBeUndefined();

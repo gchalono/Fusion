@@ -277,7 +277,7 @@ head=""; draft=false
 for a in "$@"; do case "$a" in head=*) head="\${a#head=}";; draft=true) draft=true;; esac; done
 echo "$2 head=$head draft=$draft" >> "${root}/calls"
 sha=$(git --git-dir="${remote}" rev-parse "refs/heads/$head")
-node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const pr={url:"https://github.com/acme/app/pull/7",headSha:process.argv[2],headRepo:"acme/app",headRef:process.argv[3],baseRef:"main",draft:process.argv[4]==="true",...d}; console.log(JSON.stringify(pr))' "${root}/drift.json" "$sha" "$head" "$draft"
+node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const pr={url:"https://github.com/acme/app/pull/7",headSha:process.argv[2],headRepo:"acme/app",baseRepo:"acme/app",state:"open",merged:false,headRef:process.argv[3],baseRef:"main",draft:process.argv[4]==="true",...d}; console.log(JSON.stringify(pr))' "${root}/drift.json" "$sha" "$head" "$draft"
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const saved = process.env.PATH;

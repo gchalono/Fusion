@@ -7,7 +7,7 @@ import {join} from "node:path";
 const {fetchPullRequest,pullRequestMismatch}=await import(new URL("github.ts",src));
 const expected={owner:"test",repo:"app",head:"run",base:"main",commit:"a".repeat(40),draft:false};
 const url="https://github.com/test/app/pull/7";
-const good={url,headRepo:"test/app",headSha:expected.commit,headRef:"run",baseRef:"main",state:"open",merged:false,draft:false};
+const good={url,headRepo:"test/app",baseRepo:"test/app",headSha:expected.commit,headRef:"run",baseRef:"main",state:"open",merged:false,draft:false};
 const dir=mkdtempSync(join(tmpdir(),"pr-audit-"));
 const old=process.env.PATH;
 try{
@@ -16,7 +16,7 @@ try{
   const respond=data=>writeFileSync(join(dir,"response"),JSON.stringify(data));
   respond(good);
   assert.deepEqual(pullRequestMismatch(await fetchPullRequest(url,dir),expected),[]);
-  for (const change of [{state:"closed"},{merged:true},{merged:null},{draft:true},{headRef:"replacement"},{baseRef:"dev"},{headSha:"b".repeat(40)},{headRepo:"fork/app"}]) {
+  for (const change of [{baseRepo:"other/app"},{baseRepo:null},{state:"closed"},{merged:true},{merged:null},{draft:true},{headRef:"replacement"},{baseRef:"dev"},{headSha:"b".repeat(40)},{headRepo:"fork/app"}]) {
     respond({...good,...change});
     assert.ok(pullRequestMismatch(await fetchPullRequest(url,dir),expected).length);
   }

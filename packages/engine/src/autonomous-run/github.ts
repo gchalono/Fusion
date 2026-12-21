@@ -26,13 +26,14 @@ export interface PullRequestInfo {
   headSha: string;
   headRepo: string;
   headRef: string;
+  baseRepo: string;
   baseRef: string;
   draft: boolean | undefined;
   state: string;
   merged: boolean | undefined;
 }
 
-const INFO_JQ = "{url: .html_url, headSha: .head.sha, headRepo: .head.repo.full_name, headRef: .head.ref, baseRef: .base.ref, draft: .draft, state: .state, merged: .merged}";
+const INFO_JQ = "{url: .html_url, headSha: .head.sha, headRepo: .head.repo.full_name, headRef: .head.ref, baseRepo: .base.repo.full_name, baseRef: .base.ref, draft: .draft, state: .state, merged: .merged}";
 
 function toInfo(data: unknown): PullRequestInfo | undefined {
   if (!data || typeof data !== "object") return undefined;
@@ -48,6 +49,7 @@ function toInfo(data: unknown): PullRequestInfo | undefined {
     headSha: str(d.headSha) || str(head.sha),
     headRepo: str(d.headRepo) || str(repo.full_name),
     headRef: str(d.headRef) || str(head.ref),
+    baseRepo: str(d.baseRepo) || str((base.repo as Record<string, unknown> | undefined)?.full_name),
     baseRef: str(d.baseRef) || str(base.ref),
     draft: typeof d.draft === "boolean" ? d.draft : undefined,
     state: str(d.state),
@@ -134,6 +136,8 @@ export function pullRequestMismatch(info: PullRequestInfo, expected: ExpectedPul
   if (info.headSha !== expected.commit) problems.push(`head is ${info.headSha || "unknown"}, not the delivered commit ${expected.commit}`);
   if (info.headRepo.toLowerCase() !== `${expected.owner}/${expected.repo}`.toLowerCase()) problems.push(`head repository is ${info.headRepo || "unknown"}, not ${expected.owner}/${expected.repo}`);
   if (info.headRef !== expected.head) problems.push(`head branch is ${info.headRef || "unknown"}, not ${expected.head}`);
+  // FNXC:AutonomousRunDelivery 2026-12-21-22:04: Validate the API target independently of the browser URL.
+  if (info.baseRepo.toLowerCase() !== (expected.owner + "/" + expected.repo).toLowerCase()) problems.push("base repository mismatch");
   if (info.baseRef !== expected.base) problems.push(`base is ${info.baseRef || "unknown"}, not ${expected.base}`);
   if (info.draft !== expected.draft) problems.push(`draft is ${info.draft === undefined ? "unknown" : String(info.draft)}, but ${expected.draft ? "a draft" : "a ready"} pull request was requested`);
   if (info.state !== (expected.state ?? "open")) problems.push(`pull request state is ${info.state || "unknown"}, not open`);
