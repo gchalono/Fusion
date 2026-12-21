@@ -883,6 +883,9 @@ The assertion counts `createFnAgent` calls after a resume and observed zero only
 ## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
 
 - **Status:** **Rescued 2026-12-21 with a root-cause fix; quarantine removed.** The test is unchanged and its assertions are untouched; it runs again in `engine-slow`. See "Root cause and rescue" at the end of this entry.
+- **Post-rescue sighting (2026-12-21, branch `fn-run/provider-failure-class` on `f0cbc1d6` plus uncommitted provider-failure classification, which does not touch browser review):** timed out at 30427 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 240 passed). That run overlapped other vitest processes on the same machine: a concurrent review run of two test files and the tail of an earlier suite run.
+  - The next full directory run on the same tree, with no concurrent processes: **passed** (251/251).
+  - **Not quarantined.** The operator explicitly asked to preserve this restored test, and this is the first sighting since the rescue. The decision is left to the operator. No timeout was widened, no retry added, and no assertion relaxed.
 - **Former status:** Quarantined 2026-12-21 on the second sighting. The first sighting was recorded rather than quarantined, because the file held 27 end-to-end `fn run` scenarios. To quarantine only this test, it was moved unchanged into `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`. That file is listed in `scripts/lib/test-quarantine.json` and excluded from `engine-slow`. The deletion clock runs to 2027-01-04 unless the test is rescued with a root-cause fix.
 - **Second sighting:** branch `fn-run/context-condenser` (based on `299fdf08`) with uncommitted context-compaction changes, which do not touch browser review.
   - The test timed out at 30278 ms in a full `npx vitest run src/autonomous-run/__tests__/` run: 1 failed / 143 passed, 337 s.
