@@ -300,7 +300,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
 - After each response, the reservation is replaced by the actual cost: the larger of the guard's own price computation and the provider-reported cost. A request that errors without usage keeps its full reservation.
 - `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization.
 - `--max-cost-usd` applies to the whole run across resumes; spend is also recorded in the run's own `budget.json` on every change.
-- Context-compaction summaries go through the same guard as every other request: they are capped, reserved before they are sent and settled from their reported usage (see [Context compaction](#context-compaction)). The runtime's idle cache-warming requests are turned off under a guard.
+- Context-compaction summaries go through the same guard as every other request: they are capped, reserved before they are sent and settled from their reported usage (see [Context compaction](#context-compaction)). If the guard refuses the summary that would recover from a context overflow, the run ends `budget_exhausted` (not a recoverable model failure), because no further request can fit. The runtime's idle cache-warming requests are turned off under a guard.
 
 ## Network proxies
 

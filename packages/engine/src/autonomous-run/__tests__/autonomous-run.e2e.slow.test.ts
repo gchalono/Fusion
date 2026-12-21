@@ -317,6 +317,17 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.remoteBranches).toEqual(["main"]);
   });
 
+  it("ends budget_exhausted when the spending guard refuses a context-overflow recovery compaction", () => {
+    const r = runScenario("budget-overflow-compaction");
+    expect(r.state.outcome).toBe("budget_exhausted");
+    expect(r.state.failureReason).toMatch(/Context overflow recovery failed/);
+    expect(r.state.failureReason).toMatch(/limit \$0\.0500/);
+    expect(r.state.budget.refused).toBe(1);
+    expect(r.requestCount).toBe(8);
+    expect(r.events.some((e: string) => e.startsWith("agent-compaction:context compaction failed (overflow)"))).toBe(true);
+    expect(r.remoteBranches).toEqual(["main"]);
+  });
+
   it("handles an empty remote, nudges a coder that stops without a status, and detects tests it created", () => {
     const r = runScenario("empty-remote");
     expect(r.state.outcome).toBe("success");

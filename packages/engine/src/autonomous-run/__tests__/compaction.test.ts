@@ -163,6 +163,64 @@ describe("budgeted context compaction", () => {
     ]);
   });
 
+  describe("a compaction the spending guard refuses", () => {
+    const refusal = `Context overflow recovery failed: Turn prefix summarization failed: ${BUDGET_REFUSAL}: out of budget: request reservation $0.000802 exceeds remaining budget $0.000406 (limit $0.0500)`;
+    const overflow = { role: "assistant", content: [], stopReason: "error", errorMessage: "400: Your input exceeds the context window of this model" };
+    const turn = (fake: ReturnType<typeof fakeSession>, events: any[]) => {
+      fake.session.prompt = async () => events.forEach((event) => fake.emit(event));
+    };
+
+    it("reports the refusal as the turn error when the turn ends in error (overflow recovery refused)", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      turn(fake, [{ type: "message_end", message: overflow }, { type: "compaction_end", reason: "overflow", aborted: false, errorMessage: refusal }]);
+      const result = await agent.prompt("go");
+      expect(result.stopReason).toBe("error");
+      expect(result.error).toBe(refusal);
+    });
+
+    it("keeps the model's own error when the compaction failed for another reason", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      turn(fake, [{ type: "message_end", message: overflow }, { type: "compaction_end", reason: "overflow", aborted: false, errorMessage: "Context overflow recovery failed: summary truncated" }]);
+      expect((await agent.prompt("go")).error).toBe(overflow.errorMessage);
+    });
+
+    it("does not fail a turn that succeeded although a threshold compaction after it was refused", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      turn(fake, [{ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" } }, { type: "compaction_end", reason: "threshold", aborted: false, errorMessage: `Auto-compaction failed: ${BUDGET_REFUSAL}: out of budget` }]);
+      const result = await agent.prompt("go");
+      expect(result.error).toBeUndefined();
+      expect(result.stopReason).toBe("stop");
+    });
+
+    it("drops a refusal that a later response in the same turn superseded", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      const later = { role: "assistant", content: [], stopReason: "error", errorMessage: "503 upstream unavailable" };
+      turn(fake, [{ type: "message_end", message: overflow }, { type: "compaction_end", reason: "overflow", aborted: false, errorMessage: refusal }, { type: "message_end", message: later }]);
+      expect((await agent.prompt("go")).error).toBe(later.errorMessage);
+    });
+
+    it("keeps the model's error when a threshold compaction after an error turn was refused", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      const failed = { role: "assistant", content: [], stopReason: "error", errorMessage: "500 internal error" };
+      turn(fake, [{ type: "message_end", message: failed }, { type: "compaction_end", reason: "threshold", aborted: false, errorMessage: `Auto-compaction failed: ${BUDGET_REFUSAL}: out of budget` }]);
+      expect((await agent.prompt("go")).error).toBe(failed.errorMessage);
+    });
+
+    it("forgets a refusal from an earlier turn", async () => {
+      const fake = fakeSession();
+      const agent = wrapSession(fake.session, base);
+      turn(fake, [{ type: "message_end", message: { role: "assistant", content: [], stopReason: "stop" } }, { type: "compaction_end", reason: "threshold", aborted: false, errorMessage: `Auto-compaction failed: ${BUDGET_REFUSAL}: out of budget` }]);
+      await agent.prompt("first");
+      turn(fake, [{ type: "message_end", message: overflow }]);
+      expect((await agent.prompt("second")).error).toBe(overflow.errorMessage);
+    });
+  });
+
   it("reports per-role compactions and failures in report.md and omits the line when there were none", () => {
     const usage = { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() };
     const state = { version: 1, runId: "r", runDir: "/tmp/r", task: "t", repo: "o/r", createdAt: "", updatedAt: "", phase: "done", completedPhases: [], verifications: [], reviews: [], filesChanged: [], usage, models: {} } as unknown as RunState;

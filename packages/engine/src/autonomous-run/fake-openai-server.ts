@@ -20,6 +20,8 @@ export interface FakeTurn {
   truncated?: boolean;
   /** Override reported token usage (default 100 prompt / 20 completion). */
   usage?: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number };
+  /** FNXC:AutonomousRunBudget 2026-12-21-05:15: answer with an HTTP error instead of a completion (e.g. a provider's context-overflow 400). */
+  httpError?: { status: number; message: string };
 }
 
 /** A turn, or a function deciding the turn from the incoming request body. */
@@ -85,6 +87,11 @@ export async function startFakeOpenAIServer(script: FakeScriptEntry[] | FakeRout
       return;
     }
     const turn = typeof entry === "function" ? entry(body) : entry;
+    if (turn.httpError) {
+      res.writeHead(turn.httpError.status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: turn.httpError.message, type: "invalid_request_error", code: "context_length_exceeded", param: "messages" } }));
+      return;
+    }
     const toolCalls = (turn.toolCalls ?? []).map((call) => ({
       id: `call_${++callCounter}`,
       type: "function" as const,

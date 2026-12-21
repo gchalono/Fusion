@@ -218,6 +218,27 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
+  // A context-overflow error whose recovery compaction the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
+  // Six large tool outputs give Pi history to summarize. The planner's usage is set so the overflowing coder request (~$0.0061 reserved: ~36.6k estimated input tokens plus the 3000-token output cap) still fits, then keeps its full reservation, leaving about $0.0009 against the ~$0.0018 summary reservation, so the recovery summary is refused before it is sent. The tolerance is the summary reservation, dominated by maxOutputTokensPerCall: if the overflow payload drifts by more than about ±$0.0009 (~9k tokens), requestCount or the failure reason changes and the test fails loudly.
+  "budget-overflow-compaction": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 85600 } }],
+      coder: [
+        bash("python3 -c \"print(chr(10).join(['a' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['b' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['c' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['d' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['e' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['f' * 30] * 1400))\""),
+        { httpError: { status: 400, message: "Your input exceeds the context window of this model" } },
+      ],
+      summarizer: [],
+      reviewer: [],
+    },
+    options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 3000 }, push: true },
+  },
   // Stalled review (1 -> 1 finding at the round limit) earns one redesign round; coder and probing reviewer both read the unmodified base checkout.
   stall: {
     seed: SEED,
