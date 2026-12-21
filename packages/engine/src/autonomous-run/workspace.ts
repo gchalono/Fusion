@@ -425,9 +425,22 @@ export async function pushBranch(delivery: Workspace, commit: string, includeBas
   await withDeliveryGit(delivery.dir, async (g) => {
     if (includeBase) await g.ok(["push", "-q", delivery.repo, `${delivery.baseCommit}:refs/heads/${delivery.baseBranch}`]);
     await g.ok(["push", "-q", delivery.repo, `${commit}:refs/heads/${delivery.branch}`]);
-    const remote = await g.ok(["ls-remote", delivery.repo, `refs/heads/${delivery.branch}`]);
-    const head = remote.split(/\s+/)[0];
+    const head = await lsRemoteHead(g, delivery);
     if (head !== commit) throw new GitError(`pushed ${commit} but the remote branch ${delivery.branch} points at ${head || "nothing"}`);
   });
+}
+
+async function lsRemoteHead(g: PrivateGit, delivery: Workspace): Promise<string> {
+  const remote = await g.ok(["ls-remote", delivery.repo, `refs/heads/${delivery.branch}`]);
+  return remote.split(/\s+/)[0] ?? "";
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-19:14:
+ * Codex acceptance F3: a resumed run that already pushed must not trust its saved `pushed` flag.
+ * Re-read the run branch on the remote, through the same config-isolated delivery git as the push, and return its head ("" when the branch is gone).
+ */
+export async function remoteBranchHead(delivery: Workspace): Promise<string> {
+  return withDeliveryGit(delivery.dir, (g) => lsRemoteHead(g, delivery));
 }
 

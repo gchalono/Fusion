@@ -34,13 +34,13 @@ function bareRemote(seedFiles: Record<string, string> = {}): string {
 interface Delivered { state: RunState; events: string[]; remote: string; head: string; reviewerPrompts: string[]; files: string[]; value: string; parent: string; mainHead: string; branches: string[] }
 
 /** One coder turn writes 42 and then runs `sabotage` in the workspace; the reviewer approves. */
-async function deliver(sabotage: (ws: string) => void, remote = bareRemote(), extra: { push?: boolean; runsRoot?: string; runId?: string; inspect?: boolean; duringReview?: (ws: string) => void } = {}): Promise<Delivered> {
+async function deliver(sabotage: (ws: string) => void, remote = bareRemote(), extra: { push?: boolean; pr?: boolean; draftPr?: boolean; runsRoot?: string; runId?: string; inspect?: boolean; duringReview?: (ws: string) => void } = {}): Promise<Delivered> {
   const events: string[] = [];
   const reviewerPrompts: string[] = [];
   let workspaceDir = "";
   const result = await runAutonomousTask({
     repo: remote, task: "Make value.txt contain 42.", runsRoot: extra.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-delivery-runs-")), runId: extra.runId,
-    isolatePython: false, repoMap: false, browserReview: false, differential: false, push: extra.push ?? true,
+    isolatePython: false, repoMap: false, browserReview: false, differential: false, push: extra.push ?? true, pr: extra.pr, draftPr: extra.draftPr,
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
@@ -260,6 +260,65 @@ describe("controller reads of the working tree ignore the workspace's git state"
   });
 });
 
+/**
+ * A bare remote at `<tmp>/github.com/acme/app.git`, so the run treats it as GitHub, plus a fake `gh` on PATH.
+ * The fake answers pull request creation with the branch head it reads from that remote, then applies `drift` (FNXC:AutonomousRunDelivery 2026-12-21-19:14, Codex acceptance F3).
+ */
+function fakeGitHub(drift: Record<string, unknown> = {}): { remote: string; restore: () => void; calls: () => string[] } {
+  const root = mkdtempSync(join(tmpdir(), "fusion-delivery-gh-"));
+  const remote = join(root, "github.com", "acme", "app.git");
+  mkdirSync(dirname(remote), { recursive: true });
+  execFileSync("git", ["clone", "-q", "--bare", bareRemote(), remote]);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(root, "drift.json"), JSON.stringify(drift));
+  writeFileSync(join(bin, "gh"), `#!/bin/bash
+head=""; draft=false
+for a in "$@"; do case "$a" in head=*) head="\${a#head=}";; draft=true) draft=true;; esac; done
+echo "$2 head=$head draft=$draft" >> "${root}/calls"
+sha=$(git --git-dir="${remote}" rev-parse "refs/heads/$head")
+node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const pr={url:"https://github.com/acme/app/pull/7",headSha:process.argv[2],headRepo:"acme/app",headRef:process.argv[3],baseRef:"main",draft:process.argv[4]==="true",...d}; console.log(JSON.stringify(pr))' "${root}/drift.json" "$sha" "$head" "$draft"
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  return { remote, restore: () => { process.env.PATH = saved; }, calls: () => (existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf8").trim().split("\n") : []) };
+}
+
+describe("pull request delivery checks what GitHub reports (Codex acceptance F3)", () => {
+  it("reports the pull request when GitHub's head, repository, base and draft state match the delivered commit", async () => {
+    const gh = fakeGitHub();
+    try {
+      const r = await deliver(() => {}, gh.remote, { pr: true, draftPr: true });
+      expect(r.state.outcome).toBe("success");
+      expect(r.state.prUrl).toBe("https://github.com/acme/app/pull/7");
+      expect(gh.calls()).toEqual([`repos/acme/app/pulls head=${r.state.workspace!.branch} draft=true`]);
+    } finally {
+      gh.restore();
+    }
+  });
+
+  it.each([
+    ["a different head commit", { headSha: "0".repeat(40) }, /head is 0{40}, not the delivered commit [0-9a-f]{40}/],
+    ["a fork as head repository", { headRepo: "mallory/app" }, /head repository is mallory\/app, not acme\/app/],
+    ["another head branch", { headRef: "main" }, /head branch is main, not fusion\//],
+    ["another base", { baseRef: "release" }, /base is release, not main/],
+    ["a ready pull request when a draft was requested", { draft: false }, /draft is false, but a draft pull request was requested/],
+  ])("fails closed on %s", async (_name, drift, message) => {
+    const gh = fakeGitHub(drift);
+    try {
+      const r = await deliver(() => {}, gh.remote, { pr: true, draftPr: true, inspect: false });
+      expect(r.state.outcome).toBe("failed");
+      expect(r.state.failureRecoverable).toBe(false);
+      expect(r.state.failureReason).toMatch(/^refusing to report pull request https:\/\/github\.com\/acme\/app\/pull\/7: /);
+      expect(r.state.failureReason).toMatch(message);
+      expect(r.state.prUrl).toBeUndefined();
+    } finally {
+      gh.restore();
+    }
+  });
+});
+
 describe("delivery checks what actually happened", () => {
   it("fails when the remote branch head is not the pushed commit after the push", async () => {
     const remote = bareRemote();
@@ -270,6 +329,48 @@ describe("delivery checks what actually happened", () => {
     expect(r.state.outcome).toBe("failed");
     expect(r.state.failureReason).toMatch(/pushed [0-9a-f]{40} but the remote branch .* points at [0-9a-f]{40}/);
     expect(r.state.prUrl).toBeUndefined();
+  });
+
+  it("re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved", async () => {
+    // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3 (resume trusted state.pushed without re-reading the remote).
+    for (const moved of [false, true]) {
+      const remote = bareRemote();
+      const runsRoot = mkdtempSync(join(tmpdir(), "fusion-delivery-runs-"));
+      const first = await deliver(() => {}, remote, { runsRoot });
+      expect(first.state.outcome).toBe("success");
+      expect(first.head).toBe(first.state.commit);
+      const branch = first.state.workspace!.branch;
+      if (moved) git(remote, "update-ref", `refs/heads/${branch}`, first.mainHead);
+      const statePath = join(first.state.runDir, "state.json");
+      const stored = JSON.parse(readFileSync(statePath, "utf8"));
+      // As if the process died after the push was saved but before delivery finished.
+      Object.assign(stored, { phase: "delivering", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", pushed: true, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
+      writeFileSync(statePath, JSON.stringify(stored));
+      const second = await deliver(() => {}, remote, { runsRoot, runId: first.state.runId, inspect: false });
+      if (!moved) {
+        expect(second.state.outcome).toBe("success");
+        expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.state.commit);
+        continue;
+      }
+      expect(second.state.outcome).toBe("failed");
+      expect(second.state.failureRecoverable).toBe(false);
+      expect(second.state.failureReason).toBe(`refusing to continue delivery: origin/${branch} now points at ${first.mainHead}, not the delivered commit ${first.state.commit}; inspect the remote branch and start a new run`);
+      expect(second.state.prUrl).toBeUndefined();
+      // Nothing re-pushed over the moved branch.
+      expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.mainHead);
+    }
+    // A deleted branch is drift too.
+    const remote = bareRemote();
+    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-delivery-runs-"));
+    const first = await deliver(() => {}, remote, { runsRoot });
+    git(remote, "update-ref", "-d", `refs/heads/${first.state.workspace!.branch}`);
+    const statePath = join(first.state.runDir, "state.json");
+    const stored = JSON.parse(readFileSync(statePath, "utf8"));
+    Object.assign(stored, { phase: "delivering", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", pushed: true, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
+    writeFileSync(statePath, JSON.stringify(stored));
+    const second = await deliver(() => {}, remote, { runsRoot, runId: first.state.runId, inspect: false });
+    expect(second.state.outcome).toBe("failed");
+    expect(second.state.failureReason).toContain("now points at nothing");
   });
 
   it("adopts an interrupted delivery commit only when it reproduces the change being committed", async () => {

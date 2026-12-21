@@ -3,6 +3,10 @@
  * Pull request creation for `fn run --pr`.
  * Prefers the `gh` CLI (it already handles auth, enterprise hosts and proxies); falls back to the REST API with GH_TOKEN/GITHUB_TOKEN.
  * Tokens are read from the environment only and are never logged or written to run artifacts.
+ *
+ * FNXC:AutonomousRunDelivery 2026-12-21-19:14:
+ * Codex acceptance F3: a returned URL is not proof that the pull request is the one the run meant to open.
+ * Creation and recovery return what GitHub reports (head SHA, head repository, base branch, draft state), and `pullRequestMismatch` compares it with the delivered commit so the pipeline fails closed on drift.
  */
 import { runProcess } from "./process.js";
 
@@ -16,14 +20,54 @@ export interface PullRequestRequest {
   draft?: boolean;
 }
 
-export async function createPullRequest(request: PullRequestRequest, cwd: string): Promise<string> {
+/** What GitHub reports about a pull request; fields GitHub did not return are empty strings / undefined and never match. */
+export interface PullRequestInfo {
+  url: string;
+  headSha: string;
+  headRepo: string;
+  headRef: string;
+  baseRef: string;
+  draft: boolean | undefined;
+}
+
+const INFO_JQ = "{url: .html_url, headSha: .head.sha, headRepo: .head.repo.full_name, headRef: .head.ref, baseRef: .base.ref, draft: .draft}";
+
+function toInfo(data: unknown): PullRequestInfo | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const d = data as Record<string, unknown>;
+  const head = (d.head ?? {}) as Record<string, unknown>;
+  const base = (d.base ?? {}) as Record<string, unknown>;
+  const repo = (head.repo ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const url = str(d.url) || str(d.html_url);
+  if (!url.startsWith("http")) return undefined;
+  return {
+    url,
+    headSha: str(d.headSha) || str(head.sha),
+    headRepo: str(d.headRepo) || str(repo.full_name),
+    headRef: str(d.headRef) || str(head.ref),
+    baseRef: str(d.baseRef) || str(base.ref),
+    draft: typeof d.draft === "boolean" ? d.draft : undefined,
+  };
+}
+
+function parseInfo(output: string): PullRequestInfo | undefined {
+  try {
+    return toInfo(JSON.parse(output.trim()));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function createPullRequest(request: PullRequestRequest, cwd: string): Promise<PullRequestInfo> {
   const gh = await runProcess("gh", [
     "api", `repos/${request.owner}/${request.repo}/pulls`,
     "-f", `title=${request.title}`, "-f", `head=${request.head}`, "-f", `base=${request.base}`, "-f", `body=${request.body}`,
     ...(request.draft ? ["-F", "draft=true"] : []),
-    "--jq", ".html_url",
+    "--jq", INFO_JQ,
   ], { cwd, timeoutMs: 60_000 });
-  if (gh.exitCode === 0 && gh.output.trim().startsWith("http")) return gh.output.trim();
+  const fromGh = gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
+  if (fromGh) return fromGh;
 
   const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
   if (!token) throw new Error(`could not create pull request: gh failed (${gh.output.trim().slice(0, 300)}) and no GH_TOKEN/GITHUB_TOKEN is set`);
@@ -33,8 +77,9 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
     body: JSON.stringify({ title: request.title, head: request.head, base: request.base, body: request.body, draft: Boolean(request.draft) }),
   });
   const data = (await response.json().catch(() => ({}))) as { html_url?: string; message?: string };
-  if (!response.ok || !data.html_url) throw new Error(`could not create pull request: HTTP ${response.status} ${data.message ?? ""}`.trim());
-  return data.html_url;
+  const info = response.ok ? toInfo(data) : undefined;
+  if (!info) throw new Error(`could not create pull request: HTTP ${response.status} ${data.message ?? ""}`.trim());
+  return info;
 }
 
 /**
@@ -42,9 +87,28 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
  * An open pull request for `head`, if any. A run interrupted after creating its pull request but before saving the URL uses this on resume instead of opening a duplicate.
  * Best effort through `gh`: any failure returns undefined and creation proceeds, which at worst fails loudly with GitHub's "already exists" error.
  */
-export async function findOpenPullRequest(request: Pick<PullRequestRequest, "owner" | "repo" | "head">, headSha: string, cwd: string): Promise<string | undefined> {
+export async function findOpenPullRequest(request: Pick<PullRequestRequest, "owner" | "repo" | "head">, headSha: string, cwd: string): Promise<PullRequestInfo | undefined> {
   // Only a PR whose head is the run's own commit is adopted, so an unrelated open PR on a reused --branch name is never reported as this run's.
-  const gh = await runProcess("gh", ["api", `repos/${request.owner}/${request.repo}/pulls?state=open&head=${encodeURIComponent(`${request.owner}:${request.head}`)}`, "--jq", `[.[] | select(.head.sha == "${headSha}")][0].html_url // empty`], { cwd, timeoutMs: 60_000 });
-  const url = gh.output.trim();
-  return gh.exitCode === 0 && url.startsWith("http") ? url : undefined;
+  const gh = await runProcess("gh", ["api", `repos/${request.owner}/${request.repo}/pulls?state=open&head=${encodeURIComponent(`${request.owner}:${request.head}`)}`, "--jq", `[.[] | select(.head.sha == "${headSha}")][0] // empty | ${INFO_JQ}`], { cwd, timeoutMs: 60_000 });
+  return gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
+}
+
+export interface ExpectedPullRequest {
+  owner: string;
+  repo: string;
+  head: string;
+  base: string;
+  commit: string;
+  draft: boolean;
+}
+
+/** Every way `info` differs from the pull request the run delivered; empty when it matches exactly. */
+export function pullRequestMismatch(info: PullRequestInfo, expected: ExpectedPullRequest): string[] {
+  const problems: string[] = [];
+  if (info.headSha !== expected.commit) problems.push(`head is ${info.headSha || "unknown"}, not the delivered commit ${expected.commit}`);
+  if (info.headRepo.toLowerCase() !== `${expected.owner}/${expected.repo}`.toLowerCase()) problems.push(`head repository is ${info.headRepo || "unknown"}, not ${expected.owner}/${expected.repo}`);
+  if (info.headRef !== expected.head) problems.push(`head branch is ${info.headRef || "unknown"}, not ${expected.head}`);
+  if (info.baseRef !== expected.base) problems.push(`base is ${info.baseRef || "unknown"}, not ${expected.base}`);
+  if (info.draft !== expected.draft) problems.push(`draft is ${info.draft === undefined ? "unknown" : String(info.draft)}, but ${expected.draft ? "a draft" : "a ready"} pull request was requested`);
+  return problems;
 }
