@@ -359,7 +359,8 @@ function installRefusalGuard(session: AgentSession): { observe(message: Assistan
     _isRetryableError?: (message: AssistantLike) => boolean;
     settingsManager?: { getRetrySettings?: unknown; setCacheWarmingMode?: (mode: string) => void };
     agent?: PiAgentLike;
-  };  const observe = (message: AssistantLike | undefined): boolean => {
+  };
+  const observe = (message: AssistantLike | undefined): boolean => {
     if (!message || message.stopReason !== "error") return false;
     const classification = classifyProviderFailure(message);
     if (classification.failureClass !== "policy_refusal") return false;

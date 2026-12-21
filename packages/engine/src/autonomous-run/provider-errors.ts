@@ -43,7 +43,8 @@ export const REFUSAL_LATCH = "fn run blocked this provider request: the session 
  * FNXC:AutonomousRunProviderFailures 2026-12-21-08:40:
  * Refusal wording is split by strength, because a refusal latch suppresses every later request and must not swallow a legitimate retry.
  * POLICY_EXPLICIT phrasings only appear when a provider refused the request, so they decide on their own.
- * POLICY_GENERIC words also appear in transient errors ("see our usage policy" in a rate-limit message, a "safety system" gateway timeout), so they count only when no structured evidence says the failure is transient (a non-policy error code, or HTTP 408, 429 or 5xx).
+ * POLICY_GENERIC words also appear in transient errors ("see our usage policy" in a rate-limit message, a "safety system" gateway timeout), so they count only when no structured evidence says the failure is transient (a non-policy error code, or HTTP 408, 429 or 5xx) and the message has no transport-failure wording (TRANSPORT).
+ * Accepted trade-off: POLICY_EXPLICIT wording and policy error codes win over a transient status, so a 5xx body that names content_filter is latched; a refusal delivered as 5xx with only generic wording is retried by Pi (at most 4 requests) before the run stops as a recoverable network failure.
  */
 const POLICY_EXPLICIT = /content_filter|content_policy_violation|flagged as (potentially )?(violating|inappropriate|harmful)|input was flagged for|requires moderation|invalid_prompt[\s\S]*(flagged|polic|safety)|refused to complete the request|provider stopped with: (sensitive|safety|prohibited_content|blocklist|spii|image_safety|image_prohibited_content)\b/i;
 const POLICY_GENERIC = /usage polic(y|ies)|content[_ ](management[_ ]|filtering[_ ])?polic(y|ies)|safety system/i;
@@ -51,6 +52,8 @@ const AUTH = /no api key|invalid[_ ]api[_ ]key|incorrect api key|api key (is )?(
 const CONTEXT = /context[_ ]length[_ ]exceeded|maximum context length|context window|prompt is too long|too many (input )?tokens/i;
 const RATE = /rate.?limit|too many requests|\b429\b|insufficient_quota|exceeded your current quota/i;
 const NETWORK = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|stream ended without|network|timed? ?out|\b50[0-4]\b|overloaded|service unavailable|upstream/i;
+/** Transport-level wording: generic policy words next to it describe where a connection failed, not a refusal. */
+const TRANSPORT = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out|temporarily unavailable|please retry|try again later/i;
 const MALFORMED = /malformed|failed to parse|could not parse|unexpected (token|end of (json|input))|invalid json|not valid json|unterminated string|unhandled stop reason/i;
 
 /** Provider stop reasons (lowercased) that mean the provider's safety system refused or filtered the response. */
@@ -69,18 +72,29 @@ const CODE_CLASSES: Record<string, ProviderFailureClass> = {
   overloaded_error: "network",
   server_error: "network",
   api_error: "network",
+  // google.rpc status names (@google/genai error bodies).
+  resource_exhausted: "rate_limit",
+  unavailable: "network",
+  deadline_exceeded: "network",
+  internal: "network",
 };
 
-/** HTTP status and error body `code`/`type` from Pi's `<status>: <JSON body>` rendering (or the OpenAI SDK's `<status> <text>`), when present. */
+/**
+ * HTTP status and error body `code`/`type`/`status` strings, when present.
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-09:25:
+ * An independent integration review found transient 5xx/429 errors latched as refusals because only a leading "<status>:" was read.
+ * Pi 1.1.0 formatProviderError renders "<status>: <body>", "<prefix> (<status>): <body>" (OpenAI Responses, Azure, classifiers), or passes an SDK message that already carries the body: the OpenAI SDK's "<status> <text>", @google/genai's "got status: <status> ..." or its raw JSON whose numeric error.code is the HTTP status.
+ */
 function structuredError(message: string): { status?: number; codes: string[] } {
-  const status = /^(\d{3})(?=[\s:])/.exec(message)?.[1];
+  let status = /^(\d{3})(?=[\s:])/.exec(message)?.[1] ?? /^[^{\n]*?\((\d{3})\):/.exec(message)?.[1] ?? /\bgot status:? (\d{3})\b/i.exec(message)?.[1];
   const codes: string[] = [];
   const json = firstJsonObject(message);
   if (json) {
     try {
       const body = JSON.parse(json) as Record<string, unknown>;
       const inner = (typeof body.error === "object" && body.error !== null ? body.error : body) as Record<string, unknown>;
-      for (const key of ["code", "type"]) if (typeof inner[key] === "string") codes.push((inner[key] as string).toLowerCase());
+      for (const key of ["code", "type", "status"]) if (typeof inner[key] === "string") codes.push((inner[key] as string).toLowerCase());
+      if (status === undefined && typeof inner.code === "number" && inner.code >= 100 && inner.code <= 599) status = String(inner.code);
     } catch {
       // Not a JSON body; wording rules still apply.
     }
@@ -121,7 +135,7 @@ export function classifyProviderFailure(evidence: ProviderFailureEvidence): Prov
   const knownCode = codes.find((code) => CODE_CLASSES[code]);
   if (knownCode) return { failureClass: CODE_CLASSES[knownCode]!, basis: "error_code", detail: knownCode };
   const transientStatus = status === 408 || status === 429 || (status !== undefined && status >= 500 && status <= 599);
-  if (!transientStatus && POLICY_GENERIC.test(message)) return { failureClass: "policy_refusal", basis: "message_text" };
+  if (!transientStatus && !TRANSPORT.test(message) && POLICY_GENERIC.test(message)) return { failureClass: "policy_refusal", basis: "message_text" };
   // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: only 401 is auth by status alone; a 403 is also how some gateways (OpenRouter moderation) deliver refusals, so it needs auth wording or an auth code.
   if (status === 401) return { failureClass: "auth", basis: "http_status", detail: String(status) };
   if (status === 429) return { failureClass: "rate_limit", basis: "http_status", detail: String(status) };
