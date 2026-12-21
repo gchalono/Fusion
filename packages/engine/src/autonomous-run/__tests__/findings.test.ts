@@ -21,6 +21,19 @@ describe("parseFindings", () => {
     expect(parseFindings(undefined, 3, 1)).toBeUndefined();
   });
 
+  it("preserves malformed entries as blocking problems instead of dropping them", () => {
+    const findings = parseFindings([null, "bad"], 3, 4)!;
+    expect(findings).toHaveLength(2);
+    expect(findings.every((f) => f.problems.length > 0)).toBe(true);
+    expect(assessFindings(findings, []).grounds).toHaveLength(2);
+  });
+
+  it("does not treat a non-array findings payload as an empty approval", () => {
+    const [finding] = parseFindings({ summary: "malformed" }, 3, 4)!;
+    expect(finding!.problems).toContain("findings must be an array");
+    expect(assessFindings([finding!], []).grounds).toHaveLength(1);
+  });
+
   it("assigns unique controller ids per round and keeps the reviewer's label", () => {
     const findings = parseFindings([full(), full({ id: "F-b" })], 3, 2)!;
     expect(findings.map((f) => f.id)).toEqual(["R2-F1", "R2-F2"]);

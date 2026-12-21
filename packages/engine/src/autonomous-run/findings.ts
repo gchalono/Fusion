@@ -83,10 +83,21 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
  */
 export function parseFindings(value: unknown, criteriaCount: number, round: number | string): ReviewFinding[] | undefined {
   if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return [{
+    id: `R${round}-F1`, severity: "major", kind: "judgment", criteria: [], summary: "Malformed reviewer finding payload",
+    escalate: false, problems: ["findings must be an array"],
+  }];
   const findings: ReviewFinding[] = [];
   for (const entry of value) {
-    if (!entry || typeof entry !== "object") continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      const finding: ReviewFinding = {
+        id: `R${round}-F${findings.length + 1}`, severity: "major", kind: "judgment", criteria: [],
+        summary: "Malformed reviewer finding entry", escalate: false, problems: ["finding entry must be an object"],
+      };
+      finding.problems.push(...missingFields(finding));
+      findings.push(finding);
+      continue;
+    }
     const record = entry as Record<string, unknown>;
     const problems: string[] = [];
     const severityText = text(record.severity)?.toLowerCase();
