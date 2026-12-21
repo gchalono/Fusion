@@ -18,7 +18,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
-  --source-scope <json>     Operator file pinning the task, original base, readable files and permitted edits
+  --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
   --planner-model <p/m>     Override the planning model
@@ -35,7 +35,7 @@ Options:
   --no-review               Skip the independent review
   --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)
   --host-python             Use the worker system Python without a virtual environment
-  --differential <spec.json> Behavioral differential spec (base vs candidate); overrides the planner's
+  --differential <spec.json> Unavailable until a worker driver is supported
   --no-differential         Ignore planner-authored differential specs (baseline comparison)
   --no-browser-review       Do not give the reviewer a browser for planner-declared frontends (baseline comparison)
   --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
@@ -47,7 +47,7 @@ Options:
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
-  --max-cost-usd <usd>      Spending guard (required unless every role uses an offline mock/loopback model): refuse any request whose worst-case cost would exceed this (needs prices)
+  --max-cost-usd <usd>      Required spending cap with explicit input and output prices
   --price-input <usd>       USD per 1M input tokens (guard pricing)
   --price-output <usd>      USD per 1M output tokens (guard pricing)
   --price-cached <usd>      USD per 1M cached input tokens (default: input price)
@@ -280,7 +280,8 @@ export function resumeHint(state: RunState, runsRoot = defaultRunsRoot()): strin
   if (state.outcome === "success" || state.outcome === "tradeoff_required") return undefined;
   const disposition = resumeDisposition(state);
   if (!disposition.resumable) return undefined;
-  const command = ["fn run --resume", shellQuote(state.runId)];
+  // FNXC:AutonomousRunRecovery 2026-12-21-22:05: The same external scope is mandatory on resume.
+  const command = ["fn run --resume", shellQuote(state.runId), "--source-scope <path>"];
   const parent = dirname(state.runDir);
   if (resolve(parent) !== resolve(runsRoot)) command.push("--runs-dir", shellQuote(parent));
   const models: Partial<Record<string, ModelRef>> = {};

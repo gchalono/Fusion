@@ -1,3 +1,5 @@
+> **Restricted integration-7 branch**  The [remediation guide](autonomous-run-remediation.md) supersedes this historical guide. Only offline evaluation is authorized. The commands below predate the mandatory source scope, restricted provider and worker requirements.
+
 # `fn run` — autonomous coding on any repository
 
 `fn run` takes a repository and a natural-language assignment and works through it without human intervention:
