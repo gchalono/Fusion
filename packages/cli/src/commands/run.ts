@@ -19,7 +19,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
   --task <text>             Natural-language assignment (or --task-file <path>)
-  --model <provider/model>  Model for all roles (default: Fusion's configured default model)
+  --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
   --planner-model <p/m>     Override the planning model
   --coder-model <p/m>       Override the coding model
   --reviewer-model <p/m>    Override the independent review model

@@ -5,6 +5,7 @@
  */
 import type { BudgetGuard, SettleUsage } from "./budget.js";
 import type { ModelRef } from "./agents.js";
+import { REFUSAL_LATCH } from "./provider-errors.js";
 import { authorizedModelIdentity } from "./model-authorization.js";
 
 const endpoint = "https://api.openai.com/v1/chat/completions";
@@ -61,7 +62,7 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
       if (!usage) throw new Error("missing or invalid provider usage");
       const choice = data.choices?.[0];
       const message = choice?.message;
-      if (message?.refusal || choice?.finish_reason === "content_filter") throw new Error("provider policy refusal");
+      if (message?.refusal || choice?.finish_reason === "content_filter") throw new Error(REFUSAL_LATCH);
       if (data.choices?.length !== 1 || !message || message.role !== "assistant") throw new Error("invalid provider response");
       if (choice?.finish_reason === "tool_calls" && purpose === "turn" && Array.isArray(message.tool_calls) && message.tool_calls.length) {
         for (const call of message.tool_calls) {

@@ -3,7 +3,7 @@
  * `fn run` — one-shot autonomous coding pipeline: repository + natural-language assignment in, verified and independently reviewed branch (optionally a pull request) plus a report out, with no human intervention.
  * Lifecycle: prepare workspace -> inspect -> plan -> implement -> verify/repair loop -> independent review (revise loop) -> commit to a dedicated branch -> push / PR -> report.
  * Design decisions:
- * - Runs standalone (no PostgreSQL task store, dashboard or scheduler) so it works from a plain checkout; it reuses Fusion's agent-session runtime and provider registry.
+ * - Runs standalone (no PostgreSQL task store, dashboard or scheduler) so it works from a plain checkout; it uses the controller transport for all model turns.
  * - The controller, not the coder, decides success: it runs the verification command itself and a separate reviewer session (optionally a different model) must approve the diff.
  * - Every phase transition is persisted to `<runDir>/state.json` and `events.jsonl`, so a crashed or interrupted run can be inspected and resumed (`fn run --resume <runId>`).
  * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
@@ -20,7 +20,7 @@ import { createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMi
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
-import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
+import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
 import { tailText, type CommandResult } from "./process.js";
@@ -568,7 +568,13 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   const decided = prior && requested.decision !== undefined ? applyOperatorDecision(prior, requested.decision) : undefined;
   const decision = decided?.decisions!.at(-1);
   if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted);
-  if (decision?.choice !== "reject") assertSpendingPolicy(options);
+  if (decision?.choice !== "reject") {
+    assertSpendingPolicy(options);
+    if (!options.agentFactory && (!options.budget || [options.models?.planner, options.models?.coder, options.models?.reviewer]
+      .some(m => !m || m.provider !== "openai" || !m.modelId.trim() || m.modelId !== options.models?.planner?.modelId))) {
+      throw new SpendingPolicyError("fn run requires one priced OpenAI chat model for every role. Other transports require an offline test factory.");
+    }
+  }
   await mkdir(runDir, { recursive: true });
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
   const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
@@ -762,10 +768,6 @@ class AutonomousRun {
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
-      // Repository-selected shell commands are untrusted. Until Pi's shell
-      // spawn path can share the audited OS boundary, agents get file tools
-      // only; install, test, and reproduction commands use runIsolatedShell.
-      toolsAllowlist: ["read", "edit", "write", "grep", "find", "ls"],
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -827,7 +829,7 @@ class AutonomousRun {
     if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
     // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
-    if (result.error && result.stopReason === "error") {
+    if (result.error || result.stopReason === "error" || result.stopReason === "aborted") {
       recordEvidence();
       throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true, failureClass);
     }

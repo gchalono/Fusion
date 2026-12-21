@@ -38,6 +38,7 @@ export interface SandboxSpec {
   mask?: readonly string[];
   /** Activated only after the trusted worker bootstrap. */
   venv?: string;
+  readOnlyWorkspace?: boolean;
 }
 
 /** Files a command may write inside the sandbox are capped (bytes); tmpfs mounts are capped too. */
@@ -101,7 +102,7 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
   const covers = [...hidden, ...tmpfs].sort((a, b) => depth(a[1]) - depth(b[1]));
   return [
     ...covers.map(([op, p]) => [op, p] as ["h" | "t", string]),
-    ...writable.map((p) => ["w", p] as ["w", string]),
+    ...writable.map((p) => [spec.readOnlyWorkspace && p === spec.cwd ? "r" : "w", p] as ["w" | "r", string]),
     ...clean(spec.readOnly).map((p) => ["r", p] as ["r", string]),
     ...clean(spec.mask).map((p) => ["m", p] as ["m", string]),
   ];
