@@ -3,7 +3,7 @@
  * Public surface of the standalone autonomous run pipeline (`fn run`).
  */
 export { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled } from "./pipeline.js";
-export { runAutonomousTask, loadRunState, resolveRunDir, defaultRunsRoot, newRunId, applyOperatorDecision, DecisionError, MAX_CONFLICT_CLAIMS } from "./pipeline.js";
+export { runAutonomousTask, loadRunState, resolveRunDir, defaultRunsRoot, newRunId, applyOperatorDecision, DecisionError, MAX_CONFLICT_CLAIMS, ResumeRefusedError, resumeDisposition } from "./pipeline.js";
 export { parseTradeoffClaim, validateDecision, renderTradeoff, decisionSchema, interruptId } from "./tradeoff.js";
 export type { TradeoffClaim, TradeoffReport, TradeoffAlternative, OperatorDecision, PendingInterrupt } from "./tradeoff.js";
 export type { AutonomousRunOptions, AutonomousRunResult, RunState, RunEvent, RunOutcome, RunPhase } from "./pipeline.js";

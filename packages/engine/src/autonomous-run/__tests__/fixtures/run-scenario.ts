@@ -11,10 +11,13 @@ import { afterAll } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const engineRoot = resolve(here, "../../../..");
-const driver = join(here, "e2e-driver.ts");
 
-/** Registers scratch cleanup for the calling test file and returns its scenario runner. */
-export function scenarioRunner(): { runScenario: (name: string) => any } {
+/**
+ * Registers scratch cleanup for the calling test file and returns its scenario runners.
+ * `runPhases` runs successive driver processes in one scratch dir (recovery-driver.ts: a crashing first phase, then a resume) and returns each phase's exit plus the last phase's result.
+ */
+export function scenarioRunner(driverFile = "e2e-driver.ts"): { runScenario: (name: string) => any; runPhases: (name: string, phases: string[]) => { exits: Array<{ status: number | null; signal: string | null }>; result: any } } {
+  const driver = join(here, driverFile);
   const scratchDirs: string[] = [];
   function runScenario(name: string): any {
     const scratch = mkdtempSync(join(tmpdir(), `fusion-run-e2e-${name}-`));
@@ -31,8 +34,29 @@ export function scenarioRunner(): { runScenario: (name: string) => any } {
     return JSON.parse(line.slice(line.indexOf("E2E_RESULT ") + "E2E_RESULT ".length));
   }
 
+  function runPhases(name: string, phases: string[]) {
+    const scratch = mkdtempSync(join(tmpdir(), `fusion-run-recovery-${name}-`));
+    scratchDirs.push(scratch);
+    mkdirSync(join(scratch, "home"));
+    const exits: Array<{ status: number | null; signal: string | null }> = [];
+    let output = "";
+    for (const phase of phases) {
+      const child = spawnSync(process.execPath, ["--import", "tsx", driver, name, scratch, phase], {
+        cwd: engineRoot,
+        env: { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1" },
+        encoding: "utf8",
+        timeout: 240_000,
+      });
+      exits.push({ status: child.status, signal: child.signal });
+      output = `${child.stdout}\n${child.stderr}`;
+    }
+    const line = output.split("\n").find((l) => l.includes("E2E_RESULT "));
+    if (!line) throw new Error(`scenario ${name} produced no result (exits ${JSON.stringify(exits)}):\n${output}`);
+    return { exits, result: JSON.parse(line.slice(line.indexOf("E2E_RESULT ") + "E2E_RESULT ".length)) };
+  }
+
   afterAll(() => {
     for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
   });
-  return { runScenario };
+  return { runScenario, runPhases };
 }

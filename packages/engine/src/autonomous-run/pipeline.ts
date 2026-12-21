@@ -9,21 +9,21 @@
  * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
  * - Commands run on the host with the operator's permissions; this is not a sandbox for hostile repositories.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
-import { createPullRequest } from "./github.js";
+import { createPullRequest, findOpenPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { buildRepoMap } from "./repomap.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  codingPrompt, compactionAnchor, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  codingPrompt, compactionAnchor, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
@@ -183,6 +183,43 @@ export interface RunState {
   compactionFailures?: Partial<Record<AgentRole, number>>;
   /** One entry per browser-enabled review round. */
   browserReviews?: BrowserReviewRecord[];
+  /** Position in the implement-verify-review loop; written before each step so an interrupted run continues at that step (see LoopCursor). */
+  cursor?: LoopCursor;
+  /** Whether a failed run may be resumed (`resumeDisposition`); absent on success and on state files written before 2026-12-21. */
+  failureRecoverable?: boolean;
+  /** One entry per resume of this run, in order. */
+  resumes?: ResumeRecord[];
+  /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
+  approval?: { diffSha256: string; round: number; at: string };
+}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Requirement: durable recovery of interrupted coder turns without duplicate execution of completed phases and without weakening independent verification or review.
+ * Adapted from LangGraph's checkpointer (MIT; idea only, no code): state is checkpointed before each step of the loop, and a resumed run re-executes only the step that was interrupted.
+ * - `code`: the coder instruction is stored verbatim and replayed in a fresh session after an interruption, prefixed with the assignment, the acceptance criteria and a note that the files on disk keep the interrupted turn's work.
+ * - `verify`: verification runs again from scratch; `repairs` keeps the repair turns already used, so the repair limit spans interruptions.
+ * - `review`: verification runs again (the workspace may have changed while the run was down), then a fresh independent reviewer reviews. A partial review is never reused.
+ * Review round numbers and limits derive from the recorded reviews, so a resume never grants extra rounds.
+ */
+export interface LoopCursor {
+  step: "code" | "verify" | "review";
+  /** Step `code`: the coder instruction being executed. */
+  prompt?: string;
+  kind?: "initial" | "decision" | "revision" | "redesign";
+  /** Repair turns used by the current verification step. */
+  repairs?: number;
+}
+
+export interface ResumeRecord {
+  at: string;
+  /** Phase the interrupted attempt was in. */
+  phase: RunPhase;
+  /** How the previous attempt ended: its outcome, or "interrupted" when the process stopped without recording one (crash, kill, power loss). */
+  previous: RunOutcome | "interrupted";
+  reason?: string;
+  /** Loop step the run continued at, when it was inside the implement-verify-review loop. */
+  step?: LoopCursor["step"];
 }
 
 export interface DifferentialSummary {
@@ -206,10 +243,60 @@ export interface AutonomousRunResult {
   reportPath: string;
 }
 
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Requirement: explicitly distinguish recoverable interruptions from terminal failures.
+ * Recoverable: the same run can succeed if resumed (time limit, spending limit, provider or infrastructure errors, unexpected exceptions). Terminal: resuming would repeat a judged outcome or weaken a gate (repairs exhausted, no changes, a modified base checkout, a workspace changed after approval).
+ */
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:26:
+ * Recoverable: provider/model errors after Pi's retries, planner request failures, differential infrastructure errors, timeouts, spending limits and unexpected exceptions (git, filesystem, network); resuming re-checks every gate.
+ * Terminal: outcomes that resuming could only change by weakening a gate (repairs exhausted, no changes, a modified differential base, an unconfirmable conflict claim, a workspace that no longer matches the approved change).
+ */
 class RunFailure extends Error {
-  constructor(message: string, readonly outcome: RunOutcome = "failed") {
+  readonly recoverable: boolean;
+  constructor(message: string, readonly outcome: RunOutcome = "failed", recoverable?: boolean) {
     super(message);
+    this.recoverable = recoverable ?? (outcome === "timed_out" || outcome === "budget_exhausted");
   }
+}
+
+/** A `--resume` of a run that may not continue; thrown before anything is saved. */
+export class ResumeRefusedError extends Error {}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Whether a stored run may be resumed, and why. A run without an outcome stopped mid-flight (crash or kill) and is resumable unless it reached `done`.
+ * success, unapproved and blocked are terminal: resuming an unapproved run would grant review rounds beyond the limit. tradeoff_required resumes only with an operator decision (handled by the caller).
+ * budget_exhausted resumes only once the operator raises the run's cap or ledger ceiling, because prior spend counts against it.
+ */
+export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases">>): { resumable: boolean; reason: string } {
+  switch (state.outcome) {
+    case undefined:
+      return state.phase === "done" ? { resumable: false, reason: "the run already finished" } : { resumable: true, reason: `interrupted during ${state.phase}` };
+    case "success":
+      return { resumable: false, reason: "the run already succeeded" };
+    case "unapproved":
+      return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
+        ? { resumable: true, reason: "the reviewer did not approve; resuming only finishes the local commit and never pushes" }
+        : { resumable: false, reason: "the reviewer did not approve within the review round limit; resuming would grant extra rounds, so start a new run" };
+    case "blocked":
+      return { resumable: false, reason: `the coder reported the task blocked (${state.failureReason ?? "no reason"}); revise the assignment and start a new run` };
+    case "tradeoff_required":
+      return { resumable: true, reason: "waiting for an operator decision" };
+    case "timed_out":
+      return { resumable: true, reason: "the run's time limit was reached" };
+    case "budget_exhausted":
+      return { resumable: true, reason: "the spending limit was reached; prior spend counts against the run, so raise --max-cost-usd or the ledger ceiling to continue" };
+    case "failed":
+      return state.failureRecoverable
+        ? { resumable: true, reason: `recoverable failure: ${state.failureReason ?? "unknown"}` }
+        : { resumable: false, reason: `terminal failure: ${state.failureReason ?? "unknown"}; start a new run` };
+  }
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 export function defaultRunsRoot(): string {
@@ -301,6 +388,9 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   next.completedPhases = next.completedPhases.filter((p) => !PHASES_AFTER_PLANNING.includes(p));
   next.outcome = undefined;
   next.failureReason = undefined;
+  // The decision restarts coding from its own prompt; an older loop checkpoint or approval no longer describes the work.
+  next.cursor = undefined;
+  next.approval = undefined;
   next.pendingDecision = { interruptId: pending.id, implementedAlready: report.implemented === decision.choice };
   // A decision starts a new review sequence for a fresh coder: round limits, grace, stall detection and the redesign round count from here.
   next.reviewBase = next.reviews.length;
@@ -322,7 +412,8 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
   const runDir = join(runsRoot, runId);
   await mkdir(runDir, { recursive: true });
   const now = new Date().toISOString();
-  let state: RunState = existsSync(join(runDir, "state.json"))
+  const existing = existsSync(join(runDir, "state.json"));
+  let state: RunState = existing
     ? await loadRunState(runDir)
     : {
       version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
@@ -346,8 +437,19 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
       return { state, reportPath };
     }
   }
-  const resumed = state.completedPhases.length > 0;
-  return new AutonomousRun(options, state, resumed).execute();
+  if (existing && options.decision === undefined) {
+    const disposition = resumeDisposition(state);
+    if (!disposition.resumable) throw new ResumeRefusedError(`run ${state.runId} cannot be resumed: ${disposition.reason}`);
+    if (state.outcome !== undefined || state.phase !== "preparing" || state.completedPhases.length) {
+      (state.resumes ??= []).push({ at: now, phase: state.phase, previous: state.outcome ?? "interrupted", ...(state.failureReason ? { reason: state.failureReason } : {}), ...(state.cursor ? { step: state.cursor.step } : {}) });
+    }
+    state.outcome = undefined;
+    state.failureReason = undefined;
+    state.failureRecoverable = undefined;
+    // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
+    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = "unapproved";
+  }
+  return new AutonomousRun(options, state, existing).execute();
 }
 
 /** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
@@ -392,7 +494,7 @@ class AutonomousRun {
     if (state.reasoning && policyDiffers(state.reasoning, options.thinkingLevel, options.thinkingLadder)) this.policyIgnored = true;
     state.reasoning ??= initialReasoningState(options.thinkingLevel, options.thinkingLadder);
     if (options.budget) {
-      const budgetOptions = options.budget;
+      const budgetOptions: BudgetOptions = { ...options.budget, runRecordPath: join(state.runDir, "budget.json") };
       this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
         this.state.budget = { ...snapshot, maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
       });
@@ -538,13 +640,16 @@ class AutonomousRun {
     await this.save();
     if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted");
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
-    if (result.error && result.stopReason === "error") throw new RunFailure(`${agent.role} model error: ${result.error}`);
+    if (result.error && result.stopReason === "error") throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true);
     return result;
   }
 
   async execute(): Promise<AutonomousRunResult> {
     try {
-      if (this.resumed) await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ")}`);
+      if (this.resumed) {
+        const last = this.state.resumes?.at(-1);
+        await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
+      }
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       await this.isolateToolchain(ws);
@@ -556,9 +661,11 @@ class AutonomousRun {
       this.state.outcome ??= "success";
       await this.enter("done");
     } catch (error) {
-      const failure = error instanceof RunFailure ? error : new RunFailure(error instanceof Error ? error.message : String(error));
+      // Unexpected exceptions (git, filesystem, network) are treated as recoverable: resuming re-checks every gate.
+      const failure = error instanceof RunFailure ? error : new RunFailure(error instanceof Error ? error.message : String(error), "failed", true);
       this.state.outcome = failure.outcome;
       this.state.failureReason = failure.message;
+      if (failure.outcome === "failed") this.state.failureRecoverable = failure.recoverable;
       await this.emit("failed", failure.message);
       // Preserve whatever the coder produced so the operator can inspect it.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
@@ -604,6 +711,13 @@ class AutonomousRun {
 
   private async prepare(): Promise<Workspace> {
     if (this.done("preparing") && this.state.workspace && existsSync(this.state.workspace.dir)) return this.state.workspace;
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+    A completed preparation whose workspace is gone cannot be recovered: re-cloning would silently drop the work that later completed phases refer to.
+    An unfinished preparation left only a partial clone, which is removed and redone.
+    */
+    if (this.done("preparing")) throw new RunFailure(`the run's workspace ${this.state.workspace?.dir ?? "(unknown)"} is missing; its completed phases cannot be recovered, so start a new run`);
+    await rm(join(this.runDir, "repo"), { recursive: true, force: true });
     await this.enter("preparing");
     const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
     const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
@@ -661,7 +775,7 @@ class AutonomousRun {
     const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
-      if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`);
+      if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       this.state.plan = parsePlan(result.text, this.state.task);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
@@ -819,7 +933,8 @@ class AutonomousRun {
     await this.enter("verifying");
     const maxRepairs = this.options.maxRepairIterations ?? 3;
     const outcomes: Array<"tests" | "differential" | "pass"> = [];
-    for (let iteration = 0; ; iteration++) {
+    // Repair turns already used by this verification step before an interruption still count toward the limit.
+    for (let iteration = this.state.cursor?.step === "verify" ? this.state.cursor.repairs ?? 0 : 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
@@ -834,6 +949,7 @@ class AutonomousRun {
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
+      this.state.cursor = { step: "verify", repairs: iteration + 1 };
       await this.enter("coding");
       if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
@@ -940,7 +1056,7 @@ class AutonomousRun {
     this.state.differentials.push(summary);
     await this.emit(summary.passed ? "differential-passed" : "differential-failed", `${summary.checked} inputs in ${summary.seconds}s${summary.error ? ` — ${summary.error.slice(0, 200)}` : ""}`);
     await this.save();
-    if (summary.infrastructureError) throw new RunFailure(`behavioral differential could not run (infrastructure error, not a regression): ${summary.error?.slice(0, 500)}`);
+    if (summary.infrastructureError) throw new RunFailure(`behavioral differential could not run (infrastructure error, not a regression): ${summary.error?.slice(0, 500)}`, "failed", true);
     return summary;
   }
 
@@ -949,31 +1065,52 @@ class AutonomousRun {
     await this.prepareBaseSnapshot(ws);
     this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
     this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
-    await this.enter("coding");
-    const pending = this.state.pendingDecision;
-    const report = pending && this.state.tradeoffs?.find((t) => t.id === pending.interruptId);
-    const decision = pending && this.state.decisions?.find((d) => d.interruptId === pending.interruptId);
-    if (pending && report && decision) {
-      await this.emit("decision-applied", `${report.id}: implementing alternative ${decision.choice}${pending.implementedAlready ? " (already implemented by the preserved candidate)" : ""}`, "coder");
-      // A pause implies only the conflicting criteria were unmet, so the last review's issues restate the conflict the operator just ruled on; they are not forwarded.
-      await this.coderTurn(decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready));
-      this.state.pendingDecision = undefined;
+    const interrupted = this.state.cursor;
+    if (interrupted) {
+      await this.emit("recovery", `continuing the interrupted ${interrupted.step} step${interrupted.step === "code" ? ` (the ${interrupted.kind ?? "coder"} instruction is replayed in a fresh coder session)` : interrupted.step === "review" ? " (verification runs again, then a fresh independent review)" : " (verification runs again)"}`, "coder");
     } else {
-      await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined));
+      const pending = this.state.pendingDecision;
+      const report = pending && this.state.tradeoffs?.find((t) => t.id === pending.interruptId);
+      const decision = pending && this.state.decisions?.find((d) => d.interruptId === pending.interruptId);
+      if (pending && report && decision) {
+        await this.emit("decision-applied", `${report.id}: implementing alternative ${decision.choice}${pending.implementedAlready ? " (already implemented by the preserved candidate)" : ""}`, "coder");
+        // A pause implies only the conflicting criteria were unmet, so the last review's issues restate the conflict the operator just ruled on; they are not forwarded.
+        this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
+        this.state.pendingDecision = undefined;
+      } else {
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) };
+      }
+      await this.save();
     }
-    let verification = await this.verifyWithRepairs(ws);
-    await this.complete("coding");
 
     const maxRounds = this.options.skipReview ? 0 : this.options.maxReviewRounds ?? 2;
-    // Round limits, grace and stall detection count only reviews since the last operator decision.
+    // Round limits, grace and stall detection count only reviews since the last operator decision, from the recorded reviews (so they span interruptions).
     this.state.reviewBase ??= 0;
     const sessionReviews = () => this.state.reviews.slice(this.state.reviewBase ?? 0);
-    for (let round = 1; ; round++) {
+    let replay = interrupted?.step === "code";
+    for (;;) {
+      const cursor = this.state.cursor!;
+      if (cursor.step === "code") {
+        await this.enter("coding");
+        const instruction = cursor.prompt ?? "";
+        await this.coderTurn(replay ? recoveryPrompt(this.state.task, this.state.plan!.acceptanceCriteria, instruction) : instruction);
+        this.state.cursor = { step: "verify" };
+        await this.save();
+      }
+      replay = false;
+      // A resumed review step verifies again first: the workspace may have changed while the run was down.
+      if (this.state.cursor!.step === "review") this.state.cursor = { step: "verify" };
+      const verification = await this.verifyWithRepairs(ws);
+      this.state.cursor = { step: "review" };
+      if (!this.done("coding")) await this.complete("coding");
+      else await this.save();
+
       const files = await changedFiles(ws);
       this.state.filesChanged = files;
       if (files.length === 0) throw new RunFailure("the coder finished without changing any files");
       if (maxRounds === 0) {
         if (this.conflictClaim) throw new RunFailure("the coder claimed a requirement conflict but review is disabled, so it cannot be independently confirmed");
+        await this.recordApproval(ws, 0);
         break;
       }
       await this.enter("reviewing");
@@ -993,7 +1130,7 @@ class AutonomousRun {
       const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
       const settle = (disposition: string) => noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
       await this.emit("review", `round ${roundNumber}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
-      await this.save();
+      // The round is saved together with what follows from it (approval, pause, or the next coder instruction), so an interruption never leaves a recorded round without its consequence.
       // Criteria judged unmet (or not assessed) this round; a trade-off may only stop the run when nothing outside the conflict is left to fix.
       const unmet = (this.state.plan?.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => verdict.criteria?.find((c) => c.id === id)?.met !== true);
       const onlyConflictUnmet = (conflict: TradeoffClaim) => unmet.every((id) => conflict.conflictingCriteria.includes(id));
@@ -1001,12 +1138,14 @@ class AutonomousRun {
       // An approval that also confirms the conflict contradicts itself (the candidate implements a violating alternative): the operator decides.
       if (verdict.verdict === "approve" && !confirmed) {
         settle("approve");
+        await this.recordApproval(ws, roundNumber);
         break;
       }
       let otherDefects = false;
       if (confirmed) {
         if (onlyConflictUnmet(claim)) {
           settle("tradeoff_required");
+          this.state.cursor = undefined;
           await this.raiseTradeoff(ws, claim, "coder", verdict.conflictAssessment ?? verdict.summary);
         }
         otherDefects = true;
@@ -1014,6 +1153,7 @@ class AutonomousRun {
       } else if (verdict.verdict === "tradeoff" && verdict.tradeoff) {
         if (onlyConflictUnmet(verdict.tradeoff)) {
           settle("tradeoff_required");
+          this.state.cursor = undefined;
           await this.raiseTradeoff(ws, verdict.tradeoff, "reviewer");
         }
         otherDefects = true;
@@ -1030,8 +1170,10 @@ class AutonomousRun {
         ? `${conflictRefutedPrompt(verdict.conflictAssessment ?? verdict.summary)}\n\n`
         : otherDefects ? "The requirement conflict was confirmed, but other acceptance criteria are still unmet. Fix those first (keep the alternative you implemented); if the conflict remains afterwards, report it again with the CONFLICT status.\n\n" : "";
       const reviews = sessionReviews();
+      const round = reviews.length;
       const trend = reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
-      const redesign = reviewStalled(reviews) && (this.state.redesignRounds ?? 0) === 0;
+      const stalled = reviewStalled(reviews);
+      const redesign = stalled && (this.state.redesignRounds ?? 0) === 0;
       const converging = grantGraceRound(reviews, maxRounds);
       const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
       if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
@@ -1040,20 +1182,37 @@ class AutonomousRun {
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
-      if (reviewStalled(reviews)) await this.escalate("review-stall", `review findings ${trend}`);
-      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
-      await this.enter("coding");
       if (redesign) {
         this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
-        await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
         const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
-        await this.coderTurn(`${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}`);
+        this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}` };
       } else {
-        await this.coderTurn(`${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}`);
+        this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}` };
       }
-      verification = await this.verifyWithRepairs(ws);
+      if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
+      await this.save();
+      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
     }
+    this.state.cursor = undefined;
     await this.complete("reviewing");
+  }
+
+  /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
+  private async recordApproval(ws: Workspace, round: number): Promise<void> {
+    this.state.approval = { diffSha256: sha256(await diffAgainstBase(ws)), round, at: new Date().toISOString() };
+  }
+
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+   * Commit and delivery act only on the exact change that passed verification and review: after an interruption the workspace could have been edited by hand, so a mismatch is a terminal failure, not something to re-approve silently.
+   */
+  private async assertApproved(ws: Workspace, action: string): Promise<void> {
+    const approval = this.state.approval;
+    if (!approval) return;
+    if (sha256(await diffAgainstBase(ws)) !== approval.diffSha256) {
+      throw new RunFailure(`refusing to ${action}: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
+    }
   }
 
   private async review(ws: Workspace, verification: VerificationRecord | undefined, claim?: TradeoffClaim): Promise<ReviewVerdict> {
@@ -1137,25 +1296,54 @@ class AutonomousRun {
   private async commit(ws: Workspace): Promise<void> {
     if (this.done("committing") && this.state.commit) return;
     await this.enter("committing");
+    await this.assertApproved(ws, "commit");
     const diff = await diffAgainstBase(ws);
     await writeFile(join(this.runDir, "changes.patch"), diff);
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
-    const message = `${title}\n\nAutonomous Fusion run ${this.state.runId}.\n\nAssignment:\n${this.state.task}\n`;
-    // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
-    if (this.state.tradeoffs?.length) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
-    this.state.commit = await commitAll(ws.dir, message);
+    const marker = `Autonomous Fusion run ${this.state.runId}.`;
+    const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task}\n`;
+    const adopted = await this.interruptedCommit(ws, marker);
+    if (adopted) {
+      this.state.commit = adopted;
+      await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
+    } else {
+      // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
+      // A crash inside raiseTradeoff can leave the candidate commit on HEAD without a recorded trade-off; fold it in as well so it never reaches the pushed branch.
+      const headMessage = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
+      if (this.state.tradeoffs?.length || headMessage.startsWith("Candidate pending operator decision")) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
+      this.state.commit = await commitAll(ws.dir, message);
+    }
     this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
     await this.complete("committing");
+  }
+
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+   * A run interrupted between `git commit` and saving state finds its own final commit on top of the base with a clean tree; it is adopted instead of committing a second time.
+   * Trade-off candidate commits carry the same run marker but a different subject, and are never adopted.
+   */
+  private async interruptedCommit(ws: Workspace, marker: string): Promise<string | undefined> {
+    if (!this.resumed) return undefined;
+    const parent = await git(ws.dir, ["rev-parse", "HEAD^"]);
+    if (parent.exitCode !== 0 || parent.output.trim() !== ws.baseCommit) return undefined;
+    const message = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
+    if (!message.includes(marker) || message.startsWith("Candidate pending operator decision")) return undefined;
+    if ((await git(ws.dir, ["status", "--porcelain"])).output.trim()) return undefined;
+    return gitOk(ws.dir, ["rev-parse", "HEAD"]);
   }
 
   private async deliver(ws: Workspace): Promise<void> {
     if (!this.options.push && !this.options.pr) return;
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
-    if (this.state.outcome === "unapproved" || (lastVerification && !lastVerification.passed)) {
+    if (this.state.outcome === "unapproved" || !this.state.approval || (lastVerification && !lastVerification.passed)) {
       await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
       return;
+    }
+    await this.assertApproved(ws, "deliver");
+    if (this.resumed && (await git(ws.dir, ["rev-parse", "HEAD"])).output.trim() !== this.state.commit) {
+      throw new RunFailure(`refusing to deliver: the branch head is no longer the run's commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
     if (!this.state.pushed) {
       await pushBranch(ws, ws.remoteWasEmpty);
@@ -1169,7 +1357,9 @@ class AutonomousRun {
         await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
         return;
       }
-      this.state.prUrl = await createPullRequest({
+      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit!, ws.dir) : undefined;
+      if (existingPr) await this.emit("pr-recovered", `${existingPr} was opened before the run was interrupted`);
+      this.state.prUrl = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
       }, ws.dir);

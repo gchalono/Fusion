@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_THINKING_LADDER, DecisionError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -39,6 +39,8 @@ Options:
   --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
   --repo-map-tokens <n>     Token budget for the repository map (default 1024)
   --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
+                            --resume continues an interrupted run (crash, kill, time or spending limit, provider error) at the step that stopped;
+                            succeeded, unapproved, blocked and terminally failed runs are refused
   --decision-file <path>    Same, read from a file
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
@@ -251,7 +253,7 @@ export async function runRunCommand(argv: string[]): Promise<number> {
       onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
     });
   } catch (error) {
-    if (error instanceof DecisionError) {
+    if (error instanceof DecisionError || error instanceof ResumeRefusedError) {
       console.error(error.message);
       return 2;
     }

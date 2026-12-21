@@ -138,6 +138,16 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   if (compacted.length) lines.push(`Context compactions: ${compacted.map((role) => `${role} ${state.compactions?.[role] ?? 0}${state.compactionFailures?.[role] ? ` (${state.compactionFailures[role]} failed)` : ""}`).join(", ")}`, "");
   const repairs = state.verifications.filter((v) => !v.passed).length;
   lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
+  // FNXC:AutonomousRunRecovery 2026-12-21-04:07: every resume is reported, so an operator can tell an uninterrupted result from a recovered one.
+  if (state.resumes?.length) {
+    lines.push(`Resumed ${state.resumes.length} time${state.resumes.length === 1 ? "" : "s"} (usage above counts completed turns only; interrupted requests are charged in the spending guard):`);
+    for (const entry of state.resumes) {
+      const step = entry.step ? `, continued at the ${entry.step} step` : "";
+      const why = entry.reason ? ` — ${entry.reason.slice(0, 200)}` : "";
+      lines.push(`- ${entry.at}: after ${entry.previous} in ${entry.phase}${step}${why}`);
+    }
+    lines.push("");
+  }
   if (state.budget) {
     const b = state.budget;
     lines.push(
@@ -145,7 +155,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
       "",
       `- Limit for this run: $${b.limitUsd.toFixed(4)} (prior ledger spend $${b.priorLedgerUsd.toFixed(4)})`,
       `- Committed: $${b.committedUsd.toFixed(6)}; still reserved (unsettled): $${b.pendingUsd.toFixed(6)}`,
-      `- Requests reserved: ${b.reservations}, settled: ${b.settled}, refused: ${b.refused}`,
+      `- Requests reserved: ${b.reservations}, settled: ${b.settled}, refused: ${b.refused}${b.abandoned ? `; ${b.abandoned} left open by interrupted attempts, charged at their worst case ($${(b.abandonedUsd ?? 0).toFixed(6)})` : ""}`,
       `- Prices (USD / 1M tokens): input ${b.pricing.inputPer1M}, cached ${b.pricing.cachedInputPer1M ?? b.pricing.inputPer1M}, output ${b.pricing.outputPer1M}; output cap ${b.maxOutputTokensPerCall} tokens/call`,
       "- Costs are computed from provider-reported tokens at these prices; they are not a billing statement.",
       "",
