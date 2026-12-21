@@ -9,7 +9,7 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
-import type { BudgetGuard } from "./budget.js";
+import { BUDGET_REFUSAL, type BudgetGuard } from "./budget.js";
 import { ensureProxyAwareDispatcher } from "./network.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
@@ -149,7 +149,15 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
     totals.costUsd += cost;
   };
   if (budget) installBudgetHook(session, budget, addUsage);
-  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string } = { toolCalls: 0 };
+  /*
+  FNXC:AutonomousRunBudget 2026-12-21-05:15:
+  When the spending guard refuses a context-compaction summary, Pi reports it only in `compaction_end.errorMessage`; after a refused overflow compaction the turn's last message is still the context-overflow error.
+  The turn therefore records the refusal, and a turn that ends in error reports it, so the controller classifies the run as `budget_exhausted` instead of a recoverable model failure.
+
+  FNXC:AutonomousRunBudget 2026-12-21-05:25:
+  Only an overflow-recovery refusal counts, and every later assistant message clears it: Pi emits the recovery `compaction_end` after the message it recovers, so a refusal that a later response superseded must not relabel that response's unrelated error.
+  */
+  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string } = { toolCalls: 0 };
 
   const unsubscribe = session.subscribe((raw) => {
     const event = raw as unknown as SessionEventLike;
@@ -163,6 +171,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       }
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
       turn.lastAssistant = event.message;
+      turn.compactionRefusal = undefined;
       const usage = event.message.usage;
       addUsage(usage, budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0);
       const text = assistantText(event.message).trim();
@@ -171,6 +180,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       // FNXC:AutonomousRunContext 2026-12-21-03:31: every compaction is recorded in events.jsonl (reason, tokens before/after, or why it failed) so a run's context management is auditable.
       const tokens = event.result ? ` (${event.result.tokensBefore} → ~${event.result.estimatedTokensAfter ?? "?"} tokens)` : "";
       if (event.result && !event.aborted) compactions += 1;
+      else if (!event.aborted && event.reason === "overflow" && event.errorMessage?.includes(BUDGET_REFUSAL)) turn.compactionRefusal ??= event.errorMessage;
       options.onEvent?.({ role: options.role, type: "compaction", detail: event.result && !event.aborted ? `context compacted (${event.reason ?? "threshold"})${tokens}` : `context compaction ${event.aborted ? "aborted" : "failed"} (${event.reason ?? "threshold"}): ${event.errorMessage ?? "no summary"}` });
     }
   });
@@ -208,7 +218,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       return typeof session.thinkingLevel === "string" ? session.thinkingLevel : undefined;
     },
     async prompt(text: string): Promise<AgentTurnResult> {
-      Object.assign(turn, { toolCalls: 0, abortReason: undefined, lastAssistant: undefined });
+      Object.assign(turn, { toolCalls: 0, abortReason: undefined, lastAssistant: undefined, compactionRefusal: undefined });
       let continuations = 0;
       let combined = "";
       try {
@@ -226,7 +236,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       }
       const stopReason = turn.abortReason ? "aborted" : turn.lastAssistant?.stopReason ?? "unknown";
       let error = turn.abortReason;
-      if (!error && stopReason === "error") error = turn.lastAssistant?.errorMessage ?? "model error";
+      if (!error && stopReason === "error") error = turn.compactionRefusal ?? turn.lastAssistant?.errorMessage ?? "model error";
       if (!error && stopReason === "length") error = `output still truncated after ${maxContinuations} continuations`;
       if (error) options.onEvent?.({ role: options.role, type: "error", detail: error });
       return { text: combined + (turn.lastAssistant ? assistantText(turn.lastAssistant) : ""), stopReason, toolCalls: turn.toolCalls, continuations, ...(error ? { error } : {}) };
