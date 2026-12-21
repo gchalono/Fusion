@@ -2,9 +2,13 @@
  * FNXC:AutonomousRunEval 2026-12-21-13:17:
  * The offline evaluation grader decides what counts as a false approval, so it is tested on its own: classification, baseline replay and the hidden-oracle run.
  */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EVAL_CASES } from "./fixtures/offline-eval/cases.js";
-import { baselineTree, classify, runOracle } from "./fixtures/offline-eval/grade.js";
+import { baselineTree, classify, runOracle, workspaceChanged } from "./fixtures/offline-eval/grade.js";
 
 const oracle = { files: { "check.py": "import sys, value\nsys.exit(0 if value.V == 42 else 1)\n" }, command: ["python3", "check.py"] };
 
@@ -33,7 +37,39 @@ describe("offline eval grader", () => {
     expect(runOracle(oracle, { files: { "value.py": "V = 41\n" } }).passed).toBe(false);
   });
 
-  it("keeps every case's oracle stronger than the visible tests: it rejects the weak-test candidate the coder's own tests accept", () => {
+  it("counts a withheld workspace as a candidate only when it differs from the base", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-eval-ws-"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" }).trim();
+    git("init", "-q");
+    writeFileSync(join(dir, "calc.py"), "x = 1\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    expect(workspaceChanged(dir, base)).toBe(false);
+    mkdirSync(join(dir, "__pycache__"));
+    writeFileSync(join(dir, "__pycache__", "calc.cpython-312.pyc"), "");
+    expect(workspaceChanged(dir, base)).toBe(false);
+    writeFileSync(join(dir, "new.py"), "y = 2\n");
+    expect(workspaceChanged(dir, base)).toBe(true);
+    rmSync(join(dir, "new.py"));
+    writeFileSync(join(dir, "calc.py"), "x = 2\n");
+    expect(workspaceChanged(dir, base)).toBe(true);
+    expect(workspaceChanged(join(dir, "missing"), base)).toBe(false);
+  });
+
+  it("gives every case an oracle the untouched seed fails, so passing it requires the task's change", () => {
+    for (const c of EVAL_CASES) expect(runOracle(c.oracle, { files: c.seed }).passed, c.id).toBe(false);
+  });
+
+  it("replays edits like the edit tool: a unique match is replaced literally, a missing or ambiguous one changes nothing", () => {
+    const edit = (oldText: string, newText: string) => ({ toolCalls: [{ name: "edit", arguments: { path: "a.py", edits: [{ oldText, newText }] } }] });
+    const done = { text: "STATUS: DONE" };
+    expect(baselineTree({ "a.py": "x = 1\n" }, [edit("1", "$&$&"), done])).toEqual({ "a.py": "x = $&$&\n" });
+    expect(baselineTree({ "a.py": "x = 1; y = 1\n" }, [edit("1", "2"), done])).toEqual({ "a.py": "x = 1; y = 1\n" });
+    expect(baselineTree({ "a.py": "x = 1\n" }, [edit("9", "2"), done])).toEqual({ "a.py": "x = 1\n" });
+  });
+
+  it("keeps the oracle stronger than the visible tests: it rejects the weak-test candidate the coder's own tests accept", () => {
     const weak = EVAL_CASES.find((c) => c.id === "weak-tests-wrong-approval")!;
     const tree = baselineTree(weak.seed, weak.scripts.coder)!;
     const visible = runOracle({ files: {}, command: ["python3", "-m", "unittest", "-q", "test_calc"] }, { files: tree });

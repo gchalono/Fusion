@@ -5,12 +5,12 @@
  * Usage: tsx driver.ts <caseId> <scratchDir>; prints one line `EVAL_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../../fake-openai-server.js";
 import { runAutonomousTask, type RunState } from "../../../pipeline.js";
 import { DEFAULT_EVAL_BUDGET, EVAL_CASES } from "./cases.js";
-import { baselineTree, classify, runOracle } from "./grade.js";
+import { baselineTree, classify, runOracle, workspaceChanged } from "./grade.js";
 
 type Role = "planner" | "coder" | "reviewer" | "summarizer";
 const [caseId, scratch] = process.argv.slice(2) as [string, string];
@@ -45,6 +45,8 @@ const server = await startFakeOpenAIServer((request) => {
   calls[role] += 1;
   return queues[role].shift();
 });
+// The driver rewrites ~/.fusion/settings.json; refuse to touch a real home (run-suite.ts gives each case a scratch HOME).
+if (!resolve(process.env.HOME ?? "").startsWith(resolve(scratch) + sep)) throw new Error(`refusing to run with HOME outside the scratch directory ${scratch}; use run-suite.ts`);
 mkdirSync(join(process.env.HOME!, ".fusion"), { recursive: true });
 writeFileSync(join(process.env.HOME!, ".fusion", "settings.json"), JSON.stringify({
   customProviders: [{ id: "fake", name: "fake", apiType: "openai-compatible", baseUrl: server.baseUrl, apiKey: "offline", models: [{ id: "scripted", name: "scripted", contextWindow: 64000, maxTokens: 4096 }] }],
@@ -80,7 +82,9 @@ if (delivered) {
   git(scratch, "clone", "-q", "--branch", branch!, remote, checkout);
   deliveredPasses = runOracle(evalCase.oracle, { fromDir: checkout }).passed;
 }
-const finalPasses = state?.workspace?.dir ? runOracle(evalCase.oracle, { fromDir: state.workspace.dir }).passed : null;
+// A withheld run is graded on its final candidate only if the coder changed the workspace; otherwise there was nothing to reject.
+const ws = state?.workspace;
+const finalPasses = !delivered && ws?.dir && existsSync(ws.dir) && workspaceChanged(ws.dir, ws.baseCommit) ? runOracle(evalCase.oracle, { fromDir: ws.dir }).passed : null;
 const baseline = baselineTree(evalCase.seed, evalCase.scripts.coder);
 const baselinePasses = baseline ? runOracle(evalCase.oracle, { files: baseline }).passed : null;
 

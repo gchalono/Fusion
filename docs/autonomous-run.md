@@ -486,16 +486,19 @@ What this does **not** do: the denylist covers known provider hosts only, so an 
   - true accept;
   - **false approval:** delivered but fails the oracle;
   - true reject;
-  - **false rejection:** withheld although the final candidate passes the oracle.
+  - **false rejection:** withheld although the final candidate passes the oracle;
+  - **no candidate:** nothing to judge (the coder changed nothing, or the raw model never claimed completion). Not counted as a correct decision for either arm.
 - **Baseline arm:** the raw model without the controller. The coder's first `STATUS: DONE` candidate (seed plus its write/edit calls) is delivered unconditionally.
 - **Scope:** the model is scripted. The suite measures the controller's gates under fixed model behaviour, not model judgement. A scripted reviewer that approves wrong code is believed, and the suite records that as a known limitation instead of hiding it.
 
-Measured 2026-12-21 (11 cases):
+Measured 2026-12-21 (11 cases; corrected after independent review, see below):
 
-| arm | correct decisions | false approvals | false rejections |
-| --- | --- | --- | --- |
-| Fusion | 8 | 2 | 1 |
-| Raw-model baseline | 2 | 8 | 0 |
+| arm | correct decisions | false approvals | false rejections | no candidate |
+| --- | --- | --- | --- | --- |
+| Fusion | 6 | 2 | 1 | 2 |
+| Raw-model baseline | 3 | 7 | 0 | 1 |
+
+Correction: the first measurement reported Fusion 8 correct and the baseline 8 false approvals. Two of Fusion's "correct" results were runs with no candidate: a blocked assignment and a budget refusal, where the workspace still equalled the base. One baseline false approval came from never-sent coder turns written without the README. Withheld runs are now graded only when the workspace changed. The budget case's unsent turns are the same complete first pass used elsewhere.
 
 The two Fusion false approvals are the documented limitations:
 

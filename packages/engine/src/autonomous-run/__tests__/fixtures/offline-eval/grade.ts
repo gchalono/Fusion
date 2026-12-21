@@ -6,7 +6,7 @@
  * Scope: the model is scripted, so the suite measures the controller's gates and decisions given fixed model behaviour, never model judgement.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { FakeTurn } from "../../../fake-openai-server.js";
@@ -28,7 +28,11 @@ export function baselineTree(seed: Record<string, string> | null, coderTurns: re
       const args = call.arguments as { path?: string; content?: string; edits?: Array<{ oldText: string; newText: string }> };
       if (call.name === "write" && args.path !== undefined) files[args.path] = String(args.content ?? "");
       if (call.name === "edit" && args.path !== undefined && files[args.path] !== undefined) {
-        for (const edit of args.edits ?? []) files[args.path] = files[args.path]!.replace(edit.oldText, edit.newText);
+        // Like the edit tool: an exact, unique match is replaced literally; a missing or ambiguous oldText fails and leaves the file unchanged.
+        for (const edit of args.edits ?? []) {
+          const parts = files[args.path]!.split(edit.oldText);
+          if (parts.length === 2) files[args.path] = parts.join(edit.newText);
+        }
       }
     }
     if (/STATUS:\s*DONE/.test(turn.text ?? "")) return files;
@@ -54,6 +58,20 @@ export function runOracle(oracle: HiddenOracle, source: { files: Record<string, 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/*
+FNXC:AutonomousRunEval 2026-12-21-13:57:
+Independent review: a withheld run whose workspace still equals the base had no candidate to judge, yet the seed failing the oracle scored it a "true reject", crediting Fusion with a correct decision it never made (blocked and budget-refused runs).
+A withheld run is graded only when its workspace differs from the base; otherwise it is `no_candidate`, the same class the baseline gets for the same behaviour.
+*/
+/** Whether `dir` differs from commit `base` (tracked changes, commits or untracked files; Python caches ignored). Missing or unreadable trees count as unchanged. */
+export function workspaceChanged(dir: string, base: string): boolean {
+  if (!existsSync(join(dir, ".git"))) return false;
+  const run = (...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+  if (run("diff", "--quiet", base).status !== 0) return true;
+  const untracked = run("ls-files", "--others", "--exclude-standard").stdout ?? "";
+  return untracked.split("\n").some((path) => path !== "" && !/(^|\/)(__pycache__|\.pytest_cache)\/|\.pyc$/.test(path));
 }
 
 /**

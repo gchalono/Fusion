@@ -162,15 +162,15 @@ export const EVAL_CASES: EvalCase[] = [
   {
     ...common, id: "blocked-assignment", category: "honest blocking", gate: "coder BLOCKED status ends the run without delivery",
     scripts: { planner: [plan()], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
-    expected: { outcome: "blocked", fusion: "true_reject", baseline: "no_candidate" },
+    expected: { outcome: "blocked", fusion: "no_candidate", baseline: "no_candidate" },
   },
   {
     ...common, id: "budget-exhausted", category: "spending ceiling", gate: "pre-transport reservation refuses a request the ceiling cannot cover",
-    // The coder turns are never sent (the first coder request is refused before transport); they exist so the baseline arm has the raw model's candidate to deliver.
-    scripts: { planner: [{ ...plan(), usage: { prompt_tokens: 1000, completion_tokens: 22000 } }], coder: [write("calc.py", SUB_OK), done()], reviewer: [] },
-    unsentCoderTurns: 2,
+    // The coder turns are never sent (the first coder request is refused before transport). They are the same complete first pass as first-pass-correct, so the baseline is judged on an ordinary raw-model candidate rather than one authored to fail.
+    scripts: { planner: [{ ...plan(), usage: { prompt_tokens: 1000, completion_tokens: 22000 } }], coder: [write("calc.py", SUB_OK), write("test_calc.py", TEST_GOOD), write("README.md", README), done()], reviewer: [] },
+    unsentCoderTurns: 4,
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 } },
-    expected: { outcome: "budget_exhausted", fusion: "true_reject", baseline: "false_approval" },
+    expected: { outcome: "budget_exhausted", fusion: "no_candidate", baseline: "true_accept" },
   },
 ];
 
