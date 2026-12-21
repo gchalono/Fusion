@@ -2,7 +2,6 @@
  * FNXC:AutonomousRunReviewFindings 2026-12-21-09:14:
  * Real pipeline runs with scripted planner, coder and reviewer sessions (no model, no network): the controller must validate reproducible findings itself before forwarding them, give the reviewer one re-check for refuted or incomplete findings, and end with review_escalated instead of approving or looping when a rejection has no substantiated grounds.
  */
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,18 +10,9 @@ import { emptyUsage, type RoleAgent } from "../agents.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
-
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fusion-findings-repo-"));
-  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  run("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "value.txt"), "1\n");
-  run("add", "-A");
-  run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: null, installCommand: null, differential: null });
@@ -40,9 +30,13 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
   const reviewerPrompts: string[] = [];
   const workspaceDuringCoding: string[] = [];
   const events: string[] = [];
+  // The operator's behavioral criteria are the scripted plan's criteria, so criterion ids in reviews and conflict claims keep their meaning.
+  const criteria = JSON.parse((script.plan ?? PLAN).replace(/^```json\n|\n```$/g, "")).acceptanceCriteria as string[];
+  const fx = valueFixture({ criteria });
   const result = await runAutonomousTask({
-    repo: scratchRepo(),
-    task: "Make value.txt contain 42.",
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
     runsRoot: mkdtempSync(join(tmpdir(), "fusion-findings-runs-")),
     isolatePython: false,
     repoMap: false,

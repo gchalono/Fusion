@@ -3,7 +3,6 @@
  * Audit finding "malformed or contradictory reviewer responses", reproduced: an approval that listed issues was approved, a criterion reported both met and unmet counted as met, several disagreeing verdict blocks were decided by the last one, and an answer without JSON became a revision the coder could not act on.
  * A malformed verdict is never an approval and never reaches the coder; the same reviewer is asked once to restate a structured answer, and an answer without JSON (possibly a refusal) is escalated without being re-requested.
  */
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { parseReview, STANDARD_CRITERIA } from "../prompts.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
@@ -75,27 +75,19 @@ describe("parseReview: unusable verdicts are never approvals", () => {
   });
 });
 
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fusion-malformed-repo-"));
-  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  run("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "value.txt"), "1\n");
-  run("add", "-A");
-  run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
-
 async function run(reviews: string[], plannerError?: string) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
   const events: string[] = [];
+  let plannerCalls = 0;
+  const fx = valueFixture({ criteria: [CRITERIA[0]!] });
   const result = await runAutonomousTask({
-    repo: scratchRepo(), task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-malformed-runs-")),
+    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-malformed-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false,
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
+        if (options.role === "planner" && ++plannerCalls) return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
         if (options.role === "coder") {
           coderPrompts.push(text);
           writeFileSync(join(options.cwd, "value.txt"), "42\n");
@@ -109,7 +101,7 @@ async function run(reviews: string[], plannerError?: string) {
     }) as unknown as RoleAgent,
     onEvent: (e) => events.push(`${e.type}:${e.message}`),
   });
-  return { state: result.state as RunState, coderPrompts, reviewerPrompts, events };
+  return { state: result.state as RunState, coderPrompts, reviewerPrompts, events, plannerCalls: () => plannerCalls };
 }
 
 describe("pipeline: malformed reviewer answers", () => {
@@ -145,6 +137,11 @@ describe("pipeline: malformed reviewer answers", () => {
 
 it("does not act on a syntactically valid plan from a failed planner turn", async () => {
   const r = await run([], "planner exceeded tool limit");
+  // DIAGNOSIS S3: the refusal must come from the failed planner turn itself, not from an earlier preparation refusal that never reached planning.
+  expect(r.plannerCalls()).toBe(1);
+  expect(r.state.failureReason).toBe("planner model error: planner exceeded tool limit");
+  expect(r.state.completedPhases).toContain("preparing");
+  expect(r.state.completedPhases).not.toContain("planning");
   expect(r.state.outcome).toBe("failed");
   expect(r.state.plan).toBeUndefined();
   expect(r.coderPrompts).toHaveLength(0);

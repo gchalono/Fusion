@@ -12,23 +12,14 @@ import { emptyUsage, type RoleAgent } from "../agents.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture, type ValueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 
-function bareRemote(): string {
-  const seed = mkdtempSync(join(tmpdir(), "fusion-clean-seed-"));
-  git(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "value.txt"), "1\n");
-  writeFileSync(join(seed, ".gitignore"), "expected.txt\n");
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  const remote = mkdtempSync(join(tmpdir(), "fusion-clean-remote-"));
-  git(remote, "init", "-q", "--bare", "-b", "main");
-  git(seed, "push", "-q", remote, "main");
-  return remote;
-}
+/** The shared value CLI with expected.txt ignored, so a verification can depend on a file that is never delivered. */
+const fixture = () => valueFixture({ criteria: ["value.txt contains 42"], extraFiles: { ".gitignore": "expected.txt\n" } });
 
 interface Script {
   verify: string;
@@ -40,10 +31,11 @@ interface Script {
   runId?: string;
 }
 
-async function run(script: Script, remote = bareRemote()) {
+async function run(script: Script, fx: ValueFixture = fixture()) {
+  const remote = fx.remote;
   const events: string[] = [];
   const result = await runAutonomousTask({
-    repo: remote, task: "Make value.txt contain 42.", runsRoot: script.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-clean-runs-")), runId: script.runId,
+    repo: remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: script.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-clean-runs-")), runId: script.runId,
     isolatePython: false, repoMap: false, browserReview: false, differential: false, push: script.push ?? true,
     agentFactory: async (options) => ({
       role: options.role,
@@ -98,8 +90,11 @@ describe("final verification on a clean checkout of the delivery commit", () => 
     const r = await run({ verify: "grep -qx 42 value.txt", files: { "expected.txt": "scratch\n" } });
     expect(r.state.outcome).toBe("success");
     expect(r.delivered).toBe(true);
+    // Approval rested on the operator's behavioral observations of the approved tree, not on the verify command alone.
+    expect(r.state.behaviorEvidence).toMatchObject({ tree: r.state.approval!.tree, policyDigest: r.state.scopeDigest });
+    expect(r.state.behaviorEvidence!.observations).toHaveLength(2);
     expect(r.state.cleanVerification).toMatchObject({ commit: r.state.commit, record: { passed: true }, excluded: { other: ["expected.txt"] } });
-    expect(git(r.remote, "ls-tree", "-r", "--name-only", r.state.commit!).split("\n").sort()).toEqual([".gitignore", "value.txt"]);
+    expect(git(r.remote, "ls-tree", "-r", "--name-only", r.state.commit!).split("\n").sort()).toEqual([".gitignore", "app.py", "value.txt"]);
     expect(renderReport(r.state)).toMatch(/excluded inputs: .*`expected\.txt`/);
   });
 
@@ -124,9 +119,9 @@ describe("final verification on a clean checkout of the delivery commit", () => 
   });
 
   it("runs the clean verification on a commit adopted after an interruption", async () => {
-    const remote = bareRemote();
+    const fx = fixture();
     const runsRoot = mkdtempSync(join(tmpdir(), "fusion-clean-runs-"));
-    const first = await run({ verify: "grep -qx 42 value.txt", push: false, runsRoot }, remote);
+    const first = await run({ verify: "grep -qx 42 value.txt", push: false, runsRoot }, fx);
     expect(first.state.outcome).toBe("success");
     // The process died after the delivery commit but before its clean verification was saved (the recorded one is for another commit); meanwhile the workspace gained an ignored file the verification now needs.
     writeFileSync(join(first.state.workspace!.dir, "expected.txt"), "42\n");
@@ -134,7 +129,7 @@ describe("final verification on a clean checkout of the delivery commit", () => 
     const stored = JSON.parse(readFileSync(statePath, "utf8"));
     Object.assign(stored, { phase: "committing", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", commit: undefined, cleanVerification: { ...stored.cleanVerification, commit: "0".repeat(40) }, verifyCommand: VERIFY_NEEDS_IGNORED, completedPhases: stored.completedPhases.filter((p: string) => !["committing", "delivering", "done"].includes(p)) });
     writeFileSync(statePath, JSON.stringify(stored));
-    const second = await run({ verify: VERIFY_NEEDS_IGNORED, runsRoot, runId: first.state.runId }, remote);
+    const second = await run({ verify: VERIFY_NEEDS_IGNORED, runsRoot, runId: first.state.runId }, fx);
     expect(second.events.some((e) => e.startsWith("commit-recovered:"))).toBe(true);
     expect(second.state.outcome).toBe("failed");
     expect(second.state.failureReason).toContain("fails it on a clean checkout");
@@ -144,16 +139,16 @@ describe("final verification on a clean checkout of the delivery commit", () => 
   });
 
   it("refuses to deliver a committed change without a passing clean verification of that commit", async () => {
-    const remote = bareRemote();
+    const fx = fixture();
     const runsRoot = mkdtempSync(join(tmpdir(), "fusion-clean-runs-"));
-    const first = await run({ verify: "grep -qx 42 value.txt", push: false, runsRoot }, remote);
+    const first = await run({ verify: "grep -qx 42 value.txt", push: false, runsRoot }, fx);
     expect(first.state.outcome).toBe("success");
     const statePath = join(first.state.runDir, "state.json");
     const stored = JSON.parse(readFileSync(statePath, "utf8"));
     // A state whose clean verification is missing (or names another commit) reaches delivery on resume.
     Object.assign(stored, { phase: "delivering", outcome: undefined, cleanVerification: { ...stored.cleanVerification, commit: "0".repeat(40) }, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
     writeFileSync(statePath, JSON.stringify(stored));
-    const second = await run({ verify: "grep -qx 42 value.txt", runsRoot, runId: first.state.runId }, remote);
+    const second = await run({ verify: "grep -qx 42 value.txt", runsRoot, runId: first.state.runId }, fx);
     expect(second.state.outcome).toBe("failed");
     expect(second.state.failureReason).toContain("no passing verification on a clean checkout");
     expect(second.delivered).toBe(false);

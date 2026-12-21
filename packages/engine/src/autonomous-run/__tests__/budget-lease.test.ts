@@ -2,16 +2,18 @@
  * FNXC:AutonomousRunBudget 2026-12-21-19:16:
  * Codex acceptance F1 and adversarial variants: one live spending guard per run id (same process, another live process, a reused pid, another host), legitimate resume after a crash, fencing of a replaced guard, and actual settlements above their reservation recorded as an explicit overrun that stops the guard and the run.
  */
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createRoleAgent, emptyUsage, wrapSession } from "../agents.js";
-import { BUDGET_OVERRUN, BudgetGuard, BudgetLeaseError, BudgetOverrunError, type BudgetOptions } from "../budget.js";
+import { BUDGET_OVERRUN, BudgetExceededError, BudgetGuard, BudgetLeaseError, BudgetOverrunError, type BudgetOptions } from "../budget.js";
+import { SpendingPolicyError } from "../spending-policy.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { renderReport } from "../report.js";
 import { simulateCrash } from "./fixtures/budget-lease.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const pricing = { inputPer1M: 1, outputPer1M: 1, cacheWritePer1M: 1 };
 const scratch = (p: string) => mkdtempSync(join(tmpdir(), `fusion-budget-lease-${p}-`));
@@ -207,8 +209,12 @@ describe("actual cost above the reservation is an explicit overrun", () => {
     simulateCrash(o.ledgerPath!, "a");
     simulateCrash(o.runRecordPath);
     const resumed = new BudgetGuard(o, "a");
-    expect(resumed.snapshot()).toMatchObject({ overruns: 1 });
-    expect(() => resumed.reserve(1, 0)).toThrow(/exceeds remaining budget/);
+    const before = resumed.snapshot();
+    expect(before).toMatchObject({ overruns: 1 });
+    // DIAGNOSIS B1: the resumed run is refused by its own prior-overrun latch, which holds whatever capacity remains; the capacity-only refusal is the other run id above.
+    expect(() => resumed.reserve(1, 0)).toThrow(BudgetExceededError);
+    expect(() => resumed.reserve(1, 0)).toThrow(`${BUDGET_OVERRUN} earlier in this run (prior overrun); no further requests are authorized`);
+    expect(resumed.snapshot()).toMatchObject({ committedUsd: before.committedUsd, pendingUsd: 0, reservations: before.reservations, refused: before.refused + 2 });
     expect(json(o.runRecordPath)).toMatchObject({ overruns: 1 });
   });
 
@@ -263,20 +269,11 @@ describe("an overrun during a turn", () => {
   });
 });
 
-function scratchRepo(): string {
-  const dir = scratch("repo");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  git("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "README.md"), "# scratch\n");
-  git("add", "-A");
-  git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
-
 describe("the pipeline", () => {
-  const run = (runsRoot: string, usage: Record<string, number>, events: string[] = []) => runAutonomousTask({
-    repo: scratchRepo(),
-    task: "Add a CHANGELOG.md file.",
+  const run = (runsRoot: string, usage: Record<string, number>, events: string[] = [], fx = valueFixture()) => runAutonomousTask({
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
     runId: "lease-run",
     runsRoot,
     isolatePython: false,
@@ -302,15 +299,35 @@ describe("the pipeline", () => {
     expect(json(join(runsRoot, "lease-run", "budget.json")).owner).toBeUndefined();
     // Prior spend already exceeds the cap, so a resume cannot send anything until the operator raises it.
     expect(resumeDisposition(state).resumable).toBe(true);
-    expect(() => new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, runRecordPath: join(runsRoot, "lease-run", "budget.json") }, "lease-run").reserve(1, 1)).toThrow(/exceeds remaining budget/);
+    const resumed = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, runRecordPath: join(runsRoot, "lease-run", "budget.json") }, "lease-run");
+    expect(() => resumed.reserve(1, 1)).toThrow(`${BUDGET_OVERRUN} earlier in this run (prior overrun)`);
+    expect(resumed.snapshot()).toMatchObject({ pendingUsd: 0, reservations: 1 });
+    resumed.close();
   });
 
   it("refuses to start or resume a run id that a live guard owns, without touching its state", async () => {
     const runsRoot = scratch("runs");
-    const holder = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, runRecordPath: join(runsRoot, "lease-run", "budget.json") }, "lease-run");
+    const runDir = join(runsRoot, "lease-run");
+    // DIAGNOSIS B2: a live owner is a run that started, so its directory holds the no-ledger binding the pipeline wrote before the first lease.
+    mkdirSync(runDir);
+    writeFileSync(join(runDir, "ledger-binding.json"), JSON.stringify({ ledger: null }), { mode: 0o600 });
+    const holder = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, runRecordPath: join(runDir, "budget.json") }, "lease-run");
+    const record = readFileSync(join(runDir, "budget.json"), "utf8");
     await expect(run(runsRoot, { input: 1, output: 1 })).rejects.toThrow(BudgetLeaseError);
-    expect(existsSync(join(runsRoot, "lease-run", "state.json"))).toBe(false);
+    expect(existsSync(join(runDir, "state.json"))).toBe(false);
+    expect(readFileSync(join(runDir, "budget.json"), "utf8")).toBe(record);
     holder.close();
+  });
+
+  it("refuses a run directory whose spend record has no ledger binding, without touching its state", async () => {
+    const runsRoot = scratch("runs");
+    const runDir = join(runsRoot, "lease-run");
+    const holder = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, runRecordPath: join(runDir, "budget.json") }, "lease-run");
+    holder.close();
+    await expect(run(runsRoot, { input: 1, output: 1 })).rejects.toThrow(SpendingPolicyError);
+    await expect(run(runsRoot, { input: 1, output: 1 })).rejects.toThrow("missing original ledger binding");
+    expect(existsSync(join(runDir, "ledger-binding.json"))).toBe(false);
+    expect(existsSync(join(runDir, "state.json"))).toBe(false);
   });
 });
 
