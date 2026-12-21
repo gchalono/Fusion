@@ -3,6 +3,7 @@
  * Repository workspace for `fn run`: clone (or copy-clone a local path) into an isolated per-run directory, create a dedicated `fusion/...` branch, and expose the git operations the pipeline needs (diff, commit, push).
  * Requirements: work on a disposable clone so the user's checkout is never mutated; support genuinely empty GitHub repositories (fresh test repos) by initializing a base branch; never force-push.
  */
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -105,10 +106,28 @@ export async function snapshotBase(repoDir: string, baseCommit: string, dest: st
   return dest;
 }
 
+/**
+ * FNXC:AutonomousRunStagnation 2026-12-21-09:54:
+ * The candidate diff decides approval fingerprints, stagnation detection, the reviewer's view and the committed changes.patch, so it is never tail-truncated (the default 20,000-character output cap hid every early file of a large diff).
+ * MAX_DIFF_CHARS only bounds memory for pathological changes; past it the diff fails loudly instead of silently dropping content.
+ */
+const MAX_DIFF_CHARS = 256 * 1024 * 1024;
+
+async function fullDiff(ws: Workspace, extra: string[]): Promise<string> {
+  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
+  const result = await runProcess("git", ["diff", ...extra, ws.baseCommit], { cwd: ws.dir, timeoutMs: 120_000, maxOutputChars: MAX_DIFF_CHARS });
+  if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff ${ws.baseCommit} failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
+  return result.output;
+}
+
 /** Full diff of the working tree (including untracked files) against the base commit. */
 export async function diffAgainstBase(ws: Workspace): Promise<string> {
-  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
-  return (await git(ws.dir, ["diff", ws.baseCommit], 60_000)).output;
+  return fullDiff(ws, []);
+}
+
+/** SHA-256 of the full binary diff against the base commit: identical exactly when the candidate change is identical, binary files included. */
+export async function diffFingerprint(ws: Workspace): Promise<string> {
+  return createHash("sha256").update(await fullDiff(ws, ["--binary"])).digest("hex");
 }
 
 export async function changedFiles(ws: Workspace): Promise<string[]> {

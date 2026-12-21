@@ -58,6 +58,17 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expectSpendingIntact(r, 1);
   });
 
+  it("remembers repair attempts across a crash, so stagnation detection does not restart", () => {
+    const { result: r } = recover("repair-stall");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
+    expect(r.crashed.cursor.attempts).toHaveLength(1);
+    expect(r.state.outcome).toBe("stalled");
+    expect(r.state.stagnation).toMatchObject({ kind: "unchanged_patch", phase: "repair" });
+    // One repair before the crash and one after: the same count as an uninterrupted run (stall after two repairs).
+    expect(roles(r.resumed)).toEqual(["coder"]);
+    expectSpendingIntact(r, 0);
+  });
+
   it("runs an interrupted verification again from scratch without replaying the finished coder turn", () => {
     const { result: r } = recover("verification");
     expect(r.crashed.cursor).toMatchObject({ step: "verify" });
