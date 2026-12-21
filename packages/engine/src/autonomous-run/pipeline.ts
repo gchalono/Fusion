@@ -28,6 +28,7 @@ import {
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
+import { currentLevel, initialReasoningState, nextRung, persistentRegression, type EscalationTrigger, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
 import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
@@ -47,6 +48,8 @@ export interface AutonomousRunOptions {
   installCommand?: string;
   models?: Partial<Record<AgentRole, ModelRef>>;
   thinkingLevel?: string;
+  /** Adaptive reasoning: ordered thinking levels, starting cheap and escalating on review stalls, persistent regressions and conflict claims (see reasoning.ts). Overrides thinkingLevel for coder and reviewer. */
+  thinkingLadder?: string[];
   maxRepairIterations?: number;
   maxReviewRounds?: number;
   /** Per agent turn wall-clock limits. */
@@ -156,6 +159,8 @@ export interface RunState {
   conflictClaims?: number;
   /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
   reviewBase?: number;
+  /** Thinking-level policy, escalations and per-level usage (see reasoning.ts). */
+  reasoning?: ReasoningState;
   /** Set by applyOperatorDecision; the next coder session starts from the decision instead of the original coding prompt. */
   pendingDecision?: { interruptId: string; implementedAlready: boolean };
 }
@@ -360,6 +365,8 @@ class AutonomousRun {
   constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean) {
     this.factory = options.agentFactory ?? createRoleAgent;
     if (options.maxDurationMs) this.deadline = this.started + options.maxDurationMs;
+    // The policy is fixed at the first start; a resumed run keeps it so its escalation record stays coherent.
+    state.reasoning ??= initialReasoningState(options.thinkingLevel, options.thinkingLadder);
     if (options.budget) {
       const budgetOptions = options.budget;
       this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
@@ -407,20 +414,47 @@ class AutonomousRun {
     return this.state.completedPhases.includes(phase);
   }
 
+  /** Thinking level for a new session: the planner always gets the first rung; coder and reviewer the current one. */
+  private levelFor(role: AgentRole): string | undefined {
+    const reasoning = this.state.reasoning!;
+    return role === "planner" ? reasoning.ladder[0] : currentLevel(reasoning);
+  }
+
+  /** Level each live agent runs at, for per-level usage attribution. */
+  private readonly agentLevels = new WeakMap<RoleAgent, string>();
+
+  private async escalate(trigger: EscalationTrigger, detail: string): Promise<void> {
+    const reasoning = this.state.reasoning!;
+    const rung = nextRung(reasoning);
+    if (rung === undefined) return;
+    const from = currentLevel(reasoning)!;
+    reasoning.rung = rung;
+    const to = currentLevel(reasoning)!;
+    const effectiveCoderLevel = this.coder?.setThinkingLevel?.(to);
+    if (this.coder) this.agentLevels.set(this.coder, to);
+    const costUsdBefore = Object.values(this.state.usage).reduce((sum, u) => sum + u.costUsd, 0);
+    reasoning.escalations.push({ at: new Date().toISOString(), trigger, detail: detail.slice(0, 300), from, to, ...(effectiveCoderLevel ? { effectiveCoderLevel } : {}), costUsdBefore });
+    await this.emit("reasoning-escalated", `${from} -> ${to} (${trigger}: ${detail.slice(0, 200)})${effectiveCoderLevel && effectiveCoderLevel !== to ? `; coder clamped to ${effectiveCoderLevel}` : ""}`);
+    await this.save();
+  }
+
   private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly"): Promise<RoleAgent> {
     const coding = role === "coder";
-    return this.factory({
+    const level = this.levelFor(role);
+    const created = await this.factory({
       tools,
       role,
       cwd,
       systemPrompt,
       model: this.options.models?.[role],
-      thinkingLevel: this.options.thinkingLevel,
+      thinkingLevel: level,
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       onEvent: (event) => { void this.emit(`agent-${event.type}`, event.detail, event.role); },
     });
+    this.agentLevels.set(created, level ?? "default");
+    return created;
   }
 
   private addUsage(agent: RoleAgent, before: UsageTotals): void {
@@ -433,6 +467,12 @@ class AutonomousRun {
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
     total.modelCalls += now.modelCalls - before.modelCalls;
+    const level = this.agentLevels.get(agent) ?? "default";
+    const byLevel = (this.state.reasoning!.usageByLevel[level] ??= { modelCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+    byLevel.modelCalls += now.modelCalls - before.modelCalls;
+    byLevel.inputTokens += now.inputTokens - before.inputTokens;
+    byLevel.outputTokens += now.outputTokens - before.outputTokens;
+    byLevel.costUsd += now.costUsd - before.costUsd;
   }
 
   /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
@@ -583,6 +623,7 @@ class AutonomousRun {
       return;
     }
     this.conflictClaim = claim;
+    await this.escalate("conflict-claim", `coder claims criteria ${claim.conflictingCriteria.join(" vs ")} conflict`);
     await this.emit("conflict-claimed", `criteria ${claim.conflictingCriteria.join(" vs ")}: ${claim.description.slice(0, 300)}`, "coder");
   }
 
@@ -660,9 +701,11 @@ class AutonomousRun {
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
     const maxRepairs = this.options.maxRepairIterations ?? 3;
+    const outcomes: Array<"tests" | "differential" | "pass"> = [];
     for (let iteration = 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
+      outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
       // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
       if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
@@ -675,6 +718,7 @@ class AutonomousRun {
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
       await this.enter("coding");
+      if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
       await this.coderTurn(record && !record.passed
         ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
@@ -863,6 +907,7 @@ class AutonomousRun {
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
+      if (reviewStalled(reviews)) await this.escalate("review-stall", `review findings ${trend}`);
       if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       await this.enter("coding");
       if (redesign) {

@@ -45,7 +45,8 @@ Reliability built into every agent turn: automatic continuation when output is t
 --repo <spec>             Git URL, GitHub owner/repo, or local path
 --task <text>             Assignment (or --task-file <path>)
 --model <provider/model>  Model for all roles; --planner-model / --coder-model / --reviewer-model override per role
---thinking <level>        off|low|medium|high
+--thinking <level|auto>   off|minimal|low|medium|high|xhigh|max, or auto (adaptive: low → medium → high)
+--thinking-ladder <l1,l2,..>  Adaptive reasoning with an explicit increasing ladder
 --verify <command>        Verification command that must exit 0 (default: planner choice, then detection)
 --install <command>       Dependency install, re-run when manifests change
 --branch / --base         Branch to create / base branch to clone and target
@@ -69,6 +70,16 @@ Reliability built into every agent turn: automatic continuation when output is t
 ```
 
 Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error (including an invalid `--decision`), `3` paused for an operator decision (`tradeoff_required`).
+
+## Adaptive reasoning (`--thinking auto`)
+
+A fixed `--thinking <level>` uses one level for every role (the baseline for comparisons). `--thinking auto` (or `--thinking-ladder low,high`) starts cheap and climbs one rung per trigger, never back down:
+
+- **review stall**: a review round with as many findings as the previous one;
+- **persistent regression**: the same check (tests, or the behavioral differential) failing on two consecutive verifications in one repair loop;
+- **conflict claim**: the coder reports a requirement conflict, so the reviewer assessing it thinks harder.
+
+The live coder session is switched in place (Pi's `setThinkingLevel`, clamped to what the model supports) and later reviewer sessions start at the current rung; the planner always uses the first rung. `report.md` gets a "Reasoning effort" section with each escalation (trigger, levels, run cost at that moment), the cost incurred after the first escalation, and usage per thinking level, so the incremental cost of escalation can be weighed against the outcome.
 
 ## Requirement conflicts (`tradeoff_required`)
 

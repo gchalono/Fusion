@@ -13,6 +13,7 @@ import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
+import { currentLevel, initialReasoningState, nextRung, normalizeLadder, persistentRegression } from "../reasoning.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -352,5 +353,34 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     expect(next.outcome).toBe("failed");
     expect(next.failureReason).toMatch(/operator rejected every alternative for requirement conflict abc123: rethink/);
     expect(next.completedPhases).toEqual(["preparing", "planning", "coding"]);
+  });
+});
+
+describe("adaptive reasoning policy", () => {
+  it("accepts only known, strictly increasing ladders of at least two levels", () => {
+    expect(normalizeLadder(["Low", " medium", "high"])).toEqual(["low", "medium", "high"]);
+    expect(() => normalizeLadder(["low"])).toThrow(/at least two/);
+    expect(() => normalizeLadder(["low", "turbo"])).toThrow(/unknown thinking level "turbo"/);
+    expect(() => normalizeLadder(["high", "low"])).toThrow(/increase/);
+    expect(() => normalizeLadder(["low", "low"])).toThrow(/increase/);
+  });
+
+  it("escalates one rung at a time in adaptive mode and never in fixed mode", () => {
+    const adaptive = initialReasoningState("medium", ["low", "high"]);
+    expect([adaptive.mode, currentLevel(adaptive), nextRung(adaptive)]).toEqual(["adaptive", "low", 1]);
+    adaptive.rung = 1;
+    expect(nextRung(adaptive)).toBeUndefined();
+    const fixed = initialReasoningState("medium", undefined);
+    expect([fixed.mode, currentLevel(fixed), nextRung(fixed)]).toEqual(["fixed", "medium", undefined]);
+    expect(currentLevel(initialReasoningState(undefined, undefined))).toBeUndefined();
+  });
+
+  it("treats the second consecutive failure of the same check as a persistent regression, once per streak", () => {
+    expect(persistentRegression(["tests"])).toBe(false);
+    expect(persistentRegression(["tests", "tests"])).toBe(true);
+    expect(persistentRegression(["tests", "tests", "tests"])).toBe(false);
+    expect(persistentRegression(["tests", "differential"])).toBe(false);
+    expect(persistentRegression(["tests", "differential", "differential"])).toBe(true);
+    expect(persistentRegression(["differential", "differential", "pass"])).toBe(false);
   });
 });

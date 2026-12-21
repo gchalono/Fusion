@@ -195,6 +195,35 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  it("escalates reasoning effort when the review stalls, for the live coder and later reviewers", () => {
+    const r = runScenario("reasoning-stall");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.from, e.to])).toEqual([["review-stall", "low", "medium"]]);
+    const efforts: string[] = r.efforts;
+    // Planner and everything before the stall run at the first rung; the redesign turn and the third review at medium.
+    expect(efforts[0]).toBe("planner:low");
+    const firstMedium = efforts.findIndex((e) => e.endsWith(":medium"));
+    expect(efforts.slice(0, firstMedium).every((e) => e.endsWith(":low"))).toBe(true);
+    expect(efforts.slice(firstMedium)).toEqual(["coder:medium", "coder:medium", "reviewer:medium"]);
+    expect(Object.keys(r.state.reasoning.usageByLevel).sort()).toEqual(["low", "medium"]);
+    expect(r.report).toContain("## Reasoning effort");
+  });
+
+  it("escalates reasoning effort when verification fails twice in a row", () => {
+    const r = runScenario("reasoning-regression");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "high"]]);
+    expect(r.efforts.filter((e: string) => e.startsWith("coder:")).slice(-2)).toEqual(["coder:high", "coder:high"]);
+    expect(r.efforts.at(-1)).toBe("reviewer:high");
+  });
+
+  it("keeps a fixed thinking level unchanged (baseline)", () => {
+    const r = runScenario("stall");
+    expect(r.state.reasoning.mode).toBe("fixed");
+    expect(r.state.reasoning.escalations).toEqual([]);
+    expect(new Set(r.efforts.map((e: string) => e.split(":")[1]))).toEqual(new Set(["none"]));
+  });
+
   it("never lets an approval stand while the controller's differential fails", () => {
     const r = runScenario("tradeoff-approve-override");
     expect(r.state.reviews[0].verdict).toBe("revise");
@@ -218,6 +247,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reviews[0].conflictGenuine).toBe(false);
     expect(r.events.some((e: string) => e.startsWith("conflict-refuted:"))).toBe(true);
     expect(r.coderSawRefutation).toBe(true);
+    expect(r.state.reasoning.escalations.map((e: any) => e.trigger)).toEqual(["conflict-claim"]);
+    expect(r.efforts.filter((e: string) => e.startsWith("reviewer:"))).toEqual(["reviewer:medium", "reviewer:medium"]);
     expect(r.state.differentials.at(-1).passed).toBe(true);
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });

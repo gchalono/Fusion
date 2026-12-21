@@ -86,6 +86,19 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunReasoning 2026-12-21-02:00: the report shows the reasoning policy, each escalation with its trigger and cost at that moment, and usage per level, so escalation's incremental cost can be weighed against the outcome.
+  const reasoning = state.reasoning;
+  if (reasoning && (reasoning.mode === "adaptive" || Object.keys(reasoning.usageByLevel).length > 1)) {
+    const total = Object.values(state.usage).reduce((sum, u) => sum + u.costUsd, 0);
+    const first = reasoning.escalations[0];
+    lines.push("## Reasoning effort", "", `- **Mode:** ${reasoning.mode}${reasoning.mode === "adaptive" ? ` (ladder ${reasoning.ladder.join(" → ")}, final ${reasoning.ladder[reasoning.rung]})` : ""}`);
+    lines.push(`- **Escalations:** ${reasoning.escalations.length}${first ? `; cost after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total` : ""}`);
+    for (const e of reasoning.escalations) lines.push(`  - ${e.at.slice(11, 19)} ${e.from} → ${e.to}${e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : ""}: ${e.trigger} — ${e.detail} (run cost so far $${e.costUsdBefore.toFixed(4)})`);
+    lines.push("", "| Thinking level | Model calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|");
+    for (const [level, u] of Object.entries(reasoning.usageByLevel)) lines.push(`| ${level} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | $${u.costUsd.toFixed(4)} |`);
+    lines.push("");
+  }
+
   lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");
   const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 };
   for (const role of ["planner", "coder", "reviewer"] as const) {

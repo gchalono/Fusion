@@ -91,6 +91,17 @@ describe("parseRunArgs", () => {
   });
 });
 
+describe("adaptive reasoning flags", () => {
+  it("maps --thinking auto to the default ladder and --thinking-ladder to an explicit one", () => {
+    const auto = parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "auto"]).options!;
+    expect([auto.thinkingLevel, auto.thinkingLadder]).toEqual([undefined, ["low", "medium", "high"]]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "minimal,high"]).options?.thinkingLadder).toEqual(["minimal", "high"]);
+    const fixed = parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "low"]).options!;
+    expect([fixed.thinkingLevel, fixed.thinkingLadder]).toEqual(["low", undefined]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "high,low"]).error).toMatch(/increase/);
+  });
+});
+
 describe("runRunCommand exit codes", () => {
   const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
   const quiet = ["--repo", "x", "--task", "y", "--quiet"];
