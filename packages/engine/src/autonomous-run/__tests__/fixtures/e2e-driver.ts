@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
@@ -80,6 +81,37 @@ interface Scenario {
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   resume?: { decision: unknown; scripts: Record<Role, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
 }
+
+// Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
+const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
+const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
+const webPlan = (): FakeTurn => ({
+  text: "```json\n" + JSON.stringify({
+    title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
+    acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
+    verifyCommand: "test -f index.html", installCommand: null, differential: null,
+    frontend: { start: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/index.html", criteria: [1] },
+  }) + "\n```",
+});
+const PAGE = (extra: string) => `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Subtract</title></head><body>
+<form id="f"><input id="a" aria-label="a"><input id="b" aria-label="b"><button>Subtract</button></form><p id="out"></p>${extra}
+<script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); const a = Number(document.getElementById("a").value), b = Number(document.getElementById("b").value); document.getElementById("out").textContent = Number.isNaN(a) || Number.isNaN(b) ? "Please enter numbers" : String(a - b); });</script></body></html>`;
+// Broken: throws at load and is 900px wide, so it scrolls sideways on phones.
+const PAGE_BROKEN = PAGE(`<div style="width:900px">banner</div><script>setTimeout(() => { throw new Error("PAGE_BOOM"); }, 0);</script>`);
+const PAGE_FIXED = PAGE("");
+const AB = "../bin/agent-browser";
+const browse = (): FakeTurn => bash([
+  `${AB} open "$(cat ../app-url)"`, `${AB} snapshot -i`, `${AB} fill "#a" 5`, `${AB} fill "#b" 3`, `${AB} click "button"`, `${AB} get text "#out"`,
+  `${AB} set viewport 375 812`, `${AB} screenshot ../screenshots/phone.png`, `${AB} errors`,
+].join(" && "));
+const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
+const webVerdict = (cite: boolean): FakeTurn => ({
+  text: "```json\n" + JSON.stringify({
+    verdict: "approve", summary: "Works.",
+    criteria: Array.from({ length: WEB_FRONTEND_CRITERION }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
+    issues: [],
+  }) + "\n```",
+});
 
 const scenarios: Record<string, Scenario> = {
   // Truncation continuation, failing verification -> repair, reviewer REVISE -> fix -> APPROVE, push.
@@ -166,6 +198,30 @@ const scenarios: Record<string, Scenario> = {
       ],
     },
     options: { maxReviewRounds: 2, push: true },
+  },
+  // Browser review: round 1 the smoke pass sees a page error and phone overflow (authoritative, despite a cited approval);
+  // round 2 the page is fixed but the approval cites no browser commands, and the reviewer still cites none when asked again (rejected);
+  // round 3 the reviewer again approves without citations, is asked once in the same session, drives the browser and approves within that round.
+  "browser-review": {
+    seed: { "README.md": "# Site\n" },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [write("index.html", PAGE_BROKEN), say("STATUS: DONE"), write("index.html", PAGE_FIXED), say("Fixed the error and the layout.\nSTATUS: DONE"), say("Verified.\nSTATUS: DONE")],
+      reviewer: [browse(), webVerdict(true), webVerdict(false), webVerdict(false), webVerdict(false), browse(), webVerdict(true)],
+    },
+    options: { maxReviewRounds: 3 },
+  },
+  // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
+  "browser-review-off": {
+    seed: { "README.md": "# Site\n" },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [write("index.html", PAGE_BROKEN), say("STATUS: DONE")],
+      reviewer: [webVerdict(false)],
+    },
+    options: { maxReviewRounds: 3, browserReview: false },
   },
   // Tests pass but add() regressed: the controller's differential check catches it and the counterexample drives a repair.
   differential: {
@@ -402,6 +458,7 @@ const common = {
   models: { planner: { provider: "fake", modelId: "scripted" }, coder: { provider: "fake", modelId: "scripted" }, reviewer: { provider: "fake", modelId: "scripted" } },
   plannerTurnTimeoutMs: 60_000,
   coderTurnTimeoutMs: 60_000,
+  agentBrowser: { command: process.execPath, args: [fileURLToPath(new URL("../../../../../cli/node_modules/agent-browser/bin/agent-browser.js", import.meta.url))] },
   onEvent: (event: { type: string; message: string }) => events.push(`${event.type}:${event.message}`),
 };
 let { state, reportPath } = await runAutonomousTask({ ...common, ...selected.options });
@@ -458,6 +515,8 @@ const result = {
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   coderSawRedesign: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("NOT converging")),
   coderSawBaseDiff: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("> def subtract")),
+  reviewerSawBrowserTools: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("FRONTEND REVIEW")),
+  browserEvidence: { smokeScreenshot: existsSync(join(state.runDir, "review-1", "browser", "smoke-375px.png")) },
   reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),
   reviewerToldOfBase: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("UNMODIFIED checkout of the base revision")),
   coderSawCounterexample: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("candidate: returns -2")),

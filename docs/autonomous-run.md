@@ -66,6 +66,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --static-review           Read-only reviewer (no probing in a disposable copy)
 --differential <spec.json> Operator behavioral differential spec (authoritative over the planner's)
 --no-differential         Ignore planner-authored differential specs (baseline for comparisons)
+--no-browser-review       No browser for the reviewer on frontend changes (baseline for comparisons)
 --host-python             Do not create a per-run Python virtual environment
 ```
 
@@ -84,6 +85,44 @@ Only the coder escalates: the live session is switched in place (Pi's `setThinki
 `report.md` gets a "Reasoning effort" section listing each escalation: trigger, levels, the review cycle, the run cost at that moment, the verdict of the first review of work done at the new level, and whether a conflict claim was confirmed. Usage is broken down per role and effective level. The amount spent after the first escalation is only an upper bound on its incremental cost, because it includes work the first rung would also have done. Estimate the incremental cost from paired fixed and auto runs, or from per-call cost by role and level.
 
 A resumed run keeps the policy it started with. `--thinking` or `--thinking-ladder` flags on resume that disagree with it are reported (`reasoning-options-ignored`) and not applied. A run started before adaptive reasoning existed adopts the resume flags, and its per-level usage covers only turns after the resume. `--thinking` accepts `auto` or a level (case-insensitive); a fixed level combined with `--thinking-ladder` is a usage error.
+
+## Browser-enabled review (frontend changes)
+
+When the assignment changes a web frontend, the planner declares how to serve it: `"frontend": {"start": "<command serving on {port}>", "url": "http://127.0.0.1:{port}/<page>", "criteria": [<frontend criterion ids>]}`. The URL must be on `127.0.0.1` or `localhost` and contain `:{port}`. The controller then adds a standard criterion: the changed pages load without console or uncaught page errors, stay usable at a 375px viewport without horizontal scrolling, and handle errors visibly. In every probe review round:
+
+1. The app starts in the reviewer's disposable copy on a free port. It runs supervised, and its whole process group is stopped afterwards.
+2. The controller runs a smoke pass with [agent-browser](https://github.com/vercel-labs/agent-browser) (Apache-2.0, already a Fusion dependency) driving Chromium. It loads the page, takes desktop and 375px screenshots, and collects console errors, uncaught page errors and horizontal overflow at 375px. A check that fails or returns unreadable output is recorded as incomplete, not as a pass.
+3. The reviewer gets an `agent-browser` command that forwards each call to the controller. The controller runs the call itself in the reviewer's browser session, restricted to localhost, and records it.
+   - The reviewer can open pages, take accessibility snapshots, click, fill, press keys and select options, resize the viewport, read console output and errors, evaluate JavaScript, and take screenshots, which it can look at with its read tool.
+   - Only those documented commands and their flags are accepted.
+   - agent-browser runs from a controller-owned directory with an empty pinned config, so an `agent-browser.json` in the repository or in the operator's home cannot redirect it.
+   - Screenshots can only be saved in the review copy's `screenshots/` directory.
+   - For each frontend criterion, the reviewer cites the browser commands it ran.
+4. If a frontend criterion is judged met without verified evidence, the same reviewer session is asked once to exercise it or mark it unmet. Only those criteria are taken from the reply; the rest of the verdict, including any conflict assessment, is kept.
+5. The controller then enforces the evidence:
+   - A frontend criterion judged met becomes unmet unless its cited commands are in the controller's record with exit 0 after the reviewer opened the app, and include, in order:
+     - for a planner frontend criterion, an interaction (click, fill, press, ...) followed by an observation of the result (get, snapshot, screenshot, eval, ...);
+     - for the standard criterion, a phone-width `set viewport` (width 480 or less) followed by an observation.
+   - Page errors, console errors, phone-width overflow or checks that stay incomplete after one retry, found by the smoke pass, make the standard criterion unmet. Requests blocked by the localhost-only allowlist (CDNs, web fonts) are reported, not counted as console errors. Waiting for network idle is best-effort.
+   - An app that does not start or load makes every frontend criterion unmet.
+   - In a resumed run that switched to `--static-review`, frontend criteria cannot be judged met.
+
+Screenshots and the command record are kept in `<run-dir>/review-<round>/browser/`. Each attempt starts with an empty directory, so a resumed round never reuses evidence from an earlier attempt. `report.md` gets a "Browser review" section.
+
+Chromium is located from `AGENT_BROWSER_EXECUTABLE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`, `/opt/pw-browsers` or `~/.cache/ms-playwright`. This discovery order is adapted from OpenHands' browser tool (MIT). `FUSION_AGENT_BROWSER` overrides the agent-browser binary.
+
+Browser review is turned off, and the run records why, in these cases:
+- agent-browser or Chromium is missing;
+- `--static-review`, which cannot drive a browser;
+- `--no-browser-review`, the baseline. It has no frontend criterion, and its planner prompt is the same as before this feature.
+
+`--no-browser-review` on a resumed run is ignored with a `browser-review-options-ignored` event.
+
+Limitations:
+- Evidence integrity is best-effort against a reviewer that has a shell. The record contains only commands the controller executed, so it cannot be forged through the wrapper. A reviewer could still run agent-browser directly; those commands are not recorded and do not count. The rule proves that the reviewer interacted and then observed, not that it observed the right thing.
+- Page errors caused by blocked third-party scripts (a CDN library that never loads) still count against the standard criterion.
+- If the planner's start command is wrong, every frontend criterion fails, and the coder is asked to fix it.
+- Console errors are enforced as they are found. Errors that the existing app already produced are not separated out.
 
 ## Requirement conflicts (`tradeoff_required`)
 

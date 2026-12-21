@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { findChromium } from "../browser.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const engineRoot = resolve(here, "../../..");
@@ -250,6 +251,38 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reasoning.escalations).toEqual([]);
     expect(new Set(r.efforts.map((e: string) => e.split(":")[1]))).toEqual(new Set(["high"]));
     expect(r.report).not.toContain("## Reasoning effort");
+  });
+
+  it.skipIf(!findChromium())("requires browser evidence for frontend criteria and treats the controller smoke check as authoritative", () => {
+    const r = runScenario("browser-review");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.reviews.map((rev: any) => rev.verdict)).toEqual(["revise", "revise", "approve"]);
+    const [first, second, third] = r.state.browserReviews;
+    expect(first.smoke.pageErrors.join(" ")).toContain("PAGE_BOOM");
+    expect(first.smoke.mobileOverflow).toBe(true);
+    expect(first.downgraded).toEqual([r.state.frontend.standardCriterion]);
+    expect(r.state.reviews[0].issues.join(" ")).toMatch(/smoke check found uncaught page errors/);
+    expect(second.smoke.pageErrors).toEqual([]);
+    expect(second.downgraded).toEqual(r.state.frontend.criteria);
+    expect(r.state.reviews[1].issues.join(" ")).toMatch(/never opened the app in the browser/);
+    expect(first.evidenceRequested).toBeUndefined();
+    expect(second.evidenceRequested).toEqual(r.state.frontend.criteria);
+    expect(third.evidenceRequested).toEqual(r.state.frontend.criteria);
+    expect(third.downgraded).toEqual([]);
+    expect(third.succeeded).toBeGreaterThanOrEqual(9);
+    expect(third.screenshots.some((s: string) => /reviewer-\d+-phone\.png$/.test(s))).toBe(true);
+    expect(r.browserEvidence.smokeScreenshot).toBe(true);
+    expect(r.reviewerSawBrowserTools).toBe(true);
+    expect(r.report).toContain("## Browser review");
+  });
+
+  it("keeps the no-browser baseline available (--no-browser-review)", () => {
+    const r = runScenario("browser-review-off");
+    expect(r.state.frontend.disabledReason).toBe("--no-browser-review");
+    expect(r.state.plan.acceptanceCriteria.some((c: string) => c.startsWith("Frontend behavior"))).toBe(false);
+    expect(r.state.browserReviews).toBeUndefined();
+    // Without a browser the broken page is accepted: the comparison the feature is measured against.
+    expect(r.state.outcome).toBe("success");
   });
 
   it("never lets an approval stand while the controller's differential fails", () => {
