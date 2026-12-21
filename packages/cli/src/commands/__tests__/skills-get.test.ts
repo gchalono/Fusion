@@ -79,7 +79,10 @@ describe("fn skills get", () => {
    * Quarantine rescue (FN-9425): these built-entry tests timed out under full-suite load because each spawned the FULL CLI bundle (`--version`, `--help`, flag validation) several times, about 1 s warm and 3 s cold per process, against vitest's 5 s default.
    * What they guard is unchanged: plain guide requests take the fast entry and print the guide of the exact installed version; global terminal flags and invalid global flag forms fall through to full CLI parsing.
    * The guide is still rendered by the real built fast entry (tens of ms). Routing is checked by running a verbatim copy of the shipped bin.mjs whose two dist entries are stubs that report which one was selected, so no test cold-starts the full CLI.
-   * Full-CLI behavior of those flags stays covered where it lives: `--version` (cli-version.test.ts), `--help` (boot smoke), duplicate/missing --project (bin.test.ts).
+   * Full-CLI behavior of those flags is covered in-process by bin.test.ts, which runs main(): `--version`/`-v` (also after `skills get`), `--help`, and duplicate/missing --project.
+   *
+   * FNXC:ComputerUseSkill 2026-12-21-18:55:
+   * Independent review found the first rescue claimed cli-version.test.ts covered full-CLI `--version`; it only unit-tests the resolver. The coverage now lives in bin.test.ts and fails when main()'s `--version` exit is removed.
    */
   it("prints a guide for the installed CLI version from the built fast entry", async () => {
     const pkgVersion = (JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8")) as { version: string }).version;
