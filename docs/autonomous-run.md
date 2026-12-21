@@ -254,7 +254,7 @@ The classes are:
 
 Structured evidence decides the class before wording does. `failureEvidence.basis` names the signal that decided it:
 1. `stop_reason`: the provider's raw stop reason, which Pi keeps as `rawStopReason` (for example `content_filter`, `refusal`, `SAFETY`, `guardrail_intervened`);
-2. `error_code` or `http_status`: the error body's `code` or `type`, and the HTTP status, from Pi's `<status>: <JSON body>` rendering;
+2. `error_code` or `http_status`: the error body's `code` or `type`, and the HTTP status, from Pi's error rendering (`<status>: <JSON body>`, `<prefix> (<status>): <body>`, or the SDK's own message such as the OpenAI SDK's `<status> <text>` and @google/genai's `got status: <status>` or raw JSON with a numeric `code` and a `status` name like `RESOURCE_EXHAUSTED`); generic policy wording next to transport-failure wording (`ECONNRESET`, `timed out`, `please retry`) is not refusal evidence;
 3. `message_text`: wording;
 4. `runtime_guard`: Fusion's own refusal guard (see below).
 
@@ -296,7 +296,7 @@ Limitations:
 - Runtimes other than Pi (CLI runtimes) are not covered by the retry veto. Their own retry behavior is unchanged.
 - `budget` appears only for spending refusals during a model turn.
 
-For Pi sessions, the refusal guard below stops the runtime's own retries for policy refusals. Runtimes other than Pi keep their own retry behavior, so a refusal message that also contains a transport token such as `503` could still be retried there before Fusion classifies it.
+For Pi sessions, the refusal guard described above stops the runtime's own retries for policy refusals. Runtimes other than Pi keep their own retry behavior, so a refusal message that also contains a transport token such as `503` could still be retried there before Fusion classifies it.
 
 **Not recovered:**
 - The interrupted coder session's conversation is not restored. The replay relies on the files on disk and the restated instruction.
