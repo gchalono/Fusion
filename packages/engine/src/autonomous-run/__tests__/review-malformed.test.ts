@@ -33,6 +33,9 @@ describe("parseReview: unusable verdicts are never approvals", () => {
     ["disagreeing verdict blocks (approve first)", `${approve()}\n${json({ verdict: "revise", summary: "bad", criteria: met([1]), findings: [] })}`, /several verdict blocks/],
     ["an unknown verdict word", json({ verdict: "lgtm", summary: "ok", criteria: met(), findings: [] }), /"verdict" is "lgtm"/],
     ["a missing verdict", json({ summary: "ok", criteria: met(), findings: [] }), /"verdict" is missing/],
+    ["an approval with an unmet criterion", json({ verdict: "approve", summary: "ok", criteria: met([1]), findings: [] }), /"approve" but criteria 1 are unmet or not assessed/],
+    ["an approval that skips a criterion", json({ verdict: "approve", summary: "ok", criteria: met().slice(1), findings: [] }), /"approve" but criteria 1 are not assessed/],
+    ["an approval with a blocking finding", approve({ findings: [{ severity: "major", kind: "judgment", criteria: [1], summary: "s", evidence: "e" }] }), /reports 1 blocking finding/],
   ])("rejects %s", (_name, text, problem) => {
     const v = parseReview(text, CRITERIA);
     expect(v.verdict).toBe("revise");
@@ -43,6 +46,12 @@ describe("parseReview: unusable verdicts are never approvals", () => {
   it("merges a duplicated criterion fail-closed", () => {
     const v = parseReview(json({ verdict: "revise", summary: "s", criteria: [...met(), { id: 1, met: false }], findings: [] }), CRITERIA);
     expect(v.criteria.filter((c) => c.id === 1)).toEqual([expect.objectContaining({ id: 1, met: false })]);
+  });
+
+  it("accepts an approval with only minor (advisory) findings", () => {
+    const v = parseReview(approve({ findings: [{ severity: "minor", kind: "judgment", criteria: [], summary: "naming", evidence: "e" }] }), CRITERIA);
+    expect(v.verdict).toBe("approve");
+    expect(v.malformed).toBeUndefined();
   });
 
   it("keeps consistent duplicates and agreeing repeated blocks usable", () => {
