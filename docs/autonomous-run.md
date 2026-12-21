@@ -424,7 +424,7 @@ Host Pi extensions (packages that register extra providers) are discovered once 
 
 ## Spending guard
 
-Paid runs must be bounded: `fn run` refuses to start, before cloning anything, unless `--max-cost-usd` with `--price-input` and `--price-output` is given, or every role (planner, coder, reviewer) uses an explicit offline model, on the `mock` provider or on a custom provider whose base URL is a loopback address. A run without an explicit model would use the configured default provider, so it counts as paid.
+Paid runs must be bounded: `fn run` refuses to start, before cloning anything, unless `--max-cost-usd` with `--price-input` and `--price-output` is given, or every role (planner, coder, reviewer) uses an explicit offline model, on the `mock` provider or on a custom provider whose base URL is a loopback address. A run without an explicit model would use the configured default provider, so it counts as paid. A paid run is also refused when the ceiling is not a positive amount, when the input or output price is zero, negative or not a number, when a cache price is negative, or when a long-context price or threshold is not positive: a zero price would let the guard charge nothing and the ceiling would never bind.
 
 ```bash
 fn run --repo o/r --task "..." --model openai/gpt-6-luna \

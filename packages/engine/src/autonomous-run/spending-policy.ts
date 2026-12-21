@@ -6,6 +6,7 @@
  */
 import { readCustomProviders } from "../auth/custom-providers.js";
 import type { AgentRole, ModelRef } from "./agents.js";
+import type { BudgetOptions } from "./budget.js";
 
 const ROLES: AgentRole[] = ["planner", "coder", "reviewer"];
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -54,9 +55,29 @@ export function paidModelReason(models: Partial<Record<AgentRole, ModelRef>> | u
   return undefined;
 }
 
-/** Throw unless the run has a spending ceiling or is provably offline. */
-export function assertSpendingPolicy(options: { budget?: unknown; agentFactory?: unknown; models?: Partial<Record<AgentRole, ModelRef>> }, homeDir?: string): void {
-  if (options.budget || options.agentFactory) return;
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-12:24:
+ * Independent review (R3): a zero (or missing, negative, non-finite) price let a paid run pass the policy while the guard charged nothing, so the ceiling never bound.
+ * A paid run's ceiling must be a positive amount and its input and output prices positive; optional cache prices must be non-negative and long-context prices positive.
+ */
+export function pricingProblem(budget: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing">>): string | undefined {
+  const positive = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0;
+  const nonNegative = (v: unknown) => v === undefined || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (!positive(budget.maxCostUsd)) return "the spending ceiling must be a positive amount";
+  const p = budget.pricing;
+  if (!p || !positive(p.inputPer1M) || !positive(p.outputPer1M)) return "input and output prices must both be positive (USD per 1M tokens)";
+  if (!nonNegative(p.cachedInputPer1M) || !nonNegative(p.cacheWritePer1M)) return "cache prices must be non-negative numbers";
+  for (const v of [p.longInputPer1M, p.longOutputPer1M]) if (v !== undefined && !positive(v)) return "long-context prices must be positive";
+  if (p.longContextThreshold !== undefined && !positive(p.longContextThreshold)) return "the long-context threshold must be a positive token count";
+  return undefined;
+}
+
+/** Throw unless the run has a spending ceiling with reliable pricing or is provably offline. */
+export function assertSpendingPolicy(options: { budget?: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing">>; agentFactory?: unknown; models?: Partial<Record<AgentRole, ModelRef>> }, homeDir?: string): void {
+  if (options.agentFactory) return;
   const reason = paidModelReason(options.models, homeDir);
-  if (reason) throw new SpendingPolicyError(`refusing a paid run without a spending ceiling: ${reason}. Pass --max-cost-usd with --price-input and --price-output (USD per 1M tokens), or use an offline mock/loopback provider for every role.`);
+  if (!reason) return;
+  if (!options.budget) throw new SpendingPolicyError(`refusing a paid run without a spending ceiling: ${reason}. Pass --max-cost-usd with --price-input and --price-output (USD per 1M tokens), or use an offline mock/loopback provider for every role.`);
+  const problem = pricingProblem(options.budget);
+  if (problem) throw new SpendingPolicyError(`refusing a paid run without reliable pricing: ${problem}; ${reason}.`);
 }
