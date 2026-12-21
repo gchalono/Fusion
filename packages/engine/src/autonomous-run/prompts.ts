@@ -6,6 +6,7 @@
  * The coder must never weaken or delete tests to make verification pass; the pipeline re-runs verification itself and an independent reviewer inspects the diff.
  */
 import { formatInspection, type RepoInspection } from "./inspect.js";
+import { FINDINGS_GUIDE, parseFindings, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
 
 export interface Plan {
@@ -43,6 +44,18 @@ export interface ReviewVerdict {
   issues: string[];
   /** Per-criterion judgement, aligned with Plan.acceptanceCriteria (1-based ids). */
   criteria: CriterionResult[];
+  /** Structured findings (findings.ts); undefined for a legacy verdict without a "findings" field. */
+  findings?: ReviewFinding[];
+  /** Set by the controller when the operator must decide (see AutonomousRun.substantiateFindings). */
+  escalation?: string;
+  /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it). */
+  escalationKind?: "judgment" | "unsubstantiated";
+  /** Free-text "issues" of a structured verdict: shown to the reviewer in the re-check and to the operator, never forwarded as validated grounds. */
+  reviewerIssues?: string[];
+  /** Findings the controller refuted this round (their reproduction exited 0 on the candidate). */
+  falsePositives?: ReviewFinding[];
+  /** The reviewer was asked to re-check refuted or incomplete findings this round. */
+  recheck?: boolean;
   raw: string;
 }
 
@@ -114,8 +127,9 @@ Check: requirements coverage, correctness and edge cases, tests that genuinely e
 Do not request stylistic nitpicks or optional extras; request revision only for real defects or missing requirements.
 Report EVERY blocking issue you find in this single pass. Revision rounds are limited, so an issue you hold back now may never get fixed.
 You will be given numbered acceptance criteria. Judge EACH one against the actual code and tests, citing concrete evidence (file, function or test name). A criterion is met only if the evidence shows it; when in doubt it is not met.
-Respond with ONE fenced \`\`\`json block: {"verdict": "approve" | "revise", "summary": "<1-3 sentences>", "criteria": [{"id": 1, "met": true | false, "evidence": "<where/how>"}, ...], "issues": ["specific, actionable problem", ...]}
+Respond with ONE fenced \`\`\`json block: {"verdict": "approve" | "revise", "summary": "<1-3 sentences>", "criteria": [{"id": 1, "met": true | false, "evidence": "<where/how>"}, ...], "findings": [<finding>, ...]}
 Approve only if every criterion is met.
+${FINDINGS_GUIDE}
 If, and only if, the remaining unmet criteria cannot ALL be satisfied by any reasonable implementation (a genuine requirement conflict, shown with evidence such as probes you ran), use "verdict": "tradeoff" and add "tradeoff": {"conflictingCriteria": [ids], "description": "...", "evidence": ["..."], "alternatives": [{"id": "A", "description": "...", "satisfies": [ids], "violates": [ids], "consequences": "..."}, ...], "recommendation": {"alternative": "A", "rationale": "..."}, "implemented": "<id of the alternative the current change implements>"}. The operator then decides; do not use it for defects the coder can fix.`;
 
 /*
@@ -310,8 +324,10 @@ function parseCriteria(value: unknown): CriterionResult[] {
  * Parse the reviewer verdict. With `criteria` (the plan's acceptance criteria), every criterion must be reported as met;
  * an unmet or missing criterion turns any verdict into a revision whose issues name the criterion.
  */
-export function parseReview(text: string, criteria: readonly string[] = []): ReviewVerdict {
+export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0): ReviewVerdict {
   const json = extractJson(text);
+  const findings = parseFindings(json?.findings, criteria.length || Number.MAX_SAFE_INTEGER, round);
+  const findingsField = findings ? { findings, reviewerIssues: strList(json?.issues) } : {};
   const verdictText = (str(json?.verdict) ?? "").toLowerCase();
   const results = parseCriteria(json?.criteria);
   const issues = strList(json?.issues);
@@ -327,7 +343,7 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
   const tradeoff = claimed && claimed.conflictingCriteria.some((id) => results.find((c) => c.id === id)?.met !== true) ? claimed : undefined;
   const conflictFields = { conflictGenuine: typeof json?.conflictGenuine === "boolean" ? json.conflictGenuine : undefined, conflictAssessment: str(json?.conflictAssessment) };
   if (tradeoff) {
-    return { verdict: "tradeoff", tradeoff, criteria: results, summary: str(json?.summary) ?? "", issues: [...issues, ...unmet.filter((u) => !issues.includes(u))], raw: text, ...conflictFields };
+    return { verdict: "tradeoff", tradeoff, criteria: results, summary: str(json?.summary) ?? "", issues: [...issues, ...unmet.filter((u) => !issues.includes(u))], raw: text, ...conflictFields, ...findingsField };
   }
   // Fail closed: anything that is not an explicit approval with every criterion met is a revision request.
   const verdict = (verdictText === "approve" || verdictText === "approved") && unmet.length === 0 ? "approve" : "revise";
@@ -339,6 +355,7 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
     issues: verdict === "revise" && issues.length === 0 ? [json ? "Reviewer requested revision without specific issues; re-check requirements coverage and tests." : "Reviewer response was not parseable; re-verify the implementation against the assignment."] : issues,
     raw: text,
     ...conflictFields,
+    ...findingsField,
   };
 }
 
