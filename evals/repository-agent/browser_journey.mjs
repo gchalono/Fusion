@@ -54,7 +54,7 @@ export async function verifyJourney(browser, scenario, { captureScreenshot } = {
     // Browser-level routing is not a process/network sandbox.
     await context.route("**/*", async route => {
       let permitted = false;
-      try { permitted = new URL(route.request().url()).origin === base.origin; } catch {}
+      try { permitted = new URL(route.request().url()).origin === base.origin; } catch { permitted = false; /* unparseable URL: blocked */ }
       if (!permitted) { report.blockedRequests++; await route.abort(); return; }
       try {
         const response=await route.fetch({maxRedirects:0,timeout:5000});
