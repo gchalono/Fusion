@@ -230,18 +230,17 @@ describe.skipIf(host.kind === "none")(`runSandboxed boundaries (host: ${host.kin
     return runSandboxed(host, command, { cwd: dir, writable: [dir, home] }, { timeoutMs: 20_000, env: sandboxEnv(env, home) });
   };
 
-  it("has no network: outbound connections fail while loopback works", async () => {
+  it("denies socket creation even on loopback", async () => {
     const result = await run(`python3 -c "
 import socket
-s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); socket.create_connection(s.getsockname(), 2); print('LOOPBACK_OK')
-try:
-    socket.create_connection(('1.1.1.1', 80), 2); print('EGRESS_OPEN')
-except OSError as e:
-    print('EGRESS_REFUSED', e)
+for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
+    try: socket.socket(family)
+    except PermissionError: continue
+    raise SystemExit('socket allowed')
+print('SOCKETS_REFUSED')
 "`);
-    expect(result.output).toContain("EGRESS_REFUSED");
-    expect(result.output).not.toContain("EGRESS_OPEN");
-    expect(result.output).toContain("LOOPBACK_OK");
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("SOCKETS_REFUSED");
   });
 
   it("passes only allowlisted environment variables (no credentials, no proxy, no controller HOME)", async () => {

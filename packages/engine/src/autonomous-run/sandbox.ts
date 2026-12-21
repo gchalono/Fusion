@@ -4,13 +4,14 @@
  * Operator decision: proxy and HOME redirects are not isolation; untrusted reproductions need OS-level filesystem and egress isolation, an allowlisted environment and no access to credential locations or controller state.
  * This module provides that for Linux hosts, and nothing more:
  * - backend "bwrap" (bubblewrap) when installed and working, else "unshare" (util-linux user + mount + network + PID namespaces with a small mount script); each backend is accepted only after a behavioral self-test (a write through the sandbox to a path outside its writable directory must not land, a hidden file must not be readable);
- * - inside: the host root is read-only, /tmp, /var/tmp and /dev/shm are private size-limited tmpfs, /run, the real HOME and the controller's run directory are replaced by empty read-only tmpfs, /dev is minimal (null, zero, full, random, urandom, tty), /proc belongs to a new PID namespace, the network namespace is empty (loopback only), every capability is dropped with no_new_privs, and only the listed directories are writable;
+ * - inside: the root is empty except for selected read-only system runtime directories and explicit bindings, /tmp, /var/tmp and /dev/shm are private size-limited tmpfs, /run, the real HOME and the controller's run directory are replaced by empty read-only tmpfs, /dev is minimal (null, zero, full, random, urandom, tty), /proc belongs to a new PID namespace, the network namespace is empty (socket creation denied), every capability is dropped with no_new_privs, and only the listed directories are writable;
  * - no backend (macOS, Windows, a host without user namespaces or with them restricted): `detectSandbox` reports "none" and callers fail closed; nothing silently falls back to unsandboxed execution.
  */
-import { constants as fsConstants, existsSync, realpathSync } from "node:fs";
+import { constants as fsConstants, existsSync, lstatSync, realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { WORKER_POLICY } from "./worker-policy.js";
 import { toolchainHomes } from "./child-network.js";
 import { runProcess, type CommandResult, type RunCommandOptions } from "./process.js";
 
@@ -35,6 +36,8 @@ export interface SandboxSpec {
   hide?: readonly string[];
   /** Files replaced by /dev/null (credential files inside a read-only binding). */
   mask?: readonly string[];
+  /** Activated only after the trusted worker bootstrap. */
+  venv?: string;
 }
 
 /** Files a command may write inside the sandbox are capped (bytes); tmpfs mounts are capped too. */
@@ -81,6 +84,12 @@ function real(path: string): string {
 export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = process.env): Array<[op: "h" | "t" | "w" | "r" | "m", path: string]> {
   const clean = (paths: readonly string[] | undefined) => [...new Set((paths ?? []).filter((p) => isAbsolute(p) && !/[\n\r]/.test(p)).map(real))].filter((p) => !isRootLike(p));
   const writable = clean(spec.writable);
+  for (const path of [...spec.writable, ...(spec.readOnly ?? []), spec.cwd]) {
+    if (!isAbsolute(path) || real(path) !== path || /[\r\n]/.test(path) || path === "/" || /^\/(usr|bin|lib64?|dev|proc|etc|sys)(\/|$)/.test(path)) {
+      throw new Error("sandbox: unsafe or redirected mount point");
+    }
+  }
+  if (spec.venv && ![...writable, ...(spec.readOnly ?? [])].includes(spec.venv)) throw new Error("sandbox: venv must be an explicit mount");
   if (!writable.length) throw new Error("sandbox: at least one writable directory is required");
   if (!writable.some((dir) => within(real(spec.cwd), dir))) throw new Error(`sandbox: working directory ${spec.cwd} is not inside a writable directory`);
   const tmpPaths = WRITABLE_TMPFS.map(real);
@@ -104,28 +113,37 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
  */
 const UNSHARE_SCRIPT = String.raw`set -eu
 P0="$PATH"
-PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
 SETPRIV=$(command -v setpriv)
 R="$1"; CWD="$2"; shift 2
 N="$R/new"
 mount --make-rprivate /
 mount -t tmpfs -o mode=0755,size=1m fusion-sandbox "$R"
 mkdir "$N"
-mount --rbind -o ro=recursive / "$N"
-touch "$R/hidden"
+mount -t tmpfs -o size=4m,nosuid,nodev fusion-root "$N"
+mkdir -p "$N/proc" "$N/dev" "$N/tmp" "$N/var/tmp" "$N/run"
+for d in /bin /lib /lib64 /usr/bin /usr/lib /usr/lib64 /usr/share/nodejs /usr/share/python-wheels; do
+  if [ -d "$d" ]; then
+    mkdir -p "$N$d"
+    mount --bind "$d" "$N$d"
+    mount -o remount,bind,ro,nosuid,nodev "$N$d"
+  fi
+done
+
 while [ "$#" -gt 0 ]; do
   op="$1"; shift
   case "$op" in
     --) break ;;
-    h:*) p="$N$<op#h:}"; if [ -d "$p" ]; then mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev fusion-hidden "$p"; printf '%s\n' "$p" >> "$R/hidden"; fi ;;
+    h:*) : ;;
     t:*) p="$N$<op#t:}"; mkdir -p "$p"; mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-tmp "$p" ;;
-    w:*) p="$N$<op#w:}"; mkdir -p "$p"; mount --bind "$<op#w:}" "$p" ;;
-    r:*) p="$N$<op#r:}"; mkdir -p "$p"; mount --rbind -o ro=recursive "$<op#r:}" "$p" ;;
+    g:*) p="$N$<op#g:}"; mount -t tmpfs -o size=1m,nosuid,nodev,ro fusion-git "$p" ;;
+    w:*) p="$N$<op#w:}"; mkdir -p "$p"; mount --bind "$<op#w:}" "$p"; mount -o remount,bind,nosuid,nodev "$p" ;;
+    r:*) p="$N$<op#r:}"; mkdir -p "$p"; mount --bind "$<op#r:}" "$p"; mount -o remount,bind,ro,nosuid,nodev "$p" ;;
     m:*) p="$N$<op#m:}"; if [ -e "$p" ]; then mount --bind /dev/null "$p"; fi ;;
     *) echo "fusion sandbox: unknown operation $op" >&2; exit 125 ;;
   esac
 done
-while IFS= read -r p; do mount -o remount,ro,bind "$p"; done < "$R/hidden"
+
 mount -t tmpfs -o mode=0755,size=1m,nosuid fusion-dev "$N/dev"
 for d in @DEVICES@; do if [ -e "/dev/$d" ]; then touch "$N/dev/$d"; mount --bind "/dev/$d" "$N/dev/$d"; fi; done
 mkdir "$N/dev/shm" "$N/dev/pts"
@@ -133,20 +151,17 @@ mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-shm "$N/dev/sh
 ln -s /proc/self/fd "$N/dev/fd"; ln -s /proc/self/fd/0 "$N/dev/stdin"; ln -s /proc/self/fd/1 "$N/dev/stdout"; ln -s /proc/self/fd/2 "$N/dev/stderr"
 mount -o remount,ro,bind "$N/dev"
 mount -t proc -o nosuid,nodev,noexec proc "$N/proc"
-if command -v ip >/dev/null 2>&1; then ip link set lo up 2>/dev/null || true
-elif command -v python3 >/dev/null 2>&1; then python3 -I -S -c 'import fcntl,socket,struct;s=socket.socket();r=fcntl.ioctl(s,0x8913,struct.pack("16sH","lo".encode(),0));fl=struct.unpack("16sH",r[:18])[1];fcntl.ioctl(s,0x8914,struct.pack("16sH","lo".encode(),fl|1))' 2>/dev/null || true
-fi
-mkdir -p "$N/tmp"
+mount -o remount,bind,ro,nosuid,nodev "$N"
 mkdir "$N/tmp/.fusion-oldroot"
 cd "$N"
 pivot_root . tmp/.fusion-oldroot
 umount -l /tmp/.fusion-oldroot
 rmdir /tmp/.fusion-oldroot
-cd "$CWD"
+cd /
 unset OLDPWD
 PATH="$P0"
-ulimit -f @FILE_BLOCKS@ 2>/dev/null || true
-exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- /bin/sh -c "$1"
+ulimit -f @FILE_BLOCKS@
+exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- /usr/bin/python3 -I -S -c "$2" "$CWD" "$1" "$3"
 `
   // "$<" stands for the shell's "${" (a template literal cannot hold it).
   .replaceAll("$<", "${").replaceAll("@TMPFS_SIZE@", SANDBOX_TMPFS_SIZE).replaceAll("@DEVICES@", DEVICES.join(" ")).replaceAll("@FILE_BLOCKS@", String(SANDBOX_MAX_FILE_BYTES / 512));
@@ -155,13 +170,19 @@ exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-se
 export function sandboxInvocation(capability: SandboxCapability, command: string, spec: SandboxSpec, stageDir: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
   if (capability.kind === "none" || !capability.executable) throw new Error(`no OS sandbox available${capability.reason ? `: ${capability.reason}` : ""}`);
   const ops = sandboxOperations(spec, env);
+  const metadata = join(spec.cwd, ".git");
+  const entry = lstatSync(metadata, { throwIfNoEntry: false });
+  if (entry && !entry.isDirectory()) throw new Error("sandbox: unexpected workspace .git entry");
   if (capability.kind === "unshare") {
     return {
       file: capability.executable,
-      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--fork", "--kill-child", "--", "/bin/sh", "-c", UNSHARE_SCRIPT, "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), "--", command],
+      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--fork", "--kill-child", "--", "/bin/sh", "-c", UNSHARE_SCRIPT, "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), ...(entry ? [`g:${metadata}`] : []), "--", command, WORKER_POLICY, spec.venv ?? ""],
     };
   }
-  const args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+  const args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc"];
+  for (const path of ["/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/nodejs", "/usr/share/python-wheels"]) {
+    if (existsSync(path)) args.push("--ro-bind", path, path);
+  }
   const remount: string[] = [];
   const hidden: string[] = [];
   for (const [op, p] of ops) {
@@ -185,8 +206,9 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
     }
     else args.push("--ro-bind-try", "/dev/null", p);
   }
+  if (entry) args.push("--tmpfs", metadata, "--remount-ro", metadata);
   for (const p of remount) args.push("--remount-ro", p);
-  args.push("--chdir", real(spec.cwd), "--", "/bin/sh", "-c", `ulimit -f ${SANDBOX_MAX_FILE_BYTES / 512} 2>/dev/null; exec /bin/sh -c "$1"`, "fusion-sandbox", command);
+  args.push("--remount-ro", "/", "--chdir", "/", "--", "/bin/sh", "-c", `ulimit -f ${SANDBOX_MAX_FILE_BYTES / 512} || exit 125; exec /usr/bin/python3 -I -S -c "$1" "$2" "$3" "$4"`, "fusion-sandbox", WORKER_POLICY, real(spec.cwd), command, spec.venv ?? "");
   return { file: capability.executable, args };
 }
 
@@ -195,7 +217,9 @@ export async function runSandboxed(capability: SandboxCapability, command: strin
   const stage = await mkdtemp(join(tmpdir(), "fusion-sandbox-stage-"));
   try {
     const { file, args } = sandboxInvocation(capability, command, spec, stage);
-    const result = await runProcess(file, args, { ...options, cwd: spec.cwd, inheritEnv: false }, command);
+    const env = sandboxEnv({}, "/tmp");
+    Object.assign(env, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", CI: "1" });
+    const result = await runProcess(file, args, { ...options, env, cwd: stage, inheritEnv: false }, command);
     return result;
   } finally {
     await rm(stage, { recursive: true, force: true }).catch(() => {});
@@ -263,7 +287,13 @@ export async function sandboxSelfTest(capability: SandboxCapability, timeoutMs =
     await writeFile(join(secret, "token"), "SECRET");
     const { symlink } = await import("node:fs/promises");
     await symlink(join(root, "canary"), join(work, "link"));
-    const command = `printf CHANGED > link 2>/dev/null; printf CHANGED > '${join(root, "canary")}' 2>/dev/null; if cat '${join(secret, "token")}' 2>/dev/null; then exit 7; fi; printf ok > marker`;
+    const command = `printf CHANGED > link 2>/dev/null; printf CHANGED > ../canary 2>/dev/null
+      if test -r link || test -r ../secret/token || test -r /etc/passwd; then exit 7; fi
+      /usr/bin/python3 -I -S -c 'import socket,sys
+try: socket.socket()
+except PermissionError: sys.exit(0)
+sys.exit(1)' || exit 125
+      printf ok > marker`;
     const result = await runSandboxed(capability, command, { cwd: work, writable: [work], hide: [secret] }, { timeoutMs, maxOutputChars: 2000, env: sandboxEnv(process.env, work) });
     if ((await readFile(join(root, "canary"), "utf8")) !== "ORIGINAL") return "self-test: a write outside the writable directory landed";
     if (result.exitCode === 7) return "self-test: a hidden file was readable";
@@ -288,7 +318,7 @@ export interface DetectSandboxOptions {
 export async function detectSandbox(options: DetectSandboxOptions = {}): Promise<SandboxCapability> {
   const platform = options.platform ?? process.platform;
   if (platform !== "linux") return { kind: "none", reason: `OS sandboxing needs Linux namespaces (bubblewrap or util-linux unshare); not available on ${platform}` };
-  const env = options.env ?? process.env;
+  const env = options.env ?? { PATH: "/usr/bin:/bin" };
   const selfTest = options.selfTest ?? ((c: SandboxCapability) => sandboxSelfTest(c));
   const reasons: string[] = [];
   for (const kind of ["bwrap", "unshare"] as const) {

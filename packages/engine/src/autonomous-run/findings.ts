@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { untrustedChildEnv } from "./child-network.js";
 import { probeErrorProblem, probeScopeProblem } from "./probes.js";
 import { tailText, type CommandResult, type RunCommandOptions } from "./process.js";
-import { commandSandbox, runSandboxed, sandboxEnv, toolchainBindings, type SandboxCapability } from "./sandbox.js";
+import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
 
 export type FindingSeverity = "critical" | "major" | "minor";
 export type FindingKind = "reproducible" | "judgment";
@@ -220,14 +220,14 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       let result: CommandResult;
       if (options.run) {
         result = await options.run(finding.reproduction, { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
-      } else if (sandbox && sandbox.kind !== "none") {
+      } else if (sandbox) {
         const home = join(root, "home");
         await mkdir(home);
-        const toolchains = toolchainBindings();
-        // The caller's overrides (credential blanks, HOME/proxy redirects) are merged first, then reduced to the allowlist; HOME and caches point into the scratch home.
         result = await runSandboxed(sandbox, finding.reproduction, {
-          cwd: copy, writable: [copy, home], hide: options.hide, readOnly: [...(options.readOnly ?? []), ...toolchains.readOnly], mask: toolchains.mask,
-        }, { ...limits, env: sandboxEnv({ ...process.env, ...options.env }, home, toolchains.env) });
+          cwd: copy, writable: [copy, home], hide: options.hide, readOnly: options.readOnly, venv: options.env?.VIRTUAL_ENV,
+        }, { ...limits, env: sandboxEnv({}, home) });
+      } else {
+        throw new Error(NO_SANDBOX_NOTE);
       }
       const isolation = options.run ? {} : { sandbox: sandbox!.kind };
       // Exit 126/127: the shell could not find or execute the command, which shows nothing about the candidate.
