@@ -8,9 +8,10 @@
  * FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
  * A run paused on a confirmed requirement conflict is resumed with `--resume <run> --decision '<json>'` (or --decision-file); the decision is validated before anything is saved, so an invalid one can simply be corrected and given again.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { fileURLToPath } from "node:url";
+import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -58,6 +59,7 @@ Options:
   --budget-ceiling <usd>    Total USD authorized across the ledger (default: --max-cost-usd)
   --max-duration-minutes <n> Wall-clock limit for the whole run
   --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
+  --parent-run-id <id>      Record the run this one follows up (provenance.json and commit trailers)
   --json                    Print the final run state as JSON
   --quiet                   Only print the final summary`;
 
@@ -70,7 +72,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens"]);
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -204,6 +206,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
       runsRoot: values.get("--runs-dir"),
+      parentRunId: values.get("--parent-run-id"),
       budget,
       maxDurationMs: maxMinutes !== undefined ? Math.round(maxMinutes * 60_000) : undefined,
     };
@@ -228,6 +231,38 @@ function printEvent(event: RunEvent): void {
   }
 }
 
+/**
+ * FNXC:AutonomousRunProvenance 2026-12-21-06:22:
+ * The CLI that started a run, for provenance.json: package name and version, the executable entry actually running, and the package directory whose node_modules the preflight inspects.
+ */
+export function cliInvoker(moduleUrl: string = import.meta.url): InvokerIdentity {
+  let entry = process.argv[1] ?? fileURLToPath(moduleUrl);
+  try {
+    entry = realpathSync(entry);
+  } catch {
+    // keep the unresolved path
+  }
+  const packageDir = findPackageDir(fileURLToPath(moduleUrl), "@runfusion/fusion");
+  let version: string | undefined;
+  try {
+    version = packageDir ? (JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { version?: string }).version : undefined;
+  } catch {
+    version = undefined;
+  }
+  return { name: "@runfusion/fusion", ...(version ? { version } : {}), entry, ...(packageDir ? { packageDir } : {}) };
+}
+
+/**
+ * FNXC:AutonomousRunProvenance 2026-12-21-06:22:
+ * Preflight before any run starts: when the CLI runs from a source checkout, the engine it executes (the build stamp in a bundle) and its @fusion/* package links must belong to that same checkout or worktree.
+ * Observed 2026-12-21: a worktree's packages/cli/node_modules/@fusion/engine pointed into a different checkout, so commands silently exercised the wrong engine. Refuse explicitly instead.
+ * A bundle built from other sources than the checkout's HEAD (stale build) is refused here too, before a run directory exists; an installed CLI is not checked.
+ */
+export async function fusionResolutionPreflight(invoker: InvokerIdentity, stamp: EngineBuildStamp | undefined = engineBuildStamp()): Promise<string[]> {
+  if (!invoker.packageDir) return [];
+  return fusionPreflight({ cliPackageDir: invoker.packageDir, stamp });
+}
+
 export async function runRunCommand(argv: string[]): Promise<number> {
   const parsed = parseRunArgs(argv);
   if (parsed.help) {
@@ -239,7 +274,13 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     console.error(RUN_USAGE);
     return 2;
   }
-  let options = parsed.options;
+  const invoker = cliInvoker();
+  const problems = await fusionResolutionPreflight(invoker);
+  if (problems.length) {
+    console.error(`refusing to run: Fusion packages resolve from an unintended checkout or build.\n${problems.map((p) => `- ${p}`).join("\n")}\nRelink this checkout's node_modules to its own packages (pnpm install) and rebuild the CLI (pnpm build).`);
+    return 2;
+  }
+  let options: AutonomousRunOptions = { ...parsed.options, invoker };
   if (parsed.resume) {
     const runDir = resolveRunDir(parsed.resume, options.runsRoot);
     const previous = await loadRunState(runDir);

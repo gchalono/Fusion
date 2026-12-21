@@ -11,7 +11,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
@@ -31,6 +31,7 @@ import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-en
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { classifyProviderError, type ProviderFailureClass } from "./provider-errors.js";
+import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
 import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
@@ -90,6 +91,12 @@ export interface AutonomousRunOptions {
   differentialDriverPython?: string;
   /** Test seam: replaces real model sessions. */
   agentFactory?: RoleAgentFactory;
+  /** Run this one continues or re-attempts (recorded in provenance and commit trailers). */
+  parentRunId?: string;
+  /** The program that started the run (the CLI passes its name, version, entry and package directory); used for provenance and the resolution preflight. */
+  invoker?: InvokerIdentity;
+  /** Test seam: replaces the engine build stamp (null = unbundled). */
+  engineBuildStamp?: EngineBuildStamp | null;
   onEvent?: (event: RunEvent) => void;
 }
 
@@ -190,6 +197,7 @@ export interface RunState {
   failureRecoverable?: boolean;
   /** Provider failure class when the run ended on a model/provider error (see provider-errors.ts); a policy refusal is terminal. */
   failureClass?: ProviderFailureClass;
+  provenance?: ProvenanceSummary;
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
@@ -212,6 +220,16 @@ export interface LoopCursor {
   kind?: "initial" | "decision" | "revision" | "redesign";
   /** Repair turns used by the current verification step. */
   repairs?: number;
+}
+
+export interface ProvenanceSummary {
+  /** Path of the machine-readable manifest (provenance.json in the run directory). */
+  manifest: string;
+  engineVersion?: string;
+  engineRevision: string;
+  taskSha256: string;
+  configSha256: string;
+  parentRunId?: string;
 }
 
 export interface ResumeRecord {
@@ -677,13 +695,16 @@ class AutonomousRun {
         const last = this.state.resumes?.at(-1);
         await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
       }
+      await this.recordProvenance();
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
+      await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
       await this.isolateToolchain(ws);
       const inspection = await inspectRepository(ws.dir);
       await this.plan(ws, inspection);
       await this.implementVerifyReview(ws);
       await this.commit(ws);
+      await this.updateProvenance({ candidateCommit: this.state.commit });
       await this.deliver(ws);
       this.state.outcome ??= "success";
       await this.enter("done");
@@ -713,6 +734,73 @@ class AutonomousRun {
   }
 
   private restoreEnv?: () => void;
+  private provenance?: ProvenanceManifest;
+
+  private get provenancePath(): string {
+    return join(this.runDir, "provenance.json");
+  }
+
+  /**
+   * FNXC:AutonomousRunProvenance 2026-12-21-06:19:
+   * Each start or resume appends one attempt to `<runDir>/provenance.json`, before any model call, so every attempt is attributable to the exact engine build, checkout, dependencies, models, task and configuration that ran it.
+   * A resolution problem (engine or @fusion/* packages from a different checkout than the invoking CLI, or a bundle built from a different commit than that checkout's HEAD) fails the run here, explicitly and before any paid inference; it is not recoverable by resuming.
+   */
+  private async recordProvenance(): Promise<void> {
+    const o = this.options;
+    const config = {
+      maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
+      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
+      coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
+      budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
+    };
+    const manifest = await collectProvenance({
+      runId: this.state.runId, parentRunId: o.parentRunId ?? this.state.provenance?.parentRunId, attempt: (await this.previousAttempts()).length + 1,
+      task: this.state.task, repo: this.state.repo, baseBranch: o.baseBranch, invoker: o.invoker,
+      models: this.state.models ?? {}, reasoning: this.state.reasoning, pricing: o.budget?.pricing, maxCostUsd: o.budget?.maxCostUsd,
+      verifyCommand: o.verifyCommand ?? this.state.verifyCommand, installCommand: o.installCommand ?? this.state.installCommand, config,
+      ...(o.engineBuildStamp !== undefined ? { stamp: o.engineBuildStamp } : {}),
+    });
+    if (this.state.workspace) manifest.target = { ...manifest.target, baseBranch: this.state.workspace.baseBranch, baseCommit: this.state.workspace.baseCommit, branch: this.state.workspace.branch, ...(this.state.commit ? { candidateCommit: this.state.commit } : {}) };
+    this.provenance = manifest;
+    this.state.provenance = {
+      manifest: this.provenancePath, engineVersion: manifest.fusion.engine.version, engineRevision: engineRevision(manifest),
+      taskSha256: manifest.task.sha256, configSha256: manifest.fingerprints.config, ...(manifest.parentRunId ? { parentRunId: manifest.parentRunId } : {}),
+    };
+    await this.writeProvenance();
+    await this.emit("provenance", `engine ${manifest.fusion.engine.version ?? "unknown"} @ ${this.state.provenance.engineRevision.slice(0, 19)} from ${manifest.fusion.engine.sourceFile}; manifest ${this.provenancePath}`);
+    // Recoverable: the fault is the Fusion installation, not the run; after relinking or rebuilding, `--resume` continues (an interrupted run keeps its progress and spend record).
+    if (manifest.fusion.resolutionProblems.length) throw new RunFailure(`refusing to run: Fusion packages resolve from an unintended checkout or build: ${manifest.fusion.resolutionProblems.join("; ")}`, "failed", true);
+  }
+
+  /**
+   * FNXC:AutonomousRunProvenance 2026-12-21-07:24:
+   * Attempts recorded by earlier processes; a new attempt never replaces one (a decision resume adds no ResumeRecord, so attempt numbers come from this file).
+   * An unreadable manifest is kept aside as provenance.json.corrupt-<time> rather than silently overwritten.
+   */
+  private async previousAttempts(): Promise<ProvenanceManifest[]> {
+    if (!existsSync(this.provenancePath)) return [];
+    try {
+      const parsed = JSON.parse(await readFile(this.provenancePath, "utf8")) as { attempts?: ProvenanceManifest[] };
+      return parsed.attempts ?? [];
+    } catch {
+      await rename(this.provenancePath, `${this.provenancePath}.corrupt-${Date.now()}`).catch(() => {});
+      return [];
+    }
+  }
+
+  private async updateProvenance(target: Partial<ProvenanceManifest["target"]>): Promise<void> {
+    if (!this.provenance) return;
+    this.provenance.target = { ...this.provenance.target, ...target };
+    await this.writeProvenance();
+  }
+
+  private async writeProvenance(): Promise<void> {
+    const manifest = this.provenance!;
+    const attempts = (await this.previousAttempts()).filter((a) => a.attempt !== manifest.attempt);
+    attempts.push(manifest);
+    await writeFile(this.provenancePath, `${JSON.stringify({ schemaVersion: 1, runId: this.state.runId, attempts }, null, 2)}\n`);
+  }
 
   /** Offer the coder a read-only checkout of the base commit; skipped for an empty remote, best-effort otherwise. */
   private async prepareBaseSnapshot(ws: Workspace): Promise<void> {
@@ -1329,7 +1417,8 @@ class AutonomousRun {
     await writeFile(join(this.runDir, "changes.patch"), diff);
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
     const marker = `Autonomous Fusion run ${this.state.runId}.`;
-    const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task}\n`;
+    // FNXC:AutonomousRunProvenance 2026-12-21-06:19: machine-readable trailers (Fusion-Run-ID, task and engine identifiers) form the message's last paragraph so `git interpret-trailers --parse` reads them.
+    const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task.trimEnd()}\n${this.provenance ? `\n${commitTrailers(this.provenance)}\n` : ""}`;
     const adopted = await this.interruptedCommit(ws, marker);
     if (adopted) {
       this.state.commit = adopted;

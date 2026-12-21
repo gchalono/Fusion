@@ -198,6 +198,47 @@ The coder instruction being executed is stored verbatim. The spending guard writ
   - terminal failures: repairs exhausted, no changes, a modified differential base, a workspace changed after approval, or a missing workspace. State files from before this change carry no classification, so their failures are treated as terminal.
 - *Operator decision first:* `tradeoff_required` resumes only with `--decision` (see below). Because `--max-cost-usd` covers the whole run, raise it on the decision resume if the earlier attempts used most of it.
 
+**Every run records its provenance.**
+Before any model call, each start or resume appends one attempt to `<runDir>/provenance.json` (schema version 1). An attempt records:
+- the Fusion engine and CLI: versions, the CLI entry and Node executable actually running, the engine source file actually executing, the commit, `packages/` tree hash and dirty state it was built from, and where `@fusion/engine` and `@fusion/core` resolve;
+- the checkout: root, whether it is a linked worktree, shared git directory, HEAD, branch and dirty state;
+- the `pnpm-lock.yaml` sha256, Node version, platform, declared and invoking package manager, and the installed Pi package versions;
+- models, the reasoning policy the run actually applies (a resumed run keeps its original one), pricing and the cost cap;
+- the target repository (credentials stripped from URLs), base branch, starting commit, candidate commit and branch;
+- the sha256 of the task, the run ID and `--parent-run-id`;
+- sha256 fingerprints of the effective configuration and of the verify and install commands; an operator differential spec is recorded only as a hash.
+
+No environment variable values or credentials are recorded; repository URLs lose their userinfo, query string and fragment. A resume or decision resume appends a new attempt; an unreadable manifest is kept aside as `provenance.json.corrupt-<time>`. The report shows the engine revision and the manifest path.
+
+The CLI build stamps the bundled engine with the source path, version, commit and dirty state it was really built from; at runtime a bundle cannot see this itself. A source run (tsx or vitest) records the engine module's own path.
+
+**Runs refuse the wrong implementation.**
+Three layers enforce this:
+- **Build:** the CLI build fails when it would bundle source files (outside `node_modules`) from another checkout. The error names the local file through which the foreign tree is entered.
+- **CLI preflight:** when `fn run` runs from a Fusion source checkout (`<root>/packages/cli`), the engine that is executing and the `@fusion/engine` and `@fusion/core` links in `packages/cli/node_modules` must belong to that checkout or worktree. A bundle whose `packages/` tree differs from HEAD is refused as stale (run `pnpm build`). Commits outside `packages/` do not count as stale, and uncommitted edits are recorded as `-dirty`, not refused. On either problem the command prints the paths and exits with code 2 before creating a run.
+- **Engine:** the engine repeats both checks when a run starts and fails before any paid inference. That failure is recoverable: after relinking or rebuilding, `--resume` continues.
+
+An installed CLI (for example `node_modules/@runfusion/fusion` inside your own project) is not a Fusion source checkout: its stamp is recorded and nothing is checked.
+
+This guards against the failure observed on 2026-12-21: a worktree's `@fusion/engine` link pointed into another checkout, so commands silently exercised the wrong engine. While this change was being built, the build guard found a second instance: `plugin-sdk` and dashboard plugin links in the same worktree pulled about 620 `@fusion/core` and plugin source files from another checkout into the CLI bundle.
+
+**Commits carry run trailers.**
+The final commit's last paragraph holds git trailers, readable with `git log -1 --format='%(trailers)'`. Use this rather than `git interpret-trailers --parse`, which stops at a `---` line in the assignment text.
+- `Fusion-Run-ID`;
+- `Fusion-Parent-Run-ID` (when given);
+- `Fusion-Task-SHA256`;
+- `Fusion-Engine-Version`;
+- `Fusion-Engine-Commit`;
+- `Fusion-Config-SHA256`;
+- `Fusion-Authored-By: fn-run`.
+
+The commit author stays whatever the host's git config says; the trailers, not the author identity, attribute the commit to Fusion.
+
+Limitations:
+- Dependency fingerprints are the lockfile hash and the Pi package versions, not a hash of every installed file. A `node_modules` tree copied from another checkout can still hold third-party packages from that checkout's store.
+- At runtime only the `@fusion/engine` and `@fusion/core` links in `packages/cli/node_modules` are checked. Other workspace sources are checked by the build guard, which a hand-built bundle can bypass.
+- Trade-off candidate commits ("not approved; not pushed") carry the run marker but no trailers.
+
 **Provider failures are classified.**
 A run that ends on a provider error records `failureClass` in `state.json` and in the report. The classes are `policy_refusal`, `auth`, `rate_limit`, `network`, `context_exhaustion`, `budget` and `unknown`. The class is inferred from the provider's error text.
 

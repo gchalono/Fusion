@@ -566,6 +566,9 @@ const result = {
   report: readFileSync(reportPath, "utf8"),
   remoteBranches,
   remoteBranchFiles: state.pushed && state.workspace ? sh(remote, "ls-tree", "--name-only", state.workspace.branch).split("\n") : [],
+  // Trailers of the pushed commit as git itself parses them, and the run's provenance manifest.
+  remoteCommitTrailers: state.pushed && state.workspace ? `${sh(remote, "log", "-1", "--format=%(trailers:only,unfold)", state.workspace.branch)}\n` : "",
+  provenance: existsSync(join(state.runDir, "provenance.json")) ? JSON.parse(readFileSync(join(state.runDir, "provenance.json"), "utf8")) : null,
   workspaceStatus: ws ? sh(ws, "status", "--porcelain") : null,
   files: { "calc.py": read("calc.py"), "README.md": read("README.md"), "greet.py": read("greet.py") },
   candidatePatchExists: existsSync(join(state.runDir, "candidate.patch")),
