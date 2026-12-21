@@ -8,7 +8,7 @@
  * This is not a provider-side hard cap or billing measurement; prices are operator-supplied.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 
@@ -156,6 +156,9 @@ export interface Reservation {
   usd: number;
   estimatedInputTokens: number;
   maxOutputTokens: number;
+  modelIdentity?: string;
+  pricingIdentity?: string;
+  requestIdentity?: string;
 }
 
 export interface SettleUsage {
@@ -320,10 +323,12 @@ export class BudgetGuard {
   private overrunLatched?: string;
   /** This guard's lease on its run id; undefined without a ledger or run record (nothing shared to own). */
   private readonly lease?: LeaseOwner;
+  private readonly pricingIdentity: string;
   private closed = false;
 
   constructor(readonly options: BudgetOptions, private readonly runId: string, onChange?: (snapshot: BudgetSnapshot) => void) {
     this.onChange = onChange;
+    this.pricingIdentity = pricingFingerprint(options.pricing);
     this.limit = Math.max(0, options.maxCostUsd);
     if (!(options.pricing.inputPer1M >= 0 && options.pricing.outputPer1M >= 0)) throw new Error("budget pricing must be non-negative");
     if (!Number.isInteger(options.maxOutputTokensPerCall) || options.maxOutputTokensPerCall <= 0) throw new Error("maxOutputTokensPerCall must be a positive integer");
@@ -587,6 +592,10 @@ export class BudgetGuard {
     if (this.options.authorizedModel && modelIdentity !== this.options.authorizedModel) {
       throw new Error(`provider accounting refused model ${modelIdentity ?? "(unknown)"}; authorized model is ${this.options.authorizedModel}`);
     }
+    if (pricingFingerprint(this.options.pricing) !== this.pricingIdentity) {
+      throw new Error("provider accounting refused a request because the authorized pricing identity changed");
+    }
+    if (this.options.authorizedModel) assertPayloadModel(this.options.authorizedModel, payload);
     const capped: Record<string, unknown> = { ...payload };
     const cap = this.options.maxOutputTokensPerCall;
     const fields = ["max_output_tokens", "max_completion_tokens", "max_tokens"].filter((f) => f in capped);
@@ -600,6 +609,26 @@ export class BudgetGuard {
       }
     }
     const reservation = this.reserve(BudgetGuard.estimateInputTokens(capped), cap);
+    reservation.modelIdentity = modelIdentity;
+    reservation.pricingIdentity = this.pricingIdentity;
+    reservation.requestIdentity = createHash("sha256").update(JSON.stringify(capped)).digest("hex");
     return { payload: capped, reservationId: reservation.id };
+  }
+}
+
+function pricingFingerprint(pricing: ModelPricing): string {
+  return createHash("sha256").update(JSON.stringify(Object.keys(pricing).sort().map((key) => [key, pricing[key as keyof ModelPricing]]))).digest("hex");
+}
+
+/** The provider/model object selects the transport; request fields that can override it must agree before reservation or dispatch. */
+function assertPayloadModel(authorizedIdentity: string, payload: Record<string, unknown>): void {
+  const separator = authorizedIdentity.indexOf("/");
+  const provider = authorizedIdentity.slice(0, separator);
+  const modelId = authorizedIdentity.slice(separator + 1);
+  if (Object.hasOwn(payload, "model") && payload.model !== modelId) {
+    throw new Error(`provider accounting refused outgoing request model ${String(payload.model)}; authorized model is ${modelId}`);
+  }
+  if (Object.hasOwn(payload, "provider") && payload.provider !== provider) {
+    throw new Error(`provider accounting refused outgoing request provider ${String(payload.provider)}; authorized provider is ${provider}`);
   }
 }

@@ -45,6 +45,23 @@ describe("BudgetGuard", () => {
     expect(guard.settle({ input: 1, output: 1, modelIdentity: "openai/gpt-4.1" }, request.reservationId)).toBeGreaterThan(0);
   });
 
+  it("rejects provider and model overrides in the outgoing request before reserving spend", () => {
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-payload-model");
+    expect(() => guard.guardRequest({ model: "o1", messages: [] }, "openai/gpt-4.1")).toThrow(/outgoing request model/);
+    expect(() => guard.guardRequest({ provider: "anthropic", messages: [] }, "openai/gpt-4.1")).toThrow(/outgoing request provider/);
+    expect(guard.snapshot().reservations).toBe(0);
+    const request = guard.guardRequest({ model: "gpt-4.1", messages: [] }, "openai/gpt-4.1");
+    expect(request.reservationId).toBe(1);
+  });
+
+  it("refuses a request if the configured prices changed after authorization", () => {
+    const mutablePricing = { ...pricing };
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing: mutablePricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-pricing-identity");
+    mutablePricing.outputPer1M += 1;
+    expect(() => guard.guardRequest({ messages: [] }, "openai/gpt-4.1")).toThrow(/pricing identity changed/);
+    expect(guard.snapshot().reservations).toBe(0);
+  });
+
   it("charges cache writes at the cache-write rate and never less than the provider-reported cost", () => {
     // FNXC:AutonomousRunBudget 2026-12-20-23:22: regression for the first live GPT-6 Luna call (3 input, 18015 cache-write, 5 output tokens; provider total $0.002254675).
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 256 }, "r1");
