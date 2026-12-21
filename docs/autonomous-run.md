@@ -194,8 +194,34 @@ The coder instruction being executed is stored verbatim. The spending guard writ
   - `success`;
   - `unapproved` once committed (resuming would grant extra review rounds);
   - `blocked`;
+  - a provider policy refusal (see below);
   - terminal failures: repairs exhausted, no changes, a modified differential base, a workspace changed after approval, or a missing workspace. State files from before this change carry no classification, so their failures are treated as terminal.
 - *Operator decision first:* `tradeoff_required` resumes only with `--decision` (see below). Because `--max-cost-usd` covers the whole run, raise it on the decision resume if the earlier attempts used most of it.
+
+**Provider failures are classified.**
+A run that ends on a provider error records `failureClass` in `state.json` and in the report. The classes are `policy_refusal`, `auth`, `rate_limit`, `network`, `context_exhaustion`, `budget` and `unknown`. The class is inferred from the provider's error text.
+
+A **policy refusal** is terminal:
+- the event log records `provider-refusal`;
+- `--resume` is refused;
+- Fusion never retries, rephrases or reroutes the request to another provider;
+- the operator reviews the assignment and starts a new run.
+
+Missing or invalid credentials (`auth`) stay resumable once the credential is configured. Rate-limit and network failures stay resumable.
+
+Refusal wordings covered:
+- OpenAI usage-policy flags and `content_filter`;
+- Azure content-management policy;
+- Anthropic content-filtering errors, and `refusal` and `sensitive` stops;
+- Gemini safety, prohibited-content, blocklist and SPII stops.
+
+A state file written before this classification existed is checked by its failure text, so an older refused run cannot be resumed either.
+
+Limitations:
+- A refusal worded only in free text that matches none of these wordings (for example an Anthropic refusal explanation) is classified `unknown` and stays resumable.
+- `budget` appears only for spending refusals during a model turn.
+
+The runtime's own transient-error retry acts before Fusion sees the error. A refusal message that also contains a transport token such as `503` or `timeout` could still be retried by the runtime before Fusion classifies it.
 
 **Not recovered:**
 - The interrupted coder session's conversation is not restored. The replay relies on the files on disk and the restated instruction.

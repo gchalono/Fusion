@@ -40,7 +40,7 @@ Options:
   --repo-map-tokens <n>     Token budget for the repository map (default 1024)
   --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
                             --resume continues an interrupted run (crash, kill, time or spending limit, provider error) at the step that stopped;
-                            succeeded, unapproved, blocked and terminally failed runs are refused
+                            succeeded, unapproved, blocked, provider-refused (policy) and terminally failed runs are refused
   --decision-file <path>    Same, read from a file
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
