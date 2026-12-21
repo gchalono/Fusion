@@ -262,7 +262,8 @@ const scenarios: Record<string, Scenario> = {
     resume: {
       decision: { choice: "A", note: "OPERATOR_NOTE accept the sign rule", permitted: [{ id: "operator-sign-rule", reason: "operator decision A", when: "a < 0" }] },
       scripts: { planner: [], coder: [say("The tree already implements A.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
-      options: { push: true, reviewMode: "static" },
+      // A conflicting --thinking on resume is reported and ignored: the run keeps its original (fixed, default) policy.
+      options: { push: true, reviewMode: "static", thinkingLevel: "high" },
     },
   },
   // The reviewer approves (refuting the claim) while the controller's differential still fails: the approval becomes a revision, then the fix is approved.
@@ -287,6 +288,50 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { reviewMode: "static", maxReviewRounds: 3 },
   },
+  // Adaptive reasoning: the stalled review (1 -> 1 finding) escalates low -> medium; later coder turns and the next reviewer run at medium.
+  "reasoning-stall": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), say("STATUS: DONE"), say("Checked it.\nSTATUS: DONE"), write("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"), say("Redesigned.\nSTATUS: DONE")],
+      reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("revise", ["README.md still lacks subtract usage"]), verdict("approve")],
+    },
+    options: { maxReviewRounds: 2, reviewMode: "static", thinkingLadder: ["low", "medium", "high"] },
+  },
+  // Adaptive reasoning: verification fails twice in a row (one failed repair) -> escalate before the second repair.
+  "reasoning-regression": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [write("calc.py", CALC_BUGGY), write("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), write("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static", thinkingLadder: ["low", "high"] },
+  },
+  // At most one escalation per review cycle: a persistent regression escalates low -> medium; the conflict claim handed to the same review is suppressed.
+  "reasoning-once-per-cycle": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_BUGGY), write("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), write("calc.py", CALC_REGRESSED), claimConflict(), write("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      reviewer: [assess(false), verdict("approve")],
+    },
+    options: { reviewMode: "static", maxReviewRounds: 2, thinkingLadder: ["low", "medium", "high"] },
+  },
+  // Fixed baseline at an explicit level: a stall changes nothing, every request stays at that level.
+  "stall-fixed-high": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), say("STATUS: DONE"), say("Checked it.\nSTATUS: DONE"), write("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"), say("Redesigned.\nSTATUS: DONE")],
+      reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("revise", ["README.md still lacks subtract usage"]), verdict("approve")],
+    },
+    options: { maxReviewRounds: 2, reviewMode: "static", thinkingLevel: "high" },
+  },
   // A CONFLICT status without a well-formed claim is treated as DONE; the ordinary gates decide.
   "conflict-invalid": {
     seed: SEED,
@@ -307,7 +352,8 @@ const scenarios: Record<string, Scenario> = {
       coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), claimConflict(), write("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
       reviewer: [assess(false), verdict("approve")],
     },
-    options: { push: true, reviewMode: "static", maxReviewRounds: 2 },
+    // Adaptive reasoning also covers the conflict-claim trigger: the coder escalates when its claim reaches the reviewer; the reviewer stays on the first rung.
+    options: { push: true, reviewMode: "static", maxReviewRounds: 2, thinkingLadder: ["low", "medium"] },
   },
   // The reviewer itself reports a trade-off; the operator rejects every alternative -> failed, nothing pushed.
   "tradeoff-reviewer": {
@@ -419,6 +465,8 @@ const result = {
   coderSawReplaySnippet: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("result = calc.add(a, b)")),
   reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   paused,
+  // Reasoning effort each request carried, with its role (adaptive reasoning).
+  efforts: server.requests.map((r) => `${roleOf(r)}:${String(r.reasoning_effort ?? "none")}`),
   resumeAfterReject,
   branchCommitsOnRemote: state.pushed && state.workspace ? Number(sh(remote, "rev-list", "--count", `main..${state.workspace.branch}`)) : null,
   branchSubjectsOnRemote: state.pushed && state.workspace ? sh(remote, "log", "--format=%s", `main..${state.workspace.branch}`).split("\n") : [],

@@ -4,6 +4,7 @@
  * It states measured facts only: verification commands and exit codes the controller observed, reviewer verdicts, files changed, provider-reported usage. It never claims success the controller did not verify.
  */
 import type { RunState } from "./pipeline.js";
+import { effectiveEscalations } from "./reasoning.js";
 
 function usd(value: number): string {
   return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
@@ -83,6 +84,26 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
       lines.push(`  - alternatives: ${t.alternatives.map((a) => `${a.id}${a.id === t.implemented ? "*" : ""}`).join(", ")}; recommended ${t.recommendation.alternative}; candidate ${t.candidateCommit ? `commit ${t.candidateCommit.slice(0, 12)} (refs/fusion/candidates/${t.id})` : "not committed"}`);
       lines.push(`  - decision: ${decision ? `**${decision.choice}** at ${decision.decidedAt}${decision.note ? ` — ${decision.note}` : ""}${decision.permitted?.length ? ` (+${decision.permitted.length} permitted differential rule(s))` : ""}` : state.interrupt?.id === t.id ? "**pending** — see tradeoff.md" : "none"}`);
     }
+    lines.push("");
+  }
+
+  // FNXC:AutonomousRunReasoning 2026-12-21-02:00: the report shows the reasoning policy, each escalation with its trigger and cost at that moment, and usage per level, so escalation's incremental cost can be weighed against the outcome.
+  const reasoning = state.reasoning;
+  if (reasoning && (reasoning.mode === "adaptive" || Object.keys(reasoning.usageByLevel).length > 1)) {
+    const total = Object.values(state.usage).reduce((sum, u) => sum + u.costUsd, 0);
+    const effective = effectiveEscalations(reasoning);
+    const noops = reasoning.escalations.length - effective.length;
+    const first = effective[0];
+    lines.push("## Reasoning effort", "", `- **Mode:** ${reasoning.mode}${reasoning.mode === "adaptive" ? ` (ladder ${reasoning.ladder.join(" → ")}, final ${reasoning.ladder[reasoning.rung]})` : ""}`);
+    // Spend after the first escalation includes work the first rung would also have done; it bounds, not measures, the incremental cost.
+    if (reasoning.mode === "adaptive") lines.push(`- **Escalations (coder only; planner and reviewer stay at the first rung):** ${effective.length}${noops ? ` (plus ${noops} with no effect on the coder)` : ""}${reasoning.suppressed?.length ? `; ${reasoning.suppressed.length} trigger(s) suppressed while an escalation awaited review` : ""}${first ? `; spent after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total (an upper bound on its incremental cost)` : ""}`);
+    for (const e of reasoning.escalations) {
+      const effect = e.noop ? ` (no effect: coder stays at ${e.effectiveCoderLevel ?? "its level"})` : e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : "";
+      const result = [e.claimConfirmed === undefined ? "" : `claim ${e.claimConfirmed ? "confirmed" : "refuted"}`, e.outcome ? `next review of escalated work (round ${e.firstReviewAfter}): ${e.outcome}` : "no review of escalated work"].filter(Boolean).join("; ");
+      lines.push(`  - ${e.at.slice(11, 19)} ${e.from} → ${e.to}${effect}: ${e.trigger} — ${e.detail} (run cost so far $${e.costUsdBefore.toFixed(4)}; ${result})`);
+    }
+    lines.push("", "| Role @ thinking level | Model calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|");
+    for (const [key, u] of Object.entries(reasoning.usageByRoleLevel ?? reasoning.usageByLevel)) lines.push(`| ${key} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | $${u.costUsd.toFixed(4)} |`);
     lines.push("");
   }
 

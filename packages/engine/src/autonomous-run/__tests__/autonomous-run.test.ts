@@ -13,6 +13,7 @@ import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
+import { closePendingEscalations, currentLevel, effectiveEscalations, escalationIsNoop, initialReasoningState, nextRung, normalizeLadder, normalizeThinkingFlag, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type ReasoningEscalation } from "../reasoning.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -352,5 +353,98 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     expect(next.outcome).toBe("failed");
     expect(next.failureReason).toMatch(/operator rejected every alternative for requirement conflict abc123: rethink/);
     expect(next.completedPhases).toEqual(["preparing", "planning", "coding"]);
+  });
+});
+
+describe("adaptive reasoning policy", () => {
+  it("accepts only known, strictly increasing ladders of at least two levels", () => {
+    expect(normalizeLadder(["Low", " medium", "high"])).toEqual(["low", "medium", "high"]);
+    expect(() => normalizeLadder(["low"])).toThrow(/at least two/);
+    expect(() => normalizeLadder(["low", "turbo"])).toThrow(/unknown thinking level "turbo"/);
+    expect(() => normalizeLadder(["high", "low"])).toThrow(/increase/);
+    expect(() => normalizeLadder(["low", "low"])).toThrow(/increase/);
+  });
+
+  it("escalates one rung at a time in adaptive mode and never in fixed mode", () => {
+    const adaptive = initialReasoningState("medium", ["low", "high"]);
+    expect([adaptive.mode, currentLevel(adaptive), nextRung(adaptive)]).toEqual(["adaptive", "low", 1]);
+    adaptive.rung = 1;
+    expect(nextRung(adaptive)).toBeUndefined();
+    const fixed = initialReasoningState("medium", undefined);
+    expect([fixed.mode, currentLevel(fixed), nextRung(fixed)]).toEqual(["fixed", "medium", undefined]);
+    expect(currentLevel(initialReasoningState(undefined, undefined))).toBeUndefined();
+  });
+
+  const esc = (over: Partial<ReasoningEscalation>): ReasoningEscalation => ({ at: "t", trigger: "review-stall", detail: "", from: "low", to: "medium", costUsdBefore: 0, cycle: 0, firstReviewAfter: 1, ...over });
+
+  it("blocks a second escalation until the first one's judging review is recorded (claim then stall)", () => {
+    const state = initialReasoningState(undefined, ["low", "medium", "high"]);
+    // Claim handed to review 2 (cycle 1): its claim is judged by review 2, its effect by review 3.
+    state.escalations.push(esc({ trigger: "conflict-claim", cycle: 1, firstReviewAfter: 3 }));
+    // Review 2 recorded: refutes the claim and stalls. The stall must be suppressed: the coder has not worked at medium yet.
+    noteEscalationOutcomes(state, 2, "revise", false);
+    expect(state.escalations[0]).toMatchObject({ claimConfirmed: false });
+    expect(state.escalations[0]!.outcome).toBeUndefined();
+    expect(pendingEscalation(state, 2)?.trigger).toBe("conflict-claim");
+    // Review 3 judges the escalated work; afterwards a new escalation is allowed.
+    noteEscalationOutcomes(state, 3, "approve");
+    expect(state.escalations[0]!.outcome).toBe("approve");
+    expect(pendingEscalation(state, 3)).toBeUndefined();
+  });
+
+  it("judges a stall or regression escalation by the next review and never blocks on no-ops", () => {
+    const state = initialReasoningState(undefined, ["low", "medium", "high"]);
+    state.escalations.push(esc({ cycle: 2, firstReviewAfter: 3, noop: true }));
+    expect(pendingEscalation(state, 2)).toBeUndefined();
+    expect(effectiveEscalations(state)).toEqual([]);
+    state.escalations.push(esc({ trigger: "persistent-regression", cycle: 2, firstReviewAfter: 3, from: "medium", to: "high" }));
+    expect(pendingEscalation(state, 2)?.trigger).toBe("persistent-regression");
+    noteEscalationOutcomes(state, 3, "tradeoff_required");
+    expect(state.escalations.map((e) => e.outcome)).toEqual(["tradeoff_required", "tradeoff_required"]);
+    // claimConfirmed only applies to conflict-claim escalations.
+    expect(state.escalations.every((e) => e.claimConfirmed === undefined)).toBe(true);
+  });
+
+  it("closes escalations still awaiting review when an operator decision restarts the review sequence", () => {
+    const state = initialReasoningState(undefined, ["low", "medium"]);
+    state.escalations.push(esc({ trigger: "conflict-claim", firstReviewAfter: 3, outcome: undefined }), esc({ outcome: "revise" }));
+    closePendingEscalations(state);
+    expect(state.escalations.map((e) => e.outcome)).toEqual(["operator-decision", "revise"]);
+  });
+
+  it("treats an escalation as a no-op only when a live coder's effective level did not change", () => {
+    expect(escalationIsNoop(false, undefined, undefined)).toBe(false); // next coder session starts at the new level
+    expect(escalationIsNoop(true, "low", undefined)).toBe(true); // runtime cannot switch
+    expect(escalationIsNoop(true, "high", "high")).toBe(true); // clamped by the model
+    expect(escalationIsNoop(true, "off", "off")).toBe(true); // non-reasoning model
+    expect(escalationIsNoop(true, "low", "medium")).toBe(false);
+  });
+
+  it("accepts auto or a known level for --thinking, case-insensitively", () => {
+    expect(normalizeThinkingFlag("AUTO")).toBe("auto");
+    expect(normalizeThinkingFlag(" High ")).toBe("high");
+    expect(() => normalizeThinkingFlag("turbo")).toThrow(/unknown thinking level "turbo"/);
+  });
+
+  it("detects resume options that name a different policy than the persisted one", () => {
+    const adaptive = initialReasoningState(undefined, ["low", "medium"]);
+    expect(policyDiffers(adaptive, undefined, undefined)).toBe(false);
+    expect(policyDiffers(adaptive, undefined, ["low", "medium"])).toBe(false);
+    expect(policyDiffers(adaptive, undefined, ["low", "high"])).toBe(true);
+    expect(policyDiffers(adaptive, "high", undefined)).toBe(true);
+    const fixed = initialReasoningState("low", undefined);
+    expect(policyDiffers(fixed, "low", undefined)).toBe(false);
+    expect(policyDiffers(fixed, "high", undefined)).toBe(true);
+    expect(policyDiffers(fixed, undefined, ["low", "medium"])).toBe(true);
+    expect(policyDiffers(initialReasoningState(undefined, undefined), "high", undefined)).toBe(true);
+  });
+
+  it("treats the second consecutive failure of the same check as a persistent regression, once per streak", () => {
+    expect(persistentRegression(["tests"])).toBe(false);
+    expect(persistentRegression(["tests", "tests"])).toBe(true);
+    expect(persistentRegression(["tests", "tests", "tests"])).toBe(false);
+    expect(persistentRegression(["tests", "differential"])).toBe(false);
+    expect(persistentRegression(["tests", "differential", "differential"])).toBe(true);
+    expect(persistentRegression(["differential", "differential", "pass"])).toBe(false);
   });
 });

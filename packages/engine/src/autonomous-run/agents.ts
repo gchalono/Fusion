@@ -57,6 +57,10 @@ export interface AgentTurnResult {
 export interface RoleAgent {
   role: AgentRole;
   prompt(text: string): Promise<AgentTurnResult>;
+  /** Switch the live session's thinking level (adaptive reasoning); returns the effective level after clamping to the model, or undefined when the runtime cannot switch. */
+  setThinkingLevel?(level: string): string | undefined;
+  /** Effective thinking level of the session (after clamping), when the runtime reports it. */
+  thinkingLevel?(): string | undefined;
   usage(): UsageTotals;
   dispose(): Promise<void>;
 }
@@ -155,6 +159,19 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   return {
     role: options.role,
     usage: () => ({ ...totals }),
+    setThinkingLevel(level: string) {
+      // Runtimes other than Pi may not implement switching; report "could not switch" instead of failing the run.
+      if (typeof session.setThinkingLevel !== "function") return undefined;
+      try {
+        session.setThinkingLevel(level as Parameters<AgentSession["setThinkingLevel"]>[0]);
+      } catch {
+        return undefined;
+      }
+      return session.thinkingLevel;
+    },
+    thinkingLevel() {
+      return typeof session.thinkingLevel === "string" ? session.thinkingLevel : undefined;
+    },
     async prompt(text: string): Promise<AgentTurnResult> {
       Object.assign(turn, { toolCalls: 0, abortReason: undefined, lastAssistant: undefined });
       let continuations = 0;
