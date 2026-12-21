@@ -267,6 +267,30 @@ pgDescribe("engine agent activity durable writer", () => {
   afterAll(h.afterAll);
 
   /*
+  FNXC:AgentActivityStream 2026-12-21-13:17:
+  The harness shares ONE TaskStore across this describe and every test reuses task id KB-001. A TaskExecutor subscribed to that store outlives its test: its task:moved reaction kept a real workflow graph running into the terminal graph-gate test and wrote a failed code-review result onto that test's KB-001, shifting the asserted gate attempt from 0 to 1 (the quarantined CI flake).
+  Executors here call their writer seams directly and never need lifecycle listeners, so they get a derived store with a stubbed `on`. This guard fails any test that leaves a listener on the shared store, and removes it so the leak cannot reach later tests.
+  */
+  let sharedStoreListenerBaseline = new Map<string | symbol, ReturnType<NodeJS.EventEmitter["listeners"]>>();
+  beforeEach(() => {
+    const shared = h.store() as unknown as NodeJS.EventEmitter;
+    sharedStoreListenerBaseline = new Map(shared.eventNames().map((name) => [name, shared.listeners(name)]));
+  });
+  afterEach(() => {
+    const shared = h.store() as unknown as NodeJS.EventEmitter;
+    const leaked: string[] = [];
+    for (const name of shared.eventNames()) {
+      const baseline = sharedStoreListenerBaseline.get(name) ?? [];
+      for (const listener of shared.listeners(name)) {
+        if (baseline.includes(listener)) continue;
+        shared.off(name, listener as (...args: unknown[]) => void);
+        leaked.push(String(name));
+      }
+    }
+    expect(leaked).toEqual([]);
+  });
+
+  /*
   FNXC:AgentActivityStream 2026-08-09-21:19:
   Task start is emitted inside the executor's real implementation phase, not graph routing.
   Stop at its normal unmet-dependency exit immediately after startup so this PostgreSQL test proves
@@ -279,6 +303,7 @@ pgDescribe("engine agent activity durable writer", () => {
       dependencies: ["FN-blocking-activity"],
     } as any;
     const store = Object.assign(Object.create(h.store()), {
+      on: vi.fn(),
       listTasks: vi.fn().mockResolvedValue([{ id: "FN-blocking-activity", column: "todo" }]),
     }) as any;
     const executor = new TaskExecutor(store, h.rootDir());
@@ -312,7 +337,9 @@ pgDescribe("engine agent activity durable writer", () => {
   it("persists the real executor review handoff through TaskStore", async () => {
     const task = await h.createTestTask();
     const executableTask = await h.store().moveTask(task.id, "in-progress", { moveSource: "agent" });
-    const executor = new TaskExecutor(h.store(), h.rootDir());
+    // Real TaskStore handoff writer; only lifecycle subscription is stubbed (see the shared-store listener guard).
+    const store = Object.assign(Object.create(h.store()), { on: vi.fn() }) as any;
+    const executor = new TaskExecutor(store, h.rootDir());
 
     await (executor as any).handoffTaskToReview(executableTask, "review-handoff-requested", "exec-KB-001-1234567890-abcd");
 
@@ -404,7 +431,11 @@ pgDescribe("engine agent activity durable writer", () => {
     await h.store().moveTask(task.id, "in-progress", { moveSource: "agent" });
     await h.store().moveTask(task.id, "in-review", { moveSource: "agent" });
 
-    await completeTask(h.store(), task.id, { merged: true, commitSha: "a".repeat(40) } as any);
+    /* FNXC:AgentActivityStream 2026-12-21-13:01: FN-9424 routed completeTask through the proven-merge
+       finalizer, which refuses a result without durable merge proof (`missing-merge-confirmation`)
+       before the completion writer runs. completeTask is only reached after a landed merge, so the
+       fixture states that proof explicitly. */
+    await completeTask(h.store(), task.id, { merged: true, mergeConfirmed: true, commitSha: "a".repeat(40) } as any);
 
     const { events } = await queryAgentActivityEvents(h.layer(), { taskId: task.id, type: "task:completed" });
     expect(events).toHaveLength(1);
