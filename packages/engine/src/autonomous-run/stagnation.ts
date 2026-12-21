@@ -81,18 +81,17 @@ function finiteMeasurement(token: string): number | undefined {
   return value;
 }
 
-/** Undefined when no assertion line carries a number (nothing measured). */
-export function failureMeasurement(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | undefined {
+/** FNXC:AutonomousRunStagnation 2026-12-21-21:56: distinguish invalid numeric evidence from absence of a measurement. */
+export function measureFailure(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | "invalid" | undefined {
   const { text, measured } = normalizeFailure(output, true);
   const values: number[] = [];
   for (const line of measured) {
+    if (/\b(?:nan|inf|infinity)\b/i.test(line)) return "invalid";
     for (const token of line.match(NUMBER) ?? []) {
       const value = finiteMeasurement(token);
-      if (value === undefined) return undefined;
-      values.push(value);
-      if (values.length === 64) break;
+      if (value === undefined) return "invalid";
+      if (values.length < 64) values.push(value);
     }
-    if (values.length === 64) break;
   }
   if (!values.length) return undefined;
   let distance: number | undefined;
@@ -102,13 +101,18 @@ export function failureMeasurement(output: string, exitCode: number | null, time
     if (expected && actual) {
       const expectedValue = finiteMeasurement(expected[1]!);
       const actualValue = finiteMeasurement(actual[1]!);
-      if (expectedValue === undefined || actualValue === undefined) return undefined;
+      if (expectedValue === undefined || actualValue === undefined) return "invalid";
       const delta = Math.abs(actualValue - expectedValue);
-      if (!Number.isFinite(delta) || !Number.isFinite((distance ?? 0) + delta)) return undefined;
+      if (!Number.isFinite(delta) || !Number.isFinite((distance ?? 0) + delta)) return "invalid";
       distance = (distance ?? 0) + delta;
     }
   }
   return { shape: sha(`${timedOut ? "timeout" : `exit:${exitCode}`}\n${text}`), values, ...(distance !== undefined ? { distance } : {}) };
+}
+
+export function failureMeasurement(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | undefined {
+  const result = measureFailure(output, exitCode, timedOut);
+  return result === "invalid" ? undefined : result;
 }
 
 /** State after each verification in one repair loop: index 0 is the coder's work before any repair, index i the work after repair turn i. */
@@ -119,6 +123,7 @@ export interface RepairAttempt {
   signature?: string;
   /** failureMeasurement of the failing verification, when it measured something. */
   measurement?: FailureMeasurement;
+  invalidMeasurement?: boolean;
 }
 
 /**
@@ -173,6 +178,9 @@ export function detectRepairStagnation(attempts: readonly RepairAttempt[]): Stag
     return { kind: "repeated_test_failure", phase: "repair", message: `the same ${latest.outcome === "tests" ? "verification" : "differential"} failure repeated ${REPEATED_FAILURE_LIMIT} times despite ${REPEATED_FAILURE_LIMIT - 1} different repair attempts`, evidence: [`failure signature ${short(latest.signature!)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
   }
   // FNXC:AutonomousRunStagnation 2026-12-21-19:12: the same check failing with changed measured values is progress only while the values improve; oscillating or worsening values are a loop.
+  if (tail.every(a => a.invalidMeasurement && a.outcome === latest.outcome)) {
+    return { kind: "no_progress", phase: "repair", message: "three consecutive invalid measurements", evidence: tail.map(a => short(a.diffSha256)) };
+  }
   const measured = tail.map((a) => a.measurement);
   if (tail.length === REPEATED_FAILURE_LIMIT && tail.every((a) => a.outcome === latest.outcome) && measured.every((m) => m && m.shape === latest.measurement!.shape) && !measuredProgress(measured as FailureMeasurement[])) {
     const trend = measured.map((m) => m!.distance ?? m!.values.join("/")).join(" -> ");

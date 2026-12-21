@@ -35,7 +35,7 @@ import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { partitionReviewDiff } from "./review-diff.js";
-import { detectRepairStagnation, detectReviewStagnation, failureMeasurement, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
+import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
@@ -543,6 +543,9 @@ async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; wh
 }
 
 export async function runAutonomousTask(requested: AutonomousRunOptions): Promise<AutonomousRunResult> {
+  for (const n of [requested.maxRepairIterations, requested.maxReviewRounds, requested.maxToolCallsPerTurn]) {
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error("invalid autonomous loop limit");
+  }
   const runsRoot = requested.runsRoot ?? defaultRunsRoot();
   const runId = requested.runId ?? newRunId(requested.task);
   const runDir = join(runsRoot, runId);
@@ -1298,13 +1301,13 @@ class AutonomousRun {
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
       const failingTests = Boolean(record && !record.passed);
-      const measurement = failingTests ? failureMeasurement(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
+      const measurement = failingTests ? measureFailure(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
       attempts.push({
         diffSha256: await diffFingerprint(ws),
         outcome: failingTests ? "tests" : "differential",
         signature: failingTests ? failureSignature(record!.outputTail, record!.exitCode, record!.timedOut) : differential ? failureSignature(differential.coderText, 1, false) : undefined,
         // Differential reports embed generated inputs, whose numbers are not a measured objective.
-        ...(measurement ? { measurement } : {}),
+        ...(measurement === "invalid" ? { invalidMeasurement: true } : measurement ? { measurement } : {}),
       });
       // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
       if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
