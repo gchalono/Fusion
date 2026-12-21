@@ -35,6 +35,8 @@ export interface BudgetOptions {
   /** Maximum USD this run may commit (before the ledger ceiling is applied). */
   maxCostUsd: number;
   pricing: ModelPricing;
+  /** Exact provider/model identity covered by `pricing`; production runs refuse any other invoked model. */
+  authorizedModel?: string;
   /** Hard cap written into every request's output-token limit. */
   maxOutputTokensPerCall: number;
   /** Cumulative ledger shared by runs under one authorization. */
@@ -163,6 +165,7 @@ export interface SettleUsage {
   output?: number;
   /** Provider-reported total cost; the guard charges the larger of this and its own price computation. */
   costUsd?: number;
+  modelIdentity?: string;
 }
 
 function writeAtomic(path: string, value: unknown): void {
@@ -519,7 +522,11 @@ export class BudgetGuard {
   /**
    * Replace the oldest pending reservation with actual cost. Without usage the reservation is kept in full (the provider may still bill an errored request).
    */
-  settle(usage: SettleUsage | undefined, reservationId?: number): number {
+  settle(usage: SettleUsage | undefined, reservationId?: number, modelIdentity?: string): number {
+    const settledModel = usage?.modelIdentity ?? modelIdentity;
+    if (this.options.authorizedModel && settledModel !== this.options.authorizedModel) {
+      throw new Error(`provider accounting refused settlement for model ${settledModel ?? "(unknown)"}; authorized model is ${this.options.authorizedModel}`);
+    }
     return this.locking(() => {
       this.assertLease();
       return this.settleLocked(usage, reservationId);
@@ -568,15 +575,18 @@ export class BudgetGuard {
   }
 
   /** Pre-transport step for one request: cap the output-token field, then reserve (or throw) before it leaves the process. */
-  guardPayload(payload: Record<string, unknown>): Record<string, unknown> {
-    return this.guardRequest(payload).payload;
+  guardPayload(payload: Record<string, unknown>, modelIdentity?: string): Record<string, unknown> {
+    return this.guardRequest(payload, modelIdentity).payload;
   }
 
   /**
    * FNXC:AutonomousRunBudget 2026-12-21-03:31:
    * guardPayload plus the reservation id, for requests that settle by id rather than oldest-first (context-compaction summaries run outside the turn's message stream).
    */
-  guardRequest(payload: Record<string, unknown>): { payload: Record<string, unknown>; reservationId: number } {
+  guardRequest(payload: Record<string, unknown>, modelIdentity?: string): { payload: Record<string, unknown>; reservationId: number } {
+    if (this.options.authorizedModel && modelIdentity !== this.options.authorizedModel) {
+      throw new Error(`provider accounting refused model ${modelIdentity ?? "(unknown)"}; authorized model is ${this.options.authorizedModel}`);
+    }
     const capped: Record<string, unknown> = { ...payload };
     const cap = this.options.maxOutputTokensPerCall;
     const fields = ["max_output_tokens", "max_completion_tokens", "max_tokens"].filter((f) => f in capped);

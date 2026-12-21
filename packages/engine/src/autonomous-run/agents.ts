@@ -12,6 +12,7 @@ import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
 import { BUDGET_REFUSAL, BudgetOverrunError, type BudgetGuard } from "./budget.js";
 import { ensureProxyAwareDispatcher } from "./network.js";
 import { classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "./provider-errors.js";
+import { assertAuthorizedModel, authorizedModelIdentity } from "./model-authorization.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
 
@@ -97,6 +98,8 @@ export interface CreateRoleAgentOptions {
   budget?: BudgetGuard;
   /** Tool set; defaults to "coding" for the coder and "readonly" otherwise. The probing reviewer gets "coding" inside a disposable copy. */
   tools?: "coding" | "readonly";
+  /** Exact built-in tools available to this session. */
+  toolsAllowlist?: string[];
   /** FNXC:AutonomousRunIsolation 2026-12-21-11:26: overrides merged into every shell the agent spawns (credential scrub, scratch HOME, egress filter; child-network.ts). */
   env?: NodeJS.ProcessEnv;
 }
@@ -168,7 +171,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   */
   const settleTurn = (usage: PiUsage | undefined, reservationId?: number): number => {
     try {
-      return budget!.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined, reservationId);
+      return budget!.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined, reservationId, options.model ? authorizedModelIdentity(options.model) : undefined);
     } catch (error) {
       if (!(error instanceof BudgetOverrunError)) throw error;
       turn.overrun ??= error.message;
@@ -176,7 +179,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       return error.costUsd;
     }
   };
-  if (budget) installBudgetHook(session, budget, addUsage, settleTurn);
+  if (budget) installBudgetHook(session, budget, addUsage, settleTurn, options.model ? authorizedModelIdentity(options.model) : undefined);
   // Installed after the budget hook so it wraps it: a blocked request is refused before any budget reservation.
   const guard = installRefusalGuard(session);
   /*
@@ -306,14 +309,15 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
  * Now every request that reaches the stream function without the turn hook is guarded here: reserved before transport (refused requests are never sent; Pi then records a failed compaction) and settled by its own reservation id with the response's usage.
  * Pi's prompt-cache warmer is turned off for budgeted sessions: warm requests carry the turn hook (so they are reserved) but never produce a message_end to settle them.
  */
-function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (usage: PiUsage | undefined, cost: number) => void, settleRequest: (usage: PiUsage | undefined, reservationId: number) => number): void {
+function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (usage: PiUsage | undefined, cost: number) => void, settleRequest: (usage: PiUsage | undefined, reservationId: number) => number, authorizedModel?: string): void {
   const agent = (session as unknown as { agent?: PiAgentLike }).agent;
   if (!agent) throw new Error("budget guard requires a Pi agent session with a payload hook");
   (session as unknown as { settingsManager?: { setCacheWarmingMode?: (mode: string) => void } }).settingsManager?.setCacheWarmingMode?.("off");
   const previous = agent.onPayload;
   agent.onPayload = async (payload: unknown, model: unknown) => {
+    const identity = assertAuthorizedModel(authorizedModel, model);
     const value = previous ? ((await previous.call(agent, payload, model)) ?? payload) : payload;
-    return budget.guardPayload(value as Record<string, unknown>);
+    return budget.guardPayload(value as Record<string, unknown>, identity);
   };
   const stream = agent.streamFunction;
   if (typeof stream !== "function") {
@@ -321,12 +325,13 @@ function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (
     return;
   }
   agent.streamFunction = async (model: unknown, context: unknown, requestOptions?: Record<string, unknown>) => {
+    const identity = assertAuthorizedModel(authorizedModel, model);
     if (requestOptions?.onPayload) return stream.call(agent, model, context, requestOptions);
     let reservationId: number | undefined;
     const guarded = await stream.call(agent, model, context, {
       ...requestOptions,
       onPayload: (payload: unknown) => {
-        const request = budget.guardRequest(payload as Record<string, unknown>);
+        const request = budget.guardRequest(payload as Record<string, unknown>, identity);
         reservationId = request.reservationId;
         return request.payload;
       },
@@ -456,6 +461,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
     // FNXC:AutonomousRunSessions 2026-12-21-05:07: discover host Pi extensions once per fn run process (~0.9 s per session otherwise) and replay their provider registrations into each session.
     extensionProviders: "process-cached",
     ...(options.env ? { taskEnv: options.env } : {}),
+    ...(options.toolsAllowlist ? { toolsAllowlist: options.toolsAllowlist } : {}),
     skillSelection: { projectRootDir: options.cwd, requestedSkillNames: [], sessionPurpose: coding ? "merger" : "triage" },
   } as Parameters<typeof createResolvedAgentSession>[0]);
   return wrapSession(created.session, options);

@@ -45,6 +45,12 @@ describe("spending policy", () => {
     expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing: { ...pricing, cachedInputPer1M: 0, longContextThreshold: 200_000, longInputPer1M: 0.2, longOutputPer1M: 0.8 } }, models: all("openai") }, home())).not.toThrow();
   });
 
+  it("refuses paid role models whose costs cannot share one authorized price schedule", () => {
+    const models = all("openai");
+    models.reviewer.modelId = "gpt-5";
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing }, models }, home())).toThrow(/must use the same provider\/model/);
+  });
+
   it.each([
     ["a zero input price", { maxCostUsd: 0.1, pricing: { ...pricing, inputPer1M: 0 } }, /input and output prices must both be positive/],
     ["a zero output price", { maxCostUsd: 0.1, pricing: { ...pricing, outputPer1M: 0 } }, /input and output prices/],

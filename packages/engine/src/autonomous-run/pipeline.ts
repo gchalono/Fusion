@@ -651,7 +651,11 @@ class AutonomousRun {
     if (state.reasoning && policyDiffers(state.reasoning, options.thinkingLevel, options.thinkingLadder)) this.policyIgnored = true;
     state.reasoning ??= initialReasoningState(options.thinkingLevel, options.thinkingLadder);
     if (options.budget) {
-      const budgetOptions: BudgetOptions = { ...options.budget, runRecordPath: join(state.runDir, "budget.json") };
+      const budgetOptions: BudgetOptions = {
+        ...options.budget,
+        ...(options.models?.planner ? { authorizedModel: `${options.models.planner.provider}/${options.models.planner.modelId}` } : {}),
+        runRecordPath: join(state.runDir, "budget.json"),
+      };
       this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
         this.state.budget = { ...snapshot, maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
       });

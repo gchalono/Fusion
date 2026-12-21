@@ -80,4 +80,11 @@ export function assertSpendingPolicy(options: { budget?: Partial<Pick<BudgetOpti
   if (!options.budget) throw new SpendingPolicyError(`refusing a paid run without a spending ceiling: ${reason}. Pass --max-cost-usd with --price-input and --price-output (USD per 1M tokens), or use an offline mock/loopback provider for every role.`);
   const problem = pricingProblem(options.budget);
   if (problem) throw new SpendingPolicyError(`refusing a paid run without reliable pricing: ${problem}; ${reason}.`);
+  const identities = new Set(ROLES.map((role) => {
+    const model = options.models?.[role];
+    return model ? `${model.provider}/${model.modelId}` : "";
+  }));
+  if (identities.size !== 1 || identities.has("")) {
+    throw new SpendingPolicyError("one explicit price schedule is configured for this run; planner, coder, and reviewer must use the same provider/model so every reservation is priced against the authorized identity");
+  }
 }

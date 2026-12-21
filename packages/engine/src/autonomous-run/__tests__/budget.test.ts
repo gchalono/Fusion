@@ -36,6 +36,15 @@ describe("BudgetGuard", () => {
     expect(guard.guardPayload({ messages: [], max_tokens: 500 }).max_tokens).toBe(500);
   });
 
+  it("rejects reservations and settlements without the exact priced model identity", () => {
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-model");
+    expect(() => guard.guardRequest({ messages: [] }, "anthropic/claude-sonnet")).toThrow(/authorized model/);
+    expect(guard.snapshot().reservations).toBe(0);
+    const request = guard.guardRequest({ messages: [] }, "openai/gpt-4.1");
+    expect(() => guard.settle({ input: 1, output: 1, modelIdentity: "anthropic/claude-sonnet" }, request.reservationId)).toThrow(/authorized model/);
+    expect(guard.settle({ input: 1, output: 1, modelIdentity: "openai/gpt-4.1" }, request.reservationId)).toBeGreaterThan(0);
+  });
+
   it("charges cache writes at the cache-write rate and never less than the provider-reported cost", () => {
     // FNXC:AutonomousRunBudget 2026-12-20-23:22: regression for the first live GPT-6 Luna call (3 input, 18015 cache-write, 5 output tokens; provider total $0.002254675).
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 256 }, "r1");
