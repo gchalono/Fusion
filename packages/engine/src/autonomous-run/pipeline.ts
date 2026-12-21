@@ -550,7 +550,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   await mkdir(runDir, { recursive: true });
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
   const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
-  let state: RunState = decided ?? prior
+  const state: RunState = decided ?? prior
     ?? {
       version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
       phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
