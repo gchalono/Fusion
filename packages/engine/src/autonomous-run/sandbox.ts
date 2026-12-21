@@ -162,7 +162,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-printf %s "$HIDDEN" | while IFS= read -r p; do mount -o remount,ro,nosuid,nodev "$p" || exit 125; done
+printf %s "$HIDDEN" | while IFS= read -r p; do mount -o remount,bind,ro,nosuid,nodev "$p" || exit 125; done
 mount -t tmpfs -o mode=0755,size=1m,nosuid fusion-dev "$N/dev"
 for d in @DEVICES@; do if [ -e "/dev/$d" ]; then touch "$N/dev/$d"; mount --bind "/dev/$d" "$N/dev/$d"; fi; done
 mkdir "$N/dev/shm" "$N/dev/pts"
@@ -195,7 +195,8 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
   if (capability.kind === "unshare") {
     return {
       file: capability.executable,
-      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--fork", "--kill-child", "--", "/bin/sh", "-c", UNSHARE_SCRIPT, "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), ...(entry ? [`g:${metadata}`] : []), "--", command, WORKER_POLICY, spec.venv ?? ""],
+      // FNXC:AutonomousRunSandbox 2026-12-21-23:32: master mandate priority 4 requires private IPC and UTS namespaces as well (bwrap's --unshare-all already has them); the strict isolation preflight rejects a worker that shares either.
+      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--ipc", "--uts", "--fork", "--kill-child", "--", "/bin/sh", "-c", UNSHARE_SCRIPT, "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), ...(entry ? [`g:${metadata}`] : []), "--", command, WORKER_POLICY, spec.venv ?? ""],
     };
   }
   const args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc"];

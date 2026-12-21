@@ -3,7 +3,7 @@
  * Codex acceptance F6: a reviewer reproduction must not write outside its disposable copy (through a symlink or an absolute path), read the controller's run directory or real HOME, reach the network or inherit credentials; with no OS sandbox it must fail closed unless the operator opted in.
  * The isolation cases need a working sandbox on the host; they are skipped, with the detection's reason in the suite title, only when detection finds none. Detection and the fail-closed path are tested on every host through seams.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -279,6 +279,18 @@ describe.skipIf(host.kind === "none")(`runSandboxed boundaries (host: ${host.kin
     expect(readFileSync(join(dir, "inside"), "utf8")).toBe("ok");
     expect(readFileSync(join(root, "ledger"), "utf8")).toBe("reserved");
     expect(existsSync(join(root, "planted")) || existsSync(join(root, "abs"))).toBe(false);
+  });
+
+  it("runs in private user, mount, PID, network, IPC and UTS namespaces", async () => {
+    const kinds = ["user", "mnt", "pid", "net", "ipc", "uts"];
+    const outside = Object.fromEntries(kinds.map((k) => [k, readlinkSync(`/proc/self/ns/${k}`)]));
+    const result = await run(`for k in ${kinds.join(" ")}; do printf '%s=%s\\n' "$k" "$(readlink /proc/self/ns/$k)"; done`);
+    expect(result.exitCode).toBe(0);
+    const inside = Object.fromEntries(result.output.trim().split("\n").map((line) => line.split("=")));
+    for (const k of kinds) {
+      expect(inside[k], k).toMatch(/^[a-z]+:\[\d+\]$/);
+      expect(inside[k], k).not.toBe(outside[k]);
+    }
   });
 
   it("denies socket creation even on loopback", async () => {
