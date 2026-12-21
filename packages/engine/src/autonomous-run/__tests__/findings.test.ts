@@ -75,7 +75,7 @@ describe("validateFindings", () => {
     const dir = await workspace();
     process.env.FUSION_FINDINGS_TEST_API_KEY = "secret-value";
     try {
-      const [finding] = await validateFindings(one({ reproduction: 'test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir });
+      const [finding] = await validateFindings(one({ reproduction: 'test -f value.txt && test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir });
       expect(finding!.validation).toMatchObject({ status: "not_reproduced" });
     } finally {
       delete process.env.FUSION_FINDINGS_TEST_API_KEY;
@@ -84,13 +84,13 @@ describe("validateFindings", () => {
 
   it("treats a command that cannot be found or executed as unverified, not confirmed", async () => {
     const dir = await workspace();
-    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz" }), { workspaceDir: dir });
+    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz value.txt" }), { workspaceDir: dir });
     expect(finding!.validation).toMatchObject({ status: "unverified", exitCode: 127 });
   });
 
   it("treats a timeout as unverified (fail closed)", async () => {
     const dir = await workspace();
-    const [finding] = await validateFindings(one({ reproduction: "sleep 5" }), { workspaceDir: dir, timeoutMs: 200 });
+    const [finding] = await validateFindings(one({ reproduction: "sleep 5; grep -q 42 value.txt" }), { workspaceDir: dir, timeoutMs: 200 });
     expect(finding!.validation).toMatchObject({ status: "unverified", timedOut: true });
   });
 
@@ -98,8 +98,8 @@ describe("validateFindings", () => {
     const dir = await workspace();
     const calls: string[] = [];
     const run = async (command: string) => { calls.push(command); return { command, exitCode: 1, timedOut: false, output: "", durationMs: 1 }; };
-    const findings = await validateFindings(parseFindings([full({ reproduction: "a" }), full({ reproduction: "b" }), full({ reproduction: "c" })], 3, 1)!, { workspaceDir: dir, maxRuns: 2, run });
-    expect(calls).toEqual(["a", "b"]);
+    const findings = await validateFindings(parseFindings([full({ reproduction: "grep a value.txt" }), full({ reproduction: "grep b value.txt" }), full({ reproduction: "grep c value.txt" })], 3, 1)!, { workspaceDir: dir, maxRuns: 2, run });
+    expect(calls).toEqual(["grep a value.txt", "grep b value.txt"]);
     expect(findings.map((f) => f.validation!.status)).toEqual(["confirmed", "confirmed", "unverified"]);
   });
 
