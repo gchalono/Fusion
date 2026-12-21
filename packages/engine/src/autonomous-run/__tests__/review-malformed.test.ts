@@ -85,7 +85,7 @@ function scratchRepo(): string {
   return dir;
 }
 
-async function run(reviews: string[]) {
+async function run(reviews: string[], plannerError?: string) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
   const events: string[] = [];
@@ -95,7 +95,7 @@ async function run(reviews: string[]) {
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
         if (options.role === "coder") {
           coderPrompts.push(text);
           writeFileSync(join(options.cwd, "value.txt"), "42\n");
@@ -140,4 +140,13 @@ describe("pipeline: malformed reviewer answers", () => {
     expect(r.coderPrompts).toHaveLength(1);
     expect(r.state.reviews.at(-1)?.escalation).toContain("contains no JSON, so it was not re-requested");
   });
+});
+
+
+it("does not act on a syntactically valid plan from a failed planner turn", async () => {
+  const r = await run([], "planner exceeded tool limit");
+  expect(r.state.outcome).toBe("failed");
+  expect(r.state.plan).toBeUndefined();
+  expect(r.coderPrompts).toHaveLength(0);
+  expect(r.reviewerPrompts).toHaveLength(0);
 });
