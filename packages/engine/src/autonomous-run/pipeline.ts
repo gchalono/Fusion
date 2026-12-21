@@ -15,7 +15,7 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
-import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
+import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
@@ -799,6 +799,11 @@ class AutonomousRun {
       await this.emit("provider-refusal", `${agent.role}: the provider refused the request on policy grounds; the run stops for operator review`, agent.role);
       throw new RunFailure(`${agent.role} provider refusal: ${result.error}`, "failed", false, failureClass);
     }
+    if (result.error?.includes(BUDGET_OVERRUN)) {
+      // FNXC:AutonomousRunBudget 2026-12-21-19:12: an actual cost above its reservation is recorded as an overrun (state.budget.overruns/overrunUsd, events.jsonl, report.md) and stops the run; the guard refuses every later request in this process.
+      await this.emit("budget-overrun", `${agent.role}: ${result.error}`, agent.role);
+      throw new RunFailure(`spending guard overrun: ${result.error}`, "budget_exhausted", undefined, "budget");
+    }
     if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
     // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
@@ -845,6 +850,12 @@ class AutonomousRun {
     } finally {
       this.restoreEnv?.();
       await this.coder?.dispose();
+      // Release the run id's spending lease so a later resume (in this process or another) can take it; recorded spend stays.
+      try {
+        this.budget?.close();
+      } catch (error) {
+        await this.emit("budget-lease", `could not release the spending lease: ${error instanceof Error ? error.message : String(error)}`).catch(() => {});
+      }
       if (this.egress && this.egress.refusedTotal() > this.egress.refusals.length) {
         await this.emit("egress-refused", `${this.egress.refusedTotal() - this.egress.refusals.length} further refused request(s) were counted but not recorded individually`).catch(() => {});
       }

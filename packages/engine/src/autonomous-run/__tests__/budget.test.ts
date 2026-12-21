@@ -58,12 +58,13 @@ describe("BudgetGuard", () => {
   it("shares one ceiling across runs through the ledger", () => {
     const ledgerPath = join(mkdtempSync(join(tmpdir(), "fusion-budget-")), "ledger.json");
     const a = new BudgetGuard({ maxCostUsd: 2, pricing, maxOutputTokensPerCall: 1000, ledgerPath, ledgerCeilingUsd: 2 }, "run-a");
-    a.reserve(1000, 1000);
+    a.reserve(1_000_000, 2_000_000); // $1.125 worst case
     a.settle({ input: 1_000_000, output: 2_000_000 }); // $1.10
     const b = new BudgetGuard({ maxCostUsd: 2, pricing, maxOutputTokensPerCall: 1000, ledgerPath, ledgerCeilingUsd: 2 }, "run-b");
     expect(b.priorLedgerUsd).toBeCloseTo(1.1, 10);
     expect(b.limitUsd).toBeCloseTo(0.9, 10);
-    // Resuming run-a keeps its own committed spend against it.
+    // Resuming run-a (after it released its lease) keeps its own committed spend against it.
+    a.close();
     const aResumed = new BudgetGuard({ maxCostUsd: 2, pricing, maxOutputTokensPerCall: 1000, ledgerPath, ledgerCeilingUsd: 2 }, "run-a");
     expect(aResumed.snapshot().committedUsd).toBeCloseTo(1.1, 10);
     expect(aResumed.remainingUsd()).toBeCloseTo(0.9, 10);

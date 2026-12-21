@@ -99,7 +99,8 @@ const scenarios: Record<string, RecoveryScenario> = {
   compaction: {
     first: {
       planner: [plan(UNITTEST)],
-      coder: [...writeAll, ..."abcdef".split("").map((c) => bash(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20 } }],
+      coder: [...writeAll, ..."abcdef".split("").map((c) => bash(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20, cached_tokens: 110000 } }],
+      // FNXC:AutonomousRunBudget 2026-12-21-19:58: 110k of the reported 120k prompt tokens are cache hits, so the billed cost stays within the request's reservation (an actual cost above it is a spending-guard overrun that stops the run).
       summarizer: ["CRASH"],
     },
     resume: { coder: [say("Everything is in place.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
