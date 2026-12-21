@@ -2,6 +2,7 @@
  * FNXC:AutonomousRun 2026-12-20-21:27:
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +12,8 @@ import { describe, expect, it, vi } from "vitest";
 const engine = vi.hoisted(() => ({ runAutonomousTask: vi.fn(), loadRunState: vi.fn() }));
 vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<typeof import("@fusion/engine")>()), runAutonomousTask: engine.runAutonomousTask, loadRunState: engine.loadRunState }));
 
-import { DecisionError } from "@fusion/engine";
-import { parseRunArgs, runRunCommand } from "../run.js";
+import { DecisionError, SpendingPolicyError, defaultRunsRoot } from "@fusion/engine";
+import { parseRunArgs, resumeHint, runRunCommand } from "../run.js";
 
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {
@@ -159,11 +160,99 @@ describe("runRunCommand exit codes", () => {
     log.mockRestore();
   });
 
+  it("never prints the resume hint for tradeoff_required or in --json mode", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // tradeoff_required is resumable only with --decision; it gets its own "Decision required" line instead.
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("tradeoff_required"), phase: "coding", pendingInterrupt: { id: "i1" } }, reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(quiet)).toBe(3);
+    expect(log.mock.calls.flat().join("\n")).not.toContain("--resume");
+    log.mockClear();
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("timed_out"), phase: "coding" }, reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(["--repo", "x", "--task", "y", "--json"])).toBe(1);
+    const out = log.mock.calls.flat().join("\n");
+    expect(JSON.parse(out).outcome).toBe("timed_out");
+    expect(out).not.toContain("Resumable");
+    log.mockRestore();
+  });
+
+  it("returns 2 with the policy message when a paid run is refused for lacking a ceiling", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    engine.runAutonomousTask.mockRejectedValueOnce(new SpendingPolicyError("refusing a paid run without a spending ceiling"));
+    expect(await runRunCommand(quiet)).toBe(2);
+    expect(error.mock.calls.flat().join("\n")).toContain("refusing a paid run without a spending ceiling");
+    error.mockRestore();
+  });
+
   it("returns 2 for an invalid or missing decision without running anything", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     engine.runAutonomousTask.mockRejectedValueOnce(new DecisionError("invalid decision for abc: \"choice\" must be one of: A, B, reject"));
     expect(await runRunCommand(quiet)).toBe(2);
     expect(error.mock.calls.flat().join("\n")).toContain("must be one of");
     error.mockRestore();
+  });
+});
+
+describe("resumeHint", () => {
+  const offline = { planner: "mock/scripted", coder: "mock/scripted", reviewer: "mock/scripted" };
+  const paid = { planner: "openai/gpt-6-luna", coder: "openai/gpt-6-luna", reviewer: "openai/gpt-6-luna" };
+  const run = (fields: Record<string, unknown>) => ({ runId: "r", runDir: join(defaultRunsRoot(), "r"), repo: "x", task: "y", phase: "coding", outcome: "timed_out", models: offline, ...fields }) as never;
+
+  it("prints only the run id for an offline run under the default runs root", () => {
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, failureReason: "coder model error: 500" }))).toEqual([expect.stringMatching(/^Resumable \(.+\): fn run --resume r$/)]);
+  });
+
+  it("names a non-default runs directory so the command finds the run", () => {
+    const [line] = resumeHint(run({ runDir: "/srv/fusion runs/r" }))!;
+    expect(line).toMatch(/fn run --resume r --runs-dir '\/srv\/fusion runs'$/);
+  });
+
+  it("quotes shell metacharacters in the run id and runs directory so a pasted command runs nothing", () => {
+    const dir = "/srv/a'b $HOME `id`";
+    const [line] = resumeHint(run({ runId: "r'$x`id`", runDir: join(dir, "r'$x`id`") }), "/srv/default")!;
+    const command = line.replace(/^Resumable \(.+\): /, "");
+    // Each argument is single-quoted with embedded quotes escaped; bash -c prints exactly the original strings.
+    const echoed = execFileSync("bash", ["-c", `set -- ${command.replace(/^fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+    expect(echoed).toEqual(["--resume", "r'$x`id`", "--runs-dir", dir]);
+    // A lone `$` or `'` (no space to force quoting) must still be quoted.
+    for (const [id, root] of [["r$HOME", "/srv/it's"], ["it's", "/srv/$HOME"]]) {
+      const [only] = resumeHint(run({ runId: id, runDir: join(root, id) }), "/srv/default")!;
+      const args = execFileSync("bash", ["-c", `set -- ${only.replace(/^Resumable \(.+\): fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+      expect(args).toEqual(["--resume", id, "--runs-dir", root]);
+    }
+  });
+
+  it("compares runs directories by resolved path, not raw text", () => {
+    expect(resumeHint(run({ runDir: "/srv/runs/r" }), "/srv/runs/")![0]).toMatch(/fn run --resume r$/);
+  });
+
+  it("treats a malformed recorded model as paid", () => {
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, models: { ...offline, coder: "mock" } }))![0]).toContain("--max-cost-usd");
+  });
+
+  it("asks for the ceiling and prices again for a paid run, and the filled-in command passes argument validation", () => {
+    const lines = resumeHint(run({ outcome: "failed", failureRecoverable: true, models: paid }))!;
+    expect(lines[0]).toContain("--max-cost-usd <usd> --price-input <usd-per-1M> --price-output <usd-per-1M>");
+    expect(lines[1]).toMatch(/never inherits spending authorization/);
+    const filled = lines[0].replace(/^Resumable \(.+\): fn run /, "").replace("<usd>", "0.10").replace(/<usd-per-1M>/g, "1").split(" ");
+    const parsed = parseRunArgs(filled);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options?.budget?.maxCostUsd).toBe(0.1);
+  });
+
+  it("treats a run with an unrecorded or default role model as paid", () => {
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, models: { ...offline, reviewer: "default" } }))![0]).toContain("--max-cost-usd");
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, models: undefined }))![0]).toContain("--max-cost-usd");
+  });
+
+  it("notes that a timed-out run's time limit is not carried over", () => {
+    expect(resumeHint(run({ outcome: "timed_out" }))!.join("\n")).toContain("--max-duration-minutes");
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true }))!.join("\n")).not.toContain("--max-duration-minutes");
+  });
+
+  it("gives no hint for success, tradeoff_required or a run the engine would refuse", () => {
+    expect(resumeHint(run({ outcome: "success", phase: "done" }))).toBeUndefined();
+    expect(resumeHint(run({ outcome: "tradeoff_required", pendingInterrupt: { id: "i1" } }))).toBeUndefined();
+    expect(resumeHint(run({ outcome: "blocked" }))).toBeUndefined();
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: false }))).toBeUndefined();
   });
 });

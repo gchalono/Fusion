@@ -204,6 +204,7 @@ The coder instruction being executed is stored verbatim. The spending guard writ
   - `blocked`;
   - a provider policy refusal (see below);
   - terminal failures: repairs exhausted, no changes, a modified differential base, a workspace changed after approval, or a missing workspace. State files from before this change carry no classification, so their failures are treated as terminal.
+- *Resume hint:* after a resumable failure the CLI prints the command to continue it, with `--runs-dir` when the run is not under the default runs root. A resume inherits the run's models and delivery intent, but never its spending ceiling, prices, budget ledger or time limit, so for a paid run the hint shows `--max-cost-usd`/`--price-input`/`--price-output` as placeholders to fill in, and for a timed-out run it notes that `--max-duration-minutes` must be given again. Without a ceiling a paid resume exits 2 with the policy message.
 - *Operator decision first:* `tradeoff_required` resumes only with `--decision` (see below). Because `--max-cost-usd` covers the whole run, raise it on the decision resume if the earlier attempts used most of it.
 
 **Every run records its provenance.**
