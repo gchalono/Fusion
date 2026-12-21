@@ -43,6 +43,18 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   lines.push("");
 
+  if (state.differential) {
+    lines.push("## Behavioral differential (base vs candidate, run by the controller)", "");
+    if (state.differential.disabledReason) lines.push(`Disabled: ${state.differential.disabledReason}`);
+    else {
+      lines.push(`Spec source: ${state.differential.source}. Self-check (base vs base): ${state.differential.selfCheck?.checked ?? 0} inputs, ${state.differential.selfCheck?.passed ? "clean" : "FAILED"}.`);
+      for (const [i, d] of (state.differentials ?? []).entries()) lines.push(`- run ${i + 1}: ${d.passed ? "PASSED" : "FAILED"}, ${d.checked} inputs in ${d.seconds}s${d.error ? ` (${d.error.slice(0, 160)})` : ""}`);
+      const last = state.differentials?.at(-1);
+      if (last) lines.push("", "```", last.text, "```");
+    }
+    lines.push("");
+  }
+
   lines.push("## Independent review", "");
   if (state.reviews.length === 0) lines.push("No review was performed.");
   for (const r of state.reviews) {

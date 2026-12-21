@@ -1,0 +1,29 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..b44fe6d 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -861,6 +861,24 @@ class Parser(object):
+         if not fill:
+             fill = " "
+ 
++        # An untyped field without width or precision is an unrestricted
++        # wildcard. Keep fill characters out of the boundary where alignment
++        # adds padding so that padding and field content cannot overlap during
++        # backtracking. Preserve the opposite boundary as field content.
++        if (
++            not type
++            and not format.get("width")
++            and not format.get("precision")
++            and align in ("<", ">", "^")
++        ):
++            fill_class = re.escape(fill)
++            if align == ">":
++                s = r"[^%s].*?" % fill_class
++            elif align == "<":
++                s = r".*?[^%s]" % fill_class
++            else:
++                s = r"[^%s](?:.*?[^%s])?" % (fill_class, fill_class)
++
+         # Place into a group now - this captures the value we want to keep.
+         # Everything else from now is just padding to be stripped off
+         if wrap:

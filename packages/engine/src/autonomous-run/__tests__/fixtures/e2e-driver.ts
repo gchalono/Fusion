@@ -40,9 +40,13 @@ function roleOf(request: FakeRequest): Role {
   return "coder";
 }
 
-const plan = (verifyCommand: string | null) => ({
-  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null }) + "\n```",
+const plan = (verifyCommand: string | null, differential: unknown = null) => ({
+  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
+// Planner-authored behavioral differential: add() must keep its original results.
+const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
+// Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
+const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
 const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
 const say = (text: string): FakeTurn => ({ text });
@@ -149,6 +153,25 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { maxReviewRounds: 2, push: true },
   },
+  // Tests pass but add() regressed: the controller's differential check catches it and the counterexample drives a repair.
+  differential: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [
+        write("calc.py", CALC_REGRESSED),
+        write("test_calc.py", TEST),
+        write("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"),
+        say("STATUS: DONE"),
+        // repair turn driven by the differential counterexample
+        write("calc.py", CALC_FIXED),
+        say("Restored add().\nSTATUS: DONE"),
+      ],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true, reviewMode: "static" },
+  },
   "repair-exhausted": {
     seed: SEED,
     task: TASK,
@@ -215,6 +238,8 @@ const result = {
   coderSawBaseDiff: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("> def subtract")),
   reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),
   reviewerToldOfBase: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("UNMODIFIED checkout of the base revision")),
+  coderSawCounterexample: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("candidate: returns -2")),
+  reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);

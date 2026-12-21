@@ -86,6 +86,21 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  it("runs the planner's behavioral differential after passing tests and repairs a regression the tests missed", () => {
+    const r = runScenario("differential");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differential.source).toBe("planner");
+    expect(r.state.differential.selfCheck.passed).toBe(true);
+    // Unit tests passed both times; the differential failed once (add(-1, 1): 0 -> -2), then passed after the repair.
+    expect(r.state.verifications.map((v: any) => v.passed)).toEqual([true, true]);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
+    expect(r.coderSawCounterexample).toBe(true);
+    expect(r.reviewerSawDifferential).toBe(true);
+    expect(r.state.plan.acceptanceCriteria.at(-1)).toMatch(/^Behavior preservation/);
+    expect(r.report).toContain("Behavioral differential");
+    expect(r.files["calc.py"]).toContain("return a + b\n");
+  });
+
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");

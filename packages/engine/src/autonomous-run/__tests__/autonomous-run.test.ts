@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
 import { extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
+import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled } from "../pipeline.js";
 import { isPythonProject } from "../python-env.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
@@ -232,5 +233,21 @@ describe("python project detection", () => {
     expect(isPythonProject(make(["expense_tracker/cli.py", "README.md"]))).toBe(true);
     expect(isPythonProject(make(["package.json", "src/index.js"]))).toBe(false);
     expect(isPythonProject(make(["node_modules/x/setup.py"]))).toBe(false);
+  });
+});
+
+describe("differential spec validation", () => {
+  it("normalises defaults and clamps limits", () => {
+    const spec = normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], timeoutMs: 1, maxExamples: 10 ** 9 });
+    expect(spec).toMatchObject({ language: "python", setup: "", exceptions: "type", seed: 0, timeoutMs: 50, maxExamples: 20_000, permitted: [] });
+  });
+
+  it("rejects specs the driver could not run, with a message naming the problem", () => {
+    expect(() => normalizeDifferentialSpec({ examples: [{}] })).toThrow(/"call"/);
+    expect(() => normalizeDifferentialSpec({ call: "f()" })).toThrow(/inputs.*examples/);
+    expect(() => normalizeDifferentialSpec({ call: "f(x)", inputs: { x: { strings: {} } } })).toThrow(/inputs.x: unknown generator "strings"/);
+    expect(() => normalizeDifferentialSpec({ call: "f(x)", inputs: { x: { oneOf: [{ text: {} }, { bogus: 1 }] } } })).toThrow(/oneOf\[1\]/);
+    expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], permitted: [{ id: "a", when: "True" }] })).toThrow(/permitted\[0\]/);
+    expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], language: "ruby" })).toThrow(/not supported/);
   });
 });
