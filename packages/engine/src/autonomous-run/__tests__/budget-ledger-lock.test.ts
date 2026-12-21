@@ -60,6 +60,18 @@ describe("ledger lock", () => {
     expect(existsSync(`${ledger}.lock`)).toBe(true);
   });
 
+  it("does not take over an aged lock held by a live process", () => {
+    const ledger = ledgerPath();
+    const lock = `${ledger}.lock`;
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, at: 0, token: "live-aged-holder" }));
+    const old = new Date(0);
+    utimesSync(lock, old, old);
+    let ran = false;
+    expect(() => withLedgerLock(ledger, () => (ran = true), 0)).toThrow(/locked by process/);
+    expect(ran).toBe(false);
+    expect(JSON.parse(readFileSync(lock, "utf8")).token).toBe("live-aged-holder");
+  });
+
   it("never removes a lock that another process took over while the critical section ran", () => {
     const ledger = ledgerPath();
     const successor = JSON.stringify({ pid: process.ppid, at: Date.now(), token: "successor" });

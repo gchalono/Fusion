@@ -176,10 +176,9 @@ function writeAtomic(path: string, value: unknown): void {
  * FNXC:AutonomousRunBudget 2026-12-21-11:07:
  * Audit finding "concurrent budget over-authorization" (independently reproduced): each guard read the shared ledger once at start-up, so two runs started together each saw the whole ceiling as available and could both spend it; ledger writes were unlocked read-modify-write, so concurrent settlements lost each other's spend.
  * Every reservation, settlement and refusal now holds an exclusive lock file (`<ledger>.lock`, created with O_EXCL) and re-reads the other runs' committed and pending spend before deciding, so all runs sharing a ledger share one ceiling.
- * A lock whose holder process is gone (same host) or that is older than LOCK_STALE_MS is taken over; a live holder is waited for up to LOCK_WAIT_MS, after which the request is refused rather than sent without the lock.
+ * A lock is taken over only when its recorded holder process is gone. A live holder is never displaced based on elapsed time: after LOCK_WAIT_MS a contender is refused rather than risking two simultaneous writers.
  * Known limit: lock files are host-local; runs on different machines must not share one ledger file over a network filesystem.
  */
-const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -260,10 +259,8 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
     let raw = "";
-    let ageMs = 0;
     try {
       raw = readFileSync(lock, "utf8");
-      ageMs = Date.now() - statSync(lock).mtimeMs;
     } catch {
       continue; // released between our attempt and the read
     }
@@ -273,7 +270,7 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
     } catch {
       holder = undefined; // being written; judged by age only
     }
-    if ((holder !== undefined && !processAlive(holder)) || ageMs > LOCK_STALE_MS) {
+    if (holder !== undefined && !processAlive(holder)) {
       // Take over a stale lock only if it is still the one we judged stale, serialized with every other taker and releaser.
       if (breakLockIfUnchanged(lock, raw)) continue;
     }
