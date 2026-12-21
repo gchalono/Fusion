@@ -206,6 +206,18 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
+  // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
+  "budget-digits": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 99000 } }],
+      // The first coder request is refused before it is sent, so no coder turn is scripted.
+      coder: [],
+      reviewer: [],
+    },
+    options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
+  },
   // Stalled review (1 -> 1 finding at the round limit) earns one redesign round; coder and probing reviewer both read the unmodified base checkout.
   stall: {
     seed: SEED,

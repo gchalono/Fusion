@@ -301,9 +301,19 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.outcome).toBe("budget_exhausted");
     expect(r.requestCount).toBe(1);
     expect(r.leftover.coder).toBe(2);
-    expect(r.state.budget.refused).toBeGreaterThanOrEqual(1);
+    // A refusal is deterministic: the runtime must not retry it (each retry would be refused again).
+    expect(r.state.budget.refused).toBe(1);
     expect(r.state.budget.committedUsd).toBeLessThanOrEqual(0.0115);
     expect(r.outputCaps).toEqual([1000]);
+    expect(r.remoteBranches).toEqual(["main"]);
+  });
+
+  it("fails fast on a refusal whose amounts look like an HTTP status, without the runtime retrying it", () => {
+    const r = runScenario("budget-digits");
+    expect(r.state.failureReason).toMatch(/limit \$0\.0500/);
+    expect(r.state.outcome).toBe("budget_exhausted");
+    expect(r.state.budget.refused).toBe(1);
+    expect(r.requestCount).toBe(1);
     expect(r.remoteBranches).toEqual(["main"]);
   });
 

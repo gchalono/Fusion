@@ -71,9 +71,15 @@ interface LedgerFile {
 
 export const BUDGET_REFUSAL = "FUSION_BUDGET_EXHAUSTED";
 
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-04:33:
+ * The refusal reaches Pi as a provider error, and Pi retries any error whose text matches its transient pattern, which includes bare HTTP status digits ("429", "500", "503") that dollar amounts like $0.050000 contain.
+ * "out of budget" is in Pi's non-retryable provider-limit vocabulary, which is checked before the transient pattern, so turns and compaction summaries fail fast instead of being retried.
+ * Pi does not document that word list; budget-refusal-retry.test.ts runs Pi's real classifier, so a Pi upgrade that drops the phrase fails that test.
+ */
 export class BudgetExceededError extends Error {
   constructor(message: string) {
-    super(`${BUDGET_REFUSAL}: ${message}`);
+    super(`${BUDGET_REFUSAL}: out of budget: ${message}`);
     this.name = "BudgetExceededError";
   }
 }
