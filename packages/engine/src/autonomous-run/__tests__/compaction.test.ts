@@ -50,6 +50,16 @@ function fakeSession(summaryUsage = { input: 1200, output: 300 }) {
 const base = { role: "coder" as const, cwd: "/tmp", systemPrompt: "", turnTimeoutMs: 1000, maxToolCallsPerTurn: 3 };
 
 describe("budgeted context compaction", () => {
+  it("blocks an unpriced model before the mock provider transport is invoked", async () => {
+    const budget = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 4000, authorizedModel: "openai/gpt-4.1" }, "r-model-mismatch");
+    const fake = fakeSession();
+    wrapSession(fake.session, { ...base, model: { provider: "openai", modelId: "gpt-4.1" }, budget });
+    await expect(fake.agent.streamFunction({ provider: "anthropic", id: "claude-sonnet" }, {}, {})).rejects.toThrow(/unpriced model/);
+    expect(fake.sent).toHaveLength(0);
+    expect(budget.snapshot().reservations).toBe(0);
+    budget.close();
+  });
+
   it("reserves a summary request before transport and settles it by its own reservation with the response usage", async () => {
     const budget = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 16_000 }, "r1");
     const fake = fakeSession();
