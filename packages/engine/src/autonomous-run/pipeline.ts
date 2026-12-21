@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
-import { createPullRequest, findOpenPullRequest } from "./github.js";
+import { createPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
@@ -40,7 +40,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -1817,6 +1817,12 @@ class AutonomousRun {
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
       await this.save();
+    } else {
+      // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. A push recorded by an earlier process is re-read from the remote; the branch may have moved or vanished while the run was stopped, and a pull request must only ever be opened for the delivered commit.
+      const remoteHead = await remoteBranchHead(delivery);
+      if (remoteHead !== this.state.commit) {
+        throw new RunFailure(`refusing to continue delivery: origin/${ws.branch} now points at ${remoteHead || "nothing"}, not the delivered commit ${this.state.commit}; inspect the remote branch and start a new run`);
+      }
     }
     if (this.options.pr && !this.state.prUrl) {
       const gh = parseGitHubRepo(ws.repo);
@@ -1825,11 +1831,15 @@ class AutonomousRun {
         return;
       }
       const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
-      if (existingPr) await this.emit("pr-recovered", `${existingPr} was opened before the run was interrupted`);
-      this.state.prUrl = existingPr ?? await createPullRequest({
+      if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
+      const pr = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
       }, delivery.dir);
+      // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. The run reports a pull request only when GitHub says it is exactly the delivered commit, from this repository's run branch, into the run's base, with the requested draft state; anything else fails closed and names the URL for the operator to inspect.
+      const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit: this.state.commit, draft: Boolean(this.options.draftPr) });
+      if (problems.length > 0) throw new RunFailure(`refusing to report pull request ${pr.url}: ${problems.join("; ")}`);
+      this.state.prUrl = pr.url;
       await this.emit("pr", this.state.prUrl);
     }
     await this.complete("delivering");
