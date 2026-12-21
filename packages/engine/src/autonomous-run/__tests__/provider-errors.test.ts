@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { createRoleAgent, emptyUsage, type RoleAgent } from "../agents.js";
 import { BUDGET_REFUSAL } from "../budget.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
-import { classifyProviderError } from "../provider-errors.js";
+import { classifyProviderError, classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "../provider-errors.js";
 import { renderReport } from "../report.js";
 
 // DealSpec DS-00 attempt ac01 (planner call 6).
@@ -55,6 +55,52 @@ describe("classifyProviderError", () => {
   });
 });
 
+/**
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-07:54:
+ * Structured evidence first: the provider's raw stop reason, then the error body code/type and HTTP status in Pi's `<status>: <JSON body>` rendering, then wording.
+ * Policy evidence from any source wins over status codes and retry wording.
+ */
+describe("classifyProviderFailure", () => {
+  const pi = (status: number, body: object) => `${status}: ${JSON.stringify(body)}`;
+  it.each<[string, Parameters<typeof classifyProviderFailure>[0], ProviderFailureClassification]>([
+    ["OpenAI content_filter stop", { stopReason: "error", rawStopReason: "content_filter", errorMessage: "Provider finish_reason: content_filter" }, { failureClass: "policy_refusal", basis: "stop_reason", detail: "content_filter" }],
+    ["OpenAI Responses incomplete content_filter", { stopReason: "error", rawStopReason: "incomplete.content_filter", errorMessage: "Response incomplete: content_filter" }, { failureClass: "policy_refusal", basis: "stop_reason", detail: "incomplete.content_filter" }],
+    ["Anthropic refusal stop with a custom explanation", { stopReason: "error", rawStopReason: "refusal", errorMessage: "I can't assist with that." }, { failureClass: "policy_refusal", basis: "stop_reason", detail: "refusal" }],
+    ["Gemini SAFETY stop", { stopReason: "error", rawStopReason: "SAFETY", errorMessage: "Provider stopped with: SAFETY" }, { failureClass: "policy_refusal", basis: "stop_reason", detail: "SAFETY" }],
+    ["Bedrock guardrail stop", { stopReason: "error", rawStopReason: "guardrail_intervened", errorMessage: "Provider stopped with: guardrail_intervened" }, { failureClass: "policy_refusal", basis: "stop_reason", detail: "guardrail_intervened" }],
+    ["Gemini malformed function call", { stopReason: "error", rawStopReason: "MALFORMED_FUNCTION_CALL", errorMessage: "Provider stopped with: MALFORMED_FUNCTION_CALL" }, { failureClass: "malformed_response", basis: "stop_reason", detail: "MALFORMED_FUNCTION_CALL" }],
+    ["policy code inside a 503 with retry wording", { errorMessage: pi(503, { message: "please retry your request", code: "content_policy_violation" }) }, { failureClass: "policy_refusal", basis: "error_code", detail: "content_policy_violation" }],
+    ["policy wording beats a rate-limit code", { errorMessage: pi(429, { message: "flagged as potentially violating our usage policy", code: "rate_limit_exceeded" }) }, { failureClass: "policy_refusal", basis: "message_text" }],
+    ["rate-limit code", { errorMessage: pi(429, { message: "slow down", code: "rate_limit_exceeded" }) }, { failureClass: "rate_limit", basis: "error_code", detail: "rate_limit_exceeded" }],
+    // Generic policy wording is not refusal evidence when structured evidence says the failure is transient: a refusal latch here would suppress a legitimate retry.
+    ["a rate-limit code beats a passing mention of a usage policy", { errorMessage: pi(429, { message: "Rate limit reached on tokens per min. Please see our usage policy for limits", code: "rate_limit_exceeded" }) }, { failureClass: "rate_limit", basis: "error_code", detail: "rate_limit_exceeded" }],
+    ["a non-policy error code beats generic policy wording on a non-retryable status", { errorMessage: pi(400, { message: "Prompt exceeds the context length allowed by our usage policy", code: "context_length_exceeded" }) }, { failureClass: "context_exhaustion", basis: "error_code", detail: "context_length_exceeded" }],
+    ["a 5xx outage of a policy service is transient", { errorMessage: "500 Internal server error (content policy service unavailable)" }, { failureClass: "network", basis: "http_status", detail: "500" }],
+    ["a gateway timeout in a safety system is transient", { errorMessage: "502 Bad Gateway: upstream safety system timed out" }, { failureClass: "network", basis: "http_status", detail: "502" }],
+    ["generic policy wording on a non-retryable status is still a refusal", { errorMessage: pi(400, { message: "Your request was rejected as a result of our safety system." }) }, { failureClass: "policy_refusal", basis: "message_text" }],
+    ["generic policy wording without a status is still a refusal", { stopReason: "error", errorMessage: "Request blocked by the content management policy" }, { failureClass: "policy_refusal", basis: "message_text" }],
+    ["Anthropic nested overloaded type", { errorMessage: pi(529, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }) }, { failureClass: "network", basis: "error_code", detail: "overloaded_error" }],
+    ["bare 429", { errorMessage: pi(429, { message: "x" }) }, { failureClass: "rate_limit", basis: "http_status", detail: "429" }],
+    ["bare 401", { errorMessage: pi(401, { message: "x" }) }, { failureClass: "auth", basis: "http_status", detail: "401" }],
+    ["bare 403 is not assumed to be auth", { errorMessage: pi(403, { message: "x" }) }, { failureClass: "unknown", basis: "none" }],
+    ["403 with an auth code", { errorMessage: pi(403, { message: "x", type: "permission_error" }) }, { failureClass: "auth", basis: "error_code", detail: "permission_error" }],
+    ["OpenRouter moderation 403", { errorMessage: pi(403, { code: 403, message: "m requires moderation on OpenRouter. Your input was flagged for \"harassment\"" }) }, { failureClass: "policy_refusal", basis: "message_text" }],
+    ["error code survives appended upstream text", { errorMessage: `${pi(503, { message: "x", code: "content_policy_violation" })}\n{"upstream": "raw" }` }, { failureClass: "policy_refusal", basis: "error_code", detail: "content_policy_violation" }],
+    ["error code survives a truncation marker", { errorMessage: `${pi(429, { message: "an unbalanced } brace in a string", code: "rate_limit_exceeded" })}... [truncated 812 chars]` }, { failureClass: "rate_limit", basis: "error_code", detail: "rate_limit_exceeded" }],
+    ["bare 503", { errorMessage: pi(503, { message: "x" }) }, { failureClass: "network", basis: "http_status", detail: "503" }],
+    ["request timeout status", { errorMessage: "408 Request Timeout" }, { failureClass: "network", basis: "http_status", detail: "408" }],
+    ["truncated stream", { stopReason: "error", errorMessage: "Stream ended without finish_reason" }, { failureClass: "network", basis: "message_text" }],
+    ["malformed SSE", { stopReason: "error", errorMessage: "Error reading response: malformed server-sent event JSON." }, { failureClass: "malformed_response", basis: "message_text" }],
+    ["unparseable body", { errorMessage: "Unexpected token < in JSON at position 0" }, { failureClass: "malformed_response", basis: "message_text" }],
+    ["the guard's own latch", { stopReason: "error", errorMessage: REFUSAL_LATCH }, { failureClass: "policy_refusal", basis: "runtime_guard" }],
+    ["unrecognized refusal-like wording stays unknown", { errorMessage: pi(400, { message: "I'm sorry, but I can't help with that." }) }, { failureClass: "unknown", basis: "none" }],
+    ["unknown 400 code", { errorMessage: pi(400, { message: "Unsupported parameter", code: "unsupported_parameter" }) }, { failureClass: "unknown", basis: "none" }],
+    ["benign stop reason does not mask the message", { stopReason: "error", rawStopReason: "RECITATION", errorMessage: "Provider stopped with: RECITATION" }, { failureClass: "unknown", basis: "none" }],
+  ])("%s", (_label, evidence, expected) => {
+    expect(classifyProviderFailure(evidence)).toEqual(expected);
+  });
+});
+
 describe("resuming a refused run", () => {
   it("refuses to resume a policy refusal and names the remedy", () => {
     const d = resumeDisposition({ phase: "planning", outcome: "failed", failureRecoverable: false, failureClass: "policy_refusal", failureReason: `planner provider refusal: ${OPENAI_POLICY}` });
@@ -86,7 +132,7 @@ function scratchRepo(): string {
 }
 
 /** Runs a real pipeline whose planner fails with `error`; counts planner prompts so a retry would show. */
-async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; delayMs?: number } = {}) {
+async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; delayMs?: number; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
   let plannerPrompts = 0;
   const events: string[] = [];
   const result = await runAutonomousTask({
@@ -105,8 +151,9 @@ async function runWithPlannerError(error: string, extra: { maxDurationMs?: numbe
         prompt: async () => {
           plannerPrompts++;
           if (extra.delayMs) await new Promise((r) => setTimeout(r, extra.delayMs));
-          return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error };
+          return { text: "", stopReason: extra.stopReason ?? "error", toolCalls: 0, continuations: 0, error, ...(extra.failure ? { failure: extra.failure } : {}) };
         },
+        ...(extra.guard ? { refusalGuard: () => extra.guard } : {}),
         usage: () => emptyUsage(),
         dispose: async () => {},
       } as unknown as RoleAgent;
@@ -143,6 +190,25 @@ describe("a provider failure during a run", () => {
     expect(state.failureClass).toBe("auth");
     expect(state.failureRecoverable).toBe(true);
     expect(resumeDisposition(state).resumable).toBe(true);
+  });
+
+  it("ends the run on a refusal identified only by structured evidence, and reports that evidence", async () => {
+    const { state, plannerPrompts } = await runWithPlannerError("Provider finish_reason: content_filter_v2", { failure: { failureClass: "policy_refusal", basis: "stop_reason", detail: "content_filter" }, guard: { retriesSuppressed: 1, requestsBlocked: 0 } });
+    expect(plannerPrompts).toBe(1);
+    expect(state).toMatchObject({ outcome: "failed", failureClass: "policy_refusal", failureRecoverable: false, failureEvidence: { basis: "stop_reason", detail: "content_filter", retriesSuppressed: 1 } });
+    expect(resumeDisposition(state).resumable).toBe(false);
+    expect(renderReport(state)).toContain("evidence: stop reason `content_filter`; runtime retries suppressed: 1");
+  });
+
+  it("keeps a latched refusal terminal when the turn itself ended by deadline after the run deadline", async () => {
+    const { state } = await runWithPlannerError("provider policy refusal observed during this turn (turn ended with: turn deadline (1s) exceeded)", { stopReason: "aborted", maxDurationMs: 1000, delayMs: 1100, failure: { failureClass: "policy_refusal", basis: "error_code", detail: "content_policy_violation" } });
+    expect(state).toMatchObject({ outcome: "failed", failureClass: "policy_refusal", failureRecoverable: false });
+    expect(resumeDisposition(state).resumable).toBe(false);
+  });
+
+  it("records the structured class and evidence of a recoverable failure", async () => {
+    const { state } = await runWithPlannerError("upstream said: slow down, we are being nice about it", { failure: { failureClass: "rate_limit", basis: "http_status", detail: "429" } });
+    expect(state).toMatchObject({ failureClass: "rate_limit", failureRecoverable: true, failureEvidence: { basis: "http_status", detail: "429" } });
   });
 
   it("keeps a transient provider error resumable and classified as network", async () => {
