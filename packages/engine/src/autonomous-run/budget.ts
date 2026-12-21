@@ -7,7 +7,7 @@
  * - A cumulative ledger file lets several runs (retries) share one authorization; it is rewritten on every change so a crash still leaves the spend recorded.
  * This is not a provider-side hard cap or billing measurement; prices are operator-supplied.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
@@ -212,17 +212,17 @@ export class BudgetLockError extends Error {
  */
 function underBreakLock(lock: string, fn: () => void): boolean {
   const breaker = `${lock}.break`;
+  // FNXC:AutonomousRunBudget 2026-12-21-21:55: publish complete owner records atomically, even if a writer dies during creation.
+  const owner = { pid: process.pid, host: hostname(), start: processStart(process.pid), token: randomBytes(16).toString("hex"), acquiredAt: new Date().toISOString() };
+  const pending = breaker + "." + owner.token;
+  writeFileSync(pending, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
   try {
-    const fd = openSync(breaker, "wx", 0o600);
-    try {
-      const owner = { pid: process.pid, host: hostname(), start: processStart(process.pid), token: randomBytes(16).toString("hex"), acquiredAt: new Date().toISOString() };
-      writeSync(fd, JSON.stringify(owner));
-    } finally {
-      closeSync(fd);
-    }
+    linkSync(pending, breaker);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return false;
+  } finally {
+    unlinkSync(pending);
   }
   try {
     fn();
@@ -243,6 +243,9 @@ function underBreakLock(lock: string, fn: () => void): boolean {
 export function recoverAbandonedBudgetBreakLock(ledgerPath: string, confirmation: "all-budget-writers-stopped"): void {
   if (confirmation !== "all-budget-writers-stopped") throw new BudgetLockError("operator recovery requires confirmation that all budget writers are stopped");
   const breaker = `${ledgerPath}.lock.break`;
+  const before = lstatSync(breaker, { throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.size > 4096) throw new BudgetLockError("invalid break lock file");
   let raw: string;
   try {
     raw = readFileSync(breaker, "utf8");
@@ -256,13 +259,21 @@ export function recoverAbandonedBudgetBreakLock(ledgerPath: string, confirmation
   } catch {
     throw new BudgetLockError("break lock has no verifiable owner record; inspect it and recover it manually only after stopping all writers");
   }
-  if (!Number.isSafeInteger(owner.pid) || !owner.host || !owner.token || owner.host !== hostname()) {
+  if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid! < 1 || owner.pid! > 2147483647 || typeof owner.token !== "string" || !owner.token || owner.host !== hostname()) {
     throw new BudgetLockError("break lock owner is incomplete or remote; refusing operator recovery");
   }
-  const alive = processAlive(owner.pid!);
-  const start = alive ? processStart(owner.pid!) : undefined;
-  if (alive && (owner.start === undefined || start === undefined || owner.start === start)) throw new BudgetLockError(`break lock is still owned by live process ${owner.pid}; refusing operator recovery`);
-  if (readFileSync(breaker, "utf8") !== raw) throw new BudgetLockError("break lock changed during operator recovery; retry after inspection");
+  if (processAlive(owner.pid!)) throw new BudgetLockError(`break lock names live process ${owner.pid}; refusing operator recovery`);
+  const primary = ledgerPath + ".lock";
+  if (existsSync(primary)) {
+    const holder = JSON.parse(readFileSync(primary, "utf8")) as { pid: number; host?: string };
+    if ((holder.host && holder.host !== hostname()) || !Number.isSafeInteger(holder.pid) || holder.pid <= 0 || processAlive(holder.pid)) {
+      throw new BudgetLockError("primary budget lock may still be live");
+    }
+  }
+  const current = lstatSync(breaker);
+  if (current.dev !== before.dev || current.ino !== before.ino || readFileSync(breaker, "utf8") !== raw) {
+    throw new BudgetLockError("break lock changed during operator recovery");
+  }
   unlinkSync(breaker);
 }
 
@@ -282,8 +293,13 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
   const lock = `${path}.lock`;
   mkdirSync(dirname(path), { recursive: true });
   const deadline = Date.now() + waitMs;
-  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), token: randomBytes(16).toString("hex") });
+  const mine = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), token: randomBytes(16).toString("hex") });
   for (;;) {
+    if (lstatSync(lock + ".break", { throwIfNoEntry: false })) {
+      if (Date.now() >= deadline) throw new BudgetLockError("locked by process unknown: budget break lock present");
+      sleepSync(5);
+      continue;
+    }
     try {
       const fd = openSync(lock, "wx", 0o600);
       writeSync(fd, mine);
@@ -300,7 +316,8 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
     }
     let holder: number | undefined;
     try {
-      const pid = (JSON.parse(raw) as { pid?: number }).pid;
+      const entry = JSON.parse(raw) as { pid?: number; host?: string };
+      const pid = entry.host === undefined || entry.host === hostname() ? entry.pid : undefined;
       holder = typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
     } catch {
       holder = undefined; // incomplete or invalid owner: fail closed
