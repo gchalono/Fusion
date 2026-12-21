@@ -181,6 +181,8 @@ The coder instruction being executed is stored verbatim. The spending guard writ
 **Gates are not weakened:**
 - Review round numbers, limits, grace and redesign rounds are derived from the recorded reviews, so an interruption never grants extra rounds.
 - The approving review (or, with review disabled, the passing verification) records a fingerprint of the change. Commit and delivery refuse a workspace that no longer matches it, as a terminal failure. Delivery also refuses a branch head other than the run's commit, and never pushes a run without a recorded approval.
+- Commit and push never use the coder's workspace git state. The commit is built in a controller-owned clone (`delivery/` in the run directory) of the repository URL recorded when the run started, at the recorded base commit and on the run branch: the approved binary patch is applied, committed with hooks disabled, and must reproduce the approval fingerprint. The push names that exact commit and branch, and the remote branch head is read back and must equal it. A coder that switched branches, repointed `origin`, added `insteadOf` rewrites, a `credential.helper`, hooks or its own commits cannot change what is delivered or where. The workspace branch is then pointed at the delivered commit for local inspection.
+- Every controller git command disables hooks and fsmonitor, and diffs used for review and fingerprints ignore external diff drivers and textconv filters, so the reviewer sees the real bytes. This hardens delivery; it is not an isolation boundary (see [Safety](#safety)).
 - A run whose review finished without an approval stays `unapproved` on resume, even if a later failure (for example a full disk during the commit) replaced its outcome. Resuming it only finishes the local commit.
 
 **Spending across resumes:**
@@ -452,7 +454,7 @@ Live GPT-6 Luna runs, each with full traces, metrics and an independent audit:
 
 ## Run artifacts
 
-`~/.fusion/runs/<run-id>/` contains `state.json` (phase checkpoints, verification and review records, usage), `events.jsonl` (full progress log including tool calls), `plan.json`, `verify-N.log`, `changes.patch` (or `candidate.patch` when the run fails), `tradeoff.md` / `tradeoff.json` / `tradeoff-<id>.patch` when paused for a decision, `report.md` (also used as the PR body) and the `repo/` workspace.
+`~/.fusion/runs/<run-id>/` contains `state.json` (phase checkpoints, verification and review records, usage), `events.jsonl` (full progress log including tool calls), `plan.json`, `verify-N.log`, `changes.patch` (the binary patch that was committed; `candidate.patch` when the run fails), `delivery/` (the controller-owned clone the commit was built and pushed from), `tradeoff.md` / `tradeoff.json` / `tradeoff-<id>.patch` when paused for a decision, `report.md` (also used as the PR body) and the `repo/` workspace.
 
 ## Safety
 

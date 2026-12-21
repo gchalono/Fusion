@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { runProcess, type CommandResult } from "./process.js";
 
@@ -27,8 +27,14 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-11:16:
+ * The workspace's .git is writable by model-driven commands, so every controller git command disables hooks (including reference-transaction, which even update-ref runs) and fsmonitor; neither may run code in the controller's process context.
+ */
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
 export async function git(dir: string, args: string[], timeoutMs = 120_000): Promise<CommandResult> {
-  return runProcess("git", args, { cwd: dir, timeoutMs });
+  return runProcess("git", [...NO_HOOKS, ...args], { cwd: dir, timeoutMs }, ["git", ...args].join(" "));
 }
 
 export async function gitOk(dir: string, args: string[], timeoutMs?: number): Promise<string> {
@@ -113,11 +119,23 @@ export async function snapshotBase(repoDir: string, baseCommit: string, dest: st
  */
 const MAX_DIFF_CHARS = 256 * 1024 * 1024;
 
-async function fullDiff(ws: Workspace, extra: string[]): Promise<string> {
-  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
-  const result = await runProcess("git", ["diff", ...extra, ws.baseCommit], { cwd: ws.dir, timeoutMs: 120_000, maxOutputChars: MAX_DIFF_CHARS });
-  if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff ${ws.baseCommit} failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-10:58:
+ * Audit finding "truncated approval fingerprints" (PR19 already hashes the whole untruncated binary diff): the coder controls the workspace's .git/config and .gitattributes, so an external diff driver, a textconv filter, a prefix or rename setting could change what the diff shows without changing the files.
+ * The diff is rendered with every presentation option pinned, so the same files always give the same bytes; a setting that still changes the output can only cause a refused delivery (fingerprint mismatch), never an unreviewed change.
+ */
+const PINNED_DIFF = ["--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "-O/dev/null"];
+const PINNED_CONFIG = [...NO_HOOKS, "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false"];
+
+async function renderDiff(dir: string, args: string[]): Promise<string> {
+  const result = await runProcess("git", [...PINNED_CONFIG, "diff", ...PINNED_DIFF, ...args], { cwd: dir, timeoutMs: 120_000, maxOutputChars: MAX_DIFF_CHARS });
+  if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff ${args.join(" ")} failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
   return result.output;
+}
+
+async function fullDiff(ws: Workspace, extra: string[]): Promise<string> {
+  await gitOk(ws.dir, [...PINNED_CONFIG, "add", "-A", "--intent-to-add"]);
+  return renderDiff(ws.dir, [...extra, ws.baseCommit]);
 }
 
 /** Full diff of the working tree (including untracked files) against the base commit. */
@@ -130,13 +148,75 @@ export async function diffFingerprint(ws: Workspace): Promise<string> {
   return createHash("sha256").update(await fullDiff(ws, ["--binary"])).digest("hex");
 }
 
+/** The full binary diff against the base commit: the exact bytes `diffFingerprint` hashes, and the patch delivery applies. */
+export async function binaryDiffAgainstBase(ws: Workspace): Promise<string> {
+  return fullDiff(ws, ["--binary"]);
+}
+
+/** SHA-256 of the binary diff between the base commit and `rev`, rendered exactly like `diffFingerprint`: equal exactly when the commit holds the approved change. */
+export async function commitFingerprint(dir: string, baseCommit: string, rev: string): Promise<string> {
+  return createHash("sha256").update(await renderDiff(dir, ["--binary", baseCommit, rev])).digest("hex");
+}
+
 export async function changedFiles(ws: Workspace): Promise<string[]> {
   await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
   const out = await gitOk(ws.dir, ["diff", "--name-only", ws.baseCommit]);
   return out ? out.split("\n").filter(Boolean) : [];
 }
 
-export async function pushBranch(ws: Workspace, includeBase: boolean): Promise<void> {
-  if (includeBase) await gitOk(ws.dir, ["push", "-q", "origin", `${ws.baseBranch}:refs/heads/${ws.baseBranch}`], 5 * 60_000);
-  await gitOk(ws.dir, ["push", "-q", "-u", "origin", ws.branch], 5 * 60_000);
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-10:58:
+ * Audit finding "incorrect branch delivery": committing and pushing from the coder's workspace delivered whatever its git state said. A coder `git checkout` put the final commit on another branch and pushed the unchanged run branch; a repointed `origin`, `url.*.insteadOf`, hooks or a `credential.helper` in the workspace's .git/config redirected the push or ran code with the push credentials.
+ * Delivery now happens in a controller-owned clone that never ran model-driven commands: cloned from the repository URL recorded at preparation, at the recorded base commit, on the run's branch.
+ * The approved binary patch is applied there, committed with hooks disabled, and the commit must reproduce the approval fingerprint before anything is pushed.
+ * The push names the exact commit and branch, and the remote branch head is read back and must equal that commit.
+ */
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+export async function prepareDeliveryClone(ws: Workspace, dir: string): Promise<Workspace> {
+  await rm(dir, { recursive: true, force: true });
+  if (ws.remoteWasEmpty) {
+    // The base is the controller's empty root commit, which exists only in the workspace: fetch it (objects are verified on transfer) and check it is still exactly that.
+    await mkdir(dir, { recursive: true });
+    await gitOk(dir, ["init", "-q", "-b", ws.baseBranch]);
+    await gitOk(dir, ["remote", "add", "origin", ws.repo]);
+    await gitOk(dir, ["fetch", "-q", "--no-tags", ws.dir, ws.baseCommit]);
+    const base = await gitOk(dir, ["cat-file", "-p", ws.baseCommit]);
+    if (!base.startsWith(`tree ${EMPTY_TREE}\n`) || /^parent /m.test(base)) throw new GitError(`base commit ${ws.baseCommit} is not the empty root commit created for this run`);
+    await gitOk(dir, ["update-ref", `refs/heads/${ws.baseBranch}`, ws.baseCommit]);
+  } else {
+    const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-checkout", "--branch", ws.baseBranch, ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
+    if (clone.exitCode !== 0) throw new GitError(`could not clone ${ws.repo} for delivery`, clone);
+    if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) {
+      await git(dir, ["fetch", "-q", "--no-tags", "origin", ws.baseCommit], 5 * 60_000);
+      if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) throw new GitError(`base commit ${ws.baseCommit} is no longer available from ${ws.repo}`);
+    }
+  }
+  await gitOk(dir, ["checkout", "-q", "-b", ws.branch, ws.baseCommit]);
+  return { ...ws, dir };
+}
+
+/** Apply the approved binary patch in the delivery clone and commit it (hooks disabled); returns the commit. */
+export async function commitApprovedPatch(delivery: Workspace, patchFile: string, message: string): Promise<string> {
+  await gitOk(delivery.dir, ["apply", "--index", "--binary", "--whitespace=nowarn", patchFile]);
+  const hasName = (await git(delivery.dir, ["config", "user.name"])).exitCode === 0;
+  await gitOk(delivery.dir, [...(hasName ? [] : IDENTITY), "commit", "-q", "--no-verify", "-m", message]);
+  return gitOk(delivery.dir, ["rev-parse", "HEAD"]);
+}
+
+/** Push exactly `commit` to the run branch (and the base branch of a once-empty remote), then read the remote branch head back. */
+export async function pushBranch(delivery: Workspace, commit: string, includeBase: boolean): Promise<void> {
+  if (includeBase) await gitOk(delivery.dir, ["push", "-q", "origin", `${delivery.baseCommit}:refs/heads/${delivery.baseBranch}`], 5 * 60_000);
+  await gitOk(delivery.dir, ["push", "-q", "origin", `${commit}:refs/heads/${delivery.branch}`], 5 * 60_000);
+  const remote = await gitOk(delivery.dir, ["ls-remote", "origin", `refs/heads/${delivery.branch}`], 2 * 60_000);
+  const head = remote.split(/\s+/)[0];
+  if (head !== commit) throw new GitError(`pushed ${commit} but the remote branch ${delivery.branch} points at ${head || "nothing"}`);
+}
+
+/** Point the workspace's run branch at the delivered commit (files are already identical), so the operator's local view matches what was pushed. */
+export async function mirrorDeliveredCommit(ws: Workspace, deliveryDir: string, commit: string): Promise<void> {
+  await gitOk(ws.dir, ["fetch", "-q", "--no-tags", deliveryDir, commit]);
+  await gitOk(ws.dir, ["update-ref", `refs/heads/${ws.branch}`, commit]);
+  await gitOk(ws.dir, ["symbolic-ref", "HEAD", `refs/heads/${ws.branch}`]);
+  await gitOk(ws.dir, ["reset", "-q", "--mixed", commit]);
 }
