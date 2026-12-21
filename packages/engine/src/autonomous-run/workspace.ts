@@ -28,7 +28,7 @@ export class GitError extends Error {
 }
 
 /**
- * FNXC:AutonomousRunDelivery 2026-12-21-11:16:
+ * FNXC:AutonomousRunDelivery 2026-12-21-10:55:
  * The workspace's .git is writable by model-driven commands, so every controller git command disables hooks (including reference-transaction, which even update-ref runs) and fsmonitor; neither may run code in the controller's process context.
  */
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
@@ -120,7 +120,7 @@ export async function snapshotBase(repoDir: string, baseCommit: string, dest: st
 const MAX_DIFF_CHARS = 256 * 1024 * 1024;
 
 /**
- * FNXC:AutonomousRunDelivery 2026-12-21-10:58:
+ * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
  * Audit finding "truncated approval fingerprints" (PR19 already hashes the whole untruncated binary diff): the coder controls the workspace's .git/config and .gitattributes, so an external diff driver, a textconv filter, a prefix or rename setting could change what the diff shows without changing the files.
  * The diff is rendered with every presentation option pinned, so the same files always give the same bytes; a setting that still changes the output can only cause a refused delivery (fingerprint mismatch), never an unreviewed change.
  */
@@ -165,7 +165,7 @@ export async function changedFiles(ws: Workspace): Promise<string[]> {
 }
 
 /**
- * FNXC:AutonomousRunDelivery 2026-12-21-10:58:
+ * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
  * Audit finding "incorrect branch delivery": committing and pushing from the coder's workspace delivered whatever its git state said. A coder `git checkout` put the final commit on another branch and pushed the unchanged run branch; a repointed `origin`, `url.*.insteadOf`, hooks or a `credential.helper` in the workspace's .git/config redirected the push or ran code with the push credentials.
  * Delivery now happens in a controller-owned clone that never ran model-driven commands: cloned from the repository URL recorded at preparation, at the recorded base commit, on the run's branch.
  * The approved binary patch is applied there, committed with hooks disabled, and the commit must reproduce the approval fingerprint before anything is pushed.

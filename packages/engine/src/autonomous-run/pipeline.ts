@@ -1623,7 +1623,7 @@ class AutonomousRun {
    * A run interrupted between `git commit` and saving state finds its own final commit on top of the base with a clean tree; it is adopted instead of committing a second time.
    * Trade-off candidate commits carry the same run marker but a different subject, and are never adopted.
    *
-   * FNXC:AutonomousRunDelivery 2026-12-21-10:58:
+   * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
    * The commit lives in the controller-owned delivery clone; it is adopted only if it sits directly on the base, carries this run's marker and reproduces the change being committed.
    */
   private async interruptedCommit(ws: Workspace, deliveryDir: string, marker: string, fingerprint: string): Promise<string | undefined> {
@@ -1645,7 +1645,7 @@ class AutonomousRun {
       return;
     }
     await this.assertApproved(ws, "deliver");
-    // FNXC:AutonomousRunDelivery 2026-12-21-10:58: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
+    // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
     const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
     const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
     if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
