@@ -158,7 +158,9 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(p.candidateCommitInBranch).toBe(true);
     expect(p.tradeoffMd).toContain("## Conflicting requirements");
     expect(p.tradeoffMd).toContain("Differential check FAILED");
-    expect(p.tradeoffMd).toContain("--decision");
+    expect(p.tradeoffMd).toContain(`"interruptId":"${p.state.interrupt.id}"`);
+    expect(p.tradeoffMd).toContain(" --push --decision");
+    expect(p.tradeoffMd).toContain("\"permitted\"");
     expect(p.resumeWithoutDecision).toMatch(/^DecisionError: .*waiting for an operator decision/);
     expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
     expect(p.stateUnchangedAfterInvalid).toBe(true);
@@ -174,7 +176,26 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.task).toContain("OPERATOR_NOTE");
     expect(r.files["calc.py"]).toContain("a - b");
     expect(r.report).toContain("## Requirement conflicts and operator decisions");
+    // The preserved "not approved" candidate commit is folded into one final commit before pushing.
+    expect(r.branchCommitsOnRemote).toBe(1);
+    expect(r.branchSubjectsOnRemote[0]).not.toMatch(/pending operator decision/);
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("never lets an approval stand while the controller's differential fails", () => {
+    const r = runScenario("tradeoff-approve-override");
+    expect(r.state.reviews[0].verdict).toBe("revise");
+    expect(r.state.reviews[0].issues.join(" ")).toMatch(/behavioral differential still fails/);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differentials.at(-1).passed).toBe(true);
+    expect(r.files["calc.py"]).not.toContain("a - b if");
+  });
+
+  it("treats a CONFLICT status without a well-formed claim as done", () => {
+    const r = runScenario("conflict-invalid");
+    expect(r.events.some((e: string) => e.startsWith("conflict-claim-invalid:"))).toBe(true);
+    expect(r.state.outcome).toBe("success");
+    expect(r.reviewerAskedToAssess).toEqual([false]);
   });
 
   it("sends the coder back to work when the reviewer refutes its conflict claim", () => {

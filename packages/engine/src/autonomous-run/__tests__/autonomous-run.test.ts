@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
-import { extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
+import { DIFFERENTIAL_CRITERION, extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
 import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
@@ -277,6 +277,9 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     // An unknown recommendation falls back to the first alternative; an unknown implemented id is dropped.
     const loose = parseTradeoffClaim({ ...claim, recommendation: { alternative: "Q" }, implemented: "Q" }, 3)!;
     expect([loose.recommendation.alternative, loose.implemented]).toEqual(["A", undefined]);
+    // Alternatives cannot trade away criteria outside the conflict.
+    const wide = parseTradeoffClaim({ ...claim, alternatives: [{ ...claim.alternatives[0], violates: [2, 3] }, claim.alternatives[1]] }, 3)!;
+    expect(wide.alternatives[0]!.violates).toEqual([2]);
   });
 
   it("parses the CONFLICT status and fails a malformed reviewer trade-off closed to revise", () => {
@@ -287,6 +290,9 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     expect(ok.tradeoff?.conflictingCriteria).toEqual([1, 2]);
     const bad = parseReview(review({ verdict: "tradeoff", summary: "s", criteria: [{ id: 1, met: true }, { id: 2, met: false }, { id: 3, met: true }], issues: [], tradeoff: { ...claim, alternatives: [] } }), criteria);
     expect(bad.verdict).toBe("revise");
+    // A reviewer trade-off on criteria it judged met is a punt: revise.
+    const punt = parseReview(review({ verdict: "tradeoff", summary: "s", criteria: [{ id: 1, met: true }, { id: 2, met: true }, { id: 3, met: false }], issues: [], tradeoff: claim }), criteria);
+    expect(punt.verdict).toBe("revise");
     expect(parseReview(review({ verdict: "revise", summary: "s", criteria: [], issues: ["x"], conflictGenuine: true, conflictAssessment: "real" }), criteria)).toMatchObject({ conflictGenuine: true, conflictAssessment: "real" });
   });
 
@@ -304,6 +310,9 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     expect(() => validateDecision(pending(), { choice: "C" })).toThrow(/one of: A, B, reject/);
     expect(() => validateDecision(pending(), { choice: "A", extra: 1 })).toThrow(/unknown decision field/);
     expect(() => validateDecision(pending(), { choice: "A", permitted: [{ id: "x" }] })).toThrow(/permitted\[0\]/);
+    expect(() => validateDecision(pending(), { choice: "A", permitted: [{ id: "x", reason: "r", when: " " }] })).toThrow(/non-empty when/);
+    expect(() => validateDecision(pending(), { choice: "A", interruptId: "other" })).toThrow(/waiting on abc123/);
+    expect(validateDecision(pending(), { choice: "A", interruptId: "abc123" }).choice).toBe("A");
     const state = pausedState();
     const snapshot = JSON.stringify(state);
     expect(() => applyOperatorDecision(state, { choice: "A", permitted: [{ id: "dup", reason: "r", when: "x == 1" }, { id: "dup", reason: "r", when: "x == 2" }] })).toThrow(DecisionError);
@@ -324,6 +333,18 @@ describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
     expect([next.outcome, next.failureReason]).toEqual([undefined, undefined]);
     expect(next.pendingDecision).toEqual({ interruptId: "abc123", implementedAlready: true });
     expect(applyOperatorDecision(pausedState(), { choice: "B" }).pendingDecision?.implementedAlready).toBe(false);
+    // A decision starts a new review sequence: round limits and the redesign round count from here.
+    const reviewed = { ...pausedState(), reviews: [{ round: 1, verdict: "revise" as const, summary: "", issues: ["x"] }], redesignRounds: 1 };
+    expect(applyOperatorDecision(reviewed, { choice: "B" })).toMatchObject({ reviewBase: 1, redesignRounds: 0 });
+  });
+
+  it("requires permitted rules when the chosen alternative gives up behavior preservation", () => {
+    const state = pausedState();
+    state.plan!.acceptanceCriteria = ["c1", `${DIFFERENTIAL_CRITERION}`, "c3"];
+    expect(() => applyOperatorDecision(state, { choice: "A" })).toThrow(/needs "permitted" rules/);
+    expect(applyOperatorDecision(state, { choice: "A", permitted: [{ id: "p", reason: "r", when: "x == 1" }] }).interrupt).toBeUndefined();
+    // Alternative B violates criterion 1, not behavior preservation: no rules needed.
+    expect(applyOperatorDecision(state, { choice: "B" }).interrupt).toBeUndefined();
   });
 
   it("ends the run as failed when the operator rejects every alternative", () => {

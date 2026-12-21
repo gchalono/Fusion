@@ -136,7 +136,15 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     const resume = values.get("--resume");
     const repo = values.get("--repo");
     if (!resume && (!repo || !task?.trim())) return { json, quiet, error: "fn run requires --repo and --task (or --resume)" };
-    const decisionText = values.get("--decision") ?? (values.has("--decision-file") ? readFileSync(values.get("--decision-file")!, "utf8") : undefined);
+    if (values.has("--decision") && values.has("--decision-file")) return { json, quiet, error: "use either --decision or --decision-file, not both" };
+    let decisionText = values.get("--decision");
+    if (values.has("--decision-file")) {
+      try {
+        decisionText = readFileSync(values.get("--decision-file")!, "utf8");
+      } catch (error) {
+        return { json, quiet, error: `cannot read --decision-file: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    }
     if (decisionText !== undefined && !resume) return { json, quiet, error: "--decision/--decision-file require --resume" };
     let decision: unknown;
     if (decisionText !== undefined) {

@@ -73,10 +73,12 @@ export function parseTradeoffClaim(raw: unknown, criteriaCount: number): Tradeof
   const r = raw as Record<string, unknown>;
   const inRange = (n: number) => n <= criteriaCount;
   const conflictingCriteria = [...new Set(ids(r.conflictingCriteria).filter(inRange))];
+  // An alternative may only trade off the criteria named as conflicting; any other id is dropped so a decision can never relax an unrelated criterion.
+  const inConflict = (n: number) => conflictingCriteria.includes(n);
   const alternatives: TradeoffAlternative[] = (Array.isArray(r.alternatives) ? r.alternatives : [])
     .map((a, i) => {
       const alt = (a ?? {}) as Record<string, unknown>;
-      return { id: text(alt.id) || String.fromCharCode(65 + i), description: text(alt.description), satisfies: ids(alt.satisfies).filter(inRange), violates: ids(alt.violates).filter(inRange), consequences: text(alt.consequences) };
+      return { id: text(alt.id) || String.fromCharCode(65 + i), description: text(alt.description), satisfies: ids(alt.satisfies).filter(inConflict), violates: ids(alt.violates).filter(inConflict), consequences: text(alt.consequences) };
     })
     .filter((a) => a.description);
   const description = text(r.description);
@@ -105,6 +107,7 @@ export function decisionSchema(report: TradeoffReport): Record<string, unknown> 
     required: ["choice"],
     additionalProperties: false,
     properties: {
+      interruptId: { const: report.id, description: "Optional; when given it must match the pending interrupt." },
       choice: { enum: [...report.alternatives.map((a) => a.id), "reject"], description: "Alternative to implement, or reject to end the run as failed." },
       note: { type: "string", description: "Optional guidance passed to the coder and reviewer." },
       permitted: { type: "array", description: "Optional permitted behavioral changes to add to the differential spec.", items: { type: "object", required: ["id", "reason", "when"], properties: { id: { type: "string" }, reason: { type: "string" }, when: { type: "string" } } } },
@@ -116,9 +119,11 @@ export function decisionSchema(report: TradeoffReport): Record<string, unknown> 
 export function validateDecision(pending: PendingInterrupt, raw: unknown, now = new Date()): OperatorDecision {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("decision must be a JSON object like {\"choice\": \"A\", \"note\": \"...\"}");
   const r = raw as Record<string, unknown>;
-  const allowed = ["choice", "note", "permitted"];
+  const allowed = ["choice", "note", "permitted", "interruptId"];
   const extra = Object.keys(r).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`unknown decision field(s): ${extra.join(", ")}`);
+  // A decision prepared for one interrupt must not silently answer another (LangGraph keys resume values by interrupt id).
+  if (r.interruptId !== undefined && r.interruptId !== pending.id) throw new Error(`decision is for interrupt ${String(r.interruptId)}, but the run is waiting on ${pending.id}`);
   const choices = [...pending.payload.alternatives.map((a) => a.id), "reject"];
   if (typeof r.choice !== "string" || !choices.includes(r.choice)) throw new Error(`"choice" must be one of: ${choices.join(", ")}`);
   if (r.note !== undefined && typeof r.note !== "string") throw new Error("\"note\" must be a string");
@@ -127,7 +132,7 @@ export function validateDecision(pending: PendingInterrupt, raw: unknown, now = 
     if (!Array.isArray(r.permitted)) throw new Error("\"permitted\" must be an array");
     permitted = r.permitted.map((p, i) => {
       const rule = (p ?? {}) as Record<string, unknown>;
-      if (typeof rule.id !== "string" || typeof rule.reason !== "string" || typeof rule.when !== "string") throw new Error(`permitted[${i}] needs string id, reason and when`);
+      if (typeof rule.id !== "string" || typeof rule.reason !== "string" || typeof rule.when !== "string" || !rule.when.trim()) throw new Error(`permitted[${i}] needs string id, reason and a non-empty when`);
       return { id: rule.id, reason: rule.reason, when: rule.when };
     });
   }

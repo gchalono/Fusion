@@ -263,7 +263,9 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
     else if (!result.met) unmet.push(`Acceptance criterion ${index + 1} not met: ${criterion}${result.evidence ? ` — ${result.evidence}` : ""}`);
   });
   // A trade-off verdict counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives); otherwise it fails closed to revise.
-  const tradeoff = verdictText === "tradeoff" ? parseTradeoffClaim(json?.tradeoff, criteria.length || Number.MAX_SAFE_INTEGER) : undefined;
+  const claimed = verdictText === "tradeoff" ? parseTradeoffClaim(json?.tradeoff, criteria.length || Number.MAX_SAFE_INTEGER) : undefined;
+  // A reviewer trade-off must concern a criterion it actually judged unmet; otherwise it is a punt and fails closed to revise.
+  const tradeoff = claimed && claimed.conflictingCriteria.some((id) => results.find((c) => c.id === id)?.met !== true) ? claimed : undefined;
   const conflictFields = { conflictGenuine: typeof json?.conflictGenuine === "boolean" ? json.conflictGenuine : undefined, conflictAssessment: str(json?.conflictAssessment) };
   if (tradeoff) {
     return { verdict: "tradeoff", tradeoff, criteria: results, summary: str(json?.summary) ?? "", issues: [...issues, ...unmet.filter((u) => !issues.includes(u))], raw: text, ...conflictFields };
@@ -283,7 +285,7 @@ export function parseReview(text: string, criteria: readonly string[] = []): Rev
 
 /** Appended to the review prompt when the coder raised a conflict: the reviewer must independently confirm or refute it. */
 export function conflictAssessmentRequest(claim: TradeoffClaim, criteria: readonly string[]): string {
-  return `\n\nThe coder reported a REQUIREMENT CONFLICT instead of satisfying every criterion:\n<conflict-claim>\n${JSON.stringify(claim, null, 2)}\n</conflict-claim>\nConflicting criteria: ${claim.conflictingCriteria.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join(" | ")}\nAssess the claim independently BEFORE judging the criteria: is it true that no reasonable implementation can satisfy all of these criteria together? Try to find one (think about other designs, run probes). Add to your JSON: "conflictGenuine": true | false and "conflictAssessment": "<your reasoning and evidence>". If it is not genuine, explain concretely how all criteria can be met.`;
+  return `\n\nThe coder reported a REQUIREMENT CONFLICT instead of satisfying every criterion:\n<conflict-claim>\n${JSON.stringify(claim, null, 2)}\n</conflict-claim>\nConflicting criteria: ${claim.conflictingCriteria.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join(" | ")}\nAssess the claim independently BEFORE judging the criteria: is it true that no reasonable implementation can satisfy all of these criteria together? Try to find one (think about other designs, run probes). Also check that the working tree really implements the alternative the coder says it implemented${claim.implemented ? ` (${claim.implemented})` : ""}. Add to your JSON: "conflictGenuine": true | false and "conflictAssessment": "<your reasoning and evidence>". If it is not genuine, explain concretely how all criteria can be met.`;
 }
 
 export function conflictRefutedPrompt(assessment: string): string {
@@ -291,7 +293,7 @@ export function conflictRefutedPrompt(assessment: string): string {
 }
 
 /** First prompt for a fresh coder after the operator resolved a trade-off on resume. */
-export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffReport, decision: OperatorDecision, implementedAlready: boolean): string {
+export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffReport, decision: OperatorDecision, implementedAlready: boolean, openIssues: readonly string[] = []): string {
   return [
     `Assignment from the operator (including the operator's decision):\n<assignment>\n${task}\n</assignment>`,
     `Implementation plan:\n<plan>\n${formatPlan(plan)}\n</plan>`,
@@ -299,7 +301,8 @@ export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffR
     implementedAlready
       ? "The working tree already implements this alternative. Check it against the decision and the plan, make any adjustment the decision implies (tests included), rerun the tests and finish with the STATUS line."
       : "The working tree implements a different alternative. Change the implementation to the chosen alternative, with tests, rerun them and finish with the STATUS line.",
-  ].join("\n\n");
+    openIssues.length ? `The last review also reported these issues, which the decision does not resolve; fix them too:\n${openIssues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
 }
 
 /** Parse the coder's final status line. */

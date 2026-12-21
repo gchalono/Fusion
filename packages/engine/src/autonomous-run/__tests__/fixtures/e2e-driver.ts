@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
+import { STANDARD_CRITERIA } from "../../prompts.js";
 
 type Role = "planner" | "coder" | "reviewer";
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
@@ -56,10 +57,13 @@ const say = (text: string): FakeTurn => ({ text });
 const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
 
 // Requirement-conflict fixtures (tradeoff.ts): a well-formed claim whose recommended alternative A is the regressed add() already written.
-const CONFLICT = { conflictingCriteria: [1, 2], description: "Negative inputs cannot keep add() unchanged and also follow the new sign rule.", evidence: ["python3 -c 'import calc; print(calc.add(-1, 1))' -> -2"], alternatives: [{ id: "A", description: "Apply the sign rule to add()", satisfies: [1], violates: [2], consequences: "add() changes for negative a" }, { id: "B", description: "Leave add() unchanged", satisfies: [2], violates: [1], consequences: "sign rule not applied" }], recommendation: { alternative: "A", rationale: "the sign rule is the point of the task" }, implemented: "A" };
-const claimConflict = (): FakeTurn => say("```json\n" + JSON.stringify({ conflict: CONFLICT }) + "\n```\nSTATUS: CONFLICT: add() cannot both change and stay unchanged");
-const assess = (genuine: boolean): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "revise", summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: i !== 1, evidence: "checked" })), issues: ["criterion 2 unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
-const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "tradeoff", summary: "Genuine conflict.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: i !== 1, evidence: "checked" })), issues: [], tradeoff: CONFLICT }) + "\n```" });
+// With a differential the plan's criteria are STANDARD_CRITERIA plus the behavior-preservation criterion, which comes last.
+const DIFF_CRITERION = STANDARD_CRITERIA.length + 1;
+const conflict = (a: number, b: number) => ({ conflictingCriteria: [a, b], description: "Negative inputs cannot keep add() unchanged and also follow the new sign rule.", evidence: ["python3 -c 'import calc; print(calc.add(-1, 1))' -> -2"], alternatives: [{ id: "A", description: "Apply the sign rule to add()", satisfies: [a], violates: [b], consequences: "add() changes for negative a" }, { id: "B", description: "Leave add() unchanged", satisfies: [b], violates: [a], consequences: "sign rule not applied" }], recommendation: { alternative: "A", rationale: "the sign rule is the point of the task" }, implemented: "A" });
+const claimConflict = (): FakeTurn => say("```json\n" + JSON.stringify({ conflict: conflict(1, DIFF_CRITERION) }) + "\n```\nSTATUS: CONFLICT: add() cannot both change and stay unchanged");
+const criteriaExcept = (unmet: number) => Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: i + 1 !== unmet, evidence: "checked" }));
+const assess = (genuine: boolean, v: "revise" | "approve" = "revise"): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: v === "approve" ? criteriaExcept(0) : criteriaExcept(DIFF_CRITERION), issues: v === "approve" ? [] : ["behavior preservation unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
+const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "tradeoff", summary: "Genuine conflict.", criteria: criteriaExcept(2), issues: [], tradeoff: conflict(1, 2) }) + "\n```" });
 
 const CALC = "def add(a, b):\n    return a + b\n";
 const CALC_BUGGY = CALC + "\n\ndef subtract(a, b):\n    return a + b\n";
@@ -261,6 +265,28 @@ const scenarios: Record<string, Scenario> = {
       options: { push: true, reviewMode: "static" },
     },
   },
+  // The reviewer approves (refuting the claim) while the controller's differential still fails: the approval becomes a revision, then the fix is approved.
+  "tradeoff-approve-override": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), claimConflict(), write("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      reviewer: [assess(false, "approve"), verdict("approve")],
+    },
+    options: { push: true, reviewMode: "static", maxReviewRounds: 2 },
+  },
+  // A CONFLICT status without a well-formed claim is treated as DONE; the ordinary gates decide.
+  "conflict-invalid": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), say("STATUS: CONFLICT: I would rather not")],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true, reviewMode: "static" },
+  },
   // The reviewer refutes the claim: the coder is told why and must satisfy every criterion; the run then succeeds normally.
   "tradeoff-refuted": {
     seed: SEED,
@@ -375,6 +401,8 @@ const result = {
   coderSawReplaySnippet: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("result = calc.add(a, b)")),
   reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   paused,
+  branchCommitsOnRemote: state.pushed && state.workspace ? Number(sh(remote, "rev-list", "--count", `main..${state.workspace.branch}`)) : null,
+  branchSubjectsOnRemote: state.pushed && state.workspace ? sh(remote, "log", "--format=%s", `main..${state.workspace.branch}`).split("\n") : [],
   coderSawDecision: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("The operator chose alternative A")),
   coderSawRefutation: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("REFUTED_BY_REVIEWER")),
   reviewerAskedToAssess: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("REQUIREMENT CONFLICT")),
