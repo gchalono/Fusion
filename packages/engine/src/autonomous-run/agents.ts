@@ -62,11 +62,13 @@ export interface RoleAgent {
   /** Effective thinking level of the session (after clamping), when the runtime reports it. */
   thinkingLevel?(): string | undefined;
   usage(): UsageTotals;
+  /** Completed context compactions of this session (the runtime summarized older turns to stay within the model's context window). */
+  compactions?(): number;
   dispose(): Promise<void>;
 }
 
 export interface AgentEventSink {
-  (event: { role: AgentRole; type: "tool" | "text" | "continuation" | "error"; detail: string }): void;
+  (event: { role: AgentRole; type: "tool" | "text" | "continuation" | "error" | "compaction"; detail: string }): void;
 }
 
 export interface CreateRoleAgentOptions {
@@ -79,18 +81,42 @@ export interface CreateRoleAgentOptions {
   maxToolCallsPerTurn: number;
   maxContinuations?: number;
   onEvent?: AgentEventSink;
-  /** Shared spending guard; when set every request is reserved before transport and auto-compaction (which bypasses the hook) is disabled. */
+  /** Shared spending guard; when set every request, context-compaction summaries included, is reserved before transport. */
   budget?: BudgetGuard;
   /** Tool set; defaults to "coding" for the coder and "readonly" otherwise. The probing reviewer gets "coding" inside a disposable copy. */
   tools?: "coding" | "readonly";
 }
 
 /** The subset of Pi session events this wrapper consumes. */
+interface PiUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cost?: { total?: number };
+}
+
+type PayloadHook = (payload: unknown, model: unknown) => unknown;
+
+interface PiStreamLike {
+  result(): Promise<{ usage?: PiUsage } | undefined>;
+}
+
+interface PiAgentLike {
+  onPayload?: PayloadHook;
+  streamFunction?: (model: unknown, context: unknown, options?: Record<string, unknown>) => Promise<PiStreamLike>;
+}
+
 interface SessionEventLike {
   type: string;
   toolName?: string;
   args?: unknown;
-  message?: { role?: string; content?: unknown; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
+  message?: { role?: string; content?: unknown; stopReason?: string; errorMessage?: string; usage?: PiUsage };
+  /** compaction_end: trigger ("threshold" | "overflow" | "manual"), summary result, abort flag and failure message. */
+  reason?: string;
+  result?: { tokensBefore?: number; estimatedTokensAfter?: number };
+  aborted?: boolean;
+  errorMessage?: string;
 }
 
 export type RoleAgentFactory = (options: CreateRoleAgentOptions) => Promise<RoleAgent>;
@@ -111,7 +137,18 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   const maxContinuations = options.maxContinuations ?? 3;
   // Mutated from the session event callback; kept in an object so control-flow narrowing does not assume it is unchanged.
   const budget = options.budget;
-  if (budget) installBudgetHook(session, budget);
+  let compactions = 0;
+  const addUsage = (usage: PiUsage | undefined, cost: number) => {
+    totals.modelCalls += 1;
+    if (usage) {
+      totals.inputTokens += (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+      totals.cachedInputTokens += usage.cacheRead ?? 0;
+      totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + (usage.cacheWrite ?? 0);
+      totals.outputTokens += usage.output ?? 0;
+    }
+    totals.costUsd += cost;
+  };
+  if (budget) installBudgetHook(session, budget, addUsage);
   const turn: { lastAssistant?: { content?: unknown; stopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string } = { toolCalls: 0 };
 
   const unsubscribe = session.subscribe((raw) => {
@@ -127,16 +164,14 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
       turn.lastAssistant = event.message;
       const usage = event.message.usage;
-      totals.modelCalls += 1;
-      if (usage) {
-        totals.inputTokens += (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-        totals.cachedInputTokens += usage.cacheRead ?? 0;
-        totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + (usage.cacheWrite ?? 0);
-        totals.outputTokens += usage.output ?? 0;
-      }
-      totals.costUsd += budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0;
+      addUsage(usage, budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0);
       const text = assistantText(event.message).trim();
       if (text) options.onEvent?.({ role: options.role, type: "text", detail: text });
+    } else if (event.type === "compaction_end") {
+      // FNXC:AutonomousRunContext 2026-12-21-03:31: every compaction is recorded in events.jsonl (reason, tokens before/after, or why it failed) so a run's context management is auditable.
+      const tokens = event.result ? ` (${event.result.tokensBefore} → ~${event.result.estimatedTokensAfter ?? "?"} tokens)` : "";
+      if (event.result && !event.aborted) compactions += 1;
+      options.onEvent?.({ role: options.role, type: "compaction", detail: event.result && !event.aborted ? `context compacted (${event.reason ?? "threshold"})${tokens}` : `context compaction ${event.aborted ? "aborted" : "failed"} (${event.reason ?? "threshold"}): ${event.errorMessage ?? "no summary"}` });
     }
   });
 
@@ -196,6 +231,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       if (error) options.onEvent?.({ role: options.role, type: "error", detail: error });
       return { text: combined + (turn.lastAssistant ? assistantText(turn.lastAssistant) : ""), stopReason, toolCalls: turn.toolCalls, continuations, ...(error ? { error } : {}) };
     },
+    compactions: () => compactions,
     async dispose() {
       unsubscribe?.();
       await Promise.resolve((session as { dispose?: () => unknown }).dispose?.()).catch(() => {});
@@ -206,15 +242,56 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
 /**
  * FNXC:AutonomousRunBudget 2026-12-20-22:05:
  * Fail closed: a budgeted session without the pre-transport hook could spend unaccounted money, so refuse to run it.
+ *
+ * FNXC:AutonomousRunContext 2026-12-21-03:31:
+ * Requirement: context compression for long runs, integrated into the existing runtime ("rather than introducing redundant orchestration frameworks") and never bypassing the budget.
+ * Pi already compacts a session (summarize older turns, keep recent ones, retry once on context overflow), but its summary request is sent through `agent.streamFunction` without `onPayload`, so the budget hook never saw it and compaction used to be disabled for every budgeted (live) run, leaving long coder sessions to overflow the context window.
+ * Now every request that reaches the stream function without the turn hook is guarded here: reserved before transport (refused requests are never sent; Pi then records a failed compaction) and settled by its own reservation id with the response's usage.
+ * Pi's prompt-cache warmer is turned off for budgeted sessions: warm requests carry the turn hook (so they are reserved) but never produce a message_end to settle them.
  */
-function installBudgetHook(session: AgentSession, budget: BudgetGuard): void {
-  const agent = (session as unknown as { agent?: { onPayload?: (payload: unknown, model: unknown) => unknown } }).agent;
+function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (usage: PiUsage | undefined, cost: number) => void): void {
+  const agent = (session as unknown as { agent?: PiAgentLike }).agent;
   if (!agent) throw new Error("budget guard requires a Pi agent session with a payload hook");
-  (session as unknown as { setAutoCompactionEnabled?: (enabled: boolean) => void }).setAutoCompactionEnabled?.(false);
+  (session as unknown as { settingsManager?: { setCacheWarmingMode?: (mode: string) => void } }).settingsManager?.setCacheWarmingMode?.("off");
   const previous = agent.onPayload;
   agent.onPayload = async (payload: unknown, model: unknown) => {
     const value = previous ? ((await previous.call(agent, payload, model)) ?? payload) : payload;
     return budget.guardPayload(value as Record<string, unknown>);
+  };
+  const stream = agent.streamFunction;
+  if (typeof stream !== "function") {
+    (session as unknown as { setAutoCompactionEnabled?: (enabled: boolean) => void }).setAutoCompactionEnabled?.(false);
+    return;
+  }
+  agent.streamFunction = async (model: unknown, context: unknown, requestOptions?: Record<string, unknown>) => {
+    if (requestOptions?.onPayload) return stream.call(agent, model, context, requestOptions);
+    let reservationId: number | undefined;
+    const guarded = await stream.call(agent, model, context, {
+      ...requestOptions,
+      onPayload: (payload: unknown) => {
+        const request = budget.guardRequest(payload as Record<string, unknown>);
+        reservationId = request.reservationId;
+        return request.payload;
+      },
+    });
+    let settled = false;
+    const settle = (usage: PiUsage | undefined) => {
+      if (settled || reservationId === undefined) return;
+      settled = true;
+      record(usage, budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined, reservationId));
+    };
+    const result = guarded.result.bind(guarded);
+    guarded.result = async () => {
+      try {
+        const message = await result();
+        settle(message?.usage);
+        return message;
+      } catch (error) {
+        settle(undefined);
+        throw error;
+      }
+    };
+    return guarded;
   };
 }
 

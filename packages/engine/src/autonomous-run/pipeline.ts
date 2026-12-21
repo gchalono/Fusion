@@ -23,7 +23,7 @@ import { runProcess, runShell, tailText, type CommandResult } from "./process.js
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  codingPrompt, compactionAnchor, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
@@ -177,6 +177,10 @@ export interface RunState {
   frontend?: FrontendState;
   /** Repository map given to planner and coder, with its cost (see repomap.ts). */
   repoMap?: { text: string; tokens: number; tagCount: number; files: number; truncated?: boolean; seconds: number; topFiles: string[] } | { disabledReason: string };
+  /** Completed context compactions per role (absent on state files written before 2026-12-21). */
+  compactions?: Partial<Record<AgentRole, number>>;
+  /** Failed or aborted context compactions per role. */
+  compactionFailures?: Partial<Record<AgentRole, number>>;
   /** One entry per browser-enabled review round. */
   browserReviews?: BrowserReviewRecord[];
 }
@@ -494,7 +498,10 @@ class AutonomousRun {
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
-      onEvent: (event) => { void this.emit(`agent-${event.type}`, event.detail, event.role); },
+      onEvent: (event) => {
+        if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
+        void this.emit(`agent-${event.type}`, event.detail, event.role);
+      },
     });
     this.agentLevels.set(created, created.thinkingLevel?.() ?? level ?? "off");
     return created;
@@ -675,14 +682,36 @@ class AutonomousRun {
     await this.complete("planning");
   }
 
+  /*
+  FNXC:AutonomousRunContext 2026-12-21-03:33:
+  Adapted from OpenHands' LLMSummarizingCondenser `keep_first` (MIT; openhands/sdk/context/condenser/llm_summarizing_condenser.py): the opening events (task, plan) are never summarized away.
+  Pi's compaction folds the coder's first prompt into a prose summary, so after the coder's context was compacted its next prompt re-states the assignment and the acceptance criteria verbatim; the reviewer judges against exactly those criteria.
+
+  FNXC:AutonomousRunContext 2026-12-21-03:46:
+  The baseline is the count when the current coder session started: a resumed run restores earlier compaction counts from state.json but starts a fresh, uncompacted session, which must not be told it was compacted.
+  */
+  private seenCoderCompactions = 0;
+  private countCompaction(role: AgentRole, succeeded: boolean): void {
+    const key = succeeded ? "compactions" : "compactionFailures";
+    const counts = (this.state[key] ??= {});
+    counts[role] = (counts[role] ?? 0) + 1;
+  }
+
+  private anchored(prompt: string): string {
+    const compactions = this.state.compactions?.coder ?? 0;
+    if (compactions <= this.seenCoderCompactions || !this.state.plan) return prompt;
+    this.seenCoderCompactions = compactions;
+    return `${compactionAnchor(this.state.task, this.state.plan.acceptanceCriteria)}\n\n${prompt}`;
+  }
+
   private async coderTurn(prompt: string): Promise<void> {
     const coder = this.coder!;
-    let result = await this.turn(coder, prompt);
+    let result = await this.turn(coder, this.anchored(prompt));
     let status = parseStatus(result.text);
     // Premature termination guard: a turn that ends without the status line (or was cut off) gets bounded nudges to keep working.
     for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
       await this.emit("nudge", result.error ? `coder turn ended abnormally (${result.error}); asking it to continue` : "coder stopped without a status line; asking it to continue", "coder");
-      result = await this.turn(coder, statusNudgePrompt());
+      result = await this.turn(coder, this.anchored(statusNudgePrompt()));
       status = parseStatus(result.text);
     }
     this.state.coderStatus = status;
@@ -919,6 +948,7 @@ class AutonomousRun {
     if (this.done("reviewing")) return;
     await this.prepareBaseSnapshot(ws);
     this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
+    this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
     await this.enter("coding");
     const pending = this.state.pendingDecision;
     const report = pending && this.state.tradeoffs?.find((t) => t.id === pending.interruptId);
