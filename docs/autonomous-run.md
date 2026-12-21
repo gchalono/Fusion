@@ -424,7 +424,7 @@ Host Pi extensions (packages that register extra providers) are discovered once 
 
 ## Spending guard
 
-Paid runs should always be bounded:
+Paid runs must be bounded: `fn run` refuses to start, before cloning anything, unless `--max-cost-usd` with `--price-input` and `--price-output` is given, or every role (planner, coder, reviewer) uses an explicit offline model, on the `mock` provider or on a custom provider whose base URL is a loopback address. A run without an explicit model would use the configured default provider, so it counts as paid.
 
 ```bash
 fn run --repo o/r --task "..." --model openai/gpt-6-luna \
@@ -439,7 +439,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
   - its worst-case cost is reserved against the remaining budget, counting other in-flight reservations;
   - a request that does not fit is refused, and the run ends `budget_exhausted` with its state preserved.
 - After each response, the reservation is replaced by the actual cost: the larger of the guard's own price computation and the provider-reported cost. A request that errors without usage keeps its full reservation.
-- `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization.
+- `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization. Runs sharing a ledger, including runs started at the same time, hold an exclusive lock file (`<ledger>.lock`) for every reservation and settlement and re-read the other runs' committed and pending spend each time, so together they never reserve more than the ceiling and no settlement is lost. A lock left by a dead process is taken over; one held by a live process for more than 10 seconds makes the request a budget refusal rather than an unlocked request. The lock is host-local: do not share one ledger file between machines.
 - `--max-cost-usd` applies to the whole run across resumes; spend is also recorded in the run's own `budget.json` on every change.
 - Context-compaction summaries go through the same guard as every other request: they are capped, reserved before they are sent and settled from their reported usage (see [Context compaction](#context-compaction)). If the guard refuses the summary that would recover from a context overflow, the run ends `budget_exhausted` (not a recoverable model failure), because no further request can fit. The runtime's idle cache-warming requests are turned off under a guard.
 
