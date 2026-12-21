@@ -134,6 +134,8 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.cacheWriteTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
   }
   lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.cacheWriteTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
+  const compacted = (["planner", "coder", "reviewer"] as const).filter((role) => state.compactions?.[role] || state.compactionFailures?.[role]);
+  if (compacted.length) lines.push(`Context compactions: ${compacted.map((role) => `${role} ${state.compactions?.[role] ?? 0}${state.compactionFailures?.[role] ? ` (${state.compactionFailures[role]} failed)` : ""}`).join(", ")}`, "");
   const repairs = state.verifications.filter((v) => !v.passed).length;
   lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
   if (state.budget) {

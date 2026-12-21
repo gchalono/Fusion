@@ -4,37 +4,10 @@
  * Each scenario runs in a child process so it can own HOME (the provider registry reads ~/.fusion/settings.json; worker threads cannot redirect homedir()).
  * Slow lane: spawns tsx subprocesses and git.
  */
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
-import { findChromium } from "../browser.js";
+import { describe, expect, it } from "vitest";
+import { scenarioRunner } from "./fixtures/run-scenario.js";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const engineRoot = resolve(here, "../../..");
-const driver = join(here, "fixtures", "e2e-driver.ts");
-const scratchDirs: string[] = [];
-
-function runScenario(name: string): any {
-  const scratch = mkdtempSync(join(tmpdir(), `fusion-run-e2e-${name}-`));
-  scratchDirs.push(scratch);
-  mkdirSync(join(scratch, "home"));
-  const child = spawnSync(process.execPath, ["--import", "tsx", driver, name, scratch], {
-    cwd: engineRoot,
-    env: { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1" },
-    encoding: "utf8",
-    timeout: 240_000,
-  });
-  const line = `${child.stdout}`.split("\n").find((l) => l.includes("E2E_RESULT "));
-  if (!line) throw new Error(`scenario ${name} produced no result (exit ${child.status}):\n${child.stdout}\n${child.stderr}`);
-  return JSON.parse(line.slice(line.indexOf("E2E_RESULT ") + "E2E_RESULT ".length));
-}
-
-afterAll(() => {
-  for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
-});
+const { runScenario } = scenarioRunner();
 
 describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("continues truncated output, repairs failing verification, addresses review, commits and pushes", () => {
@@ -66,6 +39,25 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.budget.settled).toBe(r.requestCount);
     expect(r.state.budget.pendingUsd).toBe(0);
     expect(new Set(r.outputCaps)).toEqual(new Set([4000]));
+  });
+
+  it("compacts a long coder context through the spending guard and re-anchors the coder with the assignment and criteria", () => {
+    const r = runScenario("compaction");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.compactions).toEqual({ coder: 1 });
+    expect(r.events.some((e: string) => e.startsWith("agent-compaction:context compacted (threshold)"))).toBe(true);
+    expect(r.roleSequence).toContain("summarizer");
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0, summarizer: 0 });
+    // Only the coder prompt after the compaction carries the anchor.
+    expect(r.coderSawCompactionAnchor.filter(Boolean).length).toBeGreaterThan(0);
+    expect(r.coderSawCompactionAnchor[0]).toBe(false);
+    expect(r.report).toContain("Context compactions: coder 1");
+    // The summary request went through the guard like every other request: reserved, capped and settled.
+    expect(r.state.budget.reservations).toBe(r.requestCount);
+    expect(r.state.budget.settled).toBe(r.requestCount);
+    expect(r.state.budget.pendingUsd).toBe(0);
+    expect(new Set(r.outputCaps)).toEqual(new Set([4000]));
+    expect(r.state.usage.coder.modelCalls + r.state.usage.planner.modelCalls + r.state.usage.reviewer.modelCalls).toBe(r.requestCount);
   });
 
   it("answers a stalled review with one redesign round and gives coder and reviewer the unmodified base checkout", () => {
@@ -251,29 +243,6 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reasoning.escalations).toEqual([]);
     expect(new Set(r.efforts.map((e: string) => e.split(":")[1]))).toEqual(new Set(["high"]));
     expect(r.report).not.toContain("## Reasoning effort");
-  });
-
-  it.skipIf(!findChromium())("requires browser evidence for frontend criteria and treats the controller smoke check as authoritative", () => {
-    const r = runScenario("browser-review");
-    expect(r.state.outcome).toBe("success");
-    expect(r.state.reviews.map((rev: any) => rev.verdict)).toEqual(["revise", "revise", "approve"]);
-    const [first, second, third] = r.state.browserReviews;
-    expect(first.smoke.pageErrors.join(" ")).toContain("PAGE_BOOM");
-    expect(first.smoke.mobileOverflow).toBe(true);
-    expect(first.downgraded).toEqual([r.state.frontend.standardCriterion]);
-    expect(r.state.reviews[0].issues.join(" ")).toMatch(/smoke check found uncaught page errors/);
-    expect(second.smoke.pageErrors).toEqual([]);
-    expect(second.downgraded).toEqual(r.state.frontend.criteria);
-    expect(r.state.reviews[1].issues.join(" ")).toMatch(/never opened the app in the browser/);
-    expect(first.evidenceRequested).toBeUndefined();
-    expect(second.evidenceRequested).toEqual(r.state.frontend.criteria);
-    expect(third.evidenceRequested).toEqual(r.state.frontend.criteria);
-    expect(third.downgraded).toEqual([]);
-    expect(third.succeeded).toBeGreaterThanOrEqual(9);
-    expect(third.screenshots.some((s: string) => /reviewer-\d+-phone\.png$/.test(s))).toBe(true);
-    expect(r.browserEvidence.smokeScreenshot).toBe(true);
-    expect(r.reviewerSawBrowserTools).toBe(true);
-    expect(r.report).toContain("## Browser review");
   });
 
   it("keeps the no-browser baseline available (--no-browser-review)", () => {

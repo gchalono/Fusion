@@ -882,7 +882,10 @@ The assertion counts `createFnAgent` calls after a resume and observed zero only
 
 ## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
 
-- **Status:** First sighting, recorded 2026-12-21 rather than quarantined: the file holds 27 end-to-end `fn run` scenarios. A second sighting is an ordinary on-sight quarantine.
+- **Status:** **Quarantined 2026-12-21 on the second sighting.** The first sighting was recorded rather than quarantined, because the file held 27 end-to-end `fn run` scenarios. To quarantine only this test, it was moved unchanged into `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`. That file is listed in `scripts/lib/test-quarantine.json` and excluded from `engine-slow`. The deletion clock runs to 2027-01-04 unless the test is rescued with a root-cause fix.
+- **Second sighting:** branch `fn-run/context-condenser` (based on `299fdf08`) with uncommitted context-compaction changes, which do not touch browser review.
+  - The test timed out at 30278 ms in a full `npx vitest run src/autonomous-run/__tests__/` run: 1 failed / 143 passed, 337 s.
+  - Run alone twice afterwards, it passed both times.
 - **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts`
 - **Exact test:** `fn run offline end-to-end (scripted model, real runtime) > requires browser evidence for frontend criteria and treats the controller smoke check as authoritative`
 - **Observed tree/SHA:** local worktree of branch `fn-run/repo-map` at `693ecb59` plus uncommitted repo-map changes. Those changes do not touch browser review.

@@ -37,7 +37,7 @@ From a source checkout without a global install, use `node packages/cli/bin.mjs 
 | commit | controller | One commit on the run branch. Generated artifacts (`__pycache__`, `node_modules`, …) are excluded via `.git/info/exclude`. |
 | deliver | controller | Only with `--push`/`--pr`, and only if the last verification passed and the reviewer approved. Never force-pushes. |
 
-Reliability built into every agent turn: automatic continuation when output is truncated (`stopReason: length`, up to 3 times), a wall-clock deadline per turn, a tool-call cap per turn, Pi's own transient-error retry and context auto-compaction, and provider-reported token/cost accounting per role.
+Reliability built into every agent turn: automatic continuation when output is truncated (`stopReason: length`, up to 3 times), a wall-clock deadline per turn, a tool-call cap per turn, Pi's own transient-error retry and budget-guarded context compaction, and provider-reported token/cost accounting per role.
 
 ## Options
 
@@ -131,6 +131,30 @@ Offline relevance benchmark (no inference, 61 tasks):
 
 The map is additive to the overview. Its gain is largest where the overview's 400-file walk never reaches the code: axios's `lib/` is 0% listed in the overview and 29% shown in the map. Axios stays weak: its functions are mostly anonymous default exports, which contribute no definitions, and its median first-gold rank is 78 of about 200 files. Whether the map improves task completion is measured in live paired runs (see the benchmark notes).
 
+## Context compaction
+
+Long coder sessions can outgrow the model's context window. Fusion keeps the Pi runtime's own compaction instead of adding a second condensing framework, and makes it safe and auditable:
+
+- **When it runs.** Pi compacts when the last response's context use exceeds `contextWindow − 16384` tokens. It keeps the most recent ~20k tokens verbatim and replaces older turns with a structured summary written by the same model. If a single turn is longer than that window, the turn's earlier half is summarized as a "split turn".
+- **It stays under the spending guard.** Pi sends summary requests outside the per-request hook that the guard uses for normal turns. Fusion wraps the runtime's stream function so that each summary request is:
+  - capped at `--max-output-tokens`;
+  - reserved before it is sent;
+  - settled exactly once from its reported usage.
+
+  A summary that does not fit the remaining budget is refused before transport, and the compaction is recorded as failed. Before this change, compaction was simply turned off under a guard. If the runtime ever stops exposing the stream function, Fusion turns compaction off again rather than letting summaries go unaccounted.
+- **It is visible.** Each compaction is written to `events.jsonl` with its reason and the token count before and after; a failure is written with the error. Counts per role are kept in `state.json` (`compactions`, `compactionFailures`), and `report.md` gets the line `Context compactions: coder N (M failed)`.
+- **It re-anchors the coder.** A summary can paraphrase or drop requirements. After a coder compaction, the next coder prompt is prefixed with the original assignment and the acceptance criteria, verbatim. This is the idea behind OpenHands' `LLMSummarizingCondenser` `keep_first` setting (MIT): it pins the first events, here the task, so they are never summarized away.
+- **Cache warming is off.** The runtime can send background "warm" requests to keep a provider cache alive. They are guarded but never settled with a response, so they would hold budget for no work. Fusion disables them whenever a spending guard is set.
+
+Sources inspected: OpenHands `openhands-sdk/openhands/sdk/context/condenser/` (MIT) and LangGraph's checkpointer (MIT). No code was copied from either. Their ideas were adopted into the existing Pi session and `state.json` machinery rather than adding either framework.
+
+Limitations:
+- Without a spending guard, summary requests are not wrapped, so their tokens and cost are missing from the per-role usage table in `report.md`.
+- A budget refusal's message contains dollar amounts; Pi's retry classifier can mistake digits such as `500` in them for an HTTP status and retry the refused request a few times. No request is sent and no money is spent, but the refusal count rises. This affects normal turns as well and predates compaction.
+- Re-anchoring applies to the coder only. The planner and reviewer sessions are short and start fresh each round.
+- Resuming a run after a crash restarts the coder session from `state.json`; it does not restore a compacted conversation. LangGraph-style replay of an interrupted coder turn is a planned follow-up.
+- Pi's overflow-recovery compaction, which runs after a context-length error, uses the same guarded path, but the offline end-to-end test covers only threshold compaction.
+
 ## Browser-enabled review (frontend changes)
 
 When the assignment changes a web frontend, the planner declares how to serve it: `"frontend": {"start": "<command serving on {port}>", "url": "http://127.0.0.1:{port}/<page>", "criteria": [<frontend criterion ids>]}`. The URL must be on `127.0.0.1` or `localhost` and contain `:{port}`. The controller then adds a standard criterion: the changed pages load without console or uncaught page errors, stay usable at a 375px viewport without horizontal scrolling, and handle errors visibly. In every probe review round:
@@ -222,7 +246,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
   - a request that does not fit is refused, and the run ends `budget_exhausted` with its state preserved.
 - After each response, the reservation is replaced by the actual cost: the larger of the guard's own price computation and the provider-reported cost. A request that errors without usage keeps its full reservation.
 - `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization.
-- Auto-compaction is disabled under a guard, because compaction calls bypass the pre-transport hook.
+- Context-compaction summaries go through the same guard as every other request: they are capped, reserved before they are sent and settled from their reported usage (see [Context compaction](#context-compaction)). The runtime's idle cache-warming requests are turned off under a guard.
 
 ## Network proxies
 

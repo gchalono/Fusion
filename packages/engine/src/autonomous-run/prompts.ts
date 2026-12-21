@@ -193,6 +193,11 @@ export function differentialRepairPrompt(feedback: string): string {
   return `Your change passes the test suite, but the controller's behavioral differential check ran identical inputs against the ORIGINAL code and YOUR code and found behavior that changed without being permitted by the specification:\n\`\`\`\n${feedback}\n\`\`\`\nInputs that worked before must keep their original result unless the assignment requires the change. Find the root cause (not just this input), fix the implementation, add a regression test asserting the original result for this kind of input, rerun the tests, and finish with the STATUS line. The specification is fixed; you cannot change what is permitted.`;
 }
 
+/** Re-anchor after context compaction: the assignment and acceptance criteria verbatim (they may only survive as a paraphrase in the compaction summary). */
+export function compactionAnchor(task: string, criteria: readonly string[]): string {
+  return `Your earlier conversation was compacted into a summary to fit the context window. For reference, the original assignment and the acceptance criteria you are judged against, verbatim:\n<assignment>\n${task}\n</assignment>\n\nAcceptance criteria:\n${formatCriteria(criteria)}`;
+}
+
 export function statusNudgePrompt(): string {
   return `You stopped without the required final status line. If the assignment is not fully implemented and verified, continue working now. When finished, end with "STATUS: DONE" (or "STATUS: BLOCKED: <reason>").`;
 }

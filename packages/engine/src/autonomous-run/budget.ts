@@ -209,6 +209,14 @@ export class BudgetGuard {
 
   /** Pre-transport step for one request: cap the output-token field, then reserve (or throw) before it leaves the process. */
   guardPayload(payload: Record<string, unknown>): Record<string, unknown> {
+    return this.guardRequest(payload).payload;
+  }
+
+  /**
+   * FNXC:AutonomousRunBudget 2026-12-21-03:31:
+   * guardPayload plus the reservation id, for requests that settle by id rather than oldest-first (context-compaction summaries run outside the turn's message stream).
+   */
+  guardRequest(payload: Record<string, unknown>): { payload: Record<string, unknown>; reservationId: number } {
     const capped: Record<string, unknown> = { ...payload };
     const cap = this.options.maxOutputTokensPerCall;
     const fields = ["max_output_tokens", "max_completion_tokens", "max_tokens"].filter((f) => f in capped);
@@ -221,7 +229,7 @@ export class BudgetGuard {
         capped[field] = Number.isFinite(value) && value > 0 ? Math.min(value, cap) : cap;
       }
     }
-    this.reserve(BudgetGuard.estimateInputTokens(capped), cap);
-    return capped;
+    const reservation = this.reserve(BudgetGuard.estimateInputTokens(capped), cap);
+    return { payload: capped, reservationId: reservation.id };
   }
 }

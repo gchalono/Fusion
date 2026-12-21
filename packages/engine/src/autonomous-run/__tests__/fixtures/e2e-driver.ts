@@ -13,7 +13,7 @@ import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fa
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
 
-type Role = "planner" | "coder" | "reviewer";
+type Role = "planner" | "coder" | "reviewer" | "summarizer";
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
 
 function sh(cwd: string, ...args: string[]): string {
@@ -39,6 +39,8 @@ function roleOf(request: FakeRequest): Role {
   const system = JSON.stringify(request.messages.find((m) => m.role === "system" || m.role === "developer") ?? "");
   if (system.includes("planning agent")) return "planner";
   if (system.includes("review agent")) return "reviewer";
+  // Pi's context-compaction summary request (SUMMARIZATION_SYSTEM_PROMPT).
+  if (system.includes("context summarization assistant")) return "summarizer";
   return "coder";
 }
 
@@ -76,10 +78,10 @@ const TASK = "Add a subtract(a, b) function to the calculator with unit tests, a
 interface Scenario {
   seed: Record<string, string> | null;
   task: string;
-  scripts: Record<Role, FakeTurn[]>;
+  scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]> & { summarizer?: FakeTurn[] };
   options?: Partial<AutonomousRunOptions>;
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
-  resume?: { decision: unknown; scripts: Record<Role, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
+  resume?: { decision: unknown; scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
 }
 
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
@@ -139,6 +141,30 @@ const scenarios: Record<string, Scenario> = {
     },
     // Generous guard: proves every request passes through the pre-transport hook and is settled.
     options: { push: true, budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000 } },
+  },
+  // Context compaction under the spending guard: large tool outputs (3 x 1400 lines, under Pi's 2000-line/50KB tool-output cap) plus a reported 120k-token prompt cross Pi's threshold (the session reports a 128k window; 16k reserve); the summary request must pass the guard, and the coder's next prompt re-states the assignment and criteria.
+  compaction: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        write("calc.py", CALC_FIXED),
+        write("test_calc.py", TEST),
+        bash("python3 -c \"print(chr(10).join(['a' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['b' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['c' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['d' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['e' * 30] * 1400))\""),
+        bash("python3 -c \"print(chr(10).join(['f' * 30] * 1400))\""),
+        { text: "Implemented subtract with tests.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20 } },
+        write("README.md", "# Calculator\n\n```python\nfrom calc import add, subtract\nsubtract(5, 3)  # 2\n```\n"),
+        say("Documented usage.\nSTATUS: DONE"),
+      ],
+      summarizer: [say("## Goal\nAdd subtract with tests and docs.\n## Progress\n### Done\n- calc.py, test_calc.py\n## Next Steps\n- README")],
+      reviewer: [verdict("revise", ["README.md does not document subtract usage"]), verdict("approve")],
+    },
+    options: { budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000 } },
   },
   // Empty remote (fresh GitHub repo); coder forgets the status line once (premature-stop nudge).
   "empty-remote": {
@@ -445,7 +471,7 @@ const scenarios: Record<string, Scenario> = {
 const selected = scenarios[scenario];
 if (!selected) throw new Error(`unknown scenario ${scenario}`);
 const remote = makeRemote(selected.seed);
-const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer] };
+const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer], summarizer: [...(selected.scripts.summarizer ?? [])] };
 const seen: Role[] = [];
 const server = await startFakeOpenAIServer((request) => {
   const role = roleOf(request);
@@ -510,7 +536,8 @@ const result = {
   workspaceStatus: ws ? sh(ws, "status", "--porcelain") : null,
   files: { "calc.py": read("calc.py"), "README.md": read("README.md"), "greet.py": read("greet.py") },
   candidatePatchExists: existsSync(join(state.runDir, "candidate.patch")),
-  leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length },
+  leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length, ...(selected.scripts.summarizer ? { summarizer: queues.summarizer.length } : {}) },
+  coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("was compacted into a summary")),
   roleSequence: seen,
   requestCount: server.requests.length,
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
