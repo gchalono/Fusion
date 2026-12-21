@@ -489,8 +489,6 @@ export default defineConfig({
           // and inflating wall time further. Excluded from the default
           // `pnpm test` lane; run via `pnpm test:slow` / `pnpm test:all`.
           include: ["src/**/*.slow.test.ts"],
-          // FNXC:AutonomousRun 2026-12-21-03:53: browser-evidence e2e quarantined on its second load-dependent timeout; see scripts/lib/test-quarantine.json.
-          exclude: ["src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts"],
           minWorkers: 1,
           maxWorkers: 1,
           fileParallelism: false,

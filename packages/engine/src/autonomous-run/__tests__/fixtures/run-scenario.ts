@@ -10,6 +10,15 @@ import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * FNXC:AutonomousRun 2026-12-21-05:02:
+ * The scenarios are offline: the model is a local fake server, so no Pi session may contact the network.
+ * `PI_OFFLINE=1` stops the per-session remote model-catalog fetch, which cost ~0.8 s per session where the catalog host is unreachable and pushed the browser-review scenario past its 30 s timeout.
+ */
+function offlineEnv(scratch: string): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1", PI_OFFLINE: "1" };
+}
 const engineRoot = resolve(here, "../../../..");
 
 /**
@@ -25,7 +34,7 @@ export function scenarioRunner(driverFile = "e2e-driver.ts"): { runScenario: (na
     mkdirSync(join(scratch, "home"));
     const child = spawnSync(process.execPath, ["--import", "tsx", driver, name, scratch], {
       cwd: engineRoot,
-      env: { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1" },
+      env: offlineEnv(scratch),
       encoding: "utf8",
       timeout: 240_000,
     });
@@ -43,7 +52,7 @@ export function scenarioRunner(driverFile = "e2e-driver.ts"): { runScenario: (na
     for (const phase of phases) {
       const child = spawnSync(process.execPath, ["--import", "tsx", driver, name, scratch, phase], {
         cwd: engineRoot,
-        env: { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1" },
+        env: offlineEnv(scratch),
         encoding: "utf8",
         timeout: 240_000,
       });

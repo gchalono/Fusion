@@ -320,6 +320,8 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
     builtinToolsAllowlist: [],
     ...(options.model ? { defaultProvider: options.model.provider, defaultModelId: options.model.modelId } : {}),
     defaultThinkingLevel: options.thinkingLevel ?? "off",
+    // FNXC:AutonomousRunSessions 2026-12-21-05:07: discover host Pi extensions once per fn run process (~0.9 s per session otherwise) and replay their provider registrations into each session.
+    extensionProviders: "process-cached",
     skillSelection: { projectRootDir: options.cwd, requestedSkillNames: [], sessionPurpose: coding ? "merger" : "triage" },
   } as Parameters<typeof createResolvedAgentSession>[0]);
   return wrapSession(created.session, options);

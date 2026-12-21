@@ -279,6 +279,8 @@ fn run --repo o/r --task "..." --coder-model openai/gpt-4.1-mini --reviewer-mode
 
 Note: a Claude.ai / Claude Code subscription is not an Anthropic API key; `anthropic/...` models need API credentials.
 
+Host Pi extensions (packages that register extra providers) are discovered once per `fn run` process and their provider registrations replayed into each role session, in the usual order (extensions first, then custom providers), so extension-based providers work exactly as in other lanes without paying the discovery cost per session. Other Fusion lanes still discover extensions per session.
+
 ## Spending guard
 
 Paid runs should always be bounded:
@@ -302,7 +304,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
 
 ## Network proxies
 
-When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls.
+When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls, and `PI_OFFLINE=1` to stop the per-session remote model-catalog refresh (the bundled catalog and custom providers still work).
 
 ## Live validation
 
@@ -324,4 +326,4 @@ Commands (install, verification and the coder's bash calls) run on the host with
 ## Testing
 
 - Unit: `pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run` and `pnpm --filter @runfusion/fusion exec vitest run src/commands/__tests__/run.test.ts`.
-- Offline end-to-end (slow lane): `pnpm --filter @fusion/engine exec vitest run --project engine-slow src/autonomous-run`. These use the **real** Pi runtime, real file edits, real `python3` tests and real git push to a local bare remote; only the model is replaced by a scripted OpenAI-compatible server (`startFakeOpenAIServer`). They prove the plumbing, not model quality.
+- Offline end-to-end (slow lane): `pnpm --filter @fusion/engine exec vitest run --project engine-slow src/autonomous-run`. These use the **real** Pi runtime, real file edits, real `python3` tests and real git push to a local bare remote; only the model is replaced by a scripted OpenAI-compatible server (`startFakeOpenAIServer`). They prove the plumbing, not model quality. The scenario runner sets `PI_OFFLINE=1`, so no Pi session contacts the network.
