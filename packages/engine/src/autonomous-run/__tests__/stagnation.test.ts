@@ -170,3 +170,15 @@ describe("findingKey", () => {
     expect(findingKey(judgment("A.py", "Wrong  sum"))).toBe(findingKey(judgment("a.py", "wrong sum")));
   });
 });
+
+
+it("uses complete scientific notation for measured progress", () => {
+  const attempts: RepairAttempt[] = ["9e-3", "1e-3", "5e-4"].map((x, i) => {
+    const output = `expected 0.0001 actual ${x}`;
+    return { diffSha256: String(i), outcome: "tests", signature: failureSignature(output, 1, false), measurement: failureMeasurement(output, 1, false) };
+  });
+  expect(attempts[0]?.measurement?.distance).toBeCloseTo(0.0089, 12);
+  expect(attempts[2]?.measurement?.distance).toBeCloseTo(0.0004, 12);
+  expect(detectRepairStagnation(attempts)).toBeUndefined();
+  expect(failureMeasurement("expected 1e999 actual 2", 1, false)).toBeUndefined();
+});

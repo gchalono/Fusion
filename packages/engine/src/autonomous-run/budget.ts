@@ -7,7 +7,7 @@
  * - A cumulative ledger file lets several runs (retries) share one authorization; it is rewritten on every change so a crash still leaves the spend recorded.
  * This is not a provider-side hard cap or billing measurement; prices are operator-supplied.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
@@ -176,7 +176,7 @@ function writeAtomic(path: string, value: unknown): void {
  * FNXC:AutonomousRunBudget 2026-12-21-11:07:
  * Audit finding "concurrent budget over-authorization" (independently reproduced): each guard read the shared ledger once at start-up, so two runs started together each saw the whole ceiling as available and could both spend it; ledger writes were unlocked read-modify-write, so concurrent settlements lost each other's spend.
  * Every reservation, settlement and refusal now holds an exclusive lock file (`<ledger>.lock`, created with O_EXCL) and re-reads the other runs' committed and pending spend before deciding, so all runs sharing a ledger share one ceiling.
- * A lock is taken over only when its recorded holder process is gone. A live holder is never displaced based on elapsed time: after LOCK_WAIT_MS a contender is refused rather than risking two simultaneous writers.
+ * A lock is taken over only when its recorded same-host holder is confirmed dead; a live holder is waited for up to LOCK_WAIT_MS, after which the request is refused rather than sent without the lock.
  * Known limit: lock files are host-local; runs on different machines must not share one ledger file over a network filesystem.
  */
 const LOCK_WAIT_MS = 10_000;
@@ -187,7 +187,7 @@ function processAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
@@ -198,14 +198,11 @@ export class BudgetLockError extends Error {
   }
 }
 
-/** A break-lock left by a process that died inside its few-microsecond critical section is removed after this long. */
-const BREAK_STALE_MS = 2_000;
-
 /**
  * FNXC:AutonomousRunBudget 2026-12-21-12:23:
  * Independent review (R2): the stale-lock takeover compared and unlinked in two steps, so a second taker could delete the lock a first taker had just created (both then ran unlocked), and release unlinked unconditionally, deleting a successor's lock after a takeover.
  * Every lock carries a random owner token. Judging a lock stale and removing it is serialized by `<lock>.break` (O_EXCL), and release removes the lock under the same break-lock only while it still holds this process's token.
- * Known limit: a holder that is alive but held the lock past LOCK_STALE_MS (or whose pid was reused) can still be taken over; it then no longer removes the successor's lock, but its own ledger write is not fenced.
+ * A live or unidentifiable lock is never stolen based on time alone. An abandoned break-lock requires operator recovery after all writers have stopped; refusing spend is preferable to concurrent authorization.
  */
 function underBreakLock(lock: string, fn: () => void): boolean {
   const breaker = `${lock}.break`;
@@ -213,11 +210,6 @@ function underBreakLock(lock: string, fn: () => void): boolean {
     closeSync(openSync(breaker, "wx", 0o600));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    try {
-      if (Date.now() - statSync(breaker).mtimeMs > BREAK_STALE_MS) unlinkSync(breaker);
-    } catch {
-      // released meanwhile
-    }
     return false;
   }
   try {
@@ -266,9 +258,10 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
     }
     let holder: number | undefined;
     try {
-      holder = (JSON.parse(raw) as { pid?: number }).pid;
+      const pid = (JSON.parse(raw) as { pid?: number }).pid;
+      holder = typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
     } catch {
-      holder = undefined; // being written; judged by age only
+      holder = undefined; // incomplete or invalid owner: fail closed
     }
     if (holder !== undefined && !processAlive(holder)) {
       // Take over a stale lock only if it is still the one we judged stale, serialized with every other taker and releaser.

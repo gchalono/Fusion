@@ -43,19 +43,29 @@ describe("parseReview: unusable verdicts are never approvals", () => {
     expect(v.noVerdictJson).toBeUndefined();
   });
 
+  it.each([
+    { findings: [null, "bad"] },
+    { findings: { severity: "critical", summary: "broken" } },
+    { findings: null },
+    { criteria: [{ ...met()[0], evidence: "" }, ...met().slice(1)] },
+    { criteria: [...met(), { id: 99, met: true, evidence: "unscoped" }] },
+  ])("rejects malformed approval data %j", (extra) => {
+    expect(parseReview(approve(extra), CRITERIA).verdict).toBe("revise");
+  });
+
   it("merges a duplicated criterion fail-closed", () => {
     const v = parseReview(json({ verdict: "revise", summary: "s", criteria: [...met(), { id: 1, met: false }], findings: [] }), CRITERIA);
     expect(v.criteria.filter((c) => c.id === 1)).toEqual([expect.objectContaining({ id: 1, met: false })]);
   });
 
   it("accepts an approval with only minor (advisory) findings", () => {
-    const v = parseReview(approve({ findings: [{ severity: "minor", kind: "judgment", criteria: [], summary: "naming", evidence: "e" }] }), CRITERIA);
+    const v = parseReview(approve({ findings: [{ severity: "minor", kind: "judgment", criteria: [], summary: "naming", file: "value.txt", acceptance: "clear name", evidence: "e" }] }), CRITERIA);
     expect(v.verdict).toBe("approve");
     expect(v.malformed).toBeUndefined();
   });
 
-  it("keeps consistent duplicates and agreeing repeated blocks usable", () => {
-    expect(parseReview(json({ verdict: "approve", summary: "ok", criteria: [...met(), { id: 1, met: true }], findings: [] }), CRITERIA).verdict).toBe("approve");
+  it("rejects duplicate criterion IDs but keeps consistent verdict duplicates and agreeing repeated blocks usable", () => {
+    expect(parseReview(json({ verdict: "approve", summary: "ok", criteria: [...met(), { id: 1, met: true, evidence: "duplicate" }], findings: [] }), CRITERIA).verdict).toBe("revise");
     expect(parseReview(`${approve()}\n${approve()}`, CRITERIA).verdict).toBe("approve");
   });
 
@@ -75,7 +85,7 @@ function scratchRepo(): string {
   return dir;
 }
 
-async function run(reviews: string[]) {
+async function run(reviews: string[], plannerError?: string) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
   const events: string[] = [];
@@ -85,7 +95,7 @@ async function run(reviews: string[]) {
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
         if (options.role === "coder") {
           coderPrompts.push(text);
           writeFileSync(join(options.cwd, "value.txt"), "42\n");
@@ -130,4 +140,13 @@ describe("pipeline: malformed reviewer answers", () => {
     expect(r.coderPrompts).toHaveLength(1);
     expect(r.state.reviews.at(-1)?.escalation).toContain("contains no JSON, so it was not re-requested");
   });
+});
+
+
+it("does not act on a syntactically valid plan from a failed planner turn", async () => {
+  const r = await run([], "planner exceeded tool limit");
+  expect(r.state.outcome).toBe("failed");
+  expect(r.state.plan).toBeUndefined();
+  expect(r.coderPrompts).toHaveLength(0);
+  expect(r.reviewerPrompts).toHaveLength(0);
 });
