@@ -114,7 +114,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     else lines.push(`- **App:** \`${state.frontend.spec?.start}\` → ${state.frontend.spec?.url}`, `- **Criteria needing browser evidence:** ${state.frontend.criteria.join(", ")}`, "");
     for (const b of state.browserReviews ?? []) {
       const smoke = b.smoke;
-      lines.push(`- Round ${b.round}: ${b.error ? `app not exercisable (${b.error.slice(0, 200)})` : `smoke: ${smoke?.pageErrors.length ?? 0} page error(s), ${smoke?.consoleErrors.length ?? 0} console error(s), overflow at 375px ${smoke?.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "yes" : "no"}`}; reviewer browser commands ${b.succeeded}/${b.commands} succeeded; ${b.downgraded.length ? `criteria ${b.downgraded.join(", ")} turned unmet by the controller` : "no criteria overridden"}; ${b.screenshots.length} screenshot(s) in \`${b.evidenceDir}\``);
+      lines.push(`- Round ${b.round}: ${b.error ? `app not exercisable (${b.error.slice(0, 200)})` : `smoke: ${smoke?.pageErrors.length ?? 0} page error(s), ${smoke?.consoleErrors.length ?? 0} console error(s), overflow at 375px ${smoke?.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "yes" : "no"}${smoke?.incomplete?.length ? `, incomplete checks: ${smoke.incomplete.join(", ")}` : ""}`}; reviewer browser commands ${b.succeeded}/${b.commands} succeeded; ${b.evidenceRequested?.length ? `evidence requested again for criteria ${b.evidenceRequested.join(", ")}; ` : ""}${b.downgraded.length ? `criteria ${b.downgraded.join(", ")} turned unmet by the controller` : "no criteria overridden"}; ${b.screenshots.length} screenshot(s) in \`${b.evidenceDir}\``);
     }
     lines.push("");
   }

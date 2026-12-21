@@ -8,12 +8,12 @@ Design:
 - The reviewer gets an `agent-browser` wrapper on PATH, bound to its own browser session and to localhost only; every invocation is logged by the wrapper, outside the reviewer's control.
 - A frontend criterion the reviewer marks met must cite browser commands that appear in that log with exit 0; otherwise the controller downgrades it to unmet. Claims without behavior are not evidence.
 */
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { appendFile, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { superviseSpawn, type SupervisedChild } from "@fusion/core";
 import { runProcess, tailText } from "./process.js";
 
@@ -45,6 +45,10 @@ export interface BrowserSmoke {
   pageErrors: string[];
   /** Document wider than a 375px viewport (horizontal scrolling on phones). */
   mobileOverflow?: boolean;
+  /** Checks that could not be completed (after one retry); an incomplete check is not a pass. */
+  incomplete: string[];
+  /** Console errors for requests the localhost-only allowlist blocked (reported, not enforced). */
+  blockedRequests?: string[];
   screenshots: string[];
 }
 
@@ -53,7 +57,7 @@ export function parseFrontendSpec(raw: unknown, criteriaCount: number): Frontend
   const r = raw as Record<string, unknown>;
   const start = typeof r.start === "string" ? r.start.trim() : "";
   const url = typeof r.url === "string" ? r.url.trim() : "";
-  if (!start || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\{port\})?(\/|$)/.test(url)) return undefined;
+  if (!start || !/^https?:\/\/(127\.0\.0\.1|localhost):\{port\}(\/|$)/.test(url)) return undefined;
   const criteria = Array.isArray(r.criteria) ? [...new Set(r.criteria.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= criteriaCount))] : [];
   return { start, url, criteria };
 }
@@ -125,12 +129,12 @@ export async function startAppServer(spec: FrontendSpec, cwd: string, options: {
   child.child.stderr?.on("data", append);
   let exited = false;
   void child.waitExit().then(() => { exited = true; });
+  // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: signal the whole process group even after the shell exited, so a backgrounded server (`node server.js &`) is not orphaned holding the port.
   const stop = async () => {
-    if (!exited) {
-      child.kill("SIGTERM");
-      await Promise.race([child.waitExit(), new Promise((r) => setTimeout(r, 3000))]);
-      if (!exited) child.kill("SIGKILL");
-    }
+    child.kill("SIGTERM");
+    await Promise.race([child.waitExit(), new Promise((r) => setTimeout(r, 3000))]);
+    // Always: a backgrounded server can outlive the shell and ignore SIGTERM (ESRCH from an empty group is ignored).
+    child.kill("SIGKILL");
   };
   const deadline = Date.now() + (options.timeoutMs ?? 60_000);
   while (Date.now() < deadline) {
@@ -146,40 +150,193 @@ export async function startAppServer(spec: FrontendSpec, cwd: string, options: {
   throw new Error(`the app did not answer at ${url} within ${Math.round((options.timeoutMs ?? 60_000) / 1000)}s${exited ? " (the start command exited)" : ""}:\n${tailText(output, 2000)}`);
 }
 
-/**
- * The reviewer's `agent-browser`: a Node wrapper (CommonJS, no package.json nearby) that pins the session, Chromium and a localhost-only allowlist,
- * resolves relative screenshot paths against the caller's directory (the agent-browser daemon has its own cwd), and appends every call to the log.
- */
-export async function writeBrowserWrapper(binDir: string, config: { command: string; args: string[]; session: string; executablePath?: string; logPath: string; allowedDomains?: string; socketDir?: string }): Promise<string> {
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
+Independent review found the first design's log forgeable: the wrapper embedded the log path and the reviewer (a shell user) could append fake entries.
+Now the controller is the only writer: a broker on a Unix socket (in the per-round socket directory) runs each requested agent-browser command itself and records it in memory.
+The reviewer's wrapper only forwards argv and cwd to the broker, so every logged entry is a command the controller actually executed; reaching the socket directly gains nothing.
+Commands calling agent-browser directly (bypassing the wrapper) are simply not logged and cannot count as evidence.
+Global flags that would escape the pinned session, Chromium, allowlist or proxy (--session, --allowed-domains, --cdp, ...) are refused.
+*/
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-21-02:51:
+Second independent review: a denylist of flags was not enough (short flags, subcommands such as connect, install, chat, stream, state, pdf), and agent-browser also reads ./agent-browser.json from its working directory and ~/.agent-browser/config.json, which a repository, the coder or the reviewer could use to point it at another browser, a cloud provider, a real profile or extensions.
+The broker therefore allows only the subcommands and flags the reviewer prompt documents, runs agent-browser from a controller-owned directory, and pins AGENT_BROWSER_CONFIG to an empty controller-written config (which replaces both automatically discovered files).
+Reviewer screenshots may be written only inside the review copy's screenshots directory (symlinks resolved), never over the controller's smoke evidence.
+*/
+const ALLOWED: Record<string, readonly string[]> = {
+  open: [], goto: [], navigate: [], back: [], forward: [], reload: [], close: [],
+  snapshot: ["-i", "--interactive", "-u", "--urls", "-c", "--compact", "-d", "--depth", "-s", "--selector"],
+  click: [], dblclick: [], fill: [], type: [], press: [], select: [], check: [], uncheck: [], hover: [], focus: [], scroll: [],
+  get: [], is: [], find: ["--name", "--exact"],
+  wait: ["--url", "--load", "--fn", "--text", "--timeout"],
+  screenshot: ["--full", "-f", "--annotate"],
+  set: [], console: ["--clear"], errors: ["--clear"], eval: ["-b", "--base64"],
+};
+
+export interface BrowserBroker {
+  socketPath: string;
+  /** Entries in execution order; only the broker appends. */
+  log: BrowserLogEntry[];
+  close(): Promise<void>;
+}
+
+export interface BrowserBrokerConfig {
+  command: string;
+  args: string[];
+  session: string;
+  /** Controller-owned directory: agent-browser sockets, its working directory and the pinned empty config. */
+  socketDir: string;
+  executablePath?: string;
+  allowedDomains?: string;
+  /** Where screenshot files may be written (relative paths resolve against the caller's cwd). */
+  writableRoots: string[];
+  /** Also persisted here for the run record (never read back for enforcement). */
+  recordPath?: string;
+}
+
+/** Environment for agent-browser: pinned empty config, Chromium, per-round socket dir, localhost-only allowlist, no background networking. */
+export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePath" | "socketDir" | "allowedDomains">): NodeJS.ProcessEnv {
+  return {
+    AGENT_BROWSER_CONFIG: join(config.socketDir, "agent-browser.config.json"),
+    AGENT_BROWSER_IDLE_TIMEOUT_MS: "600000",
+    AGENT_BROWSER_ALLOWED_DOMAINS: config.allowedDomains || "localhost,127.0.0.1",
+    AGENT_BROWSER_SOCKET_DIR: config.socketDir,
+    ...(config.executablePath ? { AGENT_BROWSER_EXECUTABLE_PATH: config.executablePath } : {}),
+    // Review traffic stays local: no Chromium background networking (component updates, safe-browsing, sync).
+    AGENT_BROWSER_ARGS: "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run",
+  };
+}
+
+/** Why a command is not allowed in browser review, or undefined when it is. */
+export function refusedBrowserCommand(args: readonly string[]): string | undefined {
+  const [command, ...rest] = args;
+  const flags = command ? ALLOWED[command] : undefined;
+  if (!command || !flags) return `"${command ?? ""}" is not an allowed browser review command (allowed: ${Object.keys(ALLOWED).join(", ")})`;
+  if (command === "set" && rest[0] !== "viewport") return "only `set viewport <width> <height>` is allowed";
+  const flag = rest.find((a) => /^-/.test(a) && !/^-\d/.test(a) && a !== "--json" && !flags.includes(a.split("=")[0]!));
+  if (flag) return `${flag} is not allowed with ${command} in browser review`;
+  return undefined;
+}
+
+/** Real path of `path`, or of its nearest existing ancestor joined with the rest. */
+function realish(path: string): string {
+  let head = path;
+  const tail: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) {
+    tail.unshift(basename(head));
+    head = dirname(head);
+  }
+  try {
+    return join(realpathSync(head), ...tail);
+  } catch {
+    return path;
+  }
+}
+
+/** Run one agent-browser command for a caller: validate, pin the session, resolve the screenshot path, execute, record. */
+export async function brokerRun(config: BrowserBrokerConfig, log: BrowserLogEntry[], typed: string[], cwd: string): Promise<{ exit: number | null; output: string }> {
+  const at = new Date().toISOString();
+  const record = async (entry: BrowserLogEntry) => {
+    log.push(entry);
+    if (config.recordPath) await appendFile(config.recordPath, `${JSON.stringify(entry)}\n`).catch(() => {});
+  };
+  const refuse = async (reason: string) => {
+    const output = `fn run: ${reason}`;
+    await record({ at, args: typed, exit: 2, output });
+    return { exit: 2, output };
+  };
+  const refused = refusedBrowserCommand(typed);
+  if (refused) return refuse(refused);
+  const args = [...typed];
+  let file: string | undefined;
+  if (args[0] === "screenshot") {
+    // Usage: screenshot [selector] [path]. A path is required (agent-browser's default is its own temp directory) and must be an image inside the allowed roots.
+    const index = args.map((a, n) => ({ a, n })).filter(({ a, n }) => n > 0 && !a.startsWith("-")).at(-1)?.n;
+    const candidate = index === undefined ? undefined : resolvePath(cwd, args[index]!);
+    if (!candidate || !/\.(png|jpe?g)$/i.test(candidate)) return refuse("screenshot needs a .png or .jpg path");
+    const real = realish(candidate);
+    if (!config.writableRoots.some((root) => { const r = realish(root); return real.startsWith(`${r}/`); })) return refuse(`screenshots must be saved under ${config.writableRoots.join(" or ")}`);
+    file = args[index!] = real;
+  }
+  if (!existsSync(join(config.socketDir, "agent-browser.config.json"))) await writeFile(join(config.socketDir, "agent-browser.config.json"), "{}\n");
+  const result = await runProcess(config.command, [...config.args, "--session", config.session, ...args], { cwd: config.socketDir, timeoutMs: 120_000, env: agentBrowserEnv(config) });
+  const output = result.output.slice(0, 4000);
+  await record({ at, args: typed, ...(file ? { file } : {}), exit: result.exitCode, output: output.slice(0, 2000) });
+  return { exit: result.exitCode, output };
+}
+
+/** Start the broker: one JSON request line {args, cwd} per connection, one JSON reply line {exit, output}. Requests run one at a time. */
+export async function startBrowserBroker(config: BrowserBrokerConfig): Promise<BrowserBroker> {
+  const socketPath = join(config.socketDir, `broker-${config.session}.sock`);
+  const log: BrowserLogEntry[] = [];
+  let queue: Promise<unknown> = Promise.resolve();
+  let pending = 0;
+  let closed = false;
+  const sockets = new Set<import("node:net").Socket>();
+  const reply = (socket: import("node:net").Socket, value: { exit: number | null; output: string }) => { if (!socket.destroyed) socket.end(`${JSON.stringify(value)}\n`); };
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    let buffer = "";
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString();
+      if (buffer.length > 100_000) return socket.destroy();
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      // One request per connection.
+      socket.off("data", onData);
+      let request: { args?: unknown; cwd?: unknown };
+      try {
+        request = JSON.parse(buffer.slice(0, newline)) as { args?: unknown; cwd?: unknown };
+      } catch {
+        return reply(socket, { exit: 2, output: "fn run: bad request" });
+      }
+      // FNXC:AutonomousRunBrowserReview 2026-12-21-02:51: at most 8 queued commands, and nothing runs after close(), so a flood of background calls cannot stall the review's cleanup.
+      if (closed || pending >= 8) return reply(socket, { exit: 2, output: closed ? "fn run: the browser review has ended" : "fn run: too many browser commands at once; run them one at a time" });
+      const args = Array.isArray(request.args) ? request.args.map(String) : [];
+      const cwd = typeof request.cwd === "string" && request.cwd.startsWith("/") ? request.cwd : config.writableRoots[0]!;
+      pending += 1;
+      const job = queue.then(() => (closed ? { exit: 2, output: "fn run: the browser review has ended" } : brokerRun(config, log, args, cwd)));
+      queue = job.catch(() => {}).finally(() => { pending -= 1; });
+      void job.then((value) => reply(socket, value), (error) => reply(socket, { exit: 1, output: String(error) }));
+    };
+    socket.on("data", onData);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => resolve());
+  });
+  return {
+    socketPath,
+    log,
+    async close() {
+      closed = true;
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+/** The reviewer's `agent-browser`: a CommonJS Node script that forwards argv and cwd to the broker and relays its reply. It holds no log path. */
+export async function writeBrowserWrapper(binDir: string, socketPath: string): Promise<string> {
   await mkdir(binDir, { recursive: true });
   const path = join(binDir, "agent-browser");
   const source = `#!/usr/bin/env node
-// Generated by fn run (browser review). Logs every call for the controller.
-const { spawn } = require("node:child_process");
-const { appendFileSync } = require("node:fs");
-const { resolve } = require("node:path");
-const cfg = ${JSON.stringify(config)};
-const typed = process.argv.slice(2);
-const args = [...typed];
-let file;
-if (args[0] === "screenshot") {
-  const i = args.findIndex((a, n) => n > 0 && !a.startsWith("-"));
-  if (i > 0) file = args[i] = resolve(process.cwd(), args[i]);
-}
-const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: "600000", AGENT_BROWSER_ALLOWED_DOMAINS: cfg.allowedDomains || "localhost,127.0.0.1" };
-if (cfg.executablePath) env.AGENT_BROWSER_EXECUTABLE_PATH = cfg.executablePath;
-if (cfg.socketDir) env.AGENT_BROWSER_SOCKET_DIR = cfg.socketDir;
-// Review traffic stays local: no Chromium background networking (component updates, safe-browsing, sync).
-if (!env.AGENT_BROWSER_ARGS) env.AGENT_BROWSER_ARGS = "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run";
-const child = spawn(cfg.command, [...cfg.args, "--session", cfg.session, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
-let out = "";
-child.stdout.on("data", (d) => { out += d; process.stdout.write(d); });
-child.stderr.on("data", (d) => { out += d; process.stderr.write(d); });
-const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
-child.on("close", (code) => {
-  clearTimeout(timer);
-  appendFileSync(cfg.logPath, JSON.stringify({ at: new Date().toISOString(), args: typed, ...(file ? { file } : {}), exit: code, output: out.slice(0, 2000) }) + "\\n");
-  process.exit(code === null ? 1 : code);
+// Generated by fn run (browser review): forwards each command to the fn run controller, which executes and records it.
+const net = require("node:net");
+const socket = net.connect(${JSON.stringify(socketPath)});
+let reply = "";
+socket.on("connect", () => socket.write(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }) + "\\n"));
+socket.on("data", (d) => { reply += d; });
+socket.on("error", (e) => { process.stderr.write("agent-browser (fn run): controller unavailable: " + e.message + "\\n"); process.exit(1); });
+socket.on("end", () => {
+  try {
+    const r = JSON.parse(reply);
+    process.stdout.write(String(r.output || ""));
+    process.exit(r.exit === null || r.exit === undefined ? 1 : r.exit);
+  } catch { process.stderr.write("agent-browser (fn run): bad reply\\n"); process.exit(1); }
 });
 `;
   await writeFile(path, source);
@@ -196,48 +353,55 @@ export async function shortSocketDir(): Promise<string> {
   return mkdtemp(join(root, "fnab-"));
 }
 
-export async function readBrowserLog(logPath: string): Promise<BrowserLogEntry[]> {
-  if (!existsSync(logPath)) return [];
-  return (await readFile(logPath, "utf8")).split("\n").filter(Boolean).flatMap((line) => {
-    try {
-      return [JSON.parse(line) as BrowserLogEntry];
-    } catch {
-      return [];
-    }
-  });
+export type BrowserCommand = (...args: string[]) => Promise<{ exit: number | null; output: string }>;
+
+/** Parse an agent-browser `--json` reply; undefined when the command failed or printed something else. */
+function jsonData(output: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1) ?? "") as { success?: boolean; data?: Record<string, unknown> };
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** Controller smoke pass through a wrapper (its own session): load, console and page errors, desktop and phone screenshots, horizontal overflow at 375px. */
-export async function browserSmoke(wrapper: string, url: string, evidenceDir: string, cwd: string): Promise<BrowserSmoke> {
-  const ab = (...args: string[]) => runProcess(wrapper, args, { cwd, timeoutMs: 130_000 });
-  const smoke: BrowserSmoke = { url, ok: false, consoleErrors: [], pageErrors: [], screenshots: [] };
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
+Controller smoke pass (its own browser session): load, desktop and 375px screenshots, horizontal overflow at 375px, console errors and uncaught page errors.
+A check that fails or returns unparseable output is recorded as incomplete instead of passing (review finding: the first version failed open).
+*/
+export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir: string): Promise<BrowserSmoke> {
+  const smoke: BrowserSmoke = { url, ok: false, consoleErrors: [], pageErrors: [], incomplete: [], screenshots: [] };
   try {
     await mkdir(evidenceDir, { recursive: true });
     await ab("set", "viewport", "1280", "800");
     const open = await ab("open", url);
-    if (open.exitCode !== 0) throw new Error(`could not open ${url}: ${tailText(open.output, 500)}`);
+    if (open.exit !== 0) throw new Error(`could not open ${url}: ${tailText(open.output, 500)}`);
+    // Best-effort: long-polling or streaming pages never reach network idle.
     await ab("wait", "--load", "networkidle");
     const desktop = join(evidenceDir, "smoke-desktop.png");
-    if ((await ab("screenshot", desktop)).exitCode === 0 && existsSync(desktop)) smoke.screenshots.push(desktop);
+    if ((await ab("screenshot", desktop)).exit === 0 && existsSync(desktop)) smoke.screenshots.push(desktop);
+    else smoke.incomplete.push("desktop screenshot");
     await ab("set", "viewport", "375", "812");
     const phone = join(evidenceDir, "smoke-375px.png");
-    if ((await ab("screenshot", phone)).exitCode === 0 && existsSync(phone)) smoke.screenshots.push(phone);
-    const data = (output: string): Record<string, unknown> | undefined => {
-      try {
-        const parsed = JSON.parse(output.trim().split("\n").filter((l) => l.startsWith("{")).at(-1) ?? "") as { success?: boolean; data?: Record<string, unknown> };
-        return parsed.success ? parsed.data : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    const overflow = data((await ab("eval", "document.documentElement.scrollWidth > window.innerWidth + 1", "--json")).output)?.result;
-    smoke.mobileOverflow = typeof overflow === "boolean" ? overflow : undefined;
-    const messages = data((await ab("console", "--json")).output)?.messages;
-    smoke.consoleErrors = (Array.isArray(messages) ? messages : [])
-      .filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\.ico/i.test(String(m.text ?? "")))
-      .map((m: { text?: string }) => String(m.text ?? "").slice(0, 300)).slice(0, 20);
-    const errors = data((await ab("errors", "--json")).output)?.errors;
-    smoke.pageErrors = (Array.isArray(errors) ? errors : []).map((e: { text?: string }) => String(e?.text ?? "").split("\n")[0]!.slice(0, 300)).slice(0, 20);
+    if ((await ab("screenshot", phone)).exit === 0 && existsSync(phone)) smoke.screenshots.push(phone);
+    else smoke.incomplete.push("375px screenshot");
+    // A check that fails is retried once before it is recorded as incomplete.
+    const query = async (...args: string[]) => jsonData((await ab(...args)).output) ?? jsonData((await ab(...args)).output);
+    const overflow = (await query("eval", "document.documentElement.scrollWidth > window.innerWidth + 1", "--json"))?.result;
+    if (typeof overflow === "boolean") smoke.mobileOverflow = overflow;
+    else smoke.incomplete.push("375px overflow check");
+    const messages = (await query("console", "--json"))?.messages;
+    if (Array.isArray(messages)) {
+      const errorsOnly = messages.filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\.ico/i.test(String(m.text ?? ""))).map((m: { text?: string }) => String(m.text ?? "").slice(0, 300));
+      // Requests the localhost-only allowlist blocked (CDNs, fonts) are the review sandbox's doing, not the coder's: reported, not enforced.
+      const blocked = (text: string) => /ERR_BLOCKED_BY_CLIENT|ERR_ACCESS_DENIED|blocked by (the )?(domain )?allow/i.test(text);
+      smoke.blockedRequests = errorsOnly.filter(blocked).slice(0, 20);
+      smoke.consoleErrors = errorsOnly.filter((t) => !blocked(t)).slice(0, 20);
+    } else smoke.incomplete.push("console error check");
+    const errors = (await query("errors", "--json"))?.errors;
+    if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\n")[0]!.slice(0, 300)).slice(0, 20);
+    else smoke.incomplete.push("page error check");
     smoke.ok = true;
   } catch (error) {
     smoke.error = error instanceof Error ? error.message : String(error);
@@ -254,36 +418,68 @@ export function formatSmoke(smoke: BrowserSmoke): string {
     `- console errors: ${smoke.consoleErrors.length ? smoke.consoleErrors.join(" | ") : "none"}`,
     `- uncaught page errors: ${smoke.pageErrors.length ? smoke.pageErrors.join(" | ") : "none"}`,
     `- horizontal overflow at 375px: ${smoke.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "YES (page scrolls sideways on phones)" : "no"}`,
+    ...(smoke.incomplete.length ? [`- checks that could not be completed: ${smoke.incomplete.join(", ")}`] : []),
+    ...(smoke.blockedRequests?.length ? [`- requests blocked by the review's localhost-only allowlist (not counted as errors): ${smoke.blockedRequests.join(" | ")}`] : []),
     `- screenshots: ${smoke.screenshots.join(", ") || "none"}`,
   ].join("\n");
 }
 
 /*
 FNXC:AutonomousRunBrowserReview 2026-12-21-02:12:
-Evidence rule: each frontend criterion judged met must cite at least one browser command (its "browser" list) that the wrapper logged with exit 0, and the reviewer must have opened the app URL in its own session.
+Evidence rule: each frontend criterion judged met must cite browser commands (its "browser" list) that the controller's broker executed with exit 0, and the reviewer must have opened the app URL in its own session.
 Citations are matched exactly (whitespace and quotes normalized, program path stripped) against the logged arguments as typed, so a reviewer cannot cite commands it did not run.
-The log lives in the run directory, outside the reviewer's copy, and its path is not given to the reviewer; the reviewer has shell access, so this is integrity by isolation of knowledge, not a sandbox.
+
+FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
+Review finding: one `open URL` cited everywhere satisfied the first rule.
+Each met frontend criterion now needs at least one cited interaction or observation command (click, fill, press, snapshot, screenshot, get, eval, ...), not just navigation or viewport changes.
+The standard frontend criterion also needs a cited phone-width viewport (`set viewport W H` with W <= 480).
+*/
+const INTERACTIONS = new Set(["click", "dblclick", "fill", "type", "press", "select", "check", "uncheck", "hover", "focus", "scroll"]);
+const OBSERVATIONS = new Set(["get", "is", "find", "snapshot", "screenshot", "eval"]);
+
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-21-02:51:
+Second review: citing `open URL` plus `errors` (or a snapshot taken before opening the app) still passed.
+Evidence is now ordered in the controller's record, after the reviewer first opened the app:
+- a planner frontend criterion needs a cited interaction followed later by a cited observation of the result (get, is, find, snapshot, screenshot, eval);
+- the standard criterion needs a cited phone-width `set viewport` followed later by a cited observation.
+This still cannot prove the observation checked the right thing; the reviewer's judgement of what it saw remains, and the reviewer and the docs say so.
 */
 export function checkBrowserEvidence(
   frontendCriteria: readonly number[],
   criteria: ReadonlyArray<{ id: number; met: boolean; browser?: string[] }>,
   log: readonly BrowserLogEntry[],
   appUrl: string,
+  standardCriterion?: number,
 ): { downgraded: number[]; issues: string[] } {
   const norm = (command: string) => command.replace(/["']/g, "").replace(/^\S*agent-browser\s+/, "").replace(/\s+/g, " ").trim();
-  const succeeded = new Set(log.filter((e) => e.exit === 0).map((e) => norm(e.args.join(" "))));
   const origin = new URL(appUrl).origin;
-  const openedApp = log.some((e) => e.exit === 0 && ["open", "goto", "navigate"].includes(e.args[0] ?? "") && (e.args[1] ?? "").startsWith(origin));
+  const firstOpen = log.findIndex((e) => e.exit === 0 && ["open", "goto", "navigate"].includes(e.args[0] ?? "") && (e.args[1] ?? "").startsWith(origin));
+  // Successful commands after the reviewer opened the app, in order.
+  const after = firstOpen < 0 ? [] : log.map((e, index) => ({ index, exit: e.exit, command: norm(e.args.join(" ")) })).filter((e) => e.index >= firstOpen && e.exit === 0);
   const downgraded: number[] = [];
   const issues: string[] = [];
   for (const id of frontendCriteria) {
     const result = criteria.find((c) => c.id === id);
     if (!result?.met) continue;
-    const cited = (result.browser ?? []).map(norm).filter(Boolean);
-    const verified = cited.filter((c) => succeeded.has(c));
-    if (!openedApp || verified.length === 0) {
+    const cited = new Set((result.browser ?? []).map(norm).filter(Boolean));
+    const runs = after.filter((e) => cited.has(e.command));
+    const verb = (c: string) => c.split(" ")[0]!;
+    const isPhone = (c: string) => { const m = /^set viewport (\d+) \d+/.exec(c); return Boolean(m && Number(m[1]) <= 480); };
+    const observedAfter = (predicate: (c: string) => boolean) => {
+      const start = runs.find((e) => predicate(e.command));
+      return Boolean(start && runs.some((e) => e.index > start.index && OBSERVATIONS.has(verb(e.command))));
+    };
+    const standard = id === standardCriterion;
+    const reason = firstOpen < 0 ? "the reviewer never opened the app in the browser"
+      : !cited.size ? "no browser commands were cited"
+      : !runs.length ? "none of the cited browser commands appear in the controller's browser log after the app was opened"
+      : standard && !observedAfter(isPhone) ? "no cited phone-width viewport (set viewport W H with W <= 480) followed by a cited observation (snapshot, screenshot, get, eval, ...)"
+      : !standard && !observedAfter((c) => INTERACTIONS.has(verb(c))) ? "no cited interaction (click, fill, press, select, ...) followed by a cited observation of its result (get, snapshot, screenshot, eval, ...)"
+      : undefined;
+    if (reason) {
       downgraded.push(id);
-      issues.push(`Acceptance criterion ${id} is frontend behavior but was judged met without verified browser evidence (${!openedApp ? "the reviewer never opened the app in the browser" : cited.length ? "none of the cited browser commands appear in the browser log" : "no browser commands were cited"}); exercise it with agent-browser and cite the commands.`);
+      issues.push(`Acceptance criterion ${id} is frontend behavior but was judged met without verified browser evidence (${reason}).`);
     }
   }
   return { downgraded, issues };

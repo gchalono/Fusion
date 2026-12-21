@@ -200,14 +200,15 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 2, push: true },
   },
   // Browser review: round 1 the smoke pass sees a page error and phone overflow (authoritative, despite a cited approval);
-  // round 2 the page is fixed but the approval cites no browser commands (rejected); round 3 the reviewer drives the browser and approves.
+  // round 2 the page is fixed but the approval cites no browser commands, and the reviewer still cites none when asked again (rejected);
+  // round 3 the reviewer again approves without citations, is asked once in the same session, drives the browser and approves within that round.
   "browser-review": {
     seed: { "README.md": "# Site\n" },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
       coder: [write("index.html", PAGE_BROKEN), say("STATUS: DONE"), write("index.html", PAGE_FIXED), say("Fixed the error and the layout.\nSTATUS: DONE"), say("Verified.\nSTATUS: DONE")],
-      reviewer: [browse(), webVerdict(true), webVerdict(false), browse(), webVerdict(true)],
+      reviewer: [browse(), webVerdict(true), webVerdict(false), webVerdict(false), webVerdict(false), browse(), webVerdict(true)],
     },
     options: { maxReviewRounds: 3 },
   },

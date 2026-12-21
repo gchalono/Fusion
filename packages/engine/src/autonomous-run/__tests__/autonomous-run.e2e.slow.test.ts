@@ -265,9 +265,12 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(second.smoke.pageErrors).toEqual([]);
     expect(second.downgraded).toEqual(r.state.frontend.criteria);
     expect(r.state.reviews[1].issues.join(" ")).toMatch(/never opened the app in the browser/);
+    expect(first.evidenceRequested).toBeUndefined();
+    expect(second.evidenceRequested).toEqual(r.state.frontend.criteria);
+    expect(third.evidenceRequested).toEqual(r.state.frontend.criteria);
     expect(third.downgraded).toEqual([]);
     expect(third.succeeded).toBeGreaterThanOrEqual(9);
-    expect(third.screenshots.some((s: string) => s.endsWith("reviewer-phone.png"))).toBe(true);
+    expect(third.screenshots.some((s: string) => /reviewer-\d+-phone\.png$/.test(s))).toBe(true);
     expect(r.browserEvidence.smokeScreenshot).toBe(true);
     expect(r.reviewerSawBrowserTools).toBe(true);
     expect(r.report).toContain("## Browser review");

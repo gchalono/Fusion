@@ -20,14 +20,14 @@ import { createPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
-  CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
+  CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
-import { browserReviewAddendumFor, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
@@ -607,10 +607,11 @@ class AutonomousRun {
     if (this.done("planning") && this.state.plan) {
       // Differential configuration is fixed at planning time; say so instead of silently ignoring new flags on resume.
       if (this.options.differentialSpec !== undefined || this.options.differential === false) await this.emit("differential-options-ignored", "differential flags only apply before planning; this resumed run keeps its original differential configuration");
+      if (this.options.browserReview === false && this.state.frontend && !this.state.frontend.disabledReason) await this.emit("browser-review-options-ignored", "--no-browser-review only applies before planning; this resumed run keeps browser review for its frontend criteria");
       return;
     }
     await this.enter("planning");
-    const planner = await this.agent("planner", PLANNER_SYSTEM_PROMPT, ws.dir);
+    const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection));
       if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`);
@@ -619,7 +620,7 @@ class AutonomousRun {
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview });
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview, toolingProblem: () => browserToolingProblem(this.options.agentBrowser) });
       if (frontend) {
         this.state.frontend = frontend;
         await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
@@ -1008,24 +1009,56 @@ class AutonomousRun {
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
     // Frontend changes: start the app in the probe copy, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
     const frontend = this.state.frontend;
-    const browser = probeRoot && probeDir && frontend?.spec && !frontend.disabledReason
-      ? await runBrowserReview({ frontend, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, emit: (type, message) => this.emit(type, message, "reviewer") })
-      : undefined;
-    const reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
+    const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);
+    let browser: Awaited<ReturnType<typeof runBrowserReview>> | undefined;
+    let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
+    // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
+      browser = probeRoot && probeDir && browserActive
+        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, emit: (type, message) => this.emit(type, message, "reviewer") })
+        : undefined;
+      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
-      const verdict = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
-      if (!browser) return verdict;
+      let verdict = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
+      if (!browser) {
+        /*
+        FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
+        The frontend criterion is fixed at planning time; a later round without a browser (a resume with --static-review) must not let frontend criteria pass on code reading alone.
+        */
+        if (browserActive && frontend!.criteria.length) {
+          const unverified = frontend!.criteria.filter((id) => verdict.criteria.find((c) => c.id === id)?.met);
+          if (unverified.length) {
+            await this.emit("browser-evidence-missing", `criteria ${unverified.join(", ")} need browser evidence but this review round has no browser (static review); treated as unmet`, "reviewer");
+            const issue = `Frontend criteria ${unverified.join(", ")} need browser evidence, which a static review cannot provide.`;
+            verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
+          }
+        }
+        return verdict;
+      }
+      // Missing citations go back to the same reviewer once; the coder cannot act on them.
+      const missing = browser.missingEvidence(verdict);
+      if (missing.ids.length) {
+        browser.noteEvidenceRequest(missing.ids);
+        await this.emit("browser-evidence-requested", `criteria ${missing.ids.join(", ")} judged met without verified browser evidence; asking the reviewer to exercise them`, "reviewer");
+        const retry = await this.turn(reviewer, evidenceRequest(missing.issues));
+        let parsed: ReturnType<typeof parseReview> | undefined;
+        try {
+          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? []) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        verdict = mergeEvidenceRetry(verdict, parsed, missing.ids);
+      }
       // The controller enforces browser evidence: frontend criteria judged met without verified commands, or contradicted by the smoke pass, become unmet.
       const { verdict: enforced, record } = await browser.finish(verdict);
       (this.state.browserReviews ??= []).push(record);
       if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
       return enforced;
     } finally {
-      await reviewer.dispose();
+      await reviewer?.dispose();
       await browser?.stop();
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
     }

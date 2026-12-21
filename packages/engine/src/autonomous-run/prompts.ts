@@ -80,8 +80,10 @@ List acceptance criteria: one specific, verifiable criterion per operator requir
 Respond with ONE fenced \`\`\`json block and nothing else after it, shaped as:
 {"title": "<short imperative title, <= 60 chars>", "summary": "<2-4 sentences>", "steps": ["..."], "files": ["paths to create or modify"], "acceptanceCriteria": ["..."], "verifyCommand": "<single shell command that runs the relevant tests from the repo root, or null>", "installCommand": "<shell command to install dependencies, or null>"}
 The verifyCommand must exit 0 only when the work is correct. Prefer commands that need no network access beyond the package registry.
-${DIFFERENTIAL_PLANNER_GUIDE}
-${FRONTEND_PLANNER_GUIDE}`;
+${DIFFERENTIAL_PLANNER_GUIDE}`;
+
+/** Planner prompt; the frontend guide is added only when browser review can run, so the --no-browser-review baseline matches the pre-browser planner. */
+export const plannerSystemPrompt = (browserReview: boolean) => (browserReview ? `${PLANNER_SYSTEM_PROMPT}\n${FRONTEND_PLANNER_GUIDE}` : PLANNER_SYSTEM_PROMPT);
 
 /*
 FNXC:AutonomousRunTradeoff 2026-12-21-01:24:
@@ -175,7 +177,7 @@ FRONTEND REVIEW: this change has a web frontend, already running at ${options.ur
 - \`${options.wrapper} open ${options.url}\`, then \`${options.wrapper} snapshot -i\` lists interactive elements as @eN refs; \`click @e3\`, \`fill @e2 "text"\`, \`select @e4 "value"\`, \`press Enter\`, \`wait --load networkidle\`, \`get text @e1\`.
 - \`${options.wrapper} set viewport 1280 800\` and \`set viewport 375 812\` for desktop and phone layouts; \`screenshot ${options.screenshotDir}/<name>.png\` saves a screenshot (use that directory), and you can LOOK at it with your read tool.
 - \`${options.wrapper} console\` and \`errors\` show console messages and uncaught page errors; \`eval "<js>"\` evaluates JavaScript.
-Acceptance criteria ${options.criteria.join(", ")} are frontend behavior: exercise each one in the browser (the real workflow, including invalid input and error states, on desktop and at 375px), look at screenshots, and add to that criterion's JSON entry "browser": ["<each agent-browser command you ran for it, without the program path, e.g. open ${options.url}>"]. A frontend criterion marked met without browser commands that actually ran successfully is rejected by the controller.
+Acceptance criteria ${options.criteria.join(", ")} are frontend behavior: exercise each one in the browser (the real workflow, including invalid input and error states, on desktop and at 375px), look at screenshots, and add to that criterion's JSON entry "browser": ["<each agent-browser command you ran for it, without the program path, e.g. open ${options.url}>"]. The controller executes and records every command you run through that program. Only these commands are available: open, snapshot, click, dblclick, fill, type, press, select, check, uncheck, hover, focus, scroll, get, is, find, wait, screenshot, set viewport, console, errors, eval, back, forward, reload, close. A frontend criterion marked met is rejected unless its cited commands ran successfully after you opened the app and include an interaction (click, fill, press, ...) followed by an observation of its result (get, snapshot, screenshot, eval, ...); for criterion ${options.criteria.at(-1)} cite a phone-width \`set viewport\` (width 480 or less) followed by an observation.
 ${options.smoke}
 Close nothing you did not open; the controller stops the app and the browser afterwards.`;
 }
