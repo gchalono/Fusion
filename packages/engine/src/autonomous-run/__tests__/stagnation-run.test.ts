@@ -107,6 +107,32 @@ describe("repair-loop stagnation", () => {
   });
 });
 
+describe("repair-loop stagnation with a measured objective (Codex acceptance)", () => {
+  // Prints the measurement with the run's own timing noise, and fails until the latency reaches the 100 ms target.
+  const LATENCY = "v=$(head -n1 value.txt); echo \"expected latency 100 ms, actual latency $v ms\"; echo \"Duration $(date +%N) ms at $(date -u +%Y-%m-%dT%H:%M:%SZ)\"; test \"$v\" -le 100";
+
+  it("lets repairs that keep improving the measured value continue to success", async () => {
+    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["500", "200", "150", "100"], reviews: [verdict("approve", [])] });
+    expect(state.stagnation).toBeUndefined();
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(4);
+  });
+
+  it("stops when the measured value gets worse across repairs", async () => {
+    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["150", "200", "500"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "no_progress", phase: "repair" });
+    expect(coderPrompts).toHaveLength(3);
+  });
+
+  it("still stops on the identical measured failure despite timing noise", async () => {
+    // Different patches (the second line changes), the same measured value, different timestamps and durations in the output.
+    const { state } = await run({ verify: LATENCY, values: ["500", "500\nb", "500\nc"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "repeated_test_failure" });
+  });
+});
+
 describe("review-loop stagnation", () => {
   it("tries the redesign round before declaring a review stall, then stops when the redesign does not change the patch", async () => {
     const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "40", "40"], reviews: [verdict("revise", [finding()]), verdict("revise", [finding()]), verdict("revise", [finding()])] });

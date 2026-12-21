@@ -21,21 +21,69 @@ export interface StagnationDiagnostic {
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const short = (hash: string) => hash.slice(0, 12);
 
-/**
- * A failure signature that ignores what changes between identical failures: durations, timestamps, memory addresses, temp paths and process ids.
- * Two runs of the same failing test produce the same signature; a different failure (another assertion, another test) produces a different one.
- */
-export function failureSignature(output: string, exitCode: number | null, timedOut: boolean): string {
-  const normalized = output
-    .replace(/\[\.\.\. \d+ earlier characters omitted \.\.\.\]/g, "")
+/*
+FNXC:AutonomousRunStagnation 2026-12-21-19:12:
+Codex acceptance counterexample: `expected latency 100 ms, actual latency 500/200/150 ms` normalized every number followed by "ms" to <duration>, so three improving repairs had one signature and were stopped as repeated_test_failure.
+Numbers on assertion-bearing lines (expected/actual/received/got/assert, ==, <=, ...) are measured values, not noise: they stay in the signature. Everywhere else durations, timestamps, addresses, temp paths and pids are still normalized, so the run's own timing does not defeat repeated-failure detection.
+failureMeasurement keeps the failure's shape (those numbers masked) and the measured values, so a loop whose values change without improving is still detected as no_progress (see detectRepairStagnation).
+*/
+const ASSERTION_LINE = /\b(?:expected|expect|actual|received|got|assert\w*|but was)\b|[=!<>]=|\bto(?:Be|Equal)\w*/i;
+const NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi;
+
+function normalizeNoise(text: string): string {
+  return text
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, "<time>")
-    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds)\b/gi, "<duration>")
     .replace(/0x[0-9a-f]+/gi, "<addr>")
     .replace(/(?:\/tmp|\/var\/folders|\/private\/var)\/[^\s'":]+/g, "<tmp>")
-    .replace(/\bpid[ =:]\d+/gi, "pid=<n>")
-    .replace(/[ \t]+/g, " ")
-    .trim();
-  return sha(`${timedOut ? "timeout" : `exit:${exitCode}`}\n${normalized}`);
+    .replace(/\bpid[ =:]\d+/gi, "pid=<n>");
+}
+
+/** Normalized failure lines; `mask` replaces the measured numbers on assertion lines with <n> (the failure's shape). */
+function normalizeFailure(output: string, mask: boolean): { text: string; measured: string[] } {
+  const measured: string[] = [];
+  const lines = output.replace(/\[\.\.\. \d+ earlier characters omitted \.\.\.\]/g, "").split("\n").map((raw) => {
+    const line = normalizeNoise(raw);
+    if (ASSERTION_LINE.test(line)) {
+      measured.push(line);
+      return mask ? line.replace(NUMBER, "<n>") : line;
+    }
+    return line.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds)\b/gi, "<duration>");
+  });
+  return { text: lines.join("\n").replace(/[ \t]+/g, " ").trim(), measured };
+}
+
+/**
+ * A failure signature that ignores what changes between identical failures: durations, timestamps, memory addresses, temp paths and process ids.
+ * Two runs of the same failing test produce the same signature; a different failure (another assertion, another test, another measured value) produces a different one.
+ */
+export function failureSignature(output: string, exitCode: number | null, timedOut: boolean): string {
+  return sha(`${timedOut ? "timeout" : `exit:${exitCode}`}\n${normalizeFailure(output, false).text}`);
+}
+
+/** The measured objective of a failure: values on its assertion lines and, when they name an expected and an actual value, the total distance between them. */
+export interface FailureMeasurement {
+  /** Signature of the failure with the measured numbers masked: equal for "the same check, different values". */
+  shape: string;
+  values: number[];
+  /** Sum of |actual - expected| over lines naming both; lower is better. */
+  distance?: number;
+}
+
+const EXPECTED_VALUE = /\bexpected\b\D{0,40}?(-?\d+(?:\.\d+)?)/i;
+const ACTUAL_VALUE = /\b(?:actual|received|got|but was)\b\D{0,40}?(-?\d+(?:\.\d+)?)/i;
+
+/** Undefined when no assertion line carries a number (nothing measured). */
+export function failureMeasurement(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | undefined {
+  const { text, measured } = normalizeFailure(output, true);
+  const values = measured.flatMap((line) => (line.match(NUMBER) ?? []).map(Number)).slice(0, 64);
+  if (!values.length) return undefined;
+  let distance: number | undefined;
+  for (const line of measured) {
+    const expected = line.match(EXPECTED_VALUE);
+    const actual = line.match(ACTUAL_VALUE);
+    if (expected && actual) distance = (distance ?? 0) + Math.abs(Number(actual[1]) - Number(expected[1]));
+  }
+  return { shape: sha(`${timedOut ? "timeout" : `exit:${exitCode}`}\n${text}`), values, ...(distance !== undefined ? { distance } : {}) };
 }
 
 /** State after each verification in one repair loop: index 0 is the coder's work before any repair, index i the work after repair turn i. */
@@ -44,6 +92,32 @@ export interface RepairAttempt {
   outcome: "tests" | "differential" | "pass";
   /** failureSignature of the failing verification (tests) or the differential report. */
   signature?: string;
+  /** failureMeasurement of the failing verification, when it measured something. */
+  measurement?: FailureMeasurement;
+}
+
+/**
+ * True when the latest repair improved the measured values beyond every earlier attempt in the window: with a named target, the expected/actual distance is a new minimum; without one, the latest step moved the values and every move in the window went the same way (an oscillation is not progress).
+ * Without a named target a steadily worsening value cannot be told from an improving one; such a loop is still bounded by the repair limit.
+ */
+function measuredProgress(window: readonly FailureMeasurement[]): boolean {
+  const latest = window.at(-1)!;
+  if (window.every((m) => m.distance !== undefined)) return window.slice(0, -1).every((m) => latest.distance! < m.distance!);
+  let direction = 0;
+  let lastMoved = false;
+  for (let i = 1; i < window.length; i++) {
+    const [a, b] = [window[i - 1]!.values, window[i]!.values];
+    if (a.length !== b.length) return false;
+    lastMoved = false;
+    for (let k = 0; k < a.length; k++) {
+      if (a[k] === b[k]) continue;
+      const sign = Math.sign(b[k]! - a[k]!);
+      if (direction !== 0 && sign !== direction) return false;
+      direction = sign;
+      lastMoved = true;
+    }
+  }
+  return lastMoved;
 }
 
 /** Consecutive failing verifications with an identical signature that count as repeated (the first failure plus two repairs that did not change it). */
@@ -72,6 +146,12 @@ export function detectRepairStagnation(attempts: readonly RepairAttempt[]): Stag
   const tail = attempts.slice(-REPEATED_FAILURE_LIMIT);
   if (tail.length === REPEATED_FAILURE_LIMIT && tail.every(sameFailure)) {
     return { kind: "repeated_test_failure", phase: "repair", message: `the same ${latest.outcome === "tests" ? "verification" : "differential"} failure repeated ${REPEATED_FAILURE_LIMIT} times despite ${REPEATED_FAILURE_LIMIT - 1} different repair attempts`, evidence: [`failure signature ${short(latest.signature!)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
+  }
+  // FNXC:AutonomousRunStagnation 2026-12-21-19:12: the same check failing with changed measured values is progress only while the values improve; oscillating or worsening values are a loop.
+  const measured = tail.map((a) => a.measurement);
+  if (tail.length === REPEATED_FAILURE_LIMIT && tail.every((a) => a.outcome === latest.outcome) && measured.every((m) => m && m.shape === latest.measurement!.shape) && !measuredProgress(measured as FailureMeasurement[])) {
+    const trend = measured.map((m) => m!.distance ?? m!.values.join("/")).join(" -> ");
+    return { kind: "no_progress", phase: "repair", message: `the measured values of the failing ${latest.outcome === "tests" ? "verification" : "differential"} did not improve over ${REPEATED_FAILURE_LIMIT - 1} repair attempts (${trend})`, evidence: [`failure shape ${short(latest.measurement!.shape)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `${measured.every((m) => m!.distance !== undefined) ? "expected/actual distance" : "measured values"}: ${trend}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
   }
   return undefined;
 }

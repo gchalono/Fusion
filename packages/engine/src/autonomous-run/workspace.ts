@@ -260,6 +260,41 @@ async function stageWorkTree(g: PrivateGit, baseCommit: string, force = false): 
   await g.ok(["add", "-A", ...(force ? ["-f"] : []), "--", "."]);
 }
 
+/** True when `path` (relative, `/`-separated) falls under one of GENERATED_ARTIFACTS. */
+export function isGeneratedArtifact(path: string): boolean {
+  const segments = path.replace(/\/+$/, "").split("/");
+  return GENERATED_ARTIFACTS.some((pattern) => pattern.startsWith("*.")
+    ? segments.at(-1)!.endsWith(pattern.slice(1))
+    : segments.includes(pattern.replace(/\/$/, "")));
+}
+
+export interface IgnoredInputs {
+  /** Ignored paths under GENERATED_ARTIFACTS (dependency installs, caches, bytecode). */
+  generated: string[];
+  /** Every other ignored path: present in the workspace, never reviewed, fingerprinted or delivered. */
+  other: string[];
+  /** The listing was longer than the limit; counts below are lower bounds. */
+  truncated: boolean;
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-19:12:
+ * Codex acceptance (F2): a file ignored by the repository's .gitignore can change without changing the approval fingerprint, because only delivered content is fingerprinted.
+ * Such files are not delivered, so a workspace verification that passed only because of them proves nothing about the delivered commit. They are listed (read through the private git dir: the base's attributes, the tree's own .gitignore files and GENERATED_ARTIFACTS) so the report names them as excluded inputs, and the final gating verification runs on a clean checkout without them.
+ */
+export async function ignoredInputs(ws: Workspace, limit = 200): Promise<IgnoredInputs> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const result = await g.run(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], 4 * 1024 * 1024);
+    if (result.exitCode !== 0) throw new GitError("could not list ignored files", result);
+    const cut = result.output.startsWith("[... ");
+    const paths = result.output.split("\0").slice(cut ? 1 : 0).filter(Boolean);
+    const generated = paths.filter(isGeneratedArtifact);
+    const other = paths.filter((p) => !isGeneratedArtifact(p));
+    return { generated: generated.slice(0, limit), other: other.slice(0, limit), truncated: cut || generated.length > limit || other.length > limit };
+  });
+}
+
 /**
  * FNXC:AutonomousRunStagnation 2026-12-21-09:54:
  * The candidate diff decides approval fingerprints, stagnation detection, the reviewer's view and the committed changes.patch, so it is never tail-truncated (the default 20,000-character output cap hid every early file of a large diff).

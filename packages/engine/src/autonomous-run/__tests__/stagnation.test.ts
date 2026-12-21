@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectRepairStagnation, detectReviewStagnation, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot } from "../stagnation.js";
+import { detectRepairStagnation, detectReviewStagnation, failureMeasurement, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot } from "../stagnation.js";
 
 const fail = (diff: string, signature = "sig-a"): RepairAttempt => ({ diffSha256: diff, outcome: "tests", signature });
 
@@ -51,6 +51,66 @@ describe("detectRepairStagnation", () => {
   it("does not flag progress: a changing failure or a different failing check", () => {
     expect(detectRepairStagnation([fail("d1", "a"), fail("d2", "b"), fail("d3", "c")])).toBeUndefined();
     expect(detectRepairStagnation([fail("d1"), fail("d2"), { diffSha256: "d3", outcome: "differential", signature: "sig-a" }])).toBeUndefined();
+  });
+});
+
+describe("measured values in failures (Codex acceptance: measured improvement is progress)", () => {
+  const latency = (x: number, noise = "") => `FAIL perf.test.ts > latency\nexpected latency 100 ms, actual latency ${x} ms\n${noise}`;
+  const measuredAttempts = (outputs: string[], diffs = outputs.map((_, i) => `d${i}`)): RepairAttempt[] =>
+    outputs.map((out, i) => ({ diffSha256: diffs[i]!, outcome: "tests", signature: failureSignature(out, 1, false), measurement: failureMeasurement(out, 1, false) }));
+  const noise = (i: number) => `Test Files 1 failed (1)\nDuration ${i + 1}.${i}2s at 2026-12-21T09:0${i}:01Z obj 0x7f3${i} /tmp/run-${i}/x pid=${100 + i}`;
+
+  it("keeps measured values on assertion lines in the signature (Codex counterexample)", () => {
+    const sigs = [500, 200, 150].map((x) => failureSignature(`expected latency 100 ms, actual latency ${x} ms`, 1, false));
+    expect(new Set(sigs).size).toBe(3);
+    expect(failureSignature("AssertionError: expected 500 to be below 100", 1, false)).not.toBe(failureSignature("AssertionError: expected 200 to be below 100", 1, false));
+    expect(failureSignature("assert 500 <= 100", 1, false)).not.toBe(failureSignature("assert 200 <= 100", 1, false));
+  });
+
+  it("still ignores the run's own durations, timestamps, addresses, temp paths and pids", () => {
+    expect(failureSignature(latency(500, noise(0)), 1, false)).toBe(failureSignature(latency(500, noise(3)), 1, false));
+  });
+
+  it("measures the expected/actual distance and keeps the shape when only the values change", () => {
+    const a = failureMeasurement(latency(500, noise(0)), 1, false)!;
+    const b = failureMeasurement(latency(150, noise(2)), 1, false)!;
+    expect(a.distance).toBe(400);
+    expect(b.distance).toBe(50);
+    expect(a.shape).toBe(b.shape);
+    expect(failureMeasurement("FAILED test_add - assertion failed", 1, false)).toBeUndefined();
+    expect(failureMeasurement("1 failed in 0.12s", 1, false)).toBeUndefined();
+  });
+
+  it("does not stop a repair loop whose measured value improves (500 -> 200 -> 150 against 100)", () => {
+    expect(detectRepairStagnation(measuredAttempts([500, 200, 150].map((x, i) => latency(x, noise(i)))))).toBeUndefined();
+    // Codex's exact form: signatures only, no measurement recorded.
+    const sigOnly = [500, 200, 150].map((x, i) => ({ diffSha256: `d${i}`, outcome: "tests" as const, signature: failureSignature(`expected latency 100 ms, actual latency ${x} ms`, 1, false) }));
+    expect(detectRepairStagnation(sigOnly)?.kind).not.toBe("repeated_test_failure");
+    // An improvement after a flat step is still progress: the latest value is the best so far.
+    expect(detectRepairStagnation(measuredAttempts([500, 500, 200].map((x, i) => latency(x, noise(i)))))).toBeUndefined();
+  });
+
+  it("stops when the identical failure repeats with only noise changing", () => {
+    expect(detectRepairStagnation(measuredAttempts([0, 1, 2].map((i) => latency(500, noise(i)))))).toMatchObject({ kind: "repeated_test_failure" });
+  });
+
+  it("stops when the measured value oscillates, worsens or stays flat after an improvement", () => {
+    for (const values of [[500, 200, 500], [150, 200, 500], [500, 200, 200], [200, 150, 180], [150, 600, 400]]) {
+      const diag = detectRepairStagnation(measuredAttempts(values.map((x, i) => latency(x, noise(i)))));
+      expect(diag, values.join(" -> ")).toMatchObject({ kind: "no_progress", phase: "repair" });
+      expect(diag!.evidence.join(" ")).toContain("distance");
+    }
+  });
+
+  it("without a named target, treats consistent movement as progress and an oscillation as a loop", () => {
+    const chai = (x: number) => `AssertionError: expected ${x} to be below 100`;
+    expect(detectRepairStagnation(measuredAttempts([500, 200, 150].map(chai)))).toBeUndefined();
+    expect(detectRepairStagnation(measuredAttempts([500, 200, 400].map(chai)))).toMatchObject({ kind: "no_progress" });
+  });
+
+  it("needs the same check: a different failing assertion is progress, not a measured stall", () => {
+    const outputs = [latency(500), "expected throughput 10 ops, actual throughput 3 ops", latency(600)];
+    expect(detectRepairStagnation(measuredAttempts(outputs))).toBeUndefined();
   });
 });
 

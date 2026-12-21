@@ -311,6 +311,8 @@ describe("pipeline: untrusted commands run restricted", () => {
     });
     const refused = events.filter((e) => e.startsWith("egress-refused:"));
     expect(refused.filter((e) => e.includes("api.openai.com"))).toHaveLength(MAX_RECORDED_REFUSALS);
-    expect(refused.filter((e) => /further refused request/.test(e))).toEqual([expect.stringMatching(/^egress-refused:3 further refused request\(s\)/)]);
+    // The verify command runs twice, in the workspace and again on the clean checkout of the delivery commit, each run making MAX_RECORDED_REFUSALS + 3 refused requests.
+    const unrecorded = 2 * (MAX_RECORDED_REFUSALS + 3) - MAX_RECORDED_REFUSALS;
+    expect(refused.filter((e) => /further refused request/.test(e))).toEqual([expect.stringMatching(new RegExp(`^egress-refused:${unrecorded} further refused request\\(s\\)`))]);
   });
 });
