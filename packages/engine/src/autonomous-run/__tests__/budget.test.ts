@@ -2,11 +2,11 @@
  * FNXC:AutonomousRunBudget 2026-12-20-22:05:
  * Spending guard contracts: worst-case reservation before transport, refusal at the limit, settlement to actual usage, errored requests stay charged, output cap enforced in the payload, cumulative ledger shared across runs.
  */
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BudgetGuard, BUDGET_REFUSAL } from "../budget.js";
+import { BudgetGuard, BUDGET_REFUSAL, recoverAbandonedBudgetBreakLock } from "../budget.js";
 
 const pricing = { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01, cacheWritePer1M: 0.125 };
 
@@ -95,5 +95,28 @@ describe("BudgetGuard", () => {
     expect(aResumed.snapshot().committedUsd).toBeCloseTo(1.1, 10);
     expect(aResumed.remainingUsd()).toBeCloseTo(0.9, 10);
     expect(JSON.parse(readFileSync(ledgerPath, "utf8")).runs["run-a"].committedUsd).toBeCloseTo(1.1, 10);
+  });
+});
+
+describe("operator recovery for abandoned budget break locks", () => {
+  it("removes a recorded dead local owner only after explicit operator confirmation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-budget-break-recovery-"));
+    const ledger = join(dir, "ledger.json");
+    const breaker = `${ledger}.lock.break`;
+    writeFileSync(breaker, JSON.stringify({ pid: 2_147_483_647, host: hostname(), start: "old", token: "manual-test" }));
+    expect(() => recoverAbandonedBudgetBreakLock(ledger, "all-budget-writers-stopped")).not.toThrow();
+    expect(existsSync(breaker)).toBe(false);
+  });
+
+  it("refuses a live owner, an unrecorded legacy lock, and missing confirmation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-budget-break-refusal-"));
+    const ledger = join(dir, "ledger.json");
+    const breaker = `${ledger}.lock.break`;
+    writeFileSync(breaker, JSON.stringify({ pid: process.pid, host: hostname(), token: "live-test" }));
+    expect(() => recoverAbandonedBudgetBreakLock(ledger, "all-budget-writers-stopped")).toThrow(/live process/);
+    writeFileSync(breaker, "");
+    expect(() => recoverAbandonedBudgetBreakLock(ledger, "all-budget-writers-stopped")).toThrow(/no verifiable owner/);
+    expect(() => recoverAbandonedBudgetBreakLock(ledger, "operator-confirmed" as never)).toThrow(/requires confirmation/);
+    expect(existsSync(breaker)).toBe(true);
   });
 });

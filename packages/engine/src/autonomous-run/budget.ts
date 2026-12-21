@@ -213,7 +213,13 @@ export class BudgetLockError extends Error {
 function underBreakLock(lock: string, fn: () => void): boolean {
   const breaker = `${lock}.break`;
   try {
-    closeSync(openSync(breaker, "wx", 0o600));
+    const fd = openSync(breaker, "wx", 0o600);
+    try {
+      const owner = { pid: process.pid, host: hostname(), start: processStart(process.pid), token: randomBytes(16).toString("hex"), acquiredAt: new Date().toISOString() };
+      writeSync(fd, JSON.stringify(owner));
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return false;
@@ -228,6 +234,36 @@ function underBreakLock(lock: string, fn: () => void): boolean {
       // already removed
     }
   }
+}
+
+/**
+ * Recover an abandoned break lock only after an operator has stopped every writer and explicitly confirms that fact.
+ * New-format locks also have to name a dead local process. Empty/legacy locks and remote or live owners remain fail-closed.
+ */
+export function recoverAbandonedBudgetBreakLock(ledgerPath: string, confirmation: "all-budget-writers-stopped"): void {
+  if (confirmation !== "all-budget-writers-stopped") throw new BudgetLockError("operator recovery requires confirmation that all budget writers are stopped");
+  const breaker = `${ledgerPath}.lock.break`;
+  let raw: string;
+  try {
+    raw = readFileSync(breaker, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  let owner: { pid?: number; host?: string; start?: string; token?: string };
+  try {
+    owner = JSON.parse(raw) as typeof owner;
+  } catch {
+    throw new BudgetLockError("break lock has no verifiable owner record; inspect it and recover it manually only after stopping all writers");
+  }
+  if (!Number.isSafeInteger(owner.pid) || !owner.host || !owner.token || owner.host !== hostname()) {
+    throw new BudgetLockError("break lock owner is incomplete or remote; refusing operator recovery");
+  }
+  const alive = processAlive(owner.pid!);
+  const start = alive ? processStart(owner.pid!) : undefined;
+  if (alive && (owner.start === undefined || start === undefined || owner.start === start)) throw new BudgetLockError(`break lock is still owned by live process ${owner.pid}; refusing operator recovery`);
+  if (readFileSync(breaker, "utf8") !== raw) throw new BudgetLockError("break lock changed during operator recovery; retry after inspection");
+  unlinkSync(breaker);
 }
 
 /** Remove `lock` only if it still holds exactly `expected`; false when another process is breaking or releasing it right now. */
