@@ -95,6 +95,9 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.verifications.map((v: any) => v.passed)).toEqual([true, true]);
     expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
     expect(r.coderSawCounterexample).toBe(true);
+    // The coder gets a replay snippet for its own checkout, never the controller-private base path.
+    expect(r.coderSawReplaySnippet).toBe(true);
+    expect(r.coderSawPrivateBase).toBe(false);
     expect(r.reviewerSawDifferential).toBe(true);
     expect(r.state.plan.acceptanceCriteria.at(-1)).toMatch(/^Behavior preservation/);
     expect(r.report).toContain("Behavioral differential");

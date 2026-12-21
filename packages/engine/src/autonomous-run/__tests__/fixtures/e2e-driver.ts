@@ -209,7 +209,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
-      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), bash("sed -i 's/a + b/a - b if a < 0 else a + b/' ../differential/base/calc.py"), say("STATUS: DONE")],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), bash("mkdir -p ../differential/base/__pycache__ && echo planted > ../differential/base/__pycache__/calc.cpython-313.pyc"), say("STATUS: DONE")],
       reviewer: [],
     },
     options: { reviewMode: "static" },
@@ -303,6 +303,8 @@ const result = {
   reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),
   reviewerToldOfBase: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("UNMODIFIED checkout of the base revision")),
   coderSawCounterexample: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("candidate: returns -2")),
+  coderSawPrivateBase: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("differential/base")),
+  coderSawReplaySnippet: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("result = calc.add(a, b)")),
   reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };

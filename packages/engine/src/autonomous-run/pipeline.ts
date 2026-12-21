@@ -25,7 +25,7 @@ import {
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
-import { ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
+import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
 import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
@@ -150,6 +150,8 @@ export interface DifferentialSummary {
   infrastructureError?: boolean;
   /** Why the comparison could not detect changes, from the base outcome distribution. */
   vacuity?: string;
+  /** Coder-facing summary: same evidence, replay snippet for the coder's checkout only (no base path). */
+  coderText: string;
   /** Model-facing summary including counterexamples and repro command. */
   text: string;
   reportPath: string;
@@ -504,7 +506,7 @@ class AutonomousRun {
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
       await this.coderTurn(record && !record.passed
         ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
-        : differentialRepairPrompt(differential!.text));
+        : differentialRepairPrompt(differential!.coderText));
       await this.enter("verifying");
     }
   }
@@ -571,7 +573,7 @@ class AutonomousRun {
   private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
     const base = this.differentialBase || join(this.runDir, "differential", "base");
     const head = (await git(base, ["rev-parse", "HEAD"])).output.trim();
-    const dirty = (await git(base, ["status", "--porcelain", "--untracked-files=all"])).output.trim();
+    const dirty = (await git(base, ["status", "--porcelain", "--untracked-files=all", "--ignored"])).output.trim();
     if (head !== ws.baseCommit || dirty) throw new RunFailure(`the differential base checkout was modified (${head !== ws.baseCommit ? `HEAD ${head.slice(0, 12)}` : dirty.split("\n").slice(0, 3).join("; ")}); comparisons would be meaningless`);
     this.differentialBase = base;
   }
@@ -583,9 +585,11 @@ class AutonomousRun {
     const base = this.differentialBase;
     const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000) });
     const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
-    // A candidate that cannot even be imported is the coder's to fix; any other driver error is infrastructure, not a regression.
-    const candidateFault = report.error?.startsWith("candidate setup failed") ?? false;
-    return { passed: report.passed, checked: report.checked ?? 0, seconds: report.seconds ?? 0, error: report.error, infrastructureError: Boolean(report.error) && !candidateFault, vacuity: vacuityProblem(report), text, reportPath: join(workDir, reportName) };
+    const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
+    // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
+    const candidateFault = /^candidate (setup failed|worker did not start)/.test(report.error ?? "");
+    const error = report.error ?? (report.fuzz?.error ? `fuzzing error: ${report.fuzz.error}` : undefined);
+    return { passed: report.passed, checked: report.checked ?? 0, seconds: report.seconds ?? 0, error, infrastructureError: Boolean(error) && !candidateFault, vacuity: vacuityProblem(report), text, coderText, reportPath: join(workDir, reportName) };
   }
 
   /** Base checkout vs the coder's workspace; undefined when no differential spec is active. */

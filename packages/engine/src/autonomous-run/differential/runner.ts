@@ -228,6 +228,16 @@ export function reproCommand(options: Pick<DifferentialRunOptions, "workDir" | "
   return [options.projectPython, join(options.workDir, "driver.py"), "repro", "--spec", join(options.workDir, "spec.json"), "--base", options.baseDir, "--candidate", options.candidateDir, "--python", options.projectPython, "--args", JSON.stringify(args)].map(q).join(" ");
 }
 
+/*
+FNXC:AutonomousRunDifferential 2026-12-21-01:52:
+Coder-facing counterexamples replay the input against the coder's own checkout only; the base checkout's path stays controller-private (independent review finding: the full repro command leaked it into repair prompts).
+*/
+export function candidateSnippet(spec: DifferentialSpec, args: Record<string, unknown>): string {
+  const assignments = Object.entries(args).map(([name, value]) => `${name} = ${JSON.stringify(value)}`);
+  const body = [spec.setup, ...assignments, `result = ${spec.call}`, spec.project ? `result = ${spec.project}` : "", "print(repr(result))"].filter(Boolean).join("; ");
+  return `python3 -c ${JSON.stringify(body)}`;
+}
+
 function describeOutcome(outcome: DifferentialOutcome): string {
   if (outcome.kind === "timeout") return `TIMEOUT after ${outcome.seconds ?? "?"}s`;
   if (outcome.kind === "raise") return `raises ${outcome.type}: ${outcome.message ?? ""}`;
@@ -244,7 +254,13 @@ export function formatDifferentialReport(report: DifferentialReport, spec: Diffe
   if (report.error) lines.push(`Differential check could not run: ${report.error}`);
   else lines.push(`Differential check ${report.passed ? "PASSED" : "FAILED"}: ${report.checked ?? 0} inputs compared (seed ${report.seed}, ${report.examples?.total ?? 0} explicit examples, ${report.fuzz?.examples ?? 0} generated).`);
   const differing = report.examples?.differing ?? [];
-  if (differing.length) lines.push(`Explicit examples whose behavior changed (${differing.length}):`, ...differing.slice(0, 10).map(describeDifference));
+  if (differing.length) {
+    lines.push(`Explicit examples whose behavior changed (${differing.length}):`);
+    for (const [i, d] of differing.slice(0, 10).entries()) {
+      lines.push(describeDifference(d));
+      if (repro && i < 3) lines.push(`    reproduce: ${repro(d.args)}`);
+    }
+  }
   const ce = report.fuzz?.counterexample;
   if (ce) {
     lines.push("Minimal generated counterexample (shrunk):", describeDifference(ce));
