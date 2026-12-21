@@ -18,6 +18,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
+  --source-scope <json>     Operator file pinning the task, original base, readable files and permitted edits
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
   --planner-model <p/m>     Override the planning model
@@ -72,7 +73,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -187,6 +188,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       models: Object.fromEntries(Object.entries(models).filter(([, ref]) => ref)) as AutonomousRunOptions["models"],
       thinkingLevel: thinking === "auto" ? undefined : thinking,
       thinkingLadder: ladder ?? (thinking === "auto" ? [...DEFAULT_THINKING_LADDER] : undefined),
+      sourceScope: values.has("--source-scope") ? JSON.parse(readFileSync(values.get("--source-scope")!, "utf8")) : undefined,
       verifyCommand: values.get("--verify"),
       installCommand: values.get("--install"),
       branch: values.get("--branch"),

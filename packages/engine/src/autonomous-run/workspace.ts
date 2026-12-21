@@ -352,6 +352,15 @@ export async function workTreeFingerprint(ws: Workspace, workTree: string): Prom
   return createHash("sha256").update(await fullDiff(ws, ["--binary"], workTree)).digest("hex");
 }
 
+/** FNXC:AutonomousRunDelivery 2026-12-21-21:57: bind behavioral checks to the same staging as the approval fingerprint. */
+export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fingerprint: string }> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async g => {
+    await stageWorkTree(g, ws.baseCommit);
+    const patch = await stagedDiff(g, ws.baseCommit, ["--binary"]);
+    return { tree: await g.ok(["write-tree"]), fingerprint: createHash("sha256").update(patch).digest("hex") };
+  });
+}
+
 /** Full diff of the working tree (including untracked files) against the base commit. */
 export async function diffAgainstBase(ws: Workspace): Promise<string> {
   return fullDiff(ws, []);

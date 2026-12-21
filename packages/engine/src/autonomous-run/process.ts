@@ -36,13 +36,17 @@ export function tailText(text: string, maxChars: number): string {
 
 function collect(child: ReturnType<typeof spawn>, cap: number): () => string {
   let buffer = "";
+  let discarded = 0;
   const append = (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
-    if (buffer.length > cap * 2) buffer = buffer.slice(-cap);
+    if (buffer.length > cap * 2) {
+      discarded += buffer.length - cap;
+      buffer = buffer.slice(-cap);
+    }
   };
   child.stdout?.on("data", append);
   child.stderr?.on("data", append);
-  return () => tailText(buffer, cap);
+  return () => discarded ? `[... ${discarded + buffer.length - cap} earlier characters omitted ...]\n${buffer.slice(-cap)}` : tailText(buffer, cap);
 }
 
 /** Run an executable with argv (git plumbing). */

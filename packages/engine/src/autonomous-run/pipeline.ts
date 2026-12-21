@@ -41,7 +41,8 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
+import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -67,6 +68,7 @@ export interface AutonomousRunOptions {
   baseBranch?: string;
   verifyCommand?: string;
   installCommand?: string;
+  sourceScope?: SourceScope;
   models?: Partial<Record<AgentRole, ModelRef>>;
   thinkingLevel?: string;
   /** Adaptive reasoning: ordered thinking levels, starting cheap and escalating on review stalls, persistent regressions and conflict claims (see reasoning.ts). Only the coder escalates; planner and reviewer run at the first rung. Replaces thinkingLevel. */
@@ -238,7 +240,8 @@ export interface RunState {
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
-  approval?: { diffSha256: string; round: number; at: string };
+  scopeDigest?: string;
+  approval?: { tree?: string; diffSha256: string; round: number; at: string };
   /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
   cleanVerification?: CleanVerification;
 }
@@ -851,6 +854,13 @@ class AutonomousRun {
       this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
+      const scope = this.options.sourceScope;
+      assertScope(scope, ws, this.state.task);
+      const digest = sha256(canonicalJson(scope));
+      if (this.resumed && this.state.scopeDigest !== digest) throw new RunFailure("source authorization missing or changed on resume");
+      await checkSourceTree(ws, scope);
+      this.state.scopeDigest = digest;
+      await this.save();
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
       await this.isolateToolchain(ws);
       const inspection = await inspectRepository(ws.dir);
@@ -1536,12 +1546,13 @@ class AutonomousRun {
 
   /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
   private async recordApproval(ws: Workspace, round: number): Promise<void> {
-    const fingerprint = await diffFingerprint(ws);
+    const { tree, fingerprint } = await stagedCandidate(ws);
+    await checkSourceTree(ws, this.options.sourceScope!, tree);
     // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review of the audit fixes: approval fingerprinted the tree after the review, so a change made while the reviewer worked (by a process a command left running) was approved unseen. An approval must match the tree the reviewer was shown.
     if (round > 0 && this.reviewedFingerprint !== undefined && fingerprint !== this.reviewedFingerprint) {
       throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
     }
-    this.state.approval = { diffSha256: fingerprint, round, at: new Date().toISOString() };
+    this.state.approval = { tree, diffSha256: fingerprint, round, at: new Date().toISOString() };
   }
 
   /**
@@ -1736,8 +1747,15 @@ class AutonomousRun {
     return { ...base, verdict: "revise", issues: [], escalationKind: "unsubstantiated", escalation: `the reviewer rejected the change, but no finding was substantiated${refuted ? ` (${refuted} did not reproduce)` : ""}${assessment.unsubstantiatedCriteria.length ? `; unsubstantiated criteria ${assessment.unsubstantiatedCriteria.join(", ")}` : ""}${freeText.length ? `; free-text issues (not validated): ${freeText.join(" | ")}` : ""}` };
   }
 
+  private async validateDeliveryTree(ws: Workspace, commit: string): Promise<void> {
+    const delivery = { ...ws, dir: join(this.runDir, "delivery") };
+    const tree = await checkSourceTree(delivery, this.options.sourceScope!, commit);
+    if (this.state.approval && tree !== this.state.approval.tree) throw new RunFailure("reconstructed tree differs from approved tree");
+  }
+
   private async commit(ws: Workspace): Promise<void> {
-    if (this.done("committing") && this.state.commit) return;
+    if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
+    await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
     await this.enter("committing");
     // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
     const patch = await binaryDiffAgainstBase(ws);
@@ -1756,6 +1774,7 @@ class AutonomousRun {
     const adopted = await this.interruptedCommit(ws, deliveryDir, marker, fingerprint);
     if (adopted) {
       await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
+      await this.validateDeliveryTree(ws, adopted);
       await this.verifyCleanSnapshot(ws, deliveryDir, adopted);
       this.state.commit = adopted;
     } else {
@@ -1765,6 +1784,7 @@ class AutonomousRun {
       if (await commitFingerprint(delivery.dir, ws.baseCommit, commit) !== fingerprint) {
         throw new RunFailure(`refusing to commit: the delivery commit ${commit.slice(0, 12)} does not reproduce the ${approval ? "approved" : "candidate"} change`);
       }
+      await this.validateDeliveryTree(ws, commit);
       await this.verifyCleanSnapshot(ws, deliveryDir, commit);
       this.state.commit = commit;
     }
@@ -1842,6 +1862,7 @@ class AutonomousRun {
     if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
       throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
+    await this.validateDeliveryTree(ws, this.state.commit);
     if (!this.state.pushed) {
       await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
