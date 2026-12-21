@@ -32,7 +32,7 @@ From a source checkout without a global install, use `node packages/cli/bin.mjs 
 | inspect | controller | Deterministic file tree, manifests, README excerpt, detected test/install command. |
 | plan | planner agent (read-only tools) | Returns a JSON plan: steps, files, `verifyCommand`, `installCommand` and numbered **acceptance criteria**. Two standard criteria (observable-result tests; maintainable, uncompressed code) are always appended. |
 | implement | coder agent (read/write/edit/bash) | Must end with `STATUS: DONE` or `STATUS: BLOCKED: <reason>`. A turn that ends without it gets up to two "keep going" nudges (premature-stop guard). |
-| verify | controller | Runs the verification command **itself** — the coder's claims are not trusted. Failure output goes back to the coder (`--max-repairs`, default 3). If no command is known, test detection is re-run after coding. |
+| verify | controller | Runs the verification command **itself** — the coder's claims are not trusted. Failure output goes back to the coder (`--max-repairs`, default 3). If no command is known, test detection is re-run after coding. When a [behavioral differential](#behavioral-differential) is configured, it runs after the tests pass and its counterexamples drive repairs the same way. |
 | review | fresh reviewer agent per round (can be a different model) | Works in a **disposable copy** of the workspace with shell access and must probe runtime behavior itself (`--static-review` gives a read-only reviewer instead). A second disposable checkout of the base commit lets it diff-test behavior that must be preserved. It judges every acceptance criterion with evidence; an approval with any unmet or unassessed criterion becomes `revise`. Later rounds see earlier findings and verify them first. Revisions ask for invariant-level fixes across every code path. Round limit `--max-review-rounds` (default 2), plus up to 2 grace rounds: one per round while the finding count strictly decreases, and one **redesign** round when it stalls (flat or growing), in which the coder gets every finding from every round and must redesign from the root cause. |
 | commit | controller | One commit on the run branch. Generated artifacts (`__pycache__`, `node_modules`, …) are excluded via `.git/info/exclude`. |
 | deliver | controller | Only with `--push`/`--pr`, and only if the last verification passed and the reviewer approved. Never force-pushes. |
@@ -62,10 +62,23 @@ Reliability built into every agent turn: automatic continuation when output is t
 --max-output-tokens <n>   Output cap written into every request
 --budget-ledger <file> --budget-ceiling <usd>   Cumulative cap shared across runs
 --static-review           Read-only reviewer (no probing in a disposable copy)
+--differential <spec.json> Operator behavioral differential spec (authoritative over the planner's)
+--no-differential         Ignore planner-authored differential specs (baseline for comparisons)
 --host-python             Do not create a per-run Python virtual environment
 ```
 
 Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error.
+
+## Behavioral differential
+
+Passing tests is a weak signal for behavior-preserving changes: in the Assignment 4b audit every parse candidate passed the full suite and the maintainers' held-out test, yet some broke inputs that used to match. The differential runs the same inputs against an unmodified checkout of the base commit and against the candidate, and compares results and exceptions.
+
+- **Spec author:** the operator (`--differential spec.json`) or the planner (optional `differential` field in its plan); never the coder. An operator spec that cannot run fails the run; a planner spec gets one correction turn and is otherwise disabled visibly (event, report and reviewer context).
+- **Spec:** `setup` (Python run in each revision, e.g. `import parse`), `importCheck` (module that must resolve inside the revision), `call` (expression over the input names), optional `project` (normalize `result`), `inputs` (Hypothesis-style generators: `text`, `integers`, `floats`, `booleans`, `none`, `just`, `sampledFrom`, `oneOf`, `lists`, `tuples`, `concat`, `repeat`, `fromRegex`, `python`), explicit `examples`, `exceptions` (`type` | `type_and_message` | `any`), `seed`, `maxExamples` (default 300), `timeoutMs` per call (default 2000), and `permitted` changes (`{id, reason, when}` where `when` is a Python expression over the inputs, `base` and `cand`).
+- **Self-check:** before coding, the spec is run base-against-base; it must pass and be able to detect changes (not almost always raising or returning one value).
+- **Execution:** each revision runs in its own worker process (JSON lines, per-call timeout with restart, `PYTHONHASHSEED=0`, fresh bytecode cache); fuzzing uses Hypothesis (MPL-2.0, installed into a run-local tool venv) with a fixed seed and shrinking, so counterexamples are minimal and reproducible. Exception equivalence follows CrossHair's `diffbehavior` (MIT).
+- **Isolation:** the base checkout used for comparisons is private to the controller and verified unmodified before every comparison; the coder gets replay snippets for its own checkout only.
+- **Reports:** the reviewer sees the result, the full spec, permitted-rule hit counts (with a warning when a rule matches more than 25% of inputs) and reproduce commands; `report.md` has a "Behavioral differential" section.
 
 ## Models and providers
 
