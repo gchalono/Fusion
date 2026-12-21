@@ -232,6 +232,8 @@ export interface RunState {
   provenance?: ProvenanceSummary;
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
+  /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
+  delivery?: { push: boolean; pr: boolean; draftPr: boolean };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   approval?: { diffSha256: string; round: number; at: string };
 }
@@ -337,6 +339,26 @@ function storedModels(runDir: string): AutonomousRunOptions["models"] {
   } catch {
     return undefined;
   }
+}
+
+/*
+FNXC:AutonomousRunRecovery 2026-12-21-13:34:
+The CLI walkthrough found that `fn run --resume` dropped two parts of the original request.
+Models: the spending policy checked the stored models while the sessions used `options.models`, so an API resume without models passed the policy on the run's (offline) models and then ran on the configured default provider, which can be paid through the environment proxy with no ceiling; the CLI always passed `{}`, so the fallback never applied and a model-less resume failed with a misleading error.
+Delivery: a run started with --push was resumed without it, and delivery was silently skipped.
+A resume now takes every role model it does not override from the stored run, and the same effective models drive the policy check and the sessions.
+Delivery intent recorded at the start is sticky: a resume may add push/PR but never silently drops it.
+*/
+/** The options a resume actually runs with: role models not given fall back to the stored run's, and the stored delivery intent is kept. */
+export function inheritResumeOptions(options: AutonomousRunOptions, prior: Pick<RunState, "delivery">, stored: AutonomousRunOptions["models"]): AutonomousRunOptions {
+  const given = Object.fromEntries(Object.entries(options.models ?? {}).filter(([, ref]) => ref !== undefined));
+  const models = { ...(stored ?? {}), ...given };
+  const delivery = prior.delivery;
+  return {
+    ...options,
+    ...(Object.keys(models).length ? { models } : {}),
+    ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || delivery.draftPr) } : {}),
+  };
 }
 
 /** A `--resume` of a run that may not continue; thrown before anything is saved. */
@@ -498,25 +520,33 @@ async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; wh
   if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
 }
 
-export async function runAutonomousTask(options: AutonomousRunOptions): Promise<AutonomousRunResult> {
-  const runsRoot = options.runsRoot ?? defaultRunsRoot();
-  const runId = options.runId ?? newRunId(options.task);
+export async function runAutonomousTask(requested: AutonomousRunOptions): Promise<AutonomousRunResult> {
+  const runsRoot = requested.runsRoot ?? defaultRunsRoot();
+  const runId = requested.runId ?? newRunId(requested.task);
   const runDir = join(runsRoot, runId);
-  // A resume without model flags runs on the models recorded at the start.
-  assertSpendingPolicy({ ...options, models: options.models ?? storedModels(runDir) });
-  await mkdir(runDir, { recursive: true });
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
-  let state: RunState = existing
-    ? await loadRunState(runDir)
-    : {
+  const prior = existing ? await loadRunState(runDir) : undefined;
+  // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
+  if (prior && !prior.interrupt && prior.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${prior.runId} was ended by the operator's rejection of requirement conflict ${prior.decisions.at(-1)!.interruptId}; start a new run instead`);
+  if (prior?.interrupt && requested.decision === undefined) throw new DecisionError(`run ${prior.runId} is waiting for an operator decision on requirement conflict ${prior.interrupt.id}; see ${join(runDir, "tradeoff.md")} and resume with --decision`);
+  if (prior && requested.decision === undefined) {
+    const disposition = resumeDisposition(prior);
+    if (!disposition.resumable) throw new ResumeRefusedError(`run ${prior.runId} cannot be resumed: ${disposition.reason}`);
+  }
+  // A resume runs on the models and delivery recorded at the start unless the operator overrides them; policy and sessions see the same options.
+  const options = prior ? inheritResumeOptions(requested, prior, storedModels(runDir)) : requested;
+  assertSpendingPolicy(options);
+  await mkdir(runDir, { recursive: true });
+  let state: RunState = prior
+    ?? {
       version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
       phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
       usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
       models: Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"])),
+      delivery: { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.draftPr) },
     };
-  if (!state.interrupt && state.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${state.runId} was ended by the operator's rejection of requirement conflict ${state.decisions.at(-1)!.interruptId}; start a new run instead`);
-  if (state.interrupt && options.decision === undefined) throw new DecisionError(`run ${state.runId} is waiting for an operator decision on requirement conflict ${state.interrupt.id}; see ${join(runDir, "tradeoff.md")} and resume with --decision`);
+  if (prior) state.delivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.draftPr) };
   if (options.decision !== undefined) {
     const decided = applyOperatorDecision(state, options.decision);
     const permitted = decided.decisions!.at(-1)!.permitted;
@@ -532,8 +562,6 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
     }
   }
   if (existing && options.decision === undefined) {
-    const disposition = resumeDisposition(state);
-    if (!disposition.resumable) throw new ResumeRefusedError(`run ${state.runId} cannot be resumed: ${disposition.reason}`);
     if (state.outcome !== undefined || state.phase !== "preparing" || state.completedPhases.length) {
       (state.resumes ??= []).push({ at: now, phase: state.phase, previous: state.outcome ?? "interrupted", ...(state.failureReason ? { reason: state.failureReason } : {}), ...(state.cursor ? { step: state.cursor.step } : {}) });
     }
