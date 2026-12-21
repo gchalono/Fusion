@@ -445,7 +445,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
 
 ## Network proxies
 
-When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls, and `PI_OFFLINE=1` to stop the per-session remote model-catalog refresh (the bundled catalog and custom providers still work).
+When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Commands the run executes never see that proxy directly: they get a local filter that refuses model-provider hosts (see [Safety](#safety)). Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls, and `PI_OFFLINE=1` to stop the per-session remote model-catalog refresh (the bundled catalog and custom providers still work).
 
 ## Live validation
 
@@ -462,7 +462,13 @@ Live GPT-6 Luna runs, each with full traces, metrics and an independent audit:
 
 ## Safety
 
-Commands (install, verification and the coder's bash calls) run on the host with your permissions. This is not a sandbox for untrusted repositories — run it on code you trust, or inside a container/VM/Codespace. Nothing is pushed without `--push`/`--pr`.
+Commands (the coder's and reviewer's shell calls, install, verification, reviewer reproductions, the differential driver and the frontend server) run on the host with your permissions. Every one of them runs **restricted**, not sandboxed:
+
+- Variables whose names look like credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`) are blanked, including `SSH_AUTH_SOCK`.
+- `HOME` is a per-run scratch directory (`<run-dir>/child-home`) and global/system git config is ignored, so tools do not find `~/.config/gh`, `~/.npmrc`, `~/.git-credentials` or Pi's auth file by default. Package caches still point at your real home, so installs stay warm.
+- Every proxy variable (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, lower-case forms; `NODE_USE_ENV_PROXY=1`) points at a local egress filter. It refuses requests to model-provider API hosts (OpenAI, Azure OpenAI, Anthropic, Google Gemini/Vertex, OpenRouter, Mistral, Groq, Together, xAI, DeepSeek, Cohere, Fireworks, Perplexity, Hugging Face inference, AWS Bedrock and others) and to the hosts of your configured non-loopback custom providers, and records each refusal as an `egress-refused` event. Everything else goes to your original proxy, or directly when there is none. Model calls are made only by the controller, inside the [spending guard](#spending-guard), so with a credential-injecting proxy a command cannot spend outside the ceiling *through the proxy*. A run whose filter cannot start fails before running any command.
+
+What this does **not** do: a command that ignores proxy variables and connects directly or by IP address, or that reads a file by absolute path (your real home, other repositories), is not stopped; the filesystem and network are not isolated, and the disposable review/reproduction copies are copies, not a sandbox. Run untrusted repositories inside a container, VM or Codespace whose network only allows what the task needs. Nothing is pushed without `--push`/`--pr`.
 
 ## Testing
 

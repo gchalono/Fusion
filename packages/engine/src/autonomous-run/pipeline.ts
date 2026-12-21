@@ -20,7 +20,8 @@ import { createPullRequest, findOpenPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
-import { assertSpendingPolicy } from "./spending-policy.js";
+import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
+import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -694,6 +695,7 @@ class AutonomousRun {
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
+      env: this.childEnv(),
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -764,6 +766,7 @@ class AutonomousRun {
         await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
       }
       await this.recordProvenance();
+      await this.startIsolation();
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
@@ -792,6 +795,7 @@ class AutonomousRun {
     } finally {
       this.restoreEnv?.();
       await this.coder?.dispose();
+      await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
     }
@@ -802,6 +806,34 @@ class AutonomousRun {
   }
 
   private restoreEnv?: () => void;
+  private egress?: EgressFilter;
+  private childHome?: string;
+
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-21-11:26:
+   * Every process that runs candidate or agent-chosen code (coder/reviewer shells, install, verify, reviewer reproductions, the differential driver, the frontend server) gets untrustedChildEnv: credentials blanked, a per-run scratch HOME, and proxy variables pointing at a local filter that refuses model-provider hosts.
+   * Fails closed: a run whose filter cannot start does not run untrusted code.
+   * This restricts; it is not a sandbox (see child-network.ts and docs/autonomous-run.md).
+   */
+  private async startIsolation(): Promise<void> {
+    this.childHome = join(this.runDir, "child-home");
+    await mkdir(this.childHome, { recursive: true });
+    const env = process.env;
+    const upstream = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || undefined;
+    try {
+      this.egress = await startEgressFilter({
+        upstream, noProxy: env.NO_PROXY || env.no_proxy, deny: customProviderHosts(),
+        onRefusal: (refusal) => void this.emit("egress-refused", `refused a command's request to ${refusal.host}: model providers are reachable only by the controller, inside the spending ceiling`),
+      });
+    } catch (error) {
+      throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
+    }
+  }
+
+  /** Environment overrides for untrusted children; recomputed per spawn because the Python venv activation edits process.env. */
+  private childEnv(): NodeJS.ProcessEnv {
+    return untrustedChildEnv({ filter: this.egress, home: this.childHome });
+  }
   private provenance?: ProvenanceManifest;
 
   private get provenancePath(): string {
@@ -1082,7 +1114,7 @@ class AutonomousRun {
     const key = (await git(ws.dir, ["hash-object", ...["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"].filter((f) => existsSync(join(ws.dir, f)))])).output;
     if (key === this.installedManifestKey) return;
     await this.emit("install", this.state.installCommand);
-    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000 });
+    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000, env: this.childEnv() });
     this.installedManifestKey = key;
     if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
   }
@@ -1113,7 +1145,7 @@ class AutonomousRun {
     // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
     const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
     const result: CommandResult = await runShell(this.state.verifyCommand, {
-      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
+      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
     }).finally(() => rm(pycache, { recursive: true, force: true }));
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
@@ -1249,7 +1281,7 @@ class AutonomousRun {
     const projectPython = this.projectPython();
     const driverPython = this.options.differentialDriverPython ?? (await ensureDriverPython(spec, workDir, projectPython)).python;
     const base = this.differentialBase;
-    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000) });
+    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000), env: this.childEnv() });
     const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
     const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
     // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
@@ -1503,7 +1535,7 @@ class AutonomousRun {
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
-        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, emit: (type, message) => this.emit(type, message, "reviewer") })
+        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
@@ -1599,7 +1631,7 @@ class AutonomousRun {
     const unmetOf = (v: ReviewVerdict) => criteria.map((_, i) => i + 1).filter((id) => v.criteria.find((c) => c.id === id)?.met !== true);
     const check = async (v: ReviewVerdict) => {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
-      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe" });
+      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv() });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);

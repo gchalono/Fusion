@@ -27,6 +27,19 @@ function isLoopback(baseUrl: string | undefined): boolean {
   }
 }
 
+/** FNXC:AutonomousRunIsolation 2026-12-21-11:26: hosts of configured non-loopback custom providers; untrusted children are refused egress to them (child-network.ts). */
+export function customProviderHosts(homeDir?: string): string[] {
+  const hosts: string[] = [];
+  for (const provider of readCustomProviders(homeDir)) {
+    try {
+      if (!isLoopback(provider.baseUrl)) hosts.push(new URL(provider.baseUrl).hostname);
+    } catch {
+      // unparsable base URL: the provider cannot be reached either
+    }
+  }
+  return hosts;
+}
+
 /** Why the given role models could reach a paid provider, or undefined when every role is offline. */
 export function paidModelReason(models: Partial<Record<AgentRole, ModelRef>> | undefined, homeDir?: string): string | undefined {
   const custom = readCustomProviders(homeDir);
