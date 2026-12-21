@@ -4,14 +4,14 @@
  * Safety of these tests: provider hostnames are only ever sent to a fake upstream proxy, or as a bare CONNECT with no request after it, so even a broken filter cannot issue a real API request.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, get as httpGet } from "node:http";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyUsage, type CreateRoleAgentOptions, type RoleAgent } from "../agents.js";
-import { isDeniedHost, startEgressFilter, untrustedChildEnv, type EgressFilter } from "../child-network.js";
+import { isDeniedHost, MAX_RECORDED_REFUSALS, startEgressFilter, untrustedChildEnv, type EgressFilter } from "../child-network.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 
@@ -82,10 +82,11 @@ async function fakeUpstream(status = "200 Connection Established"): Promise<{ ur
 }
 
 describe("isDeniedHost", () => {
-  it.each(["api.openai.com", "API.OpenAI.com.", "eastus.openai.azure.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai", "bedrock-runtime.us-east-1.amazonaws.com", "custom-llm.example.net"])("denies %s", (host) => {
+  it.each(["api.openai.com", "API.OpenAI.com.", "eastus.openai.azure.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai", "bedrock-runtime.us-east-1.amazonaws.com", "custom-llm.example.net",
+    "us-central1-aiplatform.googleapis.com", "myres.cognitiveservices.azure.com", "proj.services.ai.azure.com", "chatgpt.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "models.github.ai"])("denies %s", (host) => {
     expect(isDeniedHost(host, ["custom-llm.example.net"])).toBe(true);
   });
-  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1"])("allows %s", (host) => {
+  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1", "storage.googleapis.com", "aiplatform.googleapis.com.evil.example", "blob.core.windows.net"])("allows %s", (host) => {
     expect(isDeniedHost(host)).toBe(false);
   });
 });
@@ -101,6 +102,15 @@ describe("egress filter", () => {
     expect(refused).toEqual(["api.openai.com"]);
     expect(f.refusals.map((r) => r.host)).toEqual(["api.openai.com"]);
     expect(upstream.heads).toEqual([]);
+  });
+
+  it("records and reports only the first refusals of a command that keeps retrying, and counts the rest", async () => {
+    const refused: string[] = [];
+    const f = await filter({ onRefusal: (r) => refused.push(r.host) });
+    for (let i = 0; i < MAX_RECORDED_REFUSALS + 5; i++) expect(await tunnel(f.url, "api.anthropic.com:443")).toMatch(/^HTTP\/1\.1 403/);
+    expect(f.refusals).toHaveLength(MAX_RECORDED_REFUSALS);
+    expect(refused).toHaveLength(MAX_RECORDED_REFUSALS);
+    expect(f.refusedTotal()).toBe(MAX_RECORDED_REFUSALS + 5);
   });
 
   it("chains allowed CONNECTs through the upstream proxy with its credentials", async () => {
@@ -154,10 +164,38 @@ describe("untrustedChildEnv", () => {
       base: { HOME: "/root", OPENAI_API_KEY: "sk-test-do-not-record", GH_TOKEN: "t", SSH_AUTH_SOCK: "/s", AWS_SECRET_ACCESS_KEY: "a", HTTPS_PROXY: "http://upstream:3128", PATH: "/bin", GIT_TERMINAL_PROMPT: "0" },
     });
     expect(env).toMatchObject({ OPENAI_API_KEY: "", GH_TOKEN: "", SSH_AUTH_SOCK: "", AWS_SECRET_ACCESS_KEY: "", HOME: "/runs/x/child-home", GIT_CONFIG_GLOBAL: "/dev/null", npm_config_cache: "/root/.npm" });
-    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) expect(env[key]).toBe("http://127.0.0.1:9");
+    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) expect(env[key]).toBe("http://127.0.0.1:9");
+    // R11: the filter is an HTTP proxy; an inherited ALL_PROXY (often read as SOCKS) is cleared rather than pointed at it.
+    expect(env.ALL_PROXY).toBe("");
+    expect(env.all_proxy).toBe("");
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
     expect(env.PATH).toBeUndefined();
     expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
+  });
+
+  it("keeps toolchains installed in the real home reachable and gives commands a git identity", () => {
+    const real = mkdtempSync(join(tmpdir(), "fusion-real-home-"));
+    for (const dir of [".rustup", ".cargo", ".pyenv", "go", ".volta"]) mkdirSync(join(real, dir));
+    const env = untrustedChildEnv({ home: "/runs/x/child-home", base: { HOME: real, VOLTA_HOME: "/opt/volta" } });
+    expect(env).toMatchObject({ RUSTUP_HOME: join(real, ".rustup"), CARGO_HOME: join(real, ".cargo"), PYENV_ROOT: join(real, ".pyenv"), GOPATH: join(real, "go") });
+    // Absent in the real home: left alone. Already set: inherited unchanged.
+    expect(env.NVM_DIR).toBeUndefined();
+    expect(env.VOLTA_HOME).toBeUndefined();
+    expect(env).toMatchObject({ GIT_AUTHOR_NAME: "Fusion run", GIT_COMMITTER_EMAIL: "fusion-run@localhost" });
+  });
+
+  it("blanks PATs and URLs with embedded passwords, and points every config location into the scratch home", () => {
+    const home = "/runs/x/child-home";
+    const env = untrustedChildEnv({
+      home,
+      base: { HOME: "/root", GITHUB_PAT: "ghp_x", PAT: "p", PATH: "/bin", DATABASE_URL: "postgres://app:hunter2@db.internal/app", MIRROR: "https://user:pw@mirror.example/simple", PUBLIC_URL: "https://example.com/a@b", XDG_CONFIG_HOME: "/root/.config", KUBECONFIG: "/root/.kube/config" },
+    });
+    expect(env).toMatchObject({ GITHUB_PAT: "", PAT: "", DATABASE_URL: "", MIRROR: "" });
+    expect(env.PATH).toBeUndefined();
+    expect(env.PUBLIC_URL).toBeUndefined();
+    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "CLOUDSDK_CONFIG", "KUBECONFIG", "DOCKER_CONFIG", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AZURE_CONFIG_DIR", "NETRC", "GNUPGHOME"]) {
+      expect(env[key], key).toMatch(new RegExp(`^${home}/`));
+    }
   });
 });
 

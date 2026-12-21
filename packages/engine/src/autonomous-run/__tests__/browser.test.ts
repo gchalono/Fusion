@@ -206,13 +206,13 @@ describe("browser broker", () => {
     mkdirSync(shots, { recursive: true });
     const script = join(dir, "fake-ab.cjs");
     writeFileSync(script, `const fs = require("fs"); const a = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ a, cwd: process.cwd(), allowed: process.env.AGENT_BROWSER_ALLOWED_DOMAINS, sock: process.env.AGENT_BROWSER_SOCKET_DIR, config: process.env.AGENT_BROWSER_CONFIG }) + "\\n");
+fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ a, cwd: process.cwd(), allowed: process.env.AGENT_BROWSER_ALLOWED_DOMAINS, sock: process.env.AGENT_BROWSER_SOCKET_DIR, config: process.env.AGENT_BROWSER_CONFIG, proxy: process.env.HTTPS_PROXY, key: process.env.FN_AB_TEST_API_KEY, home: process.env.HOME }) + "\\n");
 if (a.includes("fail")) process.exit(3);
 if (a[2] === "wait") { setTimeout(() => console.log("waited"), 1500); return; }
 if (a[2] === "screenshot") fs.writeFileSync(a[a.length - 1], "png");
 if (a.includes("--json")) console.log(process.env.FAKE_JSON || "not json");
 console.log("ok " + a.join(" "));`);
-    const calls = () => (existsSync(join(dir, "calls.jsonl")) ? readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { a: string[]; cwd: string; allowed: string; sock: string; config: string }) : []);
+    const calls = () => (existsSync(join(dir, "calls.jsonl")) ? readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { a: string[]; cwd: string; allowed: string; sock: string; config: string; proxy?: string; key?: string; home?: string }) : []);
     return { dir, shots, config: { command: process.execPath, args: [script], session: "review", socketDir: sock, writableRoots: [shots], recordPath: join(dir, "record.jsonl") }, calls };
   };
 
@@ -227,6 +227,19 @@ console.log("ok " + a.join(" "));`);
     expect(call).toMatchObject({ a: ["--session", "review", "click", "@e1"], cwd: realpathSync(config.socketDir), allowed: "localhost,127.0.0.1", sock: config.socketDir });
     expect(JSON.parse(readFileSync(call.config, "utf8"))).toEqual({});
     expect(log.map((e) => [e.args, e.exit])).toEqual([[["click", "@e1"], 0], [["click", "fail"], 3]]);
+  });
+
+  // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4): agent-browser (and the Chromium it starts) runs with the run's restricted child environment underneath its own pinned settings.
+  it("runs agent-browser with the restricted child environment, keeping its own pinned settings on top", async () => {
+    const { dir, config, calls } = fake();
+    process.env.FN_AB_TEST_API_KEY = "sk-test-do-not-record";
+    try {
+      const env = { HTTPS_PROXY: "http://127.0.0.1:9", FN_AB_TEST_API_KEY: "", HOME: join(dir, "child-home"), AGENT_BROWSER_ALLOWED_DOMAINS: "*" };
+      expect((await brokerRun({ ...config, env }, [], ["click", "@e1"], dir)).exit).toBe(0);
+    } finally {
+      delete process.env.FN_AB_TEST_API_KEY;
+    }
+    expect(calls()[0]).toMatchObject({ proxy: "http://127.0.0.1:9", key: "", home: join(dir, "child-home"), allowed: "localhost,127.0.0.1" });
   });
 
   it("allows only documented commands and flags", () => {

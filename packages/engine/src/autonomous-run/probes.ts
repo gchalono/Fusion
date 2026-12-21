@@ -60,7 +60,8 @@ export function probeScopeProblem(command: string, workspaceDir: string, extraNa
 
 /** Why a failing probe's failure is explained by the probe itself rather than by the candidate, or undefined. */
 export function probeErrorProblem(output: string, workspaceDir: string): string | undefined {
-  if (/(?:command not found|: not found)\s*$/m.test(output)) return "a command in the probe was not found";
+  // FNXC:AutonomousRunVerification 2026-12-21-12:38: independent review (R9): a bare ": not found" also matched the application's own messages ("Error: record not found"), discarding genuine failures; only a shell's own not-found line counts.
+  if (/^(?:\S*\/)?(?:ba|da|k|z)?sh: (?:line \d+: |\d+: )?[^\s:]+: (?:command )?not found\s*$|^zsh: command not found: \S+/m.test(output)) return "a command in the probe was not found";
   if (/can't open file|^(?:bash|sh|node): [^\n]*No such file or directory|^Error: Cannot find module '\/[^']+'/m.test(output)) return "the probe refers to a script that does not exist";
   // Python errors are blamed on the probe only when raised by its own inline code (innermost traceback frame <string>/<stdin>); the same error raised from repository code is a genuine candidate defect.
   const inline = (error: RegExp): RegExpMatchArray | undefined => {
@@ -76,7 +77,14 @@ export function probeErrorProblem(output: string, workspaceDir: string): string 
   return undefined;
 }
 
-/** Test-runner output that reports zero tests collected or run. */
+const ZERO_TESTS = /collected 0 items|no tests ran|\bRan 0 tests?\b|No test files found|No tests found|\b0 passing\b|Tests:\s+0 total|running 0 tests/i;
+/** Signs that at least one test ran: a nonzero count next to a runner's own wording. */
+const SOME_TESTS = /collected [1-9]\d* items?|\bRan [1-9]\d* tests?\b|running [1-9]\d* tests?|\b[1-9]\d* (?:passed|passing|failed|failing)\b|Tests:\s+(?:\d+ \w+, )*[1-9]\d* (?:passed|failed)|Tests\s+[1-9]\d* (?:passed|failed)|test result: \w+\. [1-9]\d* passed/i;
+
+/**
+ * Test-runner output that reports zero tests collected or run, with nothing showing that any test ran.
+ * FNXC:AutonomousRunVerification 2026-12-21-12:28: independent review (R5): a single zero marker misclassified real runs: `cargo test` prints "running 0 tests" for doc tests after the unit tests ran, and monorepo runners print "No test files found" for packages without tests while others ran.
+ */
 export function ranNoTests(output: string): boolean {
-  return /collected 0 items|no tests ran|\bRan 0 tests?\b|No test files found|No tests found|\b0 passing\b|Tests:\s+0 total|running 0 tests/i.test(output);
+  return ZERO_TESTS.test(output) && !SOME_TESTS.test(output);
 }

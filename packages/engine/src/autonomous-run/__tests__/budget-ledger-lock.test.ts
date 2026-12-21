@@ -3,11 +3,11 @@
  * Fast coverage for the shared-ledger fix: guards created before each other's spend still see it at reservation time, and the ledger lock handles dead, live and unreadable holders.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BudgetGuard, withLedgerLock } from "../budget.js";
+import { BudgetGuard, breakLockIfUnchanged, withLedgerLock } from "../budget.js";
 
 const pricing = { inputPer1M: 10_000, cacheWritePer1M: 10_000, outputPer1M: 0 }; // $0.01 per input token
 const ledgerPath = () => join(mkdtempSync(join(tmpdir(), "fusion-ledger-lock-")), "ledger.json");
@@ -58,6 +58,43 @@ describe("ledger lock", () => {
     expect(ran).toBe(false);
     // A guard request under a held lock is refused as a budget stop, never sent.
     expect(existsSync(`${ledger}.lock`)).toBe(true);
+  });
+
+  it("never removes a lock that another process took over while the critical section ran", () => {
+    const ledger = ledgerPath();
+    const successor = JSON.stringify({ pid: process.ppid, at: Date.now(), token: "successor" });
+    // As if this holder were judged stale and another process took the lock over mid-section.
+    withLedgerLock(ledger, () => writeFileSync(`${ledger}.lock`, successor));
+    expect(readFileSync(`${ledger}.lock`, "utf8")).toBe(successor);
+  });
+
+  it("serializes stale-lock takeover so a second taker cannot remove the first taker's new lock", () => {
+    const ledger = ledgerPath();
+    const lock = `${ledger}.lock`;
+    const stale = JSON.stringify({ pid: 2 ** 22 + 1, at: 0 });
+    writeFileSync(lock, stale);
+    // Another taker is mid-check (it holds the break-lock): we must not unlink anything now.
+    writeFileSync(`${lock}.break`, "");
+    expect(breakLockIfUnchanged(lock, stale)).toBe(false);
+    expect(readFileSync(lock, "utf8")).toBe(stale);
+    // Once it is done (it removed the stale lock and created its own), our stale judgement no longer matches.
+    const first = JSON.stringify({ pid: process.ppid, at: Date.now(), token: "first" });
+    writeFileSync(lock, first);
+    rmSync(`${lock}.break`);
+    expect(breakLockIfUnchanged(lock, stale)).toBe(true);
+    expect(readFileSync(lock, "utf8")).toBe(first);
+    expect(existsSync(`${lock}.break`)).toBe(false);
+  });
+
+  it("recovers from a break-lock left by a process that died while taking over", () => {
+    const ledger = ledgerPath();
+    const lock = `${ledger}.lock`;
+    writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 1, at: 0 }));
+    writeFileSync(`${lock}.break`, "");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${lock}.break`, old, old);
+    expect(withLedgerLock(ledger, () => "ran", 2_000)).toBe("ran");
+    expect(existsSync(lock)).toBe(false);
   });
 
   it("releases the lock when the critical section throws", () => {

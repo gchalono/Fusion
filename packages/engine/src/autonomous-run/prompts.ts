@@ -6,7 +6,7 @@
  * The coder must never weaken or delete tests to make verification pass; the pipeline re-runs verification itself and an independent reviewer inspects the diff.
  */
 import { formatInspection, type RepoInspection } from "./inspect.js";
-import { FINDINGS_GUIDE, parseFindings, type ReviewFinding } from "./findings.js";
+import { FINDINGS_GUIDE, isBlocking, parseFindings, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
 
 export interface Plan {
@@ -362,7 +362,8 @@ FNXC:AutonomousRunReview 2026-12-21-11:00:
 Audit finding "malformed or contradictory reviewer responses": an approval that also listed issues was approved, several verdict blocks were decided by the last one, and an unparseable answer became a generic revision the coder could not act on.
 `malformed` lists every such problem; a malformed verdict is never an approval (it fails closed to revise), and the pipeline asks the same reviewer once to restate it, or escalates to the operator (see AutonomousRun.repairMalformedReview).
 */
-export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0): ReviewVerdict {
+/** `mustInspect`: files left out of the reviewer's diff (review-diff.ts); an approval that does not list each in "inspected" is malformed. */
+export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0, mustInspect: readonly string[] = []): ReviewVerdict {
   const json = extractJson(text);
   const malformed: string[] = [];
   const findings = parseFindings(json?.findings, criteria.length || Number.MAX_SAFE_INTEGER, round);
@@ -375,13 +376,28 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
   const results = parseCriteria(json?.criteria, malformed);
   const issues = strList(json?.issues);
   if ((verdictText === "approve" || verdictText === "approved") && issues.length) malformed.push(`the verdict is "approve" but it lists ${issues.length} issue(s)`);
-  const malformedField = malformed.length ? { malformed, ...(json ? {} : { noVerdictJson: true }) } : {};
+  const inspected = new Set(strList(json?.inspected));
+  const uninspected = mustInspect.filter((path) => !inspected.has(path));
+  if ((verdictText === "approve" || verdictText === "approved") && uninspected.length) malformed.push(`the verdict is "approve" but "inspected" does not confirm inspecting ${uninspected.length} file(s) left out of the diff: ${uninspected.slice(0, 10).join(", ")}${uninspected.length > 10 ? ", ..." : ""}`);
   const unmet: string[] = [];
+  const unmetIds: number[] = [];
   criteria.forEach((criterion, index) => {
     const result = results.find((r) => r.id === index + 1);
     if (!result) unmet.push(`Acceptance criterion ${index + 1} was not assessed by the reviewer: ${criterion}`);
     else if (!result.met) unmet.push(`Acceptance criterion ${index + 1} not met: ${criterion}${result.evidence ? ` — ${result.evidence}` : ""}`);
+    if (!result || !result.met) unmetIds.push(index + 1);
   });
+  /*
+  FNXC:AutonomousRunReview 2026-12-21-12:40:
+  Independent review (R10): an "approve" whose own criteria were unmet or unassessed, or that reported blocking findings, was silently turned into a revision, so the coder acted on a verdict the reviewer had not actually given.
+  Both are contradictions: the verdict is malformed, the same reviewer is asked once to restate it, and a second contradictory answer escalates.
+  */
+  if (verdictText === "approve" || verdictText === "approved") {
+    if (unmetIds.length) malformed.push(`the verdict is "approve" but criteria ${unmetIds.join(", ")} are ${unmetIds.every((id) => !results.some((r) => r.id === id)) ? "not assessed" : "unmet or not assessed"}`);
+    const blocking = (findings ?? []).filter(isBlocking);
+    if (blocking.length) malformed.push(`the verdict is "approve" but it reports ${blocking.length} blocking finding(s) (${blocking.map((f) => f.id).join(", ")})`);
+  }
+  const malformedField = malformed.length ? { malformed, ...(json ? {} : { noVerdictJson: true }) } : {};
   // A trade-off verdict counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives); otherwise it fails closed to revise.
   const claimed = verdictText === "tradeoff" ? parseTradeoffClaim(json?.tradeoff, criteria.length || Number.MAX_SAFE_INTEGER) : undefined;
   // A reviewer trade-off must concern a criterion it actually judged unmet; otherwise it is a punt and fails closed to revise.

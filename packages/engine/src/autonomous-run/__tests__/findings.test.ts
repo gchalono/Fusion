@@ -142,6 +142,10 @@ describe("assessFindings", () => {
 
   it("needs no re-check when every finding is substantiated and covers the unmet criteria", () => {
     expect(needsRecheck(assessFindings([finding({ validation: { status: "confirmed" } })], [1]))).toBe(false);
+    // A probe that is not evidence earns the re-check.
+    const meaningless = assessFindings([finding({ validation: { status: "unverified", note: "not evidence: the command names no file or module of the repository", meaningless: true } })], [1]);
+    expect(meaningless.problems).toEqual(["R1-F1: the reproduction is not evidence: the command names no file or module of the repository"]);
+    expect(needsRecheck(meaningless)).toBe(true);
   });
 });
 

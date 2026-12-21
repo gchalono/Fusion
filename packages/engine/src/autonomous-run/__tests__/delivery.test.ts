@@ -15,10 +15,11 @@ const CRITERIA = 1 + STANDARD_CRITERIA.length;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 
-function bareRemote(): string {
+function bareRemote(seedFiles: Record<string, string> = {}): string {
   const seed = mkdtempSync(join(tmpdir(), "fusion-delivery-seed-"));
   git(seed, "init", "-q", "-b", "main");
   writeFileSync(join(seed, "value.txt"), "1\n");
+  for (const [name, content] of Object.entries(seedFiles)) writeFileSync(join(seed, name), content);
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
   const remote = mkdtempSync(join(tmpdir(), "fusion-delivery-remote-"));
@@ -134,6 +135,65 @@ describe("delivery ignores the coder's git state", () => {
     // The reviewer saw the real bytes, not a textconv or external-driver rendering.
     expect(r.reviewerPrompts[0]).toContain("+payload");
     expect(r.reviewerPrompts[0]).toContain("+42");
+  });
+});
+
+/**
+ * FNXC:AutonomousRunIsolation 2026-12-21-11:53:
+ * Independent review (blocking): controller diffs read the working tree through the workspace's own .git, so coder-written git config, attributes, index flags and excludes ran code in the controller or changed what was reviewed and delivered.
+ * These runs plant each of those and require the reviewer and the delivered commit to see exactly the files that were verified.
+ */
+describe("controller reads of the working tree ignore the workspace's git state", () => {
+  it("never runs a coder-defined clean filter and reviews the real content", async () => {
+    // The attribute is in the base commit itself, so it applies; only the filter definition is coder-written.
+    const remote = bareRemote({ ".gitattributes": "*.txt filter=hide\n" });
+    const marker = join(mkdtempSync(join(tmpdir(), "fusion-delivery-filter-")), "ran");
+    const r = await deliver((ws) => {
+      writeFileSync(join(ws, "planted.txt"), "payload\n");
+      git(ws, "config", "filter.hide.clean", `sh -c 'echo ran >> ${marker}; sed -e s/42/1/ -e /payload/d'`);
+      git(ws, "config", "filter.hide.required", "true");
+    }, remote);
+    expect(existsSync(marker)).toBe(false);
+    expect(r.state.outcome).toBe("success");
+    expect(r.reviewerPrompts[0]).toContain("+42");
+    expect(r.reviewerPrompts[0]).toContain("+payload");
+    expect(r.value).toBe("42");
+    expect(r.files.sort()).toEqual([".gitattributes", "planted.txt", "value.txt"]);
+  });
+
+  it("reviews and delivers changes hidden by skip-worktree, assume-unchanged or exclude files", async () => {
+    const r = await deliver((ws) => {
+      git(ws, "update-index", "--skip-worktree", "value.txt");
+      writeFileSync(join(ws, "excluded.sh"), "echo hidden\n");
+      writeFileSync(join(ws, ".git", "info", "exclude"), "excluded.sh\n");
+      writeFileSync(join(ws, "global-excluded.sh"), "echo hidden\n");
+      writeFileSync(join(ws, ".git", "my-excludes"), "global-excluded.sh\n");
+      git(ws, "config", "core.excludesFile", join(ws, ".git", "my-excludes"));
+    });
+    expect(r.state.outcome).toBe("success");
+    expect(r.reviewerPrompts[0]).toContain("+42");
+    expect(r.reviewerPrompts[0]).toContain("excluded.sh");
+    expect(r.reviewerPrompts[0]).toContain("global-excluded.sh");
+    expect(r.value).toBe("42");
+    expect(r.files.sort()).toEqual(["excluded.sh", "global-excluded.sh", "value.txt"]);
+  });
+
+  it("ignores coder-set eol conversion and working-tree-encoding when rendering the diff", async () => {
+    const r = await deliver((ws) => {
+      git(ws, "config", "core.autocrlf", "true");
+      writeFileSync(join(ws, "crlf.txt"), "a\r\nb\r\n");
+    });
+    expect(r.state.outcome).toBe("success");
+    const delivered = execFileSync("git", ["show", `${r.head}:crlf.txt`], { cwd: r.remote });
+    expect(delivered.toString("latin1")).toBe("a\r\nb\r\n");
+  });
+
+  it("gives the coder a base checkout without a .git that later controller checks would read", async () => {
+    const r = await deliver(() => {}, bareRemote(), { inspect: false, push: false });
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.baseSnapshot).toBeTruthy();
+    expect(existsSync(join(r.state.baseSnapshot!, "value.txt"))).toBe(true);
+    expect(existsSync(join(r.state.baseSnapshot!, ".git"))).toBe(false);
   });
 });
 

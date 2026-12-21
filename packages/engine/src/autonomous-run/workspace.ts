@@ -5,7 +5,8 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runProcess, type CommandResult } from "./process.js";
 
@@ -105,11 +106,107 @@ FNXC:AutonomousRunReview 2026-12-21-00:29:
 In Assignment 4b (parse catastrophic backtracking) every revision passed the suite and the upstream held-out test, yet silently broke inputs that used to match (single-character left-aligned values, multi-space separators, a crash on custom fill); nobody could cheaply run the original code side by side.
 A detached checkout of the base commit gives the coder and the reviewer an unmodified reference implementation for differential checks of behavior that must be preserved.
 */
-/** Create (or reuse) a detached checkout of the workspace's base commit at `dest`, outside the working tree so it is never committed. */
-export async function snapshotBase(repoDir: string, baseCommit: string, dest: string): Promise<string> {
-  if (existsSync(join(dest, ".git"))) return dest;
-  await gitOk(repoDir, ["worktree", "add", "-q", "--detach", dest, baseCommit], 120_000);
+/**
+ * Create (or reuse, when it still matches) a plain checkout of the base commit at `dest`, written by the private git dir.
+ * FNXC:AutonomousRunIsolation 2026-12-21-11:48: it has no .git, so no model-driven command can plant git config or hooks that a later controller check would run.
+ */
+export async function snapshotBase(objectsDir: string, baseCommit: string, dest: string): Promise<string> {
+  if (existsSync(dest) && await treeMatchesBase(objectsDir, dest, baseCommit)) return dest;
+  await rm(dest, { recursive: true, force: true });
+  await mkdir(dest, { recursive: true });
+  await withPrivateGit(objectsDir, dest, baseCommit, async (g) => {
+    await g.ok(["read-tree", baseCommit]);
+    await g.ok(["checkout-index", "-a", "-f"]);
+  });
   return dest;
+}
+
+/** True when `dir` holds exactly the base commit's files: nothing changed, removed or added (ignored files included). */
+export async function treeMatchesBase(objectsDir: string, dir: string, baseCommit: string): Promise<boolean> {
+  // git never reports a top-level .git, and one there would steer any git command later run in this directory.
+  if (existsSync(join(dir, ".git"))) return false;
+  return withPrivateGit(objectsDir, dir, baseCommit, async (g) => {
+    await stageWorkTree(g, baseCommit, true);
+    const result = await g.run(["diff", "--cached", "--quiet", "--no-renames", baseCommit]);
+    if (result.exitCode !== 0 && result.exitCode !== 1) throw new GitError("could not compare a checkout with the base commit", result);
+    return result.exitCode === 0;
+  });
+}
+
+/** The workspace's object store (content-addressed; shared with the private git dir). */
+export function objectsDirOf(ws: Pick<Workspace, "dir">): string {
+  return join(ws.dir, ".git", "objects");
+}
+
+/**
+ * FNXC:AutonomousRunIsolation 2026-12-21-11:48:
+ * Independent review of the audit fixes (blocking, confirmed): controller diffs ran `git add`/`git diff` against the workspace's own .git, which model-driven commands can write.
+ * A coder-defined `filter.<x>.clean` plus a `.gitattributes` entry ran arbitrary code in the controller with its credentials, and made the reviewed and fingerprinted diff differ from the files that were verified; autocrlf/eol, working-tree-encoding, skip-worktree/assume-unchanged flags, info/exclude and core.excludesFile skewed it as well.
+ * Every controller read of a working tree (workspace, base snapshots) now goes through a fresh private git dir: its own index, no repository/global/system config, attributes from the base commit only (`--attr-source`; a git without it fails closed), and fixed excludes (GENERATED_ARTIFACTS plus the tree's own .gitignore files, whose edits are themselves part of the diff).
+ * Only the object store is shared with the workspace. Objects are content-addressed, so a tampered object can only make a diff fail or make delivery's fingerprint check refuse; it cannot run code.
+ * Git LFS and other filter drivers are therefore not applied by the controller.
+ */
+export interface PrivateGit {
+  run(args: string[], maxOutputChars?: number): Promise<CommandResult>;
+  ok(args: string[]): Promise<string>;
+}
+
+/** `indexFile` overrides the private index (used only to rewrite the workspace index without reading it). */
+export async function withPrivateGit<T>(objectsDir: string, workTree: string, attrSource: string, fn: (g: PrivateGit) => Promise<T>, indexFile?: string): Promise<T> {
+  const gitDir = await mkdtemp(join(tmpdir(), "fusion-private-git-"));
+  const isolated = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  try {
+    const init = await runProcess("git", ["init", "-q", "--bare", "--template=", gitDir], { cwd: tmpdir(), timeoutMs: 60_000, env: isolated });
+    if (init.exitCode !== 0) throw new GitError("could not create a private git dir", init);
+    const exclude = join(gitDir, "fusion-exclude");
+    await writeFile(exclude, `${GENERATED_ARTIFACTS.join("\n")}\n`);
+    const env: NodeJS.ProcessEnv = {
+      ...isolated, GIT_DIR: gitDir, GIT_WORK_TREE: workTree, GIT_INDEX_FILE: indexFile ?? join(gitDir, "index"), GIT_OBJECT_DIRECTORY: objectsDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: "",
+      GIT_AUTHOR_NAME: "Fusion", GIT_AUTHOR_EMAIL: "fusion@users.noreply.github.com", GIT_COMMITTER_NAME: "Fusion", GIT_COMMITTER_EMAIL: "fusion@users.noreply.github.com",
+    };
+    const options = [
+      ...NO_HOOKS, "-c", `core.excludesFile=${exclude}`, "-c", "core.attributesFile=/dev/null", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+      "-c", "core.untrackedCache=false", "-c", "core.filemode=true", "-c", "core.symlinks=true", "-c", "core.ignorecase=false", "-c", "core.quotePath=true",
+      "-c", "diff.suppressBlankEmpty=false", `--attr-source=${attrSource}`,
+    ];
+    const run = (args: string[], maxOutputChars = 20_000) => runProcess("git", [...options, ...args], { cwd: workTree, env, timeoutMs: 300_000, maxOutputChars }, ["git", ...args].join(" "));
+    return await fn({
+      run,
+      ok: async (args) => {
+        const result = await run(args);
+        if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
+        return result.output.trim();
+      },
+    });
+  } finally {
+    await rm(gitDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Point the workspace's run branch at the delivered commit (its files are already identical), so the operator's local view matches what was pushed.
+ * FNXC:AutonomousRunIsolation 2026-12-21-12:12: no git command here reads the workspace's config, attributes, index or working tree: objects are fetched from the controller-owned delivery clone by the private git dir into the workspace store, refs are written with update-ref/symbolic-ref (hooks disabled), and the index is rewritten from the commit by the private git dir.
+ */
+export async function mirrorDeliveredCommit(ws: Workspace, deliveryDir: string, commit: string): Promise<void> {
+  const objectsDir = objectsDirOf(ws);
+  await withPrivateGit(objectsDir, ws.dir, ws.baseCommit, async (g) => {
+    // The base commit is already in the store; naming it lets the fetch send only the delivered objects.
+    await g.ok(["update-ref", "refs/fusion/base", ws.baseCommit]);
+    await g.ok(["fetch", "-q", "--no-tags", "--no-write-fetch-head", deliveryDir, commit]);
+  });
+  await gitOk(ws.dir, ["update-ref", `refs/heads/${ws.branch}`, commit]);
+  await gitOk(ws.dir, ["symbolic-ref", "HEAD", `refs/heads/${ws.branch}`]);
+  await withPrivateGit(objectsDir, ws.dir, ws.baseCommit, async (g) => {
+    await g.ok(["read-tree", commit]);
+    // Exit 1 only means some entry differs; the files were verified identical through the fingerprint already.
+    await g.run(["update-index", "-q", "--refresh"]);
+  }, join(ws.dir, ".git", "index"));
+}
+
+/** Index = base commit + every working-tree change (untracked files included; ignored ones too when `force`). */
+async function stageWorkTree(g: PrivateGit, baseCommit: string, force = false): Promise<void> {
+  await g.ok(["read-tree", baseCommit]);
+  await g.ok(["add", "-A", ...(force ? ["-f"] : []), "--", "."]);
 }
 
 /**
@@ -134,8 +231,12 @@ async function renderDiff(dir: string, args: string[]): Promise<string> {
 }
 
 async function fullDiff(ws: Workspace, extra: string[]): Promise<string> {
-  await gitOk(ws.dir, [...PINNED_CONFIG, "add", "-A", "--intent-to-add"]);
-  return renderDiff(ws.dir, [...extra, ws.baseCommit]);
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const result = await g.run(["diff", "--cached", ...PINNED_DIFF, ...extra, ws.baseCommit], MAX_DIFF_CHARS);
+    if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
+    return result.output;
+  });
 }
 
 /** Full diff of the working tree (including untracked files) against the base commit. */
@@ -158,10 +259,54 @@ export async function commitFingerprint(dir: string, baseCommit: string, rev: st
   return createHash("sha256").update(await renderDiff(dir, ["--binary", baseCommit, rev])).digest("hex");
 }
 
+export interface ManifestEntry {
+  path: string;
+  /** git name-status letter: A, M, D, T. */
+  status: string;
+  added: number;
+  deleted: number;
+  binary: boolean;
+}
+
+/** Every changed path against the base commit, with status and line counts (binary files have no line counts), read through the private git dir. */
+export async function diffManifest(ws: Workspace): Promise<ManifestEntry[]> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const numstat = (await g.ok(["diff", "--cached", "--numstat", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
+    const statuses = (await g.ok(["diff", "--cached", "--name-status", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
+    const status = new Map<string, string>();
+    for (let i = 0; i + 1 < statuses.length; i += 2) status.set(statuses[i + 1]!, statuses[i]!);
+    return numstat.map((line) => {
+      const [added, deleted, path] = line.split("\t") as [string, string, string];
+      const binary = added === "-" && deleted === "-";
+      return { path, status: status.get(path) ?? "M", added: binary ? 0 : Number(added), deleted: binary ? 0 : Number(deleted), binary };
+    });
+  });
+}
+
 export async function changedFiles(ws: Workspace): Promise<string[]> {
-  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
-  const out = await gitOk(ws.dir, ["diff", "--name-only", ws.baseCommit]);
-  return out ? out.split("\n").filter(Boolean) : [];
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const out = await g.ok(["diff", "--cached", "--name-only", "--no-renames", ws.baseCommit]);
+    return out ? out.split("\n").filter(Boolean) : [];
+  });
+}
+
+/**
+ * Record the working tree as a commit on the workspace's current branch, built by the private git dir (no workspace config, hooks, filters or index), and point `ref` at it too.
+ * Used to preserve a candidate awaiting an operator decision.
+ */
+export async function commitWorkTreeSnapshot(ws: Workspace, message: string, ref: string): Promise<string> {
+  const parent = (await git(ws.dir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"])).output.trim();
+  const commit = await withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const tree = await g.ok(["write-tree"]);
+    return g.ok(["commit-tree", tree, ...(/^[0-9a-f]{40,64}$/.test(parent) ? ["-p", parent] : []), "-m", message]);
+  });
+  // update-ref never reads the index or runs filters; hooks (reference-transaction) are disabled by git().
+  await gitOk(ws.dir, ["update-ref", "HEAD", commit]);
+  await gitOk(ws.dir, ["update-ref", ref, commit]);
+  return commit;
 }
 
 /**
@@ -185,7 +330,7 @@ export async function prepareDeliveryClone(ws: Workspace, dir: string): Promise<
     if (!base.startsWith(`tree ${EMPTY_TREE}\n`) || /^parent /m.test(base)) throw new GitError(`base commit ${ws.baseCommit} is not the empty root commit created for this run`);
     await gitOk(dir, ["update-ref", `refs/heads/${ws.baseBranch}`, ws.baseCommit]);
   } else {
-    const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-checkout", "--branch", ws.baseBranch, ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
+    const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-checkout", ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
     if (clone.exitCode !== 0) throw new GitError(`could not clone ${ws.repo} for delivery`, clone);
     if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) {
       await git(dir, ["fetch", "-q", "--no-tags", "origin", ws.baseCommit], 5 * 60_000);
@@ -213,10 +358,3 @@ export async function pushBranch(delivery: Workspace, commit: string, includeBas
   if (head !== commit) throw new GitError(`pushed ${commit} but the remote branch ${delivery.branch} points at ${head || "nothing"}`);
 }
 
-/** Point the workspace's run branch at the delivered commit (files are already identical), so the operator's local view matches what was pushed. */
-export async function mirrorDeliveredCommit(ws: Workspace, deliveryDir: string, commit: string): Promise<void> {
-  await gitOk(ws.dir, ["fetch", "-q", "--no-tags", deliveryDir, commit]);
-  await gitOk(ws.dir, ["update-ref", `refs/heads/${ws.branch}`, commit]);
-  await gitOk(ws.dir, ["symbolic-ref", "HEAD", `refs/heads/${ws.branch}`]);
-  await gitOk(ws.dir, ["reset", "-q", "--mixed", commit]);
-}

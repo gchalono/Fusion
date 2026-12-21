@@ -59,6 +59,13 @@ describe("probe heuristics", () => {
     expect(probeErrorProblem("bash: line 1: pytset: command not found\n", dir)).toMatch(/not found/);
     expect(probeErrorProblem("python3: can't open file '/w/check.py': [Errno 2] No such file or directory\n", dir)).toMatch(/script that does not exist/);
     expect(probeErrorProblem("AssertionError: add(1, 1) returned 0\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("sh: 1: pytset: not found\n", dir)).toMatch(/not found/);
+    expect(probeErrorProblem("/bin/sh: line 3: jq: command not found\n", dir)).toMatch(/not found/);
+    expect(probeErrorProblem("zsh: command not found: pytset\n", dir)).toMatch(/not found/);
+    // The application's own messages are genuine failures, not the probe's fault.
+    expect(probeErrorProblem("Error: record not found\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("calc: subcommand 'mul': command not found\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("GET /items/7: not found\n", dir)).toBeUndefined();
   });
 
   it.each(["collected 0 items", "Ran 0 tests in 0.000s", "No test files found, exiting with code 0", "running 0 tests", "Tests:       0 total"])("recognizes %j as a run without tests", (output) => {
@@ -68,6 +75,15 @@ describe("probe heuristics", () => {
   it("does not mistake a real test run for an empty one", () => {
     expect(ranNoTests("collected 10 items\n10 passed in 0.1s")).toBe(false);
     expect(ranNoTests("Ran 10 tests in 0.010s\nOK")).toBe(false);
+  });
+
+  it.each([
+    ["cargo test with empty doc tests", "running 3 tests\ntest a ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored\n\n   Doc-tests calc\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed\n"],
+    ["a monorepo where one package has no tests", "packages/a: No test files found, exiting with code 0\npackages/b:  Test Files  2 passed (2)\npackages/b:       Tests  14 passed (14)\n"],
+    ["jest with some suites empty", "No tests found related to files changed\nTests:       1 skipped, 4 passed, 5 total\n"],
+    ["mocha", "  0 passing (in suite a)\n  7 passing (12ms)\n"],
+  ])("does not call %s a run without tests", (_name, output) => {
+    expect(ranNoTests(output)).toBe(false);
   });
 });
 
