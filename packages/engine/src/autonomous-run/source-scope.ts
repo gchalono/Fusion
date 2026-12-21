@@ -9,6 +9,7 @@ export interface SourceScope {
   task: string;
   baseCommit: string;
   baseFiles: string[];
+  checks?: import("./behavior-evidence.js").BehaviorCheck[];
   changes: Record<string, "A" | "M">;
 }
 

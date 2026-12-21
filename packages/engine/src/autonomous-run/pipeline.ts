@@ -26,7 +26,7 @@ import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCap
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
-  DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
@@ -41,6 +41,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
+import { behavioralContract, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
 import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
@@ -241,6 +242,7 @@ export interface RunState {
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
+  behaviorEvidence?: BehaviorEvidence;
   approval?: { tree?: string; diffSha256: string; round: number; at: string };
   /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
   cleanVerification?: CleanVerification;
@@ -856,8 +858,9 @@ class AutonomousRun {
       const ws = await this.prepare();
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.task);
+      behavioralContract(scope);
       const digest = sha256(canonicalJson(scope));
-      if (this.resumed && this.state.scopeDigest !== digest) throw new RunFailure("source authorization missing or changed on resume");
+      if (this.resumed && (this.state.scopeDigest || this.state.plan) && this.state.scopeDigest !== digest) throw new RunFailure("source authorization missing or changed on resume");
       await checkSourceTree(ws, scope);
       this.state.scopeDigest = digest;
       await this.save();
@@ -1117,6 +1120,8 @@ class AutonomousRun {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       this.state.plan = parsePlan(result.text, this.state.task);
+      const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+      this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
@@ -1552,6 +1557,7 @@ class AutonomousRun {
     if (round > 0 && this.reviewedFingerprint !== undefined && fingerprint !== this.reviewedFingerprint) {
       throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
     }
+    this.state.behaviorEvidence = await this.requireBehavior(ws, tree);
     this.state.approval = { tree, diffSha256: fingerprint, round, at: new Date().toISOString() };
   }
 
@@ -1747,10 +1753,27 @@ class AutonomousRun {
     return { ...base, verdict: "revise", issues: [], escalationKind: "unsubstantiated", escalation: `the reviewer rejected the change, but no finding was substantiated${refuted ? ` (${refuted} did not reproduce)` : ""}${assessment.unsubstantiatedCriteria.length ? `; unsubstantiated criteria ${assessment.unsubstantiatedCriteria.join(", ")}` : ""}${freeText.length ? `; free-text issues (not validated): ${freeText.join(" | ")}` : ""}` };
   }
 
+  private async requireBehavior(ws: Workspace, tree: string): Promise<BehaviorEvidence> {
+    const criteria = this.state.plan!.acceptanceCriteria;
+    const end = criteria.length - STANDARD_CRITERIA.length;
+    if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
+    try {
+      return await observeBehavior(ws, tree, this.options.sourceScope!, this.state.scopeDigest!,
+        criteria.slice(0,end), () => this.clampToDeadline(15_000));
+    } catch (error) {
+      throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
+  }
+
   private async validateDeliveryTree(ws: Workspace, commit: string): Promise<void> {
     const delivery = { ...ws, dir: join(this.runDir, "delivery") };
     const tree = await checkSourceTree(delivery, this.options.sourceScope!, commit);
-    if (this.state.approval && tree !== this.state.approval.tree) throw new RunFailure("reconstructed tree differs from approved tree");
+    if (!this.state.approval) return;
+    const evidence = this.state.behaviorEvidence;
+    if (tree !== this.state.approval.tree || evidence?.tree !== tree || evidence.policyDigest !== this.state.scopeDigest ||
+        canonicalJson(await this.requireBehavior(delivery, tree)) !== canonicalJson(evidence)) {
+      throw new RunFailure("reconstructed tree or behavioral evidence differs from approval");
+    }
   }
 
   private async commit(ws: Workspace): Promise<void> {

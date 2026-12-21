@@ -1,0 +1,67 @@
+import {src} from "./fn-audit-loader.mjs";
+import assert from "node:assert/strict";
+import {registerHooks} from "node:module";
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from "node:fs";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+registerHooks({resolve(s,c,n){
+  if(s==="typescript" || s==="@fusion/core")return {shortCircuit:true,url:"data:text/javascript,export default {};export function superviseSpawn(){throw Error('unavailable')}export function resolveGlobalDirForHome(h){return h+'/.fusion'}"};
+  if(s.endsWith("/auth/custom-providers.js"))return {shortCircuit:true,url:"data:text/javascript,export function readCustomProviders(){return []}"};
+  return n(s,c);
+}});
+const {runAutonomousTask}=await import(new URL("pipeline.ts",src));
+const dir=mkdtempSync(join(tmpdir(),"fn-pipeline-"));
+const repo=join(dir,"fixture");
+mkdirSync(repo);
+const git=(...args)=>execFileSync("git",args,{cwd:repo,encoding:"utf8"}).trim();
+try{
+  git("init","-q","-b","main");
+  writeFileSync(join(repo,"app.py"),"import sys\nprint(int(sys.argv[1]))\n");
+  git("add",".");git("-c","user.name=t","-c","user.email=t@example.org","commit","-qm","base");
+  const baseCommit=git("rev-parse","HEAD");
+  const task="Double the input", criterion="Return twice the argument";
+  const scope={task,baseCommit,baseFiles:["app.py"],changes:{"app.py":"M"},checks:[{criterion,entry:"app.py",cases:[
+    {argv:["4"],before:"4\n",expected:"8\n"},{argv:["-1"],before:"-1\n",expected:"-2\n"}
+  ]}]};
+  const models=Object.fromEntries(["planner","coder","reviewer"].map(role=>[role,{provider:"openai",modelId:"fixture"}]));
+  process.env.OPENAI_API_KEY="synthetic";
+  let calls=0, wrong=false;
+  globalThis.fetch=async (url,init)=>{
+    const {messages}=JSON.parse(init.body);
+    const system=messages[0].content;
+    calls++;
+    if(messages.at(-1).role==="tool") console.log("tool",messages.at(-1).content);
+    let message={role:"assistant",content:"STATUS: DONE"};
+    if(system.startsWith("You are the planning agent"))message.content=JSON.stringify({title:"Double",summary:"Double",steps:["edit"],files:["app.py"],acceptanceCriteria:[criterion],verifyCommand:"python3 -c 'assert True'"});
+    else if(system.startsWith("You are the independent review"))message.content=JSON.stringify({verdict:"approve",summary:"reviewed",criteria:[1,2,3].map(id=>({id,met:true,evidence:"assert True"})),findings:[]});
+    else if(messages.at(-1).role==="user"){
+      const command="printf 'import sys\\nprint(int(sys.argv[1])*"+(wrong?"3":"2")+")\\n' > app.py";
+      message={role:"assistant",content:null,tool_calls:[{id:"call1",type:"function",function:{name:"worker",arguments:JSON.stringify({command})}}]};
+    }
+    return Response.json({model:"fixture",usage:{prompt_tokens:20,completion_tokens:2},choices:[{message,finish_reason:message.tool_calls?"tool_calls":"stop"}]});
+  };
+  const options={task,repo,models,runsRoot:join(dir,"runs"),sourceScope:scope,isolatePython:false,repoMap:false,reviewMode:"static",browserReview:false,differential:false,maxReviewRounds:1,budget:{maxCostUsd:1,pricing:{inputPer1M:1,outputPer1M:2},maxOutputTokensPerCall:100}};
+  const run=async (runId,opt={})=>{
+    const {state}=await runAutonomousTask({...options,runId,...opt});
+    console.log(runId,state.outcome,state.failureReason,state.approval?.tree,state.budget?.reservations,calls);
+    return state;
+  };
+  assert.equal((await run("missing",{sourceScope:undefined})).outcome,"failed");
+  assert.equal(calls,0);
+  const absent=await run("absent",{sourceScope:{...scope,checks:[]}});
+  assert.equal(absent.outcome,"failed");assert.equal(calls,0);
+  const result=await run("correct");
+  assert.equal(result.outcome,"success",result.failureReason);
+  assert.equal(result.budget.reservations,result.budget.settled);
+  assert.equal(result.approval.tree,execFileSync("git",["rev-parse","HEAD^{tree}"],{cwd:join(result.runDir,"delivery"),encoding:"utf8"}).trim());
+  assert.equal(result.behaviorEvidence.observations.length,2);
+  assert.equal(result.behaviorEvidence.tree,result.approval.tree);
+  wrong=true;
+  const bad=await run("unrelated");
+  console.log("irrelevant assertion and wrong behavior approved",!!bad.approval);
+  assert.equal(bad.approval,undefined);
+  assert.equal(bad.outcome,"unapproved");
+  assert.match(bad.failureReason,/failed operator behavior/);
+  console.log("PASS full pipeline, original-base controls, exact delivery reconstruction, missing evidence and unrelated success denied");
+}finally{rmSync(dir,{recursive:true,force:true});}
