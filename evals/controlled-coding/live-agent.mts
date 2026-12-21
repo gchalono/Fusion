@@ -20,13 +20,13 @@ if(created.runtimeId!=='pi')throw new Error('unexpected_runtime');
 const agent=created.session.agent;
 if(!agent)throw new Error('live_payload_hook_unavailable');
 const previousPayload=agent.onPayload;
-agent.onPayload=async (payload:any, selectedModel:any) => {
+agent.onPayload=async (payload:unknown, selectedModel:unknown) => {
  const adjusted = previousPayload ? (await previousPayload.call(agent,payload,selectedModel)) ?? payload : payload;
  const ready = ['/work/solution.py','/work/local_self_test.py'].every(p=>fs.lstatSync(p,{throwIfNoEntry:false})?.isFile());
  return liveOutputPayload(adjusted,model,maxTokens,ready);
 };
 
-const unsubscribe=created.session.subscribe((event:any)=>{
+const unsubscribe=created.session.subscribe((event:{type:string;toolName?:string;isError?:boolean;result?:unknown;message?:{role?:string;stopReason?:string}})=>{
  modelError=nextModelError(modelError,event,token);
  if(event.type==='tool_execution_start'||event.type==='tool_execution_end')events.push({type:event.type,tool:event.toolName,isError:event.isError,result:event.result});
 });
