@@ -1,0 +1,124 @@
+$ python -m unittest discover -s tests -v && npm test
+test_budget_crud_persistence_validation_and_summary (test_api.ApiTests.test_budget_crud_persistence_validation_and_summary) ... 127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/budgets HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/budgets HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/budgets HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/budgets HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/budgets HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "PUT /api/budgets/Food HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/budgets HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/budgets HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/summary?month=2024-05 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/series?from=2024-05&to=2024-06 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "DELETE /api/budgets/Food HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "DELETE /api/budgets/Food HTTP/1.1" 404 -
+ok
+test_expense_crud_validation_and_missing_ids (test_api.ApiTests.test_expense_crud_validation_and_missing_ids) ... 127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/expenses/1 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "POST /api/expenses HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/expenses/nope HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "DELETE /api/expenses/nope HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "PUT /api/expenses/nope HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/expenses/999 HTTP/1.1" 404 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "DELETE /api/expenses/999 HTTP/1.1" 404 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "PUT /api/expenses/1 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "GET /api/expenses/1 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:53] "DELETE /api/expenses/1 HTTP/1.1" 200 -
+ok
+test_search_category_inclusive_range_and_sorting (test_api.ApiTests.test_search_category_inclusive_range_and_sorting) ... 127.0.0.1 - - [21/Dec/2026 00:08:54] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?search=lunch&category=FOOD&month=2024-05 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?from=2024-05-01&to=2024-05-02 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?sort=date HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?sort=amount HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?from=zzz&to=aaa HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:08:54] "GET /api/expenses?from=2024-06-02&to=2024-06-01 HTTP/1.1" 400 -
+ok
+test_commands (test_cli.CLITests.test_commands) ... ok
+test_user_errors_and_corrupt_file_are_clean (test_cli.CLITests.test_user_errors_and_corrupt_file_are_clean) ... ok
+test_current_json_import (test_database.DatabaseTests.test_current_json_import) ... ok
+test_persistence_category_spelling_and_import (test_database.DatabaseTests.test_persistence_category_spelling_and_import) ... ok
+test_atomic_failure_keeps_original (test_features.FeatureTests.test_atomic_failure_keeps_original) ... /usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7e20>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7d30>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7970>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7010>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7880>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3c9ee7790>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3ca1217b0>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3ca121d50>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3ca122200>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/re/_parser.py:260: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fa3ca122980>
+  def get(self):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_budget_created_first_retains_category_spelling (test_features.FeatureTests.test_budget_created_first_retains_category_spelling) ... ok
+test_categories_budgets_and_summary (test_features.FeatureTests.test_categories_budgets_and_summary) ... ok
+test_cents (test_features.FeatureTests.test_cents) ... ok
+test_cli_budget_summary_and_import_errors (test_features.FeatureTests.test_cli_budget_summary_and_import_errors) ... ok
+test_csv_round_trip_and_errors (test_features.FeatureTests.test_csv_round_trip_and_errors) ... ok
+test_legacy_migration (test_features.FeatureTests.test_legacy_migration) ... ok
+test_mixed_format_is_clear (test_features.FeatureTests.test_mixed_format_is_clear) ... ok
+test_add_list_filter_delete (test_service.ServiceTests.test_add_list_filter_delete) ... ok
+test_summary (test_service.ServiceTests.test_summary) ... ok
+test_validation (test_service.ServiceTests.test_validation) ... ok
+test_corrupt_or_invalid_file (test_storage.StorageTests.test_corrupt_or_invalid_file) ... ok
+test_missing_and_empty_files (test_storage.StorageTests.test_missing_and_empty_files) ... ok
+test_round_trip (test_storage.StorageTests.test_round_trip) ... ok
+
+----------------------------------------------------------------------
+Ran 21 tests in 1.618s
+
+OK
+
+> test
+> node --test tests/frontend.test.js
+
+TAP version 13
+# Subtest: money conversion and chart rendering are observable
+ok 1 - money conversion and chart rendering are observable
+  ---
+  duration_ms: 38.151055
+  type: 'test'
+  ...
+# Subtest: expense form creates, filters, edits, and deletes an expense
+ok 2 - expense form creates, filters, edits, and deletes an expense
+  ---
+  duration_ms: 26.691651
+  type: 'test'
+  ...
+# Subtest: budget form and both chart controls call APIs and render chart bars
+ok 3 - budget form and both chart controls call APIs and render chart bars
+  ---
+  duration_ms: 10.920839
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 346.462282
+
+exit=0 timedOut=false

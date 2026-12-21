@@ -1,4 +1,4 @@
-# Fusion handoff — autonomous `fn run` (2026-12-20)
+# Fusion handoff — autonomous `fn run` (updated 2026-12-21)
 
 Branch: `wip/autonomous-run` (based on `wip/external-repository-agent` @ `9dd2f69`). Guide: [`docs/autonomous-run.md`](docs/autonomous-run.md).
 
@@ -38,20 +38,39 @@ The live validation found three orchestration defects, each fixed with regressio
 2. The guard billed cache-write tokens at the input rate and undercharged (`98302f2f`).
 3. Fresh reviewers drip-fed findings across rounds and never converged (`384fc5cc`; run 1 ended `unapproved` and was correctly not pushed).
 
-The cumulative ledger stands at $0.0365 of the $2 authorization; the estimated actual provider spend is about $0.015.
+### 3a. Difficulty ladder (2026-12-21)
+
+| Assignment | Runs | Result | Cost | Write-up |
+|---|---|---|---|---|
+| 2: brownfield extension of the CLI (integer cents, legacy migration, case-insensitive categories, budgets, CSV import/export, atomic writes) | 5 | 3 successes (test-app [#2](https://github.com/gchalono/test-app/pull/2), [#3](https://github.com/gchalono/test-app/pull/3), [#4](https://github.com/gchalono/test-app/pull/4)), 2 unapproved; only run 5 met every requirement on audit | $0.121 | [`docs/live-runs/2026-12-21-assignment-2-brownfield/`](docs/live-runs/2026-12-21-assignment-2-brownfield/README.md) |
+| 3: SQLite + REST + responsive frontend web app with charts, tests and docs | 1 | success, [test-app #5](https://github.com/gchalono/test-app/pull/5); API and UI verified live (curl, Playwright at 1280/390 px) | $0.026 | [`docs/live-runs/2026-12-21-assignment-3-webapp/`](docs/live-runs/2026-12-21-assignment-3-webapp/README.md) |
+| 4: real upstream bugs in unfamiliar OSS (python-humanize, parse) in local forks | 4 | humanize: success, more robust than upstream. parse (catastrophic regex backtracking): never approved; run 3 nearly matches upstream on 3,600 fuzzed inputs | $0.169 | [`docs/live-runs/2026-12-21-assignment-4-unfamiliar-codebase/`](docs/live-runs/2026-12-21-assignment-4-unfamiliar-codebase/README.md) |
+
+Orchestration defects found on the ladder, each fixed with regression tests:
+- `f6b53434`: the reviewer approved unmet requirements. It is now held to a criterion-by-criterion contract, and any unmet criterion forces a revision.
+- `6854c56d`, `b2477e4d`: a read-only reviewer could not observe behavior. It now probes in a disposable copy, and probing is mandatory. Converging reviews get grace rounds.
+- `8f8abe0f`: the coder patched each reported case where it was seen. Revisions now ask for invariant-level fixes.
+- `fbfc5e14`: the coder ran `pip install` into the host Python. Python projects now get a per-run venv.
+- `7bb2cda2`: stalled reviews and stacked workarounds. A stall triggers one redesign round, and coder and reviewer get a base-revision checkout for differential checks.
+
+The cumulative ledger stands at $0.3523 of the $2 authorization ($1.65 remaining). The guard has refused nothing.
 
 The offline e2e replaces only the model; Pi sessions, tool execution, `python3 -m unittest`, and git clone, commit and push are real. It proves the plumbing, not model quality. Two real bugs were found this way and fixed: a stale `.pyc` masking a same-size edit during verification, and a status marker spliced onto a sentence by a truncation continuation.
 
 ## 4. Blockers
 
-1. ~~Live inference credential~~: resolved. The OpenAI key is a network secret on the `Fusion` cloud environment and the egress proxy injects it. Run with `OPENAI_API_KEY=proxy-injected`; the real key never enters the process. Further paid runs need fresh operator authorization: about $1.96 of the current $2 authorization remains.
+1. ~~Live inference credential~~: resolved. The OpenAI key is a network secret on the `Fusion` cloud environment and the egress proxy injects it. Run with `OPENAI_API_KEY=proxy-injected`; the real key never enters the process. About $1.65 of the current $2 authorization remains (ledger `/home/user/fusion-live/ledger.json`, copy in the Assignment 4 folder).
 2. Building the full workspace needs `codeload.github.com/whiskeysockets/eslint-config`, a WhatsApp-plugin dev dependency that this sandbox's proxy blocks. Workaround: `pnpm install --frozen-lockfile --filter '!@fusion-plugin-examples/whatsapp-chat'`, then build with the same filter.
 
 ## 5. Next priorities
 
-1. Climb the difficulty ladder on real repositories. The next assignment is in `docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md` § Next assignment: modify existing code under existing tests, rather than greenfield work.
-2. Review depth: a single cheap-model pass approved code with real but non-blocking weaknesses (case-sensitive summary buckets, float money, non-atomic writes). Consider a stronger reviewer model per role (`--reviewer-model`) or a requirements checklist the reviewer must tick item by item.
-3. Tune prompts and limits from real transcripts in `events.jsonl` (tool caps, repair and review rounds, model choice per role).
-4. Optional sandboxing (container or bubblewrap) for untrusted repos; today commands run on the host.
-5. P2: plan decomposition into subtasks with parallel coders for large assignments; retrieval of repo context beyond the static tree; carrying failed-attempt learnings into the repair prompt.
-6. Decide what to keep from `evals/`. The signing, ledger and gateway layer was the main obstacle to running anything. Reuse its frozen task fixtures as `fn run` regression tasks rather than extending the ceremony.
+Measured capability so far: GPT-6 Luna through `fn run` reliably delivers small-to-medium feature work (CLI features, a full-stack web app) for cents, and fixes a straightforward upstream bug. It breaks on algorithmically subtle fixes whose correctness is about preserving behavior across a large input space.
+
+1. **Trade-off escalation.** Assignment 4 parse run 3 was a near-upstream fix, rejected over an unavoidable edge-case change the maintainers also accepted. Add an outcome that hands a candidate meeting all but documented trade-off criteria to the operator, with evidence, instead of discarding it. Consider porting the engine's review-convergence arbitration (FN-149).
+2. **Systematic differential testing for bug fixes.** Tests and even upstream's held-out test passed on broken candidates. Add a controller-run step that fuzzes or property-tests old vs new behavior, rather than relying on ad-hoc reviewer probes.
+3. **Reasoning effort per role.** Medium thinking solved what low could not, at about 3.7× the cost. Consider escalating thinking (or the coder model) automatically on a stalled review.
+4. **Browser-capable reviewer for web work.** Assignment 3's reviewer could not exercise the UI; the audit found missing error feedback and thin frontend tests.
+5. **Minimum-viable bias.** The coder implements the literal minimum (bare charts, no sort UI). The plan could carry "quality" criteria from the assignment's intent.
+6. Optional sandboxing (container or bubblewrap) for untrusted repos; today commands run on the host.
+7. P2: plan decomposition with parallel coders for large assignments; retrieval beyond the static tree.
+8. Decide what to keep from `evals/`; reuse its frozen task fixtures as `fn run` regression tasks.

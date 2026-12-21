@@ -1,0 +1,9 @@
+$ python -m unittest discover -s tests
+..Imported 2 expenses.
+...........
+----------------------------------------------------------------------
+Ran 13 tests in 0.021s
+
+OK
+
+exit=0 timedOut=false

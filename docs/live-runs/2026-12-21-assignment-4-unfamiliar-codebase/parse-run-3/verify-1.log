@@ -1,0 +1,4 @@
+$ python3 -m pytest -q
+/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577/venv/bin/python3: No module named pytest
+
+exit=1 timedOut=false

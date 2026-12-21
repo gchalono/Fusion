@@ -1,0 +1,331 @@
+{
+  "version": 1,
+  "runId": "20261221-001832-bug-report-from-a-user-o-c686",
+  "runDir": "/home/user/fusion-live/runs/20261221-001832-bug-report-from-a-user-o-c686",
+  "task": "Bug report (from a user of this library):\n\nParsing becomes extremely slow, effectively hanging, when a format uses an aligned field without a type and the input contains a long run of padding but does not match.\n\nReproduction (Python 3.13):\n\n    >>> import parse, time\n    >>> t = time.time(); parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 1000 + \"x\"); time.time() - t\n    1.5   # seconds; with 2,000 spaces it is ~12 s, with 10,000 it effectively never returns\n    >>> parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")    # also slow (grows quadratically)\n    >>> parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")          # also slow\n\nExpected: these calls return None quickly (well under a second even for 10,000 characters of padding), and parsing results for inputs that DO match must not change (for example, padding around an aligned value is still stripped).\n\nPlease find the root cause, fix it in the library, and add regression tests to the existing test suite. Keep the existing test suite passing and follow the project's conventions; if an existing test encodes the exact internal pattern that your fix must change, update it to the new correct behavior and explain why.",
+  "repo": "/home/user/fusion-live/a4/parse-fork.git",
+  "createdAt": "2026-12-21T00:18:32.914Z",
+  "updatedAt": "2026-12-21T00:21:22.721Z",
+  "phase": "done",
+  "completedPhases": [
+    "preparing",
+    "planning",
+    "coding",
+    "reviewing",
+    "committing"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 1,
+      "timedOut": false,
+      "passed": false,
+      "durationMs": 23,
+      "outputTail": "/home/user/fusion-live/runs/20261221-001832-bug-report-from-a-user-o-c686/venv/bin/python3: No module named pytest\n"
+    },
+    {
+      "iteration": 1,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 2040,
+      "outputTail": "........................................................................ [ 38%]\n..................................................................s..... [ 77%]\n.........................................                                [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     570     13    256      9    97%   139, 144, 253, 303, 461, 469-473, 486-488, 504, 536->538, 559->561, 670->672, 672->675, 897->898\n---------------------------------------------------------------\nTOTAL                 570     13    256      9    97%\n184 passed, 1 skipped in 1.19s\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1407,
+      "outputTail": "........................................................................ [ 38%]\n...................................................................s.... [ 77%]\n..........................................                               [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     572     13    258      9    97%   139, 144, 253, 303, 461, 469-473, 486-488, 504, 536->538, 559->561, 670->672, 672->675, 902->903\n---------------------------------------------------------------\nTOTAL                 572     13    258      9    97%\n185 passed, 1 skipped in 0.54s\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1249,
+      "outputTail": "........................................................................ [ 38%]\n...................................................................s.... [ 77%]\n..........................................                               [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     572     13    258      9    97%   139, 144, 253, 303, 461, 469-473, 486-488, 504, 536->538, 559->561, 670->672, 672->675, 891->895\n---------------------------------------------------------------\nTOTAL                 572     13    258      9    97%\n185 passed, 1 skipped in 0.47s\n"
+    }
+  ],
+  "reviews": [
+    {
+      "round": 1,
+      "verdict": "revise",
+      "summary": "The change makes the centered and right-aligned reproductions fast, and the matching-value and pattern tests pass. The left-aligned reproduction remains quadratic: it took about 0.73 seconds at 10,000 spaces and 2.93 seconds at 20,000, so the required prompt failure is not reliably achieved.",
+      "issues": [
+        "Fix the remaining quadratic failure for left-aligned fields followed by a literal. The possessive trailing-padding quantifier does not prevent the lazy value expression from repeatedly expanding against the literal; adjust the generated expression so the reported 10,000-character mismatch returns promptly, and add a regression assertion that reliably covers this case.",
+        "Acceptance criterion 1 not met: The generated alignment regex prevents the padding quantifier from backtracking over alternate splits with the field value. — In `Parser._handle_field`, the alignment padding quantifiers are possessive. However, the left-aligned mismatch still exhibits quadratic behavior because the lazy value expression continues to expand against the following literal. A probe of `parse.parse(\"{:<} world\", \"hello\" + \" \" * n + \"x\")` took 0.73 seconds at n=10,000 and 2.93 seconds at n=20,000.",
+        "Acceptance criterion 4 not met: `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returns `None` promptly. — The probe `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returned `None` but took about 0.73 seconds, which is not well under a second; doubling the padding to 20,000 took about 2.93 seconds, confirming the remaining quadratic behavior.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — `tests/test_bugs.py::test_unmatched_aligned_field_with_long_padding_is_fast` asserts `None` and elapsed time below one second, but the left-aligned case measured about 0.73 seconds at 10,000 characters and scales quadratically. The test does not establish the required prompt behavior for that case."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": false,
+          "evidence": "In `Parser._handle_field`, the alignment padding quantifiers are possessive. However, the left-aligned mismatch still exhibits quadratic behavior because the lazy value expression continues to expand against the following literal. A probe of `parse.parse(\"{:<} world\", \"hello\" + \" \" * n + \"x\")` took 0.73 seconds at n=10,000 and 2.93 seconds at n=20,000."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "The probe `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returned `None` in about 0.00012 seconds."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "The probe `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returned `None` in about 0.00007 seconds."
+        },
+        {
+          "id": 4,
+          "met": false,
+          "evidence": "The probe `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returned `None` but took about 0.73 seconds, which is not well under a second; doubling the padding to 20,000 took about 2.93 seconds, confirming the remaining quadratic behavior."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`tests/test_bugs.py::test_aligned_values_are_returned_without_padding` asserts that right-, left-, and center-aligned matching inputs return `\"value\"` with surrounding padding stripped; all passed in the probe."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` expects `r\" *+(.+?)\"` and comments that possessive padding prevents backtracking into alternate value splits."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_unmatched_aligned_field_with_long_padding_is_fast` asserts `None` and elapsed time below one second, but the left-aligned case measured about 0.73 seconds at 10,000 characters and scales quadratically. The test does not establish the required prompt behavior for that case."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The change is in the parser and existing test modules, follows their formatting, and `python3 -m pytest -q` passed: 184 passed, 1 skipped."
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "verdict": "revise",
+      "summary": "The earlier left-alignment performance issue is resolved: all three 10,000-character mismatch probes returned None in under a millisecond. However, the left-alignment workaround changes valid matching behavior when the field value contains consecutive spaces, contrary to the requirement that matching results not change.",
+      "issues": [
+        "Revise the left-alignment workaround in Parser._generate_expression/Parser._handle_field so preventing quadratic backtracking does not make valid field values containing consecutive spaces unmatchable. Add a regression test asserting that `parse.parse(\"{:<} world\", \"hello  there world\")[0]` is `\"hello  there\"` while retaining the long-mismatch performance test.",
+        "Acceptance criterion 5 not met: Regression tests verify that matched aligned values are still returned with surrounding padding stripped. — The new tests verify simple padding stripping, but the implementation changes other matching results: probe `parse.parse(\"{:<} world\", \"hello  there world\")` returned None, whereas the field value `hello  there` followed by the literal separator should remain matchable. The negative-lookahead value pattern in Parser._handle_field prevents consecutive spaces in the value.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — `tests/test_bugs.py::test_aligned_values_are_returned_without_padding` covers simple values only; it does not catch the changed behavior for left-aligned values containing consecutive spaces. The full suite passed (`185 passed, 1 skipped`), but lacks a regression assertion for this valid input."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "In Parser._handle_field, alignment padding uses possessive quantifiers (`*+`); left-aligned fields followed by a space literal also constrain the value expression to avoid repeated expansion."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returned None in about 0.00013 seconds."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returned None in about 0.00007 seconds."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returned None in about 0.00023 seconds."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "The new tests verify simple padding stripping, but the implementation changes other matching results: probe `parse.parse(\"{:<} world\", \"hello  there world\")` returned None, whereas the field value `hello  there` followed by the literal separator should remain matchable. The negative-lookahead value pattern in Parser._handle_field prevents consecutive spaces in the value."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` expects ` *+(.+?)` and explains that possessive padding prevents backtracking into alternate value splits."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_aligned_values_are_returned_without_padding` covers simple values only; it does not catch the changed behavior for left-aligned values containing consecutive spaces. The full suite passed (`185 passed, 1 skipped`), but lacks a regression assertion for this valid input."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The changes are in the parser and existing tests, use the repository's pytest style, and `git diff --check` reported no whitespace errors."
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "verdict": "revise",
+      "summary": "The earlier left-alignment performance issue is resolved: the three 10,000-character mismatch probes returned `None` in under a millisecond, and the consecutive-spaces value regression now passes. However, the separator workaround introduces a new matching regression for formats whose literal separator contains multiple spaces, so not all previously matching inputs are preserved.",
+      "issues": [
+        "Fix the left-alignment separator rewrite in `Parser._generate_expression` so it preserves the full run of literal separator spaces rather than only one. Add a regression test asserting that `parse.parse(\"{:<}  world\", \"hello   world\")[0] == \"hello\"` while retaining the long-mismatch performance test.",
+        "Acceptance criterion 5 not met: Regression tests verify that matched aligned values are still returned with surrounding padding stripped. — `tests/test_bugs.py::test_aligned_values_are_returned_without_padding` verifies stripped padding and the consecutive-spaces case, which now passes. But the change does not preserve all matching inputs: the probe `parse.parse(\"{:<}  world\", \"hello   world\")` returned `None`, although the field value `hello` followed by the format's two literal spaces should match.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The reported mismatch cases and matched-value cases have observable-result assertions. However, there is no test for the multiple-space literal regression: in `Parser._generate_expression`, the left-alignment rewrite preserves only one separating space, and the probe `parse.parse(\"{:<}  world\", \"hello   world\")` returned `None`."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`Parser._handle_field` generates possessive padding quantifiers (`*+`) for left, right, and center alignment. The long-mismatch probes completed promptly."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returned `None` in about 0.0001 seconds."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returned `None` in about 0.00007 seconds."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "Probe `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returned `None` in about 0.0003 seconds."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_aligned_values_are_returned_without_padding` verifies stripped padding and the consecutive-spaces case, which now passes. But the change does not preserve all matching inputs: the probe `parse.parse(\"{:<}  world\", \"hello   world\")` returned `None`, although the field value `hello` followed by the format's two literal spaces should match."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` expects `r\" *+(.+?)\"` and comments that possessive padding prevents backtracking into alternate value splits."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "The reported mismatch cases and matched-value cases have observable-result assertions. However, there is no test for the multiple-space literal regression: in `Parser._generate_expression`, the left-alignment rewrite preserves only one separating space, and the probe `parse.parse(\"{:<}  world\", \"hello   world\")` returned `None`."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The implementation is in the parser's regex-generation logic, and the added tests follow the existing pytest structure and style."
+        }
+      ]
+    }
+  ],
+  "filesChanged": [
+    "parse/__init__.py",
+    "tests/test_bugs.py",
+    "tests/test_pattern.py"
+  ],
+  "usage": {
+    "planner": {
+      "inputTokens": 60679,
+      "cachedInputTokens": 46195,
+      "cacheWriteTokens": 14466,
+      "outputTokens": 980,
+      "costUsd": 0.002762,
+      "modelCalls": 6,
+      "toolCalls": 8
+    },
+    "coder": {
+      "inputTokens": 638719,
+      "cachedInputTokens": 610240,
+      "cacheWriteTokens": 28371,
+      "outputTokens": 9796,
+      "costUsd": 0.014557575,
+      "modelCalls": 36,
+      "toolCalls": 36
+    },
+    "reviewer": {
+      "inputTokens": 73257,
+      "cachedInputTokens": 47334,
+      "cacheWriteTokens": 25890,
+      "outputTokens": 4693,
+      "costUsd": 0.00605939,
+      "modelCalls": 11,
+      "toolCalls": 13
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.4,
+    "committedUsd": 0.023378965,
+    "pendingUsd": 0,
+    "reservations": 53,
+    "settled": 53,
+    "refused": 0,
+    "priorLedgerUsd": 0.19369160000000005,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261221-001832-bug-report-from-a-user-o-c686/repo",
+    "repo": "/home/user/fusion-live/a4/parse-fork.git",
+    "baseBranch": "main",
+    "branch": "fusion/fix-aligned-backtracking",
+    "remoteWasEmpty": false,
+    "baseCommit": "cf27a9bb66f68a42a467484693b5343be8242197"
+  },
+  "pythonEnv": "/home/user/fusion-live/runs/20261221-001832-bug-report-from-a-user-o-c686/venv",
+  "inspection": {
+    "fileCount": 18,
+    "isEmpty": false,
+    "languages": {
+      "git-blame-ignore-revs": 1,
+      "yml": 2,
+      "md": 1,
+      "(none)": 1,
+      "py": 9,
+      "pyi": 1,
+      "toml": 1,
+      "rst": 1,
+      "txt": 1
+    },
+    "detectedVerifyCommand": "python3 -m pytest -q"
+  },
+  "plan": {
+    "title": "Fix backtracking in aligned fields",
+    "summary": "The aligned-field regex puts a repeatable padding expression beside a lazy value expression. When the rest of the format fails, the regex engine repeatedly repartitions a long padding run, causing excessive backtracking. Make the padding repetition possessive so failed matches do not retry equivalent splits, while preserving value capture and padding stripping for matches.",
+    "steps": [
+      "Update aligned-field regex generation in `parse/__init__.py` so padding repetitions cannot backtrack into the value expression; apply the change consistently to left, right, and center alignment.",
+      "Update `test_bird` in `tests/test_pattern.py` to expect the new generated regex pattern, explaining that the assertion covers the intentional internal change that prevents padding backtracking.",
+      "Add regression tests in `tests/test_bugs.py` for all three reported format/input pairs using 10,000 padding characters followed by a mismatch; assert each returns `None` promptly.",
+      "Add or retain matching-input coverage that verifies aligned values are still captured without surrounding padding, including right, left, and center alignment."
+    ],
+    "files": [
+      "parse/__init__.py",
+      "tests/test_pattern.py",
+      "tests/test_bugs.py"
+    ],
+    "verifyCommand": "python3 -m pytest -q",
+    "acceptanceCriteria": [
+      "The generated alignment regex prevents the padding quantifier from backtracking over alternate splits with the field value.",
+      "`parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+      "`parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+      "`parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+      "Regression tests verify that matched aligned values are still returned with surrounding padding stripped.",
+      "The pattern-generation test expects the corrected regex and documents why the prior exact pattern changed.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+    ],
+    "raw": "```json\n{\n  \"title\": \"Fix backtracking in aligned fields\",\n  \"summary\": \"The aligned-field regex puts a repeatable padding expression beside a lazy value expression. When the rest of the format fails, the regex engine repeatedly repartitions a long padding run, causing excessive backtracking. Make the padding repetition possessive so failed matches do not retry equivalent splits, while preserving value capture and padding stripping for matches.\",\n  \"steps\": [\n    \"Update aligned-field regex generation in `parse/__init__.py` so padding repetitions cannot backtrack into the value expression; apply the change consistently to left, right, and center alignment.\",\n    \"Update `test_bird` in `tests/test_pattern.py` to expect the new generated regex pattern, explaining that the assertion covers the intentional internal change that prevents padding backtracking.\",\n    \"Add regression tests in `tests/test_bugs.py` for all three reported format/input pairs using 10,000 padding characters followed by a mismatch; assert each returns `None` promptly.\",\n    \"Add or retain matching-input coverage that verifies aligned values are still captured without surrounding padding, including right, left, and center alignment.\"\n  ],\n  \"files\": [\n    \"parse/__init__.py\",\n    \"tests/test_pattern.py\",\n    \"tests/test_bugs.py\"\n  ],\n  \"acceptanceCriteria\": [\n    \"The generated alignment regex prevents the padding quantifier from backtracking over alternate splits with the field value.\",\n    \"`parse.parse(\\\"spam {:^} spam\\\", \\\"spam \\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"`parse.parse(\\\"with {:>} herring\\\", \\\"with \\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"`parse.parse(\\\"{:<} world\\\", \\\"hello\\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"Regression tests verify that matched aligned values are still returned with surrounding padding stripped.\",\n    \"The pattern-generation test expects the corrected regex and documents why the prior exact pattern changed.\"\n  ],\n  \"verifyCommand\": \"python3 -m pytest -q\",\n  \"installCommand\": null\n}\n```"
+  },
+  "verifyCommand": "python3 -m pytest -q",
+  "coderStatus": {
+    "status": "done"
+  },
+  "outcome": "unapproved",
+  "commit": "b54e6d61741e3f4d4d55858647f7e31b9d4d5a29",
+  "durationMs": 169807
+}

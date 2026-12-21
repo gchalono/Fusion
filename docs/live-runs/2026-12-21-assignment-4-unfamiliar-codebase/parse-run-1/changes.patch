@@ -1,0 +1,131 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..8a7ce7a 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,7 +622,8 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
+-        for part in PARSE_RE.split(self._format):
++        parts = PARSE_RE.split(self._format)
++        for index, part in enumerate(parts):
+             if not part:
+                 continue
+             elif part == "{{":
+@@ -631,7 +632,25 @@ class Parser(object):
+                 e.append(r"\}")
+             elif part[0] == "{" and part[-1] == "}":
+                 # this will be a braces-delimited field to handle
+-                e.append(self._handle_field(part))
++                expression = self._handle_field(part)
++                # A following literal may need one separating space. Keep
++                # that final space out of possessive trailing padding.
++                if index + 1 < len(parts) and parts[index + 1].startswith(" "):
++                    format_spec = part[1:-1].partition(":")[2]
++                    if format_spec.startswith("<"):
++                        alignment = "<"
++                    elif format_spec.startswith("^") or (
++                        len(format_spec) > 1 and format_spec[1] == "^"
++                    ):
++                        alignment = "^"
++                    else:
++                        alignment = None
++                    if alignment == "<":
++                        expression = expression.replace(" *+", r"(?: (?= ))*+", 1)
++                    elif alignment == "^":
++                        prefix, suffix = expression.rsplit(" *+", 1)
++                        expression = prefix + r"(?: (?= ))*+" + suffix
++                e.append(expression)
+             else:
+                 # just some text to match
+                 e.append(REGEX_SAFETY.sub(self._regex_replace, part))
+@@ -843,6 +862,12 @@ class Parser(object):
+             s = r".+?"
+ 
+         align = format["align"]
++        # A left-aligned value ends at its last non-padding character;
++        # trailing fill belongs to the padding expression. Requiring the
++        # lazy value to end in a non-space keeps it from expanding through a
++        # long padding run while still allowing internal consecutive spaces.
++        if align == "<" and not type and not format.get("width") and not format.get("precision"):
++            s = r".+?\S"
+         fill = format["fill"]
+ 
+         # handle some numeric-specific things like fill and sign
+@@ -880,11 +905,11 @@ class Parser(object):
+ 
+         # align "=" has been handled
+         if align == "<":
+-            s = "%s%s*" % (s, fill)
++            s = "%s%s*+" % (s, fill)
+         elif align == ">":
+-            s = "%s*%s" % (fill, s)
++            s = "%s*+%s" % (fill, s)
+         elif align == "^":
+-            s = "%s*%s%s*" % (fill, s, fill)
++            s = "%s*+%s%s*+" % (fill, s, fill)
+ 
+         return s
+ 
+diff --git a/tests/test_bugs.py b/tests/test_bugs.py
+index 5711585..98995af 100644
+--- a/tests/test_bugs.py
++++ b/tests/test_bugs.py
+@@ -122,6 +122,42 @@ def test_copying_datetime_results(format, string, protocol):
+     assert restored[0].tzname() == result[0].tzname()
+ 
+ 
++@pytest.mark.parametrize(
++    "format, string",
++    [
++        ("spam {:^} spam", "spam " + " " * 10000 + "x"),
++        ("with {:>} herring", "with " + " " * 10000 + "x"),
++        ("{:<} world", "hello" + " " * 10000 + "x"),
++    ],
++)
++def test_unmatched_aligned_field_with_long_padding_is_fast(format, string):
++    import time
++
++    start = time.monotonic()
++    result = parse.parse(format, string)
++    elapsed = time.monotonic() - start
++
++    assert result is None
++    assert elapsed < 1
++
++
++def test_left_aligned_long_padding_does_not_expand_value_repeatedly():
++    import time
++
++    start = time.monotonic()
++    result = parse.parse("{:<} world", "hello" + " " * 20000 + "x")
++
++    assert result is None
++    assert time.monotonic() - start < 1
++
++
++def test_aligned_values_are_returned_without_padding():
++    assert parse.parse("{:>}", "   value")[0] == "value"
++    assert parse.parse("{:<}", "value   ")[0] == "value"
++    assert parse.parse("{:^}", "   value   ")[0] == "value"
++    assert parse.parse("{:<} world", "hello  there world")[0] == "hello  there"
++
++
+ def test_unused_centered_alignment_bug():
+     r = parse.parse("{:^2S}", "foo")
+     assert r[0] == "foo"
+diff --git a/tests/test_pattern.py b/tests/test_pattern.py
+index 039ebde..0ffcf53 100644
+--- a/tests/test_pattern.py
++++ b/tests/test_pattern.py
+@@ -40,8 +40,8 @@ def test_numbered():
+ 
+ 
+ def test_bird():
+-    # skip some trailing whitespace
+-    _test_expression("{:>}", r" *(.+?)")
++    # Possessive padding prevents backtracking into alternate value splits.
++    _test_expression("{:>}", r" *+(.+?)")
+ 
+ 
+ def test_format_variety():

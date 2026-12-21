@@ -1,0 +1,24 @@
+{
+  "title": "Extend expense tracking with cents, budgets, and CSV",
+  "summary": "Move expense amounts to integer cents throughout the model, services, and JSON persistence, while migrating legacy float-based files on the next write. Add case-insensitive category handling, monthly category budgets, validated CSV import/export, and atomic storage writes; update the README and add regression coverage while preserving existing commands and aliases.",
+  "steps": [
+    "Read and update the expense model and validation helpers to represent money as integer cents, parse accepted decimal inputs without binary-float artifacts, reject invalid precision and non-positive/non-finite values, and provide exact two-decimal formatting.",
+    "Update storage to read the new amount_cents format and legacy amount format, convert legacy values accurately, reject mixed or unknown entry formats with a clear StorageError, persist budgets in the same JSON document, and atomically save via a same-directory temporary file, flush, fsync, and os.replace with cleanup on failure.",
+    "Update service operations to use cents for all totals, preserve first-seen category spelling while matching categories case-insensitively, and add budget set/list/delete plus monthly summary data that includes spending, budget, and remaining or overspent amounts.",
+    "Extend the CLI without removing existing commands or aliases: display amounts with two decimals; add budget subcommands and CSV export/import commands; use the standard csv module; validate all import rows before saving, report every invalid row with its file line number and reason, and return a non-zero status without importing any rows on errors.",
+    "Update existing and add regression tests for money parsing/formatting, migration and format errors, category casing, budgets, CSV round-trip and invalid-row reporting, and atomic-write failure preservation.",
+    "Update README.md with revised commands, budgets, CSV behavior, integer-cent JSON format, and automatic legacy migration behavior."
+  ],
+  "files": [
+    "expense_tracker/models.py",
+    "expense_tracker/service.py",
+    "expense_tracker/storage.py",
+    "expense_tracker/cli.py",
+    "tests/test_cli.py",
+    "tests/test_service.py",
+    "tests/test_storage.py",
+    "README.md"
+  ],
+  "verifyCommand": "python -m unittest discover -s tests",
+  "raw": "```json\n{\"title\":\"Extend expense tracking with cents, budgets, and CSV\",\"summary\":\"Move expense amounts to integer cents throughout the model, services, and JSON persistence, while migrating legacy float-based files on the next write. Add case-insensitive category handling, monthly category budgets, validated CSV import/export, and atomic storage writes; update the README and add regression coverage while preserving existing commands and aliases.\",\"steps\":[\"Read and update the expense model and validation helpers to represent money as integer cents, parse accepted decimal inputs without binary-float artifacts, reject invalid precision and non-positive/non-finite values, and provide exact two-decimal formatting.\",\"Update storage to read the new amount_cents format and legacy amount format, convert legacy values accurately, reject mixed or unknown entry formats with a clear StorageError, persist budgets in the same JSON document, and atomically save via a same-directory temporary file, flush, fsync, and os.replace with cleanup on failure.\",\"Update service operations to use cents for all totals, preserve first-seen category spelling while matching categories case-insensitively, and add budget set/list/delete plus monthly summary data that includes spending, budget, and remaining or overspent amounts.\",\"Extend the CLI without removing existing commands or aliases: display amounts with two decimals; add budget subcommands and CSV export/import commands; use the standard csv module; validate all import rows before saving, report every invalid row with its file line number and reason, and return a non-zero status without importing any rows on errors.\",\"Update existing and add regression tests for money parsing/formatting, migration and format errors, category casing, budgets, CSV round-trip and invalid-row reporting, and atomic-write failure preservation.\",\"Update README.md with revised commands, budgets, CSV behavior, integer-cent JSON format, and automatic legacy migration behavior.\"],\"files\":[\"expense_tracker/models.py\",\"expense_tracker/service.py\",\"expense_tracker/storage.py\",\"expense_tracker/cli.py\",\"tests/test_cli.py\",\"tests/test_service.py\",\"tests/test_storage.py\",\"README.md\"],\"verifyCommand\":\"python -m unittest discover -s tests\",\"installCommand\":null}\n```"
+}

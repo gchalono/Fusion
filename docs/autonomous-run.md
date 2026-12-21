@@ -28,12 +28,12 @@ From a source checkout without a global install, use `node packages/cli/bin.mjs 
 
 | Phase | Who | Notes |
 |---|---|---|
-| prepare | controller | Fresh clone into `~/.fusion/runs/<run-id>/repo`, new branch `fusion/<slug>-<id>`. An **empty** remote gets an empty `Initial commit` on `main` so a PR has a base. Your own checkout is never touched. |
+| prepare | controller | Fresh clone into `~/.fusion/runs/<run-id>/repo`, new branch `fusion/<slug>-<id>`. An **empty** remote gets an empty `Initial commit` on `main` so a PR has a base. Your own checkout is never touched. Python projects get a per-run virtual environment (`<run-dir>/venv`), activated for every agent shell and for verification, so installs never touch the host interpreter (`--host-python` opts out). A read-only checkout of the base commit is placed at `<run-dir>/base` for differential checks. |
 | inspect | controller | Deterministic file tree, manifests, README excerpt, detected test/install command. |
-| plan | planner agent (read-only tools) | Returns a JSON plan: steps, files, `verifyCommand`, `installCommand`. |
+| plan | planner agent (read-only tools) | Returns a JSON plan: steps, files, `verifyCommand`, `installCommand` and numbered **acceptance criteria**. Two standard criteria (observable-result tests; maintainable, uncompressed code) are always appended. |
 | implement | coder agent (read/write/edit/bash) | Must end with `STATUS: DONE` or `STATUS: BLOCKED: <reason>`. A turn that ends without it gets up to two "keep going" nudges (premature-stop guard). |
 | verify | controller | Runs the verification command **itself** — the coder's claims are not trusted. Failure output goes back to the coder (`--max-repairs`, default 3). If no command is known, test detection is re-run after coding. |
-| review | fresh reviewer agent (read-only, can be a different model) | Sees assignment, plan, diff and verification result. Anything other than an explicit `approve` is treated as `revise`; issues go back to the coder, then verify again (`--max-review-rounds`, default 2). |
+| review | fresh reviewer agent per round (can be a different model) | Works in a **disposable copy** of the workspace with shell access and must probe runtime behavior itself (`--static-review` gives a read-only reviewer instead). A second disposable checkout of the base commit lets it diff-test behavior that must be preserved. It judges every acceptance criterion with evidence; an approval with any unmet or unassessed criterion becomes `revise`. Later rounds see earlier findings and verify them first. Revisions ask for invariant-level fixes across every code path. Round limit `--max-review-rounds` (default 2), plus up to 2 grace rounds: one per round while the finding count strictly decreases, and one **redesign** round when it stalls (flat or growing), in which the coder gets every finding from every round and must redesign from the root cause. |
 | commit | controller | One commit on the run branch. Generated artifacts (`__pycache__`, `node_modules`, …) are excluded via `.git/info/exclude`. |
 | deliver | controller | Only with `--push`/`--pr`, and only if the last verification passed and the reviewer approved. Never force-pushes. |
 
@@ -57,6 +57,12 @@ Reliability built into every agent turn: automatic continuation when output is t
 --json                    Print final state as JSON
 --max-duration-minutes <n> Wall-clock limit for the whole run
 --max-cost-usd <usd>      Spending guard (requires --price-input and --price-output; see below)
+--price-cached / --price-cache-write <usd>   Cached-input and cache-write prices per 1M tokens
+--long-context-threshold <tokens> with --price-long-input / --price-long-output   Long-context price tier
+--max-output-tokens <n>   Output cap written into every request
+--budget-ledger <file> --budget-ceiling <usd>   Cumulative cap shared across runs
+--static-review           Read-only reviewer (no probing in a disposable copy)
+--host-python             Do not create a per-run Python virtual environment
 ```
 
 Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error.
@@ -99,7 +105,12 @@ When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it
 
 ## Live validation
 
-The first live run, GPT-6 Luna building an expense-tracker CLI in `gchalono/test-app`, is recorded with full traces and metrics in [`docs/live-runs/2026-12-20-gpt-6-luna-expense-tracker/`](live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md).
+Live GPT-6 Luna runs, each with full traces, metrics and an independent audit:
+
+- [Assignment 1](live-runs/2026-12-20-gpt-6-luna-expense-tracker/README.md): greenfield expense-tracker CLI, success.
+- [Assignment 2](live-runs/2026-12-21-assignment-2-brownfield/README.md): brownfield extension (integer cents, migration, budgets, CSV, atomic writes), 5 runs.
+- [Assignment 3](live-runs/2026-12-21-assignment-3-webapp/README.md): SQLite + REST + responsive frontend web app, success.
+- [Assignment 4](live-runs/2026-12-21-assignment-4-unfamiliar-codebase/README.md): real upstream bugs in unfamiliar open-source libraries, validated against withheld upstream tests and differential fuzzing.
 
 ## Run artifacts
 

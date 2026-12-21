@@ -1,0 +1,444 @@
+[... 8758 earlier characters omitted ...]
+nse": "MIT"
++    },
++    "node_modules/saxes": {
++      "version": "6.0.0",
++      "resolved": "https://registry.npmjs.org/saxes/-/saxes-6.0.0.tgz",
++      "integrity": "sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==",
++      "dev": true,
++      "license": "ISC",
++      "dependencies": {
++        "xmlchars": "^2.2.0"
++      },
++      "engines": {
++        "node": ">=v12.22.7"
++      }
++    },
++    "node_modules/symbol-tree": {
++      "version": "3.2.4",
++      "resolved": "https://registry.npmjs.org/symbol-tree/-/symbol-tree-3.2.4.tgz",
++      "integrity": "sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/tough-cookie": {
++      "version": "4.1.4",
++      "resolved": "https://registry.npmjs.org/tough-cookie/-/tough-cookie-4.1.4.tgz",
++      "integrity": "sha512-Loo5UUvLD9ScZ6jh8beX1T6sO1w2/MpCRpEP7V280GKMVUQ0Jzar2U3UJPsrdbziLEMMhu3Ujnq//rhiFuIeag==",
++      "dev": true,
++      "license": "BSD-3-Clause",
++      "dependencies": {
++        "psl": "^1.1.33",
++        "punycode": "^2.1.1",
++        "universalify": "^0.2.0",
++        "url-parse": "^1.5.3"
++      },
++      "engines": {
++        "node": ">=6"
++      }
++    },
++    "node_modules/tr46": {
++      "version": "5.1.1",
++      "resolved": "https://registry.npmjs.org/tr46/-/tr46-5.1.1.tgz",
++      "integrity": "sha512-hdF5ZgjTqgAntKkklYw0R03MG2x/bSzTtkxmIRw/sTNV8YXsCJ1tfLAX23lhxhHJlEf3CRCOCGGWw3vI3GaSPw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "punycode": "^2.3.1"
++      },
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/universalify": {
++      "version": "0.2.0",
++      "resolved": "https://registry.npmjs.org/universalify/-/universalify-0.2.0.tgz",
++      "integrity": "sha512-CJ1QgKmNg3CwvAv/kOFmtnEN05f0D/cn9QntgNOQlQF9dgvVTHj3t+8JPdjqawCHk7V/KA+fbUqzZ9XWhcqPUg==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">= 4.0.0"
++      }
++    },
++    "node_modules/url-parse": {
++      "version": "1.5.10",
++      "resolved": "https://registry.npmjs.org/url-parse/-/url-parse-1.5.10.tgz",
++      "integrity": "sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "querystringify": "^2.1.1",
++        "requires-port": "^1.0.0"
++      }
++    },
++    "node_modules/w3c-xmlserializer": {
++      "version": "5.0.0",
++      "resolved": "https://registry.npmjs.org/w3c-xmlserializer/-/w3c-xmlserializer-5.0.0.tgz",
++      "integrity": "sha512-o8qghlI8NZHU1lLPrpi2+Uq7abh4GGPpYANlalzWxyWteJOCsr/P+oPBA49TOLu5FTZO4d3F9MnWJfiMo4BkmA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "xml-name-validator": "^5.0.0"
++      },
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/webidl-conversions": {
++      "version": "7.0.0",
++      "resolved": "https://registry.npmjs.org/webidl-conversions/-/webidl-conversions-7.0.0.tgz",
++      "integrity": "sha512-VwddBukDzu71offAQR975unBIGqfKZpM+8ZX6ySk8nYhVoo5CYaZyzt3YBvYtRtO+aoGlqxPg/B87NGVZ/fu6g==",
++      "dev": true,
++      "license": "BSD-2-Clause",
++      "engines": {
++        "node": ">=12"
++      }
++    },
++    "node_modules/whatwg-encoding": {
++      "version": "3.1.1",
++      "resolved": "https://registry.npmjs.org/whatwg-encoding/-/whatwg-encoding-3.1.1.tgz",
++      "integrity": "sha512-6qN4hJdMwfYBtE3YBTTHhoeuUrDBPZmbQaxWAqSALV/MeEnR5z1xd8UKud2RAkFoPkmB+hli1TZSnyi84xz1vQ==",
++      "deprecated": "Use @exodus/bytes instead for a more spec-conformant and faster implementation",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "iconv-lite": "0.6.3"
++      },
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/whatwg-mimetype": {
++      "version": "4.0.0",
++      "resolved": "https://registry.npmjs.org/whatwg-mimetype/-/whatwg-mimetype-4.0.0.tgz",
++      "integrity": "sha512-QaKxh0eNIi2mE9p2vEdzfagOKHCcj1pJ56EEHGQOVxp8r9/iszLUUV7v89x9O1p/T+NlTM5W7jW6+cz4Fq1YVg==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/whatwg-url": {
++      "version": "14.2.0",
++      "resolved": "https://registry.npmjs.org/whatwg-url/-/whatwg-url-14.2.0.tgz",
++      "integrity": "sha512-De72GdQZzNTUBBChsXueQUnPKDkg/5A5zp7pFDuQAj5UFoENpiACU0wlCvzpAGnTkj++ihpKwKyYewn/XNUbKw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "tr46": "^5.1.0",
++        "webidl-conversions": "^7.0.0"
++      },
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/ws": {
++      "version": "8.23.4",
++      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
++      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=10.0.0"
++      },
++      "peerDependencies": {
++        "bufferutil": "^4.0.1",
++        "utf-8-validate": ">=5.0.2"
++      },
++      "peerDependenciesMeta": {
++        "bufferutil": {
++          "optional": true
++        },
++        "utf-8-validate": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/xml-name-validator": {
++      "version": "5.0.0",
++      "resolved": "https://registry.npmjs.org/xml-name-validator/-/xml-name-validator-5.0.0.tgz",
++      "integrity": "sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/xmlchars": {
++      "version": "2.2.0",
++      "resolved": "https://registry.npmjs.org/xmlchars/-/xmlchars-2.2.0.tgz",
++      "integrity": "sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==",
++      "dev": true,
++      "license": "MIT"
++    }
++  }
++}
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..2307065
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1 @@
++{"name":"expense-tracker-web-tests","private":true,"scripts":{"test":"node --test tests/frontend.test.js"},"devDependencies":{"jsdom":"^24.1.3"}}
+diff --git a/tests/frontend.test.js b/tests/frontend.test.js
+new file mode 100644
+index 0000000..82a77f0
+--- /dev/null
++++ b/tests/frontend.test.js
+@@ -0,0 +1,113 @@
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const {JSDOM} = require('jsdom');
++const fs = require('node:fs');
++
++const app = fs.readFileSync('expense_tracker/static/app.js', 'utf8');
++
++function setup() {
++  const html = `
++    <form id="expense-form"><input id="expense-id"><input id="amount"><input id="category"><input id="description"><input id="date"><button></button></form>
++    <button id="cancel-edit"></button><input id="search"><input id="filter-category"><input id="filter-month"><button id="filter-button"></button><div id="expenses"></div>
++    <form id="budget-form"><input id="budget-category"><input id="budget-amount"></form><div id="budgets"></div>
++    <input id="chart-month"><button id="chart-button"></button><canvas id="category-chart"></canvas>
++    <input id="series-from"><input id="series-to"><button id="series-button"></button><canvas id="series-chart"></canvas>`;
++  const dom = new JSDOM(html, {runScripts: 'outside-only'});
++  const calls = [];
++  const expenses = [];
++  const budgets = [];
++  let nextId = 1;
++  dom.window.fetch = async (url, options = {}) => {
++    calls.push({url, options});
++    const method = options.method || 'GET';
++    let payload = {};
++    if (options.body) payload = JSON.parse(options.body);
++    let result = [];
++    if (url.startsWith('/api/expenses')) {
++      if (method === 'POST') expenses.push({...payload, id: nextId++, amount_cents: Math.round(Number(payload.amount) * 100)});
++      if (method === 'PUT') {
++        const id = Number(url.split('/').pop());
++        const index = expenses.findIndex(item => item.id === id);
++        expenses[index] = {...payload, id, amount_cents: Math.round(Number(payload.amount) * 100)};
++      }
++      if (method === 'DELETE') expenses.splice(expenses.findIndex(item => item.id === Number(url.split('/').pop())), 1);
++      result = method === 'GET' ? expenses : (expenses.at(-1) || {deleted: true});
++    } else if (url.startsWith('/api/budgets')) {
++      if (method === 'POST') budgets.push({category: payload.category, amount_cents: Math.round(Number(payload.amount) * 100)});
++      result = budgets;
++    } else if (url.startsWith('/api/summary')) {
++      result = {categories: {Food: {spent_cents: 500}}};
++    } else if (url.startsWith('/api/series')) {
++      result = [{month: '2024-05', total_cents: 500}];
++    }
++    return {ok: true, status: 200, json: async () => result};
++  };
++  const drawn = [];
++  dom.window.HTMLCanvasElement.prototype.getContext = () => ({
++    clearRect() {}, fillRect(...args) { drawn.push(args); }, fillText() {},
++  });
++  dom.window.eval(app);
++  return {dom, calls, expenses, budgets, drawn};
++}
++
++const flush = () => new Promise(resolve => setTimeout(resolve, 0));
++
++test('money conversion and chart rendering are observable', () => {
++  const dom = new JSDOM('<canvas></canvas>', {runScripts: 'outside-only'});
++  const bars = [];
++  dom.window.HTMLCanvasElement.prototype.getContext = () => ({clearRect() {}, fillRect(...args) {bars.push(args);}, fillText() {}});
++  dom.window.eval(app);
++  assert.equal(dom.window.FinanceUI.money(1234), '12.34');
++  dom.window.FinanceUI.drawBars(dom.window.document.querySelector('canvas'), [{label: 'May', value: 100}], 'label', 'value');
++  assert.equal(bars.length, 1);
++});
++
++test('expense form creates, filters, edits, and deletes an expense', async () => {
++  const {dom, calls, expenses} = setup();
++  await flush();
++  const document = dom.window.document;
++  document.getElementById('amount').value = '12.50';
++  document.getElementById('category').value = 'Food';
++  document.getElementById('description').value = 'Lunch';
++  document.getElementById('date').value = '2024-05-02';
++  document.getElementById('expense-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}));
++  await flush();
++  assert.equal(expenses.length, 1);
++  assert.match(document.getElementById('expenses').textContent, /Lunch/);
++  document.getElementById('search').value = 'Lunch';
++  document.getElementById('filter-category').value = 'Food';
++  document.getElementById('filter-month').value = '2024-05';
++  document.getElementById('filter-button').click();
++  await flush();
++  assert.match(calls.at(-1).url, /search=Lunch&category=Food&month=2024-05/);
++  document.querySelector('#expenses button').click();
++  assert.equal(document.getElementById('expense-id').value, '1');
++  document.getElementById('description').value = 'Dinner';
++  document.getElementById('expense-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}));
++  await flush();
++  assert.equal(expenses[0].description, 'Dinner');
++  document.querySelector('#expenses button.danger').click();
++  await flush();
++  assert.equal(expenses.length, 0);
++});
++
++test('budget form and both chart controls call APIs and render chart bars', async () => {
++  const {dom, calls, drawn} = setup();
++  await flush();
++  const document = dom.window.document;
++  document.getElementById('budget-category').value = 'Food';
++  document.getElementById('budget-amount').value = '25';
++  document.getElementById('budget-form').dispatchEvent(new dom.window.Event('submit', {bubbles: true, cancelable: true}));
++  await flush();
++  assert.match(document.getElementById('budgets').textContent, /Food: \$25.00/);
++  document.getElementById('chart-month').value = '2024-05';
++  document.getElementById('chart-button').click();
++  await flush();
++  assert.ok(calls.some(call => call.url === '/api/summary?month=2024-05'));
++  document.getElementById('series-from').value = '2024-01';
++  document.getElementById('series-to').value = '2024-05';
++  document.getElementById('series-button').click();
++  await flush();
++  assert.ok(calls.some(call => call.url === '/api/series?from=2024-01&to=2024-05'));
++  assert.equal(drawn.length, 2);
++});
+diff --git a/tests/test_api.py b/tests/test_api.py
+new file mode 100644
+index 0000000..86ecf04
+--- /dev/null
++++ b/tests/test_api.py
+@@ -0,0 +1,104 @@
++import json
++import tempfile
++import threading
++import unittest
++from http.server import ThreadingHTTPServer
++from urllib.error import HTTPError
++from urllib.request import Request, urlopen
++
++from expense_tracker.database import Database
++from expense_tracker.web import make_handler
++
++
++class ApiTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.database_path = self.temp.name + "/db.sqlite"
++        self.server = ThreadingHTTPServer(
++            ("127.0.0.1", 0), make_handler(Database(self.database_path))
++        )
++        self.thread = threading.Thread(target=self.server.serve_forever)
++        self.thread.start()
++        self.base = "http://127.0.0.1:" + str(self.server.server_port)
++
++    def tearDown(self):
++        self.server.shutdown()
++        self.server.server_close()
++        self.thread.join()
++        self.temp.cleanup()
++
++    def request(self, path, data=None, method=None):
++        raw = json.dumps(data).encode() if data is not None else None
++        request = Request(
++            self.base + path,
++            data=raw,
++            method=method,
++            headers={"Content-Type": "application/json"},
++        )
++        try:
++            with urlopen(request) as response:
++                return response.status, json.loads(response.read())
++        except HTTPError as error:
++            return error.code, json.loads(error.read())
++
++    def test_expense_crud_validation_and_missing_ids(self):
++        status, created = self.request("/api/expenses", {
++            "amount": "12.50", "category": "Food", "description": "Lunch downtown",
++            "date": "2024-05-02",
++        })
++        self.assertEqual(status, 201)
++        identifier = created["id"]
++        self.assertEqual(self.request(f"/api/expenses/{identifier}")[1]["amount_cents"], 1250)
++        self.assertEqual(self.request("/api/expenses", {"amount": "-1", "category": "x"})[0], 400)
++        self.assertEqual(self.request("/api/expenses/nope")[0], 400)
++        self.assertEqual(self.request("/api/expenses/nope", method="DELETE")[0], 400)
++        self.assertEqual(self.request("/api/expenses/nope", {}, "PUT")[0], 400)
++        self.assertEqual(self.request("/api/expenses/999")[0], 404)
++        self.assertEqual(self.request("/api/expenses/999", method="DELETE")[0], 404)
++        self.assertEqual(self.request(f"/api/expenses/{identifier}", {
++            "amount": "15", "category": "FOOD", "description": "Updated", "date": "2024-05-02",
++        }, "PUT")[0], 200)
++        self.assertEqual(self.request(f"/api/expenses/{identifier}")[1]["category"], "Food")
++        self.assertEqual(self.request(f"/api/expenses/{identifier}", method="DELETE")[0], 200)
++
++    def test_search_category_inclusive_range_and_sorting(self):
++        rows = [
++            ("10", "Food", "Lunch downtown", "2024-05-02"),
++            ("3", "food", "Snack", "2024-05-01"),
++            ("20", "Travel", "Lunch train", "2024-05-03"),
++        ]
++        for amount, category, description, day in rows:
++            self.request("/api/expenses", {
++                "amount": amount, "category": category, "description": description, "date": day,
++            })
++        result = self.request("/api/expenses?search=lunch&category=FOOD&month=2024-05")[1]
++        self.assertEqual([item["description"] for item in result], ["Lunch downtown"])
++        ranged = self.request("/api/expenses?from=2024-05-01&to=2024-05-02")[1]
++        self.assertEqual({item["date"] for item in ranged}, {"2024-05-01", "2024-05-02"})
++        by_date = self.request("/api/expenses?sort=date")[1]
++        self.assertEqual([item["date"] for item in by_date], ["2024-05-01", "2024-05-02", "2024-05-03"])
++        by_amount = self.request("/api/expenses?sort=amount")[1]
++        self.assertEqual([item["amount_cents"] for item in by_amount], [300, 1000, 2000])
++        self.assertEqual(self.request("/api/expenses?from=zzz&to=aaa")[0], 400)
++        self.assertEqual(self.request("/api/expenses?from=2024-06-02&to=2024-06-01")[0], 400)
++
++    def test_budget_crud_persistence_validation_and_summary(self):
++        status, created = self.request("/api/budgets", {"category": "Food", "amount": "20"})
++        self.assertEqual(status, 201)
++        self.assertEqual(created["amount_cents"], 2000)
++        self.assertEqual(self.request("/api/budgets", {"category": "FOOD", "amount": "25"})[0], 201)
++        budgets = self.request("/api/budgets")[1]
++        self.assertEqual(budgets, [{"category": "Food", "amount_cents": 2500}])
++        self.assertEqual(self.request("/api/budgets", {"category": "", "amount": "10"})[0], 400)
++        self.assertEqual(self.request("/api/budgets", {"category": "bad", "amount": "0"})[0], 400)
++        self.assertEqual(self.request("/api/budgets/Food", {"amount": "30"}, "PUT")[1]["amount_cents"], 3000)
++        self.assertEqual(self.request("/api/budgets")[1][0]["amount_cents"], 3000)
++        self.assertEqual(Database(self.database_path).set_budget("Other", 400), "Other")
++        self.assertEqual(len(self.request("/api/budgets")[1]), 2)
++        self.request("/api/expenses", {"amount": "35", "category": "Food", "date": "2024-05-02"})
++        summary = self.request("/api/summary?month=2024-05")[1]
++        self.assertEqual(summary["total_cents"], 3500)
++        self.assertEqual(summary["categories"]["Food"]["overspent_cents"], 500)
++        self.assertEqual(self.request("/api/series?from=2024-05&to=2024-06")[1][0]["total_cents"], 3500)
++        self.assertEqual(self.request("/api/budgets/Food", method="DELETE")[0], 200)
++        self.assertEqual(self.request("/api/budgets/Food", method="DELETE")[0], 404)
+diff --git a/tests/test_database.py b/tests/test_database.py
+new file mode 100644
+index 0000000..7a9a73d
+--- /dev/null
++++ b/tests/test_database.py
+@@ -0,0 +1,27 @@
++import json
++import tempfile
++import unittest
++from pathlib import Path
++from expense_tracker.database import Database
++from expense_tracker.models import Expense
++
++
++class DatabaseTests(unittest.TestCase):
++    def test_persistence_category_spelling_and_import(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            db = Database(Path(tmp) / 'data.sqlite')
++            first = db.save_expense(Expense(0, 125, 'Food', 'lunch', '2024-01-02'))
++            second = db.save_expense(Expense(0, 200, 'FOOD', 'tea', '2024-01-03'))
++            self.assertEqual(first.category, second.category)
++            self.assertEqual(len(Database(db.path).expenses()), 2)
++            source = Path(tmp) / 'legacy.json'
++            source.write_text(json.dumps([{'id':4,'amount':1.23,'category':'Coffee','description':'cup','date':'2024-01-01'}]))
++            self.assertEqual(db.import_json(source), 1)
++            self.assertEqual(db.expenses()[0].amount_cents, 123)
++
++    def test_current_json_import(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            source=Path(tmp)/'x.json'
++            source.write_text(json.dumps({'expenses':[{'id':1,'amount_cents':500,'category':'A','description':'x','date':'2024-01-01'}], 'budgets':{'A':{'category':'A','amount_cents':1000}}}))
++            db=Database(Path(tmp)/'db.sqlite'); db.import_json(source)
++            with db.connect() as conn: self.assertEqual(conn.execute('select amount_cents from budgets').fetchone()[0],1000)
