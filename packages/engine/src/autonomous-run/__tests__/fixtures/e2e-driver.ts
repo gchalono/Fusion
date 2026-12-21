@@ -80,6 +80,12 @@ interface Scenario {
   task: string;
   scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]> & { summarizer?: FakeTurn[] };
   options?: Partial<AutonomousRunOptions>;
+  /**
+   * FNXC:AutonomousRunBudget 2026-12-21-19:58:
+   * Spend this run id's earlier attempts already recorded in a shared ledger (`<scratch>/ledger.json`, ceiling = the run's cap), so a budget scenario can start near its limit.
+   * It replaces scripted usage far above the per-call output cap, which the guard now treats as an overrun rather than ordinary spend. The run's limit text is unchanged (the run's own spend counts against its own cap).
+   */
+  priorSpendUsd?: number;
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   resume?: { decision: unknown; scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
 }
@@ -157,7 +163,8 @@ const scenarios: Record<string, Scenario> = {
         bash("python3 -c \"print(chr(10).join(['d' * 30] * 1400))\""),
         bash("python3 -c \"print(chr(10).join(['e' * 30] * 1400))\""),
         bash("python3 -c \"print(chr(10).join(['f' * 30] * 1400))\""),
-        { text: "Implemented subtract with tests.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20 } },
+        // FNXC:AutonomousRunBudget 2026-12-21-19:58: 110k of the reported 120k prompt tokens are cache hits, so the billed cost stays within the request's reservation (an actual cost above it is a spending-guard overrun that stops the run).
+        { text: "Implemented subtract with tests.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20, cached_tokens: 110000 } },
         write("README.md", "# Calculator\n\n```python\nfrom calc import add, subtract\nsubtract(5, 3)  # 2\n```\n"),
         say("Documented usage.\nSTATUS: DONE"),
       ],
@@ -195,15 +202,16 @@ const scenarios: Record<string, Scenario> = {
     scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
     options: { repoMap: false },
   },
-  // Spending guard: the planner's (scripted) usage leaves less than one worst-case coder reservation, so the coder request must be refused before transport.
+  // Spending guard: the run's earlier recorded spend leaves room for the planner's request but, after it, less than one worst-case coder reservation, so the coder request must be refused before transport.
   budget: {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 22000 } }],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [write("calc.py", CALC_FIXED), say("STATUS: DONE")],
       reviewer: [],
     },
+    priorSpendUsd: 0.01065,
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
@@ -211,20 +219,21 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 99000 } }],
+      planner: [plan("python3 -m unittest discover -v")],
       // The first coder request is refused before it is sent, so no coder turn is scripted.
       coder: [],
       reviewer: [],
     },
+    priorSpendUsd: 0.04915,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // A context-overflow error whose recovery compaction the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
-  // Six large tool outputs give Pi history to summarize. The planner's usage is set so the overflowing coder request (~$0.0061 reserved: ~36.6k estimated input tokens plus the 3000-token output cap) still fits, then keeps its full reservation, leaving about $0.0009 against the ~$0.0018 summary reservation, so the recovery summary is refused before it is sent. The tolerance is the summary reservation, dominated by maxOutputTokensPerCall: if the overflow payload drifts by more than about ±$0.0009 (~9k tokens), requestCount or the failure reason changes and the test fails loudly.
+  // Six large tool outputs give Pi history to summarize. The run's earlier recorded spend ($0.04288, plus the planner's default $0.00002) is set so the overflowing coder request (~$0.0061 reserved: ~36.6k estimated input tokens plus the 3000-token output cap) still fits, then keeps its full reservation, leaving about $0.0009 against the ~$0.0018 summary reservation, so the recovery summary is refused before it is sent. The tolerance is the summary reservation, dominated by maxOutputTokensPerCall: if the overflow payload drifts by more than about ±$0.0009 (~9k tokens), requestCount or the failure reason changes and the test fails loudly.
   "budget-overflow-compaction": {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [{ ...plan("python3 -m unittest discover -v"), usage: { prompt_tokens: 1000, completion_tokens: 85600 } }],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [
         bash("python3 -c \"print(chr(10).join(['a' * 30] * 1400))\""),
         bash("python3 -c \"print(chr(10).join(['b' * 30] * 1400))\""),
@@ -237,6 +246,7 @@ const scenarios: Record<string, Scenario> = {
       summarizer: [],
       reviewer: [],
     },
+    priorSpendUsd: 0.04288,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 3000 }, push: true },
   },
   // Stalled review (1 -> 1 finding at the round limit) earns one redesign round; coder and probing reviewer both read the unmodified base checkout.
@@ -527,7 +537,14 @@ const common = {
   agentBrowser: { command: process.execPath, args: [fileURLToPath(new URL("../../../../../cli/node_modules/agent-browser/bin/agent-browser.js", import.meta.url))] },
   onEvent: (event: { type: string; message: string }) => events.push(`${event.type}:${event.message}`),
 };
-let { state, reportPath } = await runAutonomousTask({ ...common, ...selected.options });
+let firstOptions: Partial<AutonomousRunOptions> = { ...selected.options };
+if (selected.priorSpendUsd !== undefined && firstOptions.budget) {
+  const ledgerPath = join(scratch, "ledger.json");
+  const runId = `${scenario}-run`;
+  writeFileSync(ledgerPath, JSON.stringify({ ceilingUsd: firstOptions.budget.maxCostUsd, runs: { [runId]: { committedUsd: selected.priorSpendUsd, pendingUsd: 0, updatedAt: new Date().toISOString() } } }));
+  firstOptions = { ...firstOptions, runId, budget: { ...firstOptions.budget, ledgerPath, ledgerCeilingUsd: firstOptions.budget.maxCostUsd } };
+}
+let { state, reportPath } = await runAutonomousTask({ ...common, ...firstOptions });
 // Snapshot of the paused run, before the resume mutates anything.
 let paused: Record<string, any> | null = null;
 let resumeAfterReject: string | null = null;
