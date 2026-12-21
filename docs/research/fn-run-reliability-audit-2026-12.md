@@ -32,7 +32,7 @@ These IDs are referenced throughout the rest of the document.
 | ID | Observation | Evidence |
 |---|---|---|
 | F1 | False approval: the reviewer approved, internal verification passed, and the external oracle failed. | DealSpec DS-00 run `fa71`: `--version --nope` exited 0. The oracle scored 7/8. |
-| F2 | Review convergence failure: the same two robustness defects survived 4 rounds, and the run ended `unapproved`. | DealSpec DS-01 run `e15a`: a bare `TypeError` on unhashable keys, and a bare `ValueError` on decimals longer than ~4300 digits. The external oracle scored 79/79, which did not detect them. |
+| F2 | Review convergence failure caused by **reviewer false positives**. Two findings repeated across rounds, and the run ended `unapproved`. Offline analysis shows that neither reproduces on the final candidate: each exception came from the reviewer's own probe. | DealSpec DS-01 run `e15a`, candidate `676be945`. Finding 1's probe `{…, []: 1}` cannot be constructed in Python. Finding 2's `ValueError` came from printing a >4300-digit result, while `parse_ratio` itself returned the exact `Fraction`. The external oracle scored 79/79. The candidate stays unapproved: this is evidence about reviewer precision, not a reason to bypass review. |
 | F3 | A provider policy refusal was recorded as a *recoverable* failure, so `--resume` would re-send the refused request. | DS-00 attempt `ac01`: `state.json` has `outcome: failed`, `failureRecoverable: true` and `planner model error: Invalid prompt: … flagged as potentially violating our usage policy`. |
 | F4 | A missing credential was also recorded as a generic recoverable model error. Nothing distinguished it from a transient failure. | DS-00 attempt `bb29`: `planner model error: No API key found for openai`. |
 | F5 | A worktree resolved `@fusion/engine` from another checkout, so CLI checks ran against the wrong engine. | Integration worktree: CLI `tsc` failed on `ResumeRefusedError` until the `@fusion/*` links were made local. Earlier per-PR CLI checks were affected. |
@@ -115,7 +115,7 @@ Gaps:
 
 Gaps: findings are free text, and they have no stable ID, location, reproduction, expected behavior, verification method or status.
 
-**C2.** `reviewStalled` and `grantGraceRound` compare only issue *counts*, so F2 cannot be detected as "the same finding repeated".
+**C2.** `reviewStalled` and `grantGraceRound` compare only issue *counts*, so F2 cannot be detected as "the same finding repeated". Nothing checks whether a finding's reproduction actually fails because of the candidate.
 
 **C4.** Stagnation already ends `unapproved` and is never auto-accepted, and one redesign round is granted. What is missing is an explicit stagnation reason naming the persistent findings, and an operator-input outcome.
 
@@ -208,7 +208,7 @@ PRs stack on `fn-run/compaction-budget-refusal`, which is PR #10.
 |---|---|---|
 | 6 | Offline external acceptance runner, B2. It exports the immutable candidate commit to a fresh directory, runs an operator-supplied hidden command under its own time limit, records evidence hashes and verifier version, and separates infrastructure errors. Opt-in through `--acceptance-command`. When the flag is given, acceptance becomes a mandatory delivery gate (B3). | F1 |
 | 7 | Stagnation detection from structured findings (C2 and C4). The same finding ID left open across N rounds produces a named stagnation reason and an `unapproved` outcome that lists the persistent findings. The run is never auto-accepted. | F2 |
-| 8 | Finding-specific regression checks (C3). A finding with an executable reproduction is re-run before the next review. | F2 |
+| 8 | Finding-specific regression checks (C3). A finding's reproduction is executed in isolation, and the exception must originate in the candidate's code. An unreproduced finding is returned to the reviewer as such; it is never silently dropped and never auto-resolved. Reviewer precision is recorded. | F2 (both open DS-01 findings were unreproducible) |
 | 9 | Checkpoint contract (A1): checkpoint IDs, fingerprints and a compatibility check on resume. An unsupported restore fails explicitly. A corrupted checkpoint is detected. | F5, plus replay prerequisites |
 | 10 | Paired offline replay harness (A2) and failure-state fixtures (A3). | Evaluation infrastructure |
 | 11 | Controller invariant tests: property and state-transition tests plus fault injection for the §8 invariants. | Defense in depth |
