@@ -106,6 +106,10 @@ describe("resume inherits the original request", () => {
     const seen: Array<[string, ModelRef | undefined]> = [];
     await attempt({ repo: remote, runsRoot, runId: first.runId, models: { coder: local("other") } }, false, seen);
     for (const [role, model] of seen) expect(model).toEqual(role === "coder" ? local("other") : STORED[role as keyof typeof STORED]);
+    // The override is recorded, so the report, provenance and a later plain resume name the model that actually ran.
+    const state = JSON.parse(readFileSync(join(first.runDir, "state.json"), "utf8")) as RunState;
+    expect(state.models).toEqual({ planner: "local/planner", coder: "local/other", reviewer: "local/reviewer" });
+    expect(readFileSync(join(first.runDir, "report.md"), "utf8")).toContain("local/other");
   });
 });
 
@@ -126,6 +130,16 @@ describe("resume refusals and the spending policy (no sessions)", () => {
     expect(readFileSync(join(runsRoot, runId, "state.json"), "utf8")).toBe(before);
   });
 
+  it("refuses a decision for a run that is not waiting for one before checking models or budget", async () => {
+    const { runsRoot, runId } = storedRun({ phase: "done", outcome: "success" });
+    await expect(runAutonomousTask({ repo: "/nonexistent", task: "t", runsRoot, runId, decision: { choice: "A" } })).rejects.toThrow(/not waiting for a decision/);
+  });
+
+  it("treats a role stored as \"default\" as the configured default provider, which needs a budget", async () => {
+    const { runsRoot, runId } = storedRun({ outcome: "failed", failureRecoverable: true, failureReason: "interrupted", models: { planner: "default", coder: "mock/m", reviewer: "mock/m" } });
+    await expect(runAutonomousTask({ repo: "/nonexistent", task: "t", runsRoot, runId, models: {} })).rejects.toThrow(/planner has no explicit model/);
+  });
+
   it("checks the stored paid models when an API resume passes none, so it cannot run unbudgeted", async () => {
     const { runsRoot, runId } = storedRun({ outcome: "failed", failureRecoverable: true, failureReason: "interrupted" });
     await expect(runAutonomousTask({ repo: "/nonexistent", task: "t", runsRoot, runId })).rejects.toThrow(SpendingPolicyError);
@@ -138,6 +152,8 @@ describe("inheritResumeOptions", () => {
     const base = { repo: "r", task: "t" };
     expect(inheritResumeOptions({ ...base, push: false }, { delivery: { push: true, pr: true, draftPr: true } }, undefined)).toMatchObject({ push: true, pr: true, draftPr: true });
     expect(inheritResumeOptions({ ...base, push: true }, { delivery: { push: false, pr: false, draftPr: false } }, undefined)).toMatchObject({ push: true, pr: false });
+    // A recorded --draft without --pr made no PR, so it does not turn a later --pr into a draft.
+    expect(inheritResumeOptions({ ...base, pr: true }, { delivery: { push: false, pr: false, draftPr: true } }, undefined)).toMatchObject({ pr: true, draftPr: false });
     // A state file written before delivery was recorded keeps whatever the resume passes.
     expect(inheritResumeOptions({ ...base, push: false }, {}, undefined).push).toBe(false);
   });

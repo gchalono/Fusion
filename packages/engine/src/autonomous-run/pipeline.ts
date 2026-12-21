@@ -357,7 +357,7 @@ export function inheritResumeOptions(options: AutonomousRunOptions, prior: Pick<
   return {
     ...options,
     ...(Object.keys(models).length ? { models } : {}),
-    ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || delivery.draftPr) } : {}),
+    ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || (delivery.pr && delivery.draftPr)) } : {}),
   };
 }
 
@@ -536,24 +536,35 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   }
   // A resume runs on the models and delivery recorded at the start unless the operator overrides them; policy and sessions see the same options.
   const options = prior ? inheritResumeOptions(requested, prior, storedModels(runDir)) : requested;
-  assertSpendingPolicy(options);
+  /*
+  FNXC:AutonomousRunRecovery 2026-12-21-13:48:
+  Independent review of the resume fix: a decision resume still hit the spending policy before its own refusals ("not waiting for a decision", an invalid decision), and a model override on resume was never recorded, so the report and provenance named the wrong model and the next plain resume silently reverted.
+  The decision is validated (pure, plus the read-only rule compile check) before the policy; a `reject` runs no model, so it needs no spending check.
+  The effective models and delivery are written back to state on every resume.
+  */
+  if (requested.decision !== undefined && !prior) throw new DecisionError(`run ${runId} is not waiting for a decision`);
+  const decided = prior && requested.decision !== undefined ? applyOperatorDecision(prior, requested.decision) : undefined;
+  const decision = decided?.decisions!.at(-1);
+  if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted, decided!.pythonEnv && existsSync(join(decided!.pythonEnv, "bin", "python")) ? join(decided!.pythonEnv, "bin", "python") : "python3");
+  if (decision?.choice !== "reject") assertSpendingPolicy(options);
   await mkdir(runDir, { recursive: true });
-  let state: RunState = prior
+  const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
+  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
+  let state: RunState = decided ?? prior
     ?? {
       version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
       phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
       usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
-      models: Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"])),
-      delivery: { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.draftPr) },
+      models: recordedModels,
+      delivery: recordedDelivery,
     };
-  if (prior) state.delivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.draftPr) };
-  if (options.decision !== undefined) {
-    const decided = applyOperatorDecision(state, options.decision);
-    const permitted = decided.decisions!.at(-1)!.permitted;
-    if (permitted?.length) await assertPermittedRulesCompile(permitted, decided.pythonEnv && existsSync(join(decided.pythonEnv, "bin", "python")) ? join(decided.pythonEnv, "bin", "python") : "python3");
-    state = decided;
+  if (prior) {
+    // Roles the stored run recorded as "default" and the resume did not override stay "default".
+    state.models = { ...state.models, ...recordedModels };
+    state.delivery = recordedDelivery;
+  }
+  if (decision) {
     await writeFile(join(runDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
-    const decision = state.decisions!.at(-1)!;
     await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
