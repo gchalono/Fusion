@@ -363,6 +363,10 @@ The reviewer reports problems as structured **findings**, each with a controller
 
 Reviewer commands are **untrusted input**, but this is not a sandbox: a command runs with the same privileges and network as the verification command and the coder's own shell tool. The disposable copy only protects the workspace that is committed. Verdicts without a `findings` field (older reviewers) keep the previous free-text behavior, labelled unstructured in the report.
 
+## Unusable reviewer verdicts
+
+A reviewer answer is not a usable verdict when it approves while listing issues, contains several verdict blocks that disagree, reports a criterion both met and unmet (merged as unmet), has a missing or unknown `verdict`, or contains no JSON at all. Such an answer is never an approval and is never forwarded to the coder as issues. If it contains JSON, the same reviewer session is asked once to restate its verdict consistently, without changing its assessment; a second unusable answer ends the run as **`review_escalated`**. An answer without any JSON may be a refusal, so it is escalated at once and never re-requested.
+
 ## Stagnation detection (`stalled`)
 
 Repair and review loops stop early, with a diagnostic, when they stop making measurable progress instead of using every remaining repair and review round:
