@@ -30,6 +30,11 @@ function workspace(): string {
 }
 
 describe("probe heuristics", () => {
+  it.each(["test -f fixture.py", "test -f fixture.py && false", "[ -e fixture.py ] && exit 1"])("rejects existence-only probe %j", (command) => {
+    const dir = workspace();
+    expect(probeScopeProblem(command, dir)).toMatch(/only checks whether a path exists/);
+  });
+
   it.each(["true", "false", ":", "exit 1", "exit", "echo FAIL; exit 1", "printf x && false", "sleep 1 || exit 3", "(exit 1)"])("classifies %j as trivial", (command) => {
     expect(isTrivialCommand(command)).toBe(true);
   });

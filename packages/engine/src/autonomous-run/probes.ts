@@ -42,6 +42,9 @@ export function repositoryNames(workspaceDir: string): Set<string> {
 /** Why the probe cannot exercise the repository at all, or undefined. */
 export function probeScopeProblem(command: string, workspaceDir: string, extraNames: readonly string[] = []): string | undefined {
   if (isTrivialCommand(command)) return "the command only sets an exit status or prints text; it does not exercise the repository";
+  if (/^\s*(?:test|\[)\s+-[efd]\s+[^;&|]+\s*\]?(?:\s*&&\s*(?:false|exit\s+1))?\s*$/.test(command)) {
+    return "the command only checks whether a path exists; it does not verify required behavior";
+  }
   const names = repositoryNames(workspaceDir);
   for (const extra of extraNames.filter(Boolean)) {
     names.add(extra);
