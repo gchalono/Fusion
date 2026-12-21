@@ -362,7 +362,8 @@ FNXC:AutonomousRunReview 2026-12-21-11:00:
 Audit finding "malformed or contradictory reviewer responses": an approval that also listed issues was approved, several verdict blocks were decided by the last one, and an unparseable answer became a generic revision the coder could not act on.
 `malformed` lists every such problem; a malformed verdict is never an approval (it fails closed to revise), and the pipeline asks the same reviewer once to restate it, or escalates to the operator (see AutonomousRun.repairMalformedReview).
 */
-export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0): ReviewVerdict {
+/** `mustInspect`: files left out of the reviewer's diff (review-diff.ts); an approval that does not list each in "inspected" is malformed. */
+export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0, mustInspect: readonly string[] = []): ReviewVerdict {
   const json = extractJson(text);
   const malformed: string[] = [];
   const findings = parseFindings(json?.findings, criteria.length || Number.MAX_SAFE_INTEGER, round);
@@ -375,6 +376,9 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
   const results = parseCriteria(json?.criteria, malformed);
   const issues = strList(json?.issues);
   if ((verdictText === "approve" || verdictText === "approved") && issues.length) malformed.push(`the verdict is "approve" but it lists ${issues.length} issue(s)`);
+  const inspected = new Set(strList(json?.inspected));
+  const uninspected = mustInspect.filter((path) => !inspected.has(path));
+  if ((verdictText === "approve" || verdictText === "approved") && uninspected.length) malformed.push(`the verdict is "approve" but "inspected" does not confirm inspecting ${uninspected.length} file(s) left out of the diff: ${uninspected.slice(0, 10).join(", ")}${uninspected.length > 10 ? ", ..." : ""}`);
   const malformedField = malformed.length ? { malformed, ...(json ? {} : { noVerdictJson: true }) } : {};
   const unmet: string[] = [];
   criteria.forEach((criterion, index) => {

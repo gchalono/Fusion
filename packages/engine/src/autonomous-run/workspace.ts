@@ -259,6 +259,31 @@ export async function commitFingerprint(dir: string, baseCommit: string, rev: st
   return createHash("sha256").update(await renderDiff(dir, ["--binary", baseCommit, rev])).digest("hex");
 }
 
+export interface ManifestEntry {
+  path: string;
+  /** git name-status letter: A, M, D, T. */
+  status: string;
+  added: number;
+  deleted: number;
+  binary: boolean;
+}
+
+/** Every changed path against the base commit, with status and line counts (binary files have no line counts), read through the private git dir. */
+export async function diffManifest(ws: Workspace): Promise<ManifestEntry[]> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const numstat = (await g.ok(["diff", "--cached", "--numstat", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
+    const statuses = (await g.ok(["diff", "--cached", "--name-status", "--no-renames", "-z", ws.baseCommit])).split("\0").filter(Boolean);
+    const status = new Map<string, string>();
+    for (let i = 0; i + 1 < statuses.length; i += 2) status.set(statuses[i + 1]!, statuses[i]!);
+    return numstat.map((line) => {
+      const [added, deleted, path] = line.split("\t") as [string, string, string];
+      const binary = added === "-" && deleted === "-";
+      return { path, status: status.get(path) ?? "M", added: binary ? 0 : Number(added), deleted: binary ? 0 : Number(deleted), binary };
+    });
+  });
+}
+
 export async function changedFiles(ws: Workspace): Promise<string[]> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
