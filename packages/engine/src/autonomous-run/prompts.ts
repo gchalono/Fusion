@@ -198,6 +198,19 @@ export function compactionAnchor(task: string, criteria: readonly string[]): str
   return `Your earlier conversation was compacted into a summary to fit the context window. For reference, the original assignment and the acceptance criteria you are judged against, verbatim:\n<assignment>\n${task}\n</assignment>\n\nAcceptance criteria:\n${formatCriteria(criteria)}`;
 }
 
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Replay of a coder instruction interrupted by a crash, kill or limit: the new session has no conversation, so it gets the assignment and criteria verbatim, the interrupted instruction, and the fact that the files on disk keep the earlier work (inspect, do not redo or discard).
+ */
+export function recoveryPrompt(task: string, criteria: readonly string[], instruction: string): string {
+  return [
+    "This run was interrupted while you were working on the instruction below and has been resumed in a fresh session. Your earlier conversation is gone, but the files on disk keep everything the interrupted turn wrote.",
+    "Start by inspecting the current state (`git status`, `git diff`), then continue from there. Do not redo finished work and do not discard it.",
+    `For reference, the original assignment and the acceptance criteria you are judged against, verbatim:\n<assignment>\n${task}\n</assignment>\n\nAcceptance criteria:\n${formatCriteria(criteria)}`,
+    `The interrupted instruction:\n<instruction>\n${instruction}\n</instruction>`,
+  ].join("\n\n");
+}
+
 export function statusNudgePrompt(): string {
   return `You stopped without the required final status line. If the assignment is not fully implemented and verified, continue working now. When finished, end with "STATUS: DONE" (or "STATUS: BLOCKED: <reason>").`;
 }

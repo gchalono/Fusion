@@ -54,7 +54,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --max-review-rounds <n>   Review rounds (default 2); --no-review skips review
 --push | --pr [--draft]   Deliver verified+approved work
 --runs-dir <dir>          Run state location (default ~/.fusion/runs or $FUSION_RUNS_DIR)
---resume <run-id|dir>     Continue an interrupted run from its last completed phase
+--resume <run-id|dir>     Continue an interrupted run at the step that stopped (see Interrupted runs)
 --decision <json> | --decision-file <path>   With --resume: answer a pending requirement-conflict decision
 --json                    Print final state as JSON
 --max-duration-minutes <n> Wall-clock limit for the whole run
@@ -152,8 +152,59 @@ Limitations:
 - Without a spending guard, summary requests are not wrapped, so their tokens and cost are missing from the per-role usage table in `report.md`.
 - A budget refusal's message contains dollar amounts; Pi's retry classifier can mistake digits such as `500` in them for an HTTP status and retry the refused request a few times. No request is sent and no money is spent, but the refusal count rises. This affects normal turns as well and predates compaction.
 - Re-anchoring applies to the coder only. The planner and reviewer sessions are short and start fresh each round.
-- Resuming a run after a crash restarts the coder session from `state.json`; it does not restore a compacted conversation. LangGraph-style replay of an interrupted coder turn is a planned follow-up.
+- Resuming an interrupted run replays the interrupted coder instruction in a fresh session (see [Interrupted runs](#interrupted-runs-and---resume)); it does not restore a compacted conversation.
 - Pi's overflow-recovery compaction, which runs after a context-length error, uses the same guarded path, but the offline end-to-end test covers only threshold compaction.
+
+## Interrupted runs and `--resume`
+
+A run can stop part-way: the process is killed or crashes, the machine restarts, the time or spending limit is reached, or the provider keeps failing. `fn run --resume <run-id|dir>` continues it from what it saved. It does not start over.
+
+**What is saved, and when.** `state.json` is written before each step starts and after each step ends. It holds:
+- the assignment, the plan and its acceptance criteria;
+- completed phases, every verification record and review round;
+- the thinking-level policy and its escalations;
+- the position inside the implement–verify–review loop (`cursor`).
+
+The coder instruction being executed is stored verbatim. The spending guard writes `budget.json` on every reservation, settlement and refusal, independently of the optional shared ledger, so the record of spend never lags behind an interrupted turn.
+
+**What a resume does.** Completed phases are never run again. Planning, a passed verification and recorded reviews are reused as recorded. Only the interrupted step runs again:
+
+| Interrupted during | On resume |
+|---|---|
+| planning | Planning is redone. No acceptance criteria are in force until planning completes, and no code has been written. |
+| a coder turn (including a context compaction inside it) | The stored instruction is replayed in a fresh coder session. The replay includes the assignment and criteria verbatim and tells the coder that the files on disk keep the interrupted turn's work. |
+| verification, or a repair turn | Verification runs again from scratch. Repair turns already used still count toward `--max-repairs`. |
+| review | Verification runs again, then a fresh independent reviewer reviews the same round, with the earlier rounds' findings. A partial review is never reused. |
+| commit | A commit already made before the interruption is adopted, not repeated. |
+| delivery | The approved commit is pushed (and the pull request opened). A pull request that already exists for the branch is reused. |
+
+**Gates are not weakened:**
+- Review round numbers, limits, grace and redesign rounds are derived from the recorded reviews, so an interruption never grants extra rounds.
+- The approving review (or, with review disabled, the passing verification) records a fingerprint of the change. Commit and delivery refuse a workspace that no longer matches it, as a terminal failure. Delivery also refuses a branch head other than the run's commit, and never pushes a run without a recorded approval.
+- A run whose review finished without an approval stays `unapproved` on resume, even if a later failure (for example a full disk during the commit) replaced its outcome. Resuming it only finishes the local commit.
+
+**Spending across resumes:**
+- `--max-cost-usd` covers the whole run, so earlier attempts' spend counts against it.
+- A request the interrupted process had in flight may still be billed. Its reservation is closed at its full worst-case amount and is never settled again. Reservation ids continue after the earlier ones.
+- `report.md` lists each resume, and the number and amount of reservations closed this way. The per-role usage table counts completed turns only.
+
+**Which runs may resume:**
+- *Resumable:* runs that stopped without an outcome (crash or kill), `timed_out`, `budget_exhausted` (raise `--max-cost-usd` or the ledger ceiling first), and failures classified as recoverable. Recoverable failures are provider errors that outlasted the runtime's retries, planner request failures, a differential infrastructure error, and unexpected exceptions such as git or network errors. An `unapproved` run stopped before its local commit may also resume, only to finish that commit.
+- *Terminal, refused before anything is saved:*
+  - `success`;
+  - `unapproved` once committed (resuming would grant extra review rounds);
+  - `blocked`;
+  - terminal failures: repairs exhausted, no changes, a modified differential base, a workspace changed after approval, or a missing workspace. State files from before this change carry no classification, so their failures are treated as terminal.
+- *Operator decision first:* `tradeoff_required` resumes only with `--decision` (see below). Because `--max-cost-usd` covers the whole run, raise it on the decision resume if the earlier attempts used most of it.
+
+**Not recovered:**
+- The interrupted coder session's conversation is not restored. The replay relies on the files on disk and the restated instruction.
+- A coder conflict claim made in the interrupted attempt is lost; the coder can raise it again.
+- A persistent-regression escalation counts only verification failures since the resume.
+
+The design follows LangGraph's checkpointer (MIT; idea only, no code): state is checkpointed before each step, and a resume re-executes only the interrupted step.
+
+The offline crash tests (`autonomous-run-recovery.e2e.slow.test.ts`) kill the run with SIGKILL at each point in the table and resume it in a new process.
 
 ## Browser-enabled review (frontend changes)
 
@@ -246,6 +297,7 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
   - a request that does not fit is refused, and the run ends `budget_exhausted` with its state preserved.
 - After each response, the reservation is replaced by the actual cost: the larger of the guard's own price computation and the provider-reported cost. A request that errors without usage keeps its full reservation.
 - `--budget-ledger` and `--budget-ceiling` share one cumulative ceiling across runs, so repeated attempts cannot exceed the operator's total authorization.
+- `--max-cost-usd` applies to the whole run across resumes; spend is also recorded in the run's own `budget.json` on every change.
 - Context-compaction summaries go through the same guard as every other request: they are capped, reserved before they are sent and settled from their reported usage (see [Context compaction](#context-compaction)). The runtime's idle cache-warming requests are turned off under a guard.
 
 ## Network proxies

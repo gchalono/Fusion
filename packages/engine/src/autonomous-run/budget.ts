@@ -39,7 +39,17 @@ export interface BudgetOptions {
   ledgerPath?: string;
   /** Total USD authorized across all runs in the ledger. */
   ledgerCeilingUsd?: number;
+  /**
+   * This run's own budget record, rewritten atomically on every reservation, settlement and refusal (independent of the shared ledger), and read back when the run resumes.
+   * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+   * Requirement: recovery preserves the spending ledger and never settles a reservation twice. state.json is only written at checkpoints, so it can lag the real spend of an interrupted turn; this record cannot.
+   * `maxCostUsd` covers the whole run across resumes, so prior spend counts against it; raising the cap is an explicit operator decision.
+   * Reservations an interrupted process left open are closed at their full worst-case amount (the request may have been sent and billed) and never settled again; reservation ids continue after the prior ones.
+   */
+  runRecordPath?: string;
 }
+
+type RunRecord = Pick<BudgetSnapshot, "committedUsd" | "pendingUsd" | "reservations" | "settled" | "refused" | "abandoned" | "abandonedUsd">;
 
 export interface BudgetSnapshot {
   limitUsd: number;
@@ -49,6 +59,9 @@ export interface BudgetSnapshot {
   settled: number;
   refused: number;
   priorLedgerUsd: number;
+  /** Reservations left open by interrupted attempts, charged at their worst case. */
+  abandoned?: number;
+  abandonedUsd?: number;
 }
 
 interface LedgerFile {
@@ -81,6 +94,13 @@ export interface SettleUsage {
   costUsd?: number;
 }
 
+function writeAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
 function readLedger(path: string, ceiling: number): LedgerFile {
   if (!existsSync(path)) return { ceilingUsd: ceiling, runs: {} };
   const parsed = JSON.parse(readFileSync(path, "utf8")) as LedgerFile;
@@ -95,24 +115,38 @@ export class BudgetGuard {
   private refusedCount = 0;
   readonly limitUsd: number;
   readonly priorLedgerUsd: number;
+  private abandoned = 0;
+  private abandonedUsd = 0;
 
   constructor(readonly options: BudgetOptions, private readonly runId: string, onChange?: (snapshot: BudgetSnapshot) => void) {
     this.onChange = onChange;
     let prior = 0;
     let limit = options.maxCostUsd;
+    const carried = options.runRecordPath && existsSync(options.runRecordPath) ? (JSON.parse(readFileSync(options.runRecordPath, "utf8")) as RunRecord) : undefined;
+    if (carried) {
+      const open = Math.max(0, carried.reservations - carried.settled);
+      this.committed = carried.committedUsd + carried.pendingUsd;
+      this.nextId = carried.reservations + 1;
+      this.settledCount = carried.reservations;
+      this.refusedCount = carried.refused;
+      this.abandoned = (carried.abandoned ?? 0) + open;
+      this.abandonedUsd = (carried.abandonedUsd ?? 0) + carried.pendingUsd;
+    }
     if (options.ledgerPath) {
       const ceiling = options.ledgerCeilingUsd ?? options.maxCostUsd;
       const ledger = readLedger(options.ledgerPath, ceiling);
-      // Spend already recorded for this run id (a resume) still counts against this run.
+      // Spend already recorded for this run id (a resume) still counts against this run; the higher of the ledger and the run's own record wins.
       const own = ledger.runs[runId];
-      this.committed = own ? own.committedUsd + own.pendingUsd : 0;
+      this.committed = Math.max(this.committed, own ? own.committedUsd + own.pendingUsd : 0);
       prior = Object.entries(ledger.runs).filter(([id]) => id !== runId).reduce((sum, [, r]) => sum + r.committedUsd + r.pendingUsd, 0);
-      limit = Math.min(limit + this.committed, Math.min(ceiling, ledger.ceilingUsd) - prior);
+      limit = Math.min(limit, Math.min(ceiling, ledger.ceilingUsd) - prior);
     }
     this.priorLedgerUsd = prior;
     this.limitUsd = Math.max(0, limit);
     if (!(options.pricing.inputPer1M >= 0 && options.pricing.outputPer1M >= 0)) throw new Error("budget pricing must be non-negative");
     if (!Number.isInteger(options.maxOutputTokensPerCall) || options.maxOutputTokensPerCall <= 0) throw new Error("maxOutputTokensPerCall must be a positive integer");
+    // Record the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
+    if (carried && carried.reservations > carried.settled) this.persist();
   }
 
   private onChange?: (snapshot: BudgetSnapshot) => void;
@@ -126,6 +160,7 @@ export class BudgetGuard {
       settled: this.settledCount,
       refused: this.refusedCount,
       priorLedgerUsd: this.priorLedgerUsd,
+      ...(this.abandoned ? { abandoned: this.abandoned, abandonedUsd: this.abandonedUsd } : {}),
     };
   }
 
@@ -197,14 +232,15 @@ export class BudgetGuard {
   private persist(): void {
     const snapshot = this.snapshot();
     this.onChange?.(snapshot);
-    const { ledgerPath } = this.options;
+    const { ledgerPath, runRecordPath } = this.options;
+    if (runRecordPath) {
+      const { committedUsd, pendingUsd, reservations, settled, refused, abandoned, abandonedUsd } = snapshot;
+      writeAtomic(runRecordPath, { committedUsd, pendingUsd, reservations, settled, refused, ...(abandoned ? { abandoned, abandonedUsd } : {}) } satisfies RunRecord);
+    }
     if (!ledgerPath) return;
     const ledger = readLedger(ledgerPath, this.options.ledgerCeilingUsd ?? this.options.maxCostUsd);
     ledger.runs[this.runId] = { committedUsd: snapshot.committedUsd, pendingUsd: snapshot.pendingUsd, updatedAt: new Date().toISOString() };
-    mkdirSync(dirname(ledgerPath), { recursive: true });
-    const tmp = `${ledgerPath}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, ledgerPath);
+    writeAtomic(ledgerPath, ledger);
   }
 
   /** Pre-transport step for one request: cap the output-token field, then reserve (or throw) before it leaves the process. */
