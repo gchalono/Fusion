@@ -140,6 +140,25 @@ describe("runRunCommand exit codes", () => {
     log.mockRestore();
   });
 
+  it("prints the resume command only for a run that may resume", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const printed = async (fields: Record<string, unknown>) => {
+      log.mockClear();
+      engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("failed"), phase: "coding", ...fields }, reportPath: "/tmp/runs/r/report.md" });
+      expect(await runRunCommand(quiet)).toBe(1);
+      return log.mock.calls.flat().join("\n");
+    };
+    expect(await printed({ outcome: "timed_out" })).toContain("fn run --resume r");
+    expect(await printed({ outcome: "failed", failureRecoverable: true, failureReason: "coder model error: 500" })).toContain("fn run --resume r");
+    expect(await printed({ outcome: "failed", failureRecoverable: false, failureReason: "policy refusal" })).not.toContain("--resume");
+    expect(await printed({ outcome: "blocked", failureReason: "needs credentials" })).not.toContain("--resume");
+    log.mockClear();
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("success"), phase: "done" }, reportPath: "/tmp/runs/r/report.md" });
+    await runRunCommand(quiet);
+    expect(log.mock.calls.flat().join("\n")).not.toContain("--resume");
+    log.mockRestore();
+  });
+
   it("returns 2 for an invalid or missing decision without running anything", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     engine.runAutonomousTask.mockRejectedValueOnce(new DecisionError("invalid decision for abc: \"choice\" must be one of: A, B, reject"));
