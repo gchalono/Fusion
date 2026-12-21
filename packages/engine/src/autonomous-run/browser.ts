@@ -8,14 +8,13 @@ Design:
 - The reviewer gets an `agent-browser` wrapper on PATH, bound to its own browser session and to localhost only; every invocation is logged by the wrapper, outside the reviewer's control.
 - A frontend criterion the reviewer marks met must cite browser commands that appear in that log with exit 0; otherwise the controller downgrades it to unmet. Claims without behavior are not evidence.
 */
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { appendFile, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
-import { superviseSpawn, type SupervisedChild } from "@fusion/core";
-import { runProcess, tailText } from "./process.js";
+import { join } from "node:path";
+import { tailText } from "./process.js";
 
 /** Planner-declared frontend: how to start the app and which acceptance criteria need browser evidence. */
 export interface FrontendSpec {
@@ -117,37 +116,9 @@ export interface AppServer {
   stop(): Promise<void>;
 }
 
-/** Start the app under parent-death supervision and wait until it answers HTTP (any status). */
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function startAppServer(spec: FrontendSpec, cwd: string, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<AppServer> {
-  const port = await freePort();
-  const command = spec.start.replaceAll("{port}", String(port));
-  const url = spec.url.replaceAll("{port}", String(port));
-  const child: SupervisedChild = superviseSpawn("bash", ["-c", command], { cwd, env: { ...process.env, ...options.env, PORT: String(port), BROWSER: "none" }, stdio: ["ignore", "pipe", "pipe"], maxLifetimeMs: 60 * 60_000 });
-  let output = "";
-  const append = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-20_000); };
-  child.child.stdout?.on("data", append);
-  child.child.stderr?.on("data", append);
-  let exited = false;
-  void child.waitExit().then(() => { exited = true; });
-  // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: signal the whole process group even after the shell exited, so a backgrounded server (`node server.js &`) is not orphaned holding the port.
-  const stop = async () => {
-    child.kill("SIGTERM");
-    await Promise.race([child.waitExit(), new Promise((r) => setTimeout(r, 3000))]);
-    // Always: a backgrounded server can outlive the shell and ignore SIGTERM (ESRCH from an empty group is ignored).
-    child.kill("SIGKILL");
-  };
-  const deadline = Date.now() + (options.timeoutMs ?? 60_000);
-  while (Date.now() < deadline) {
-    if (exited) break;
-    try {
-      await fetch(url, { signal: AbortSignal.timeout(2000) });
-      return { url, port, output: () => output, stop };
-    } catch {
-      await new Promise((r) => setTimeout(r, 300));
-    }
-  }
-  await stop();
-  throw new Error(`the app did not answer at ${url} within ${Math.round((options.timeoutMs ?? 60_000) / 1000)}s${exited ? " (the start command exited)" : ""}:\n${tailText(output, 2000)}`);
+  throw new Error("startAppServer disabled pending isolated worker support");
 }
 
 /*
@@ -266,103 +237,15 @@ export function refusedBrowserCommand(args: readonly string[]): string | undefin
 }
 
 /** Real path of `path`, or of its nearest existing ancestor joined with the rest. */
-function realish(path: string): string {
-  let head = path;
-  const tail: string[] = [];
-  while (!existsSync(head) && dirname(head) !== head) {
-    tail.unshift(basename(head));
-    head = dirname(head);
-  }
-  try {
-    return join(realpathSync(head), ...tail);
-  } catch {
-    return path;
-  }
-}
-
-/** Run one agent-browser command for a caller: validate, pin the session, resolve the screenshot path, execute, record. */
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function brokerRun(config: BrowserBrokerConfig, log: BrowserLogEntry[], typed: string[], cwd: string): Promise<{ exit: number | null; output: string }> {
-  const at = new Date().toISOString();
-  const record = async (entry: BrowserLogEntry) => {
-    log.push(entry);
-    if (config.recordPath) await appendFile(config.recordPath, `${JSON.stringify(entry)}\n`).catch(() => {});
-  };
-  const refuse = async (reason: string) => {
-    const output = `fn run: ${reason}`;
-    await record({ at, args: typed, exit: 2, output });
-    return { exit: 2, output };
-  };
-  const refused = refusedBrowserCommand(typed);
-  if (refused) return refuse(refused);
-  const args = [...typed];
-  let file: string | undefined;
-  if (args[0] === "screenshot") {
-    // Usage: screenshot [selector] [path]. A path is required (agent-browser's default is its own temp directory) and must be an image inside the allowed roots.
-    const index = args.map((a, n) => ({ a, n })).filter(({ a, n }) => n > 0 && !a.startsWith("-")).at(-1)?.n;
-    const candidate = index === undefined ? undefined : resolvePath(cwd, args[index]!);
-    if (!candidate || !/\.(png|jpe?g)$/i.test(candidate)) return refuse("screenshot needs a .png or .jpg path");
-    const real = realish(candidate);
-    if (!config.writableRoots.some((root) => { const r = realish(root); return real.startsWith(`${r}/`); })) return refuse(`screenshots must be saved under ${config.writableRoots.join(" or ")}`);
-    file = args[index!] = real;
-  }
-  if (!existsSync(join(config.socketDir, "agent-browser.config.json"))) await writeFile(join(config.socketDir, "agent-browser.config.json"), "{}\n");
-  const result = await runProcess(config.command, [...config.args, "--session", config.session, ...args], { cwd: config.socketDir, timeoutMs: 120_000, env: agentBrowserEnv(config) });
-  const output = result.output.slice(0, 4000);
-  await record({ at, args: typed, ...(file ? { file } : {}), exit: result.exitCode, output: output.slice(0, 2000) });
-  return { exit: result.exitCode, output };
+  throw new Error("brokerRun disabled pending isolated worker support");
 }
 
 /** Start the broker: one JSON request line {args, cwd} per connection, one JSON reply line {exit, output}. Requests run one at a time. */
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function startBrowserBroker(config: BrowserBrokerConfig): Promise<BrowserBroker> {
-  const socketPath = join(config.socketDir, `broker-${config.session}.sock`);
-  const log: BrowserLogEntry[] = [];
-  let queue: Promise<unknown> = Promise.resolve();
-  let pending = 0;
-  let closed = false;
-  const sockets = new Set<import("node:net").Socket>();
-  const reply = (socket: import("node:net").Socket, value: { exit: number | null; output: string }) => { if (!socket.destroyed) socket.end(`${JSON.stringify(value)}\n`); };
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => {});
-    let buffer = "";
-    const onData = (chunk: Buffer) => {
-      buffer += chunk.toString();
-      if (buffer.length > 100_000) return socket.destroy();
-      const newline = buffer.indexOf("\n");
-      if (newline < 0) return;
-      // One request per connection.
-      socket.off("data", onData);
-      let request: { args?: unknown; cwd?: unknown };
-      try {
-        request = JSON.parse(buffer.slice(0, newline)) as { args?: unknown; cwd?: unknown };
-      } catch {
-        return reply(socket, { exit: 2, output: "fn run: bad request" });
-      }
-      // FNXC:AutonomousRunBrowserReview 2026-12-21-02:51: at most 8 queued commands, and nothing runs after close(), so a flood of background calls cannot stall the review's cleanup.
-      if (closed || pending >= 8) return reply(socket, { exit: 2, output: closed ? "fn run: the browser review has ended" : "fn run: too many browser commands at once; run them one at a time" });
-      const args = Array.isArray(request.args) ? request.args.map(String) : [];
-      const cwd = typeof request.cwd === "string" && request.cwd.startsWith("/") ? request.cwd : config.writableRoots[0]!;
-      pending += 1;
-      const job = queue.then(() => (closed ? { exit: 2, output: "fn run: the browser review has ended" } : brokerRun(config, log, args, cwd)));
-      queue = job.catch(() => {}).finally(() => { pending -= 1; });
-      void job.then((value) => reply(socket, value), (error) => reply(socket, { exit: 1, output: String(error) }));
-    };
-    socket.on("data", onData);
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => resolve());
-  });
-  return {
-    socketPath,
-    log,
-    async close() {
-      closed = true;
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
+  throw new Error("startBrowserBroker disabled pending isolated worker support");
 }
 
 /** The reviewer's `agent-browser`: a CommonJS Node script that forwards argv and cwd to the broker and relays its reply. It holds no log path. */

@@ -10,10 +10,8 @@ Design:
 - Explicit examples always run and every difference is reported; fuzzing reports the minimal (shrunk) counterexample.
 - Python only for now; the worker protocol (JSON lines) is language-neutral so other workers can be added.
 */
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runProcess } from "../process.js";
 import { DIFFERENTIAL_DRIVER_SOURCE } from "./driver-source.js";
 
 /** Declarative input generator; one key per node (see build_strategy in the driver). */
@@ -192,36 +190,14 @@ export async function writeDriver(workDir: string): Promise<string> {
   return path;
 }
 
-/**
- * The driver needs Hypothesis only when the spec has generators. It is installed into <workDir>/venv,
- * a tool environment separate from the host and from the project venv the coder controls.
- */
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function ensureDriverPython(spec: DifferentialSpec, workDir: string, projectPython: string, hostPython = "python3"): Promise<{ python: string; installLog?: string }> {
-  if (Object.keys(spec.inputs ?? {}).length === 0) return { python: projectPython };
-  const venv = join(workDir, "venv");
-  const python = join(venv, "bin", "python");
-  if (existsSync(python) && (await runProcess(python, ["-c", "import hypothesis"], { cwd: workDir, timeoutMs: 60_000 })).exitCode === 0) return { python };
-  const created = await runProcess(hostPython, ["-m", "venv", venv], { cwd: workDir, timeoutMs: 120_000 });
-  if (created.exitCode !== 0) throw new Error(`could not create the differential tool venv: ${created.output.slice(-1000)}`);
-  const install = await runProcess(python, ["-m", "pip", "install", "--quiet", "--disable-pip-version-check", HYPOTHESIS_REQUIREMENT], { cwd: workDir, timeoutMs: 10 * 60_000 });
-  if (install.exitCode !== 0) throw new Error(`could not install ${HYPOTHESIS_REQUIREMENT} for differential testing: ${install.output.slice(-1500)}`);
-  return { python, installLog: install.output };
+  throw new Error("ensureDriverPython disabled pending isolated worker support");
 }
 
-/** Run base vs candidate. Never throws for behavioral failures; infrastructure errors come back as report.error. */
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function runDifferential(options: DifferentialRunOptions): Promise<DifferentialReport> {
-  const driver = await writeDriver(options.workDir);
-  const specPath = join(options.workDir, "spec.json");
-  await writeFile(specPath, `${JSON.stringify(options.spec, null, 2)}\n`);
-  const reportPath = join(options.workDir, options.reportName ?? "report.json");
-  const driverPython = options.driverPython ?? options.projectPython;
-  const result = await runProcess(driverPython, [driver, "run", "--spec", specPath, "--base", options.baseDir, "--candidate", options.candidateDir, "--out", reportPath, "--python", options.projectPython], {
-    cwd: options.workDir, timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000, env: options.env,
-  });
-  if (!existsSync(reportPath)) {
-    return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver produced no report (exit ${result.exitCode}${result.timedOut ? ", timed out" : ""}): ${result.output.slice(-2000)}` };
-  }
-  return JSON.parse(await readFile(reportPath, "utf8")) as DifferentialReport;
+  throw new Error("runDifferential disabled pending isolated worker support");
 }
 
 /** Shell command that replays one input against both revisions (reproducible counterexample). */

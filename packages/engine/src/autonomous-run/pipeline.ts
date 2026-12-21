@@ -32,7 +32,7 @@ import {
 } from "./prompts.js";
 import { formatDifferentialSpec, normalizeDifferentialSpec, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
-import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
@@ -1125,11 +1125,11 @@ class AutonomousRun {
       // Differential configuration is fixed at planning time; say so instead of silently ignoring new flags on resume.
       if (this.options.differentialSpec !== undefined || this.options.differential === false) await this.emit("differential-options-ignored", "differential flags only apply before planning; this resumed run keeps its original differential configuration");
       if (this.options.repoMap !== undefined || this.options.repoMapTokens !== undefined) await this.emit("repo-map-options-ignored", "repository map flags only apply before planning; this resumed run keeps the map it was planned with");
-      if (this.options.browserReview === false && this.state.frontend && !this.state.frontend.disabledReason) await this.emit("browser-review-options-ignored", "--no-browser-review only applies before planning; this resumed run keeps browser review for its frontend criteria");
+      if (this.state.frontend || this.state.plan.frontend) throw new RunFailure("browser review disabled pending isolated worker support");
       return;
     }
     await this.enter("planning");
-    const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
+    const planner = await this.agent("planner", plannerSystemPrompt(false), ws.dir);
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
@@ -1141,13 +1141,7 @@ class AutonomousRun {
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       this.checkDifferential();
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview, toolingProblem: () => browserToolingProblem(this.options.agentBrowser) });
-      if (frontend) {
-        this.state.frontend = frontend;
-        await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
-          ? `frontend declared but browser review is off: ${frontend.disabledReason}`
-          : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence`);
-      }
+      if (this.state.plan.frontend) throw new RunFailure("browser review disabled pending isolated worker support");
     } finally {
       await planner.dispose();
     }
@@ -1618,63 +1612,16 @@ class AutonomousRun {
       if (this.state.baseSnapshot) probeBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
     }
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
-    // Frontend changes: start the app in the probe copy, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
-    const frontend = this.state.frontend;
-    const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);
-    let browser: Awaited<ReturnType<typeof runBrowserReview>> | undefined;
     let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
-    // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
-      browser = probeRoot && probeDir && browserActive
-        ? await Promise.reject(new RunFailure("browser server and automation commands are disabled until the browser process tree uses the unified OS sandbox", "failed", true))
-        : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
-      const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}`);
       const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect));
-      let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
-      if (!browser) {
-        /*
-        FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
-        The frontend criterion is fixed at planning time; a later round without a browser (a resume with --static-review) must not let frontend criteria pass on code reading alone.
-        */
-        if (browserActive && frontend!.criteria.length) {
-          const unverified = frontend!.criteria.filter((id) => verdict.criteria.find((c) => c.id === id)?.met);
-          if (unverified.length) {
-            await this.emit("browser-evidence-missing", `criteria ${unverified.join(", ")} need browser evidence but this review round has no browser (static review); treated as unmet`, "reviewer");
-            const issue = `Frontend criteria ${unverified.join(", ")} need browser evidence, which a static review cannot provide.`;
-            verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
-          }
-        }
-        return verdict;
-      }
-      // Missing citations go back to the same reviewer once; the coder cannot act on them.
-      const missing = browser.missingEvidence(verdict);
-      if (missing.ids.length) {
-        browser.noteEvidenceRequest(missing.ids);
-        await this.emit("browser-evidence-requested", `criteria ${missing.ids.join(", ")} judged met without verified browser evidence; asking the reviewer to exercise them`, "reviewer");
-        const retry = await this.turn(reviewer, evidenceRequest(missing.issues));
-        let parsed: ReturnType<typeof parseReview> | undefined;
-        try {
-          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect) : undefined;
-          // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
-          if (parsed?.malformed?.length) parsed = undefined;
-        } catch {
-          parsed = undefined;
-        }
-        verdict = mergeEvidenceRetry(verdict, parsed, missing.ids);
-      }
-      // The controller enforces browser evidence: frontend criteria judged met without verified commands, or contradicted by the smoke pass, become unmet.
-      const { verdict: enforced, record } = await browser.finish(verdict);
-      (this.state.browserReviews ??= []).push(record);
-      if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
-      // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
-      return record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
+      return first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
     } finally {
       await reviewer?.dispose();
-      await browser?.stop();
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
     }
   }

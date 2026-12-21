@@ -18,11 +18,9 @@ Independent review fixes:
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
 import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, parseFrontendSpec, resolveAgentBrowser, shortSocketDir, startAppServer, startBrowserBroker, writeBrowserWrapper, writeChromiumLauncher, agentBrowserEnv, type AppServer, type BrowserBroker, type BrowserLogEntry, type BrowserSmoke, type FrontendSpec } from "./browser.js";
+import { join } from "node:path";
+import { checkBrowserEvidence, findChromium, parseFrontendSpec, resolveAgentBrowser, type BrowserLogEntry, type BrowserSmoke, type FrontendSpec } from "./browser.js";
 import { browserReviewAddendum, FRONTEND_CRITERION, type Plan, type ReviewVerdict } from "./prompts.js";
-import { runProcess } from "./process.js";
 
 export interface FrontendState {
   spec?: FrontendSpec;
@@ -130,97 +128,14 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
   return { verdict: downgrade(verdict, ids, issues), downgraded: ids, issues };
 }
 
+// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
 export async function runBrowserReview(options: {
   frontend: FrontendState; probeRoot: string; probeDir: string; runDir: string; runId: string; round: number;
   agentBrowser?: { command: string; args: string[] }; emit: (type: string, message: string) => Promise<void>;
   /** Untrusted-child overrides for the candidate's app server (child-network.ts). */
   serverEnv?: NodeJS.ProcessEnv;
 }): Promise<BrowserReviewSession> {
-  const { frontend, probeRoot, round } = options;
-  const evidenceDir = join(options.runDir, `review-${round}`, "browser");
-  const screenshotDir = join(probeRoot, "screenshots");
-  // A resumed run can repeat a round number: never mix in an earlier attempt's evidence.
-  await rm(evidenceDir, { recursive: true, force: true });
-  await mkdir(evidenceDir, { recursive: true });
-  await mkdir(screenshotDir, { recursive: true });
-  const ab = options.agentBrowser ?? resolveAgentBrowser();
-  const chromium = findChromium();
-  // Sessions are isolated by the per-round socket directory, so short names suffice.
-  const socketDir = await shortSocketDir();
-  // The caller's cleanup runs only once this function returns, so a failed launcher write removes the socket directory itself.
-  const executablePath = chromium ? await writeChromiumLauncher(socketDir, chromium).catch(async (error: unknown) => { await rm(socketDir, { recursive: true, force: true }).catch(() => {}); throw error; }) : undefined;
-  let server: AppServer | undefined;
-  let broker: BrowserBroker | undefined;
-  let wrapper: string | undefined;
-  let error: string | undefined;
-  let smoke: BrowserSmoke | undefined;
-  const base = { ...ab, socketDir, executablePath, writableRoots: [screenshotDir], env: options.serverEnv };
-  const stop = async () => {
-    await broker?.close().catch(() => {});
-    for (const session of ["smoke", "review"]) await runProcess(ab.command, [...ab.args, "--session", session, "close"], { cwd: probeRoot, timeoutMs: 30_000, env: agentBrowserEnv(base) }).catch(() => {});
-    await server?.stop().catch(() => {});
-    await rm(socketDir, { recursive: true, force: true }).catch(() => {});
-  };
-  try {
-    server = await startAppServer(frontend.spec!, options.probeDir, { timeoutMs: 90_000, env: options.serverEnv });
-    // Also next to the probe copy as ../app-url, for scripts the reviewer writes.
-    await writeFile(join(probeRoot, "app-url"), `${server.url}\n`);
-    const smokeConfig = { ...base, session: "smoke", writableRoots: [evidenceDir], recordPath: join(evidenceDir, "smoke-log.jsonl") };
-    const smokeLog: BrowserLogEntry[] = [];
-    smoke = await browserSmoke((...args) => brokerRun(smokeConfig, smokeLog, args, probeRoot), server.url, evidenceDir);
-    if (!smoke.ok) error = smoke.error;
-    broker = await startBrowserBroker({ ...base, session: "review", recordPath: join(evidenceDir, "browser-log.jsonl") });
-    wrapper = await writeBrowserWrapper(join(probeRoot, "bin"), broker.socketPath);
-    await options.emit("browser-smoke", formatSmoke(smoke).split("\n").slice(1).join("; ") || formatSmoke(smoke));
-  } catch (caught) {
-    error = caught instanceof Error ? caught.message : String(caught);
-    await options.emit("browser-review-error", error.slice(0, 500)).catch(() => {});
-  }
-  const smokeText = error ? `The controller could not exercise the app: ${error.slice(0, 1500)}\nEvery frontend criterion is unmet until the app starts and loads.` : formatSmoke(smoke!);
-  let evidenceRequested: number[] | undefined;
-
-  const collectScreenshots = async (log: readonly BrowserLogEntry[]): Promise<string[]> => {
-    const kept: string[] = [...(smoke?.screenshots ?? [])];
-    const sources = new Set<string>(log.filter((e) => e.exit === 0 && e.file && !e.file.startsWith(`${evidenceDir}/`)).map((e) => e.file!));
-    for (const name of await readdir(screenshotDir).catch(() => [] as string[])) if (/\.(png|jpe?g)$/i.test(name)) sources.add(join(screenshotDir, name));
-    let n = 0;
-    for (const source of sources) {
-      // Regular files only: a planted symlink must not copy other files into the run record.
-      const info = await lstat(source).catch(() => undefined);
-      if (!info?.isFile()) continue;
-      const target = join(evidenceDir, `reviewer-${++n}-${basename(source)}`);
-      await copyFile(source, target).catch(() => {});
-      if (existsSync(target)) kept.push(target);
-    }
-    return kept;
-  };
-
-  return {
-    url: server?.url,
-    wrapper,
-    screenshotDir,
-    smokeText,
-    missingEvidence(verdict) {
-      if (error || !server) return { ids: [], issues: [] };
-      const evidence = checkBrowserEvidence(frontend.criteria, verdict.criteria, broker?.log ?? [], server.url, frontend.standardCriterion);
-      return { ids: evidence.downgraded, issues: evidence.issues };
-    },
-    noteEvidenceRequest(ids) {
-      evidenceRequested = ids;
-    },
-    async finish(verdict) {
-      const log = [...(broker?.log ?? [])];
-      const enforced = enforceBrowserEvidence(verdict, frontend, { error, url: server?.url, smoke, log });
-      const record: BrowserReviewRecord = {
-        round, url: server?.url, ...(error ? { error: error.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
-        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length,
-        ...(evidenceRequested ? { evidenceRequested } : {}),
-        downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
-      };
-      return { verdict: enforced.verdict, record };
-    },
-    stop,
-  };
+  throw new Error("runBrowserReview disabled pending isolated worker support");
 }
 
 export function browserReviewAddendumFor(session: BrowserReviewSession, frontend: FrontendState): string {
