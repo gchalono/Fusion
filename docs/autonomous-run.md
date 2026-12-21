@@ -258,7 +258,9 @@ Structured evidence decides the class before wording does. `failureEvidence.basi
 3. `message_text`: wording;
 4. `runtime_guard`: Fusion's own refusal guard (see below).
 
-Policy evidence from any source wins over every other signal. A refusal delivered with a 5xx status, or worded "please retry your request", is still a refusal.
+Explicit policy evidence wins over every other signal: a refusal stop reason, a policy error code, or wording that only a refusal uses ("flagged as potentially violating", "input was flagged for", "requires moderation"). A refusal delivered with a 5xx status, or worded "please retry your request", is still a refusal.
+
+Generic policy words ("usage policy", "content policy", "safety system") also appear in transient errors, such as a rate-limit message that points to a usage policy, or a gateway timeout in an upstream safety system. They count as a refusal only when nothing structured says the failure is transient: no non-policy error code, and no HTTP 408, 429 or 5xx status. A refusal latch on a transient error would otherwise suppress a legitimate retry. The trade-off: a provider that refuses with a 5xx status and only generic wording is treated as transient, so it gets the session's ordinary retries (at most 4 requests) before the run stops with a recoverable failure.
 
 A **policy refusal** is terminal:
 - the event log records `provider-refusal`;

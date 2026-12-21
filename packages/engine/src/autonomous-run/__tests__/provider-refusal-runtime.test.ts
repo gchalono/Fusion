@@ -96,6 +96,20 @@ describe("non-refusal failures keep their retry behavior", () => {
     expect(requests()).toBe(2);
   });
 
+  it("retries a rate limit whose message mentions a usage policy, without latching a refusal", async () => {
+    const { agent, requests } = await guarded([openaiError(429, { message: "Rate limit reached on tokens per min. Please see our usage policy for limits", code: "rate_limit_exceeded" }), ok]);
+    expect((await agent.prompt("task")).text).toBe("done");
+    expect(requests()).toBe(2);
+    expect(agent.refusalGuard?.().refusal).toBeUndefined();
+  });
+
+  it("retries a server error whose text mentions a safety system outage, without latching a refusal", async () => {
+    const { agent, requests } = await guarded([openaiError(502, { message: "upstream safety system timed out" }), ok]);
+    expect((await agent.prompt("task")).text).toBe("done");
+    expect(requests()).toBe(2);
+    expect(agent.refusalGuard?.().refusal).toBeUndefined();
+  });
+
   it("classifies an exhausted transient failure and rate limit from structured evidence, with one request per session attempt", async () => {
     const transient = await guarded([openaiError(503, { message: "Service Unavailable" })]);
     expect((await transient.agent.prompt("task")).failure).toEqual({ failureClass: "network", basis: "http_status", detail: "503" });

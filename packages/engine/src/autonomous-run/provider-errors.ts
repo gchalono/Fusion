@@ -39,7 +39,14 @@ export interface ProviderFailureClassification {
  */
 export const REFUSAL_LATCH = "fn run blocked this provider request: the session already received a provider policy refusal";
 
-const POLICY = /usage polic(y|ies)|content[_ ](management[_ ]|filtering[_ ])?polic(y|ies)|content_filter|content_policy_violation|flagged as (potentially )?(violating|inappropriate|harmful)|input was flagged for|requires moderation|invalid_prompt[\s\S]*(flagged|polic|safety)|safety system|refused to complete the request|provider stopped with: (sensitive|safety|prohibited_content|blocklist|spii|image_safety|image_prohibited_content)\b/i;
+/**
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-08:40:
+ * Refusal wording is split by strength, because a refusal latch suppresses every later request and must not swallow a legitimate retry.
+ * POLICY_EXPLICIT phrasings only appear when a provider refused the request, so they decide on their own.
+ * POLICY_GENERIC words also appear in transient errors ("see our usage policy" in a rate-limit message, a "safety system" gateway timeout), so they count only when no structured evidence says the failure is transient (a non-policy error code, or HTTP 408, 429 or 5xx).
+ */
+const POLICY_EXPLICIT = /content_filter|content_policy_violation|flagged as (potentially )?(violating|inappropriate|harmful)|input was flagged for|requires moderation|invalid_prompt[\s\S]*(flagged|polic|safety)|refused to complete the request|provider stopped with: (sensitive|safety|prohibited_content|blocklist|spii|image_safety|image_prohibited_content)\b/i;
+const POLICY_GENERIC = /usage polic(y|ies)|content[_ ](management[_ ]|filtering[_ ])?polic(y|ies)|safety system/i;
 const AUTH = /no api key|invalid[_ ]api[_ ]key|incorrect api key|api key (is )?(missing|invalid|not valid)|unauthori[sz]ed|authentication|\b401\b|permission denied|\/login to log into/i;
 const CONTEXT = /context[_ ]length[_ ]exceeded|maximum context length|context window|prompt is too long|too many (input )?tokens/i;
 const RATE = /rate.?limit|too many requests|\b429\b|insufficient_quota|exceeded your current quota/i;
@@ -109,14 +116,16 @@ export function classifyProviderFailure(evidence: ProviderFailureEvidence): Prov
   const { status, codes } = structuredError(message);
   const policyCode = codes.find((code) => POLICY_CODES.has(code));
   if (policyCode) return { failureClass: "policy_refusal", basis: "error_code", detail: policyCode };
-  if (POLICY.test(message)) return { failureClass: "policy_refusal", basis: "message_text" };
+  if (POLICY_EXPLICIT.test(message)) return { failureClass: "policy_refusal", basis: "message_text" };
   if (rawLeaf && MALFORMED_STOPS.has(rawLeaf)) return { failureClass: "malformed_response", basis: "stop_reason", detail: evidence.rawStopReason };
   const knownCode = codes.find((code) => CODE_CLASSES[code]);
   if (knownCode) return { failureClass: CODE_CLASSES[knownCode]!, basis: "error_code", detail: knownCode };
+  const transientStatus = status === 408 || status === 429 || (status !== undefined && status >= 500 && status <= 599);
+  if (!transientStatus && POLICY_GENERIC.test(message)) return { failureClass: "policy_refusal", basis: "message_text" };
   // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: only 401 is auth by status alone; a 403 is also how some gateways (OpenRouter moderation) deliver refusals, so it needs auth wording or an auth code.
   if (status === 401) return { failureClass: "auth", basis: "http_status", detail: String(status) };
   if (status === 429) return { failureClass: "rate_limit", basis: "http_status", detail: String(status) };
-  if (status === 408 || (status !== undefined && status >= 500 && status <= 599)) return { failureClass: "network", basis: "http_status", detail: String(status) };
+  if (transientStatus) return { failureClass: "network", basis: "http_status", detail: String(status) };
   if (!message) return { failureClass: "unknown", basis: "none" };
   if (AUTH.test(message)) return { failureClass: "auth", basis: "message_text" };
   if (CONTEXT.test(message)) return { failureClass: "context_exhaustion", basis: "message_text" };
