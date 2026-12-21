@@ -17,6 +17,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   const outcome = state.outcome ?? "in progress";
   lines.push(
     `- **Outcome:** ${outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`,
+    ...(state.provenance ? [`- **Provenance:** engine ${state.provenance.engineVersion ?? "unknown"} @ ${state.provenance.engineRevision}; task sha256 ${state.provenance.taskSha256.slice(0, 16)}…${state.provenance.parentRunId ? `; parent run ${state.provenance.parentRunId}` : ""}${options.forPullRequest ? "" : `; manifest ${state.provenance.manifest}`}`] : []),
     ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}`] : []),
     `- **Run:** \`${state.runId}\``,
     `- **Repository:** ${state.repo}`,
