@@ -97,7 +97,22 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
   const hiddenPaths = clean([...realHomes(env), "/run", ...(spec.hide ?? [])])
     .sort((a, b) => depth(a) - depth(b))
     .filter((path, index, all) => !tmpPaths.some((tmp) => within(path, tmp)) && !all.slice(0, index).some((parent) => within(path, parent)));
-  const hidden = hiddenPaths.map((p) => ["h", p] as const);
+  /*
+  FNXC:AutonomousRunSandbox 2026-12-21-23:30:
+  A binding inside a private tmpfs (the usual case: the workspace lives under the host TMPDIR, which is /tmp) needs its mount-point parents created in that writable tmpfs.
+  Left writable, those parents let a command create files at controller path names (`../ledger`, a symlink's absolute target) inside the sandbox; the host stayed intact, but the worker audit's contract is that every write outside the writable directories fails.
+  So the first directory below the tmpfs root on the way to each binding is covered by an empty tmpfs that is remounted read-only after the bindings, exactly like a hidden directory.
+  */
+  const bound = [...writable, ...clean(spec.readOnly)];
+  const ancestryCovers = bound.flatMap((p) => {
+    const tmp = tmpPaths.find((t) => p !== t && within(p, t));
+    if (!tmp) return [];
+    const cover = join(tmp, relative(tmp, p).split(sep)[0]!);
+    return cover === p ? [] : [cover];
+  });
+  const hidden = [...new Set([...hiddenPaths, ...ancestryCovers])]
+    .filter((path, _index, all) => !all.some((parent) => parent !== path && within(path, parent)))
+    .map((p) => ["h", p] as const);
   const tmpfs = tmpPaths.map((p) => ["t", p] as const);
   const covers = [...hidden, ...tmpfs].sort((a, b) => depth(a[1]) - depth(b[1]));
   return [
@@ -117,6 +132,7 @@ P0="$PATH"
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 SETPRIV=$(command -v setpriv)
 R="$1"; CWD="$2"; shift 2
+HIDDEN=""
 N="$R/new"
 mount --make-rprivate /
 mount -t tmpfs -o mode=0755,size=1m fusion-sandbox "$R"
@@ -135,7 +151,8 @@ while [ "$#" -gt 0 ]; do
   op="$1"; shift
   case "$op" in
     --) break ;;
-    h:*) : ;;
+    h:*) p="$N$<op#h:}"; mkdir -p "$p"; mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev fusion-hidden "$p"; HIDDEN="$HIDDEN$p
+" ;;
     t:*) p="$N$<op#t:}"; mkdir -p "$p"; mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-tmp "$p" ;;
     g:*) p="$N$<op#g:}"; mount -t tmpfs -o size=1m,nosuid,nodev,ro fusion-git "$p" ;;
     w:*) p="$N$<op#w:}"; mkdir -p "$p"; mount --bind "$<op#w:}" "$p"; mount -o remount,bind,nosuid,nodev "$p" ;;
@@ -145,6 +162,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+printf %s "$HIDDEN" | while IFS= read -r p; do mount -o remount,ro,nosuid,nodev "$p" || exit 125; done
 mount -t tmpfs -o mode=0755,size=1m,nosuid fusion-dev "$N/dev"
 for d in @DEVICES@; do if [ -e "/dev/$d" ]; then touch "$N/dev/$d"; mount --bind "/dev/$d" "$N/dev/$d"; fi; done
 mkdir "$N/dev/shm" "$N/dev/pts"

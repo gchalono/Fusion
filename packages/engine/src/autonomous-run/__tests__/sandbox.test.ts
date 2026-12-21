@@ -264,6 +264,23 @@ describe.skipIf(host.kind === "none")(`runSandboxed boundaries (host: ${host.kin
     return runSandboxed(host, command, { cwd: dir, writable: [dir, home] }, { timeoutMs: 20_000, env: sandboxEnv(env, home) });
   };
 
+  it("a workspace under /tmp: its parent and absolute symlink targets are read-only inside, while the workspace and the private /tmp stay writable", async () => {
+    const { root, dir } = repo(mkdtempSync("/tmp/fusion-sbx-under-"));
+    cleanup.push(dirname(root));
+    writeFileSync(join(root, "ledger"), "reserved");
+    symlinkSync(join(root, "ledger"), join(dir, "link"));
+    symlinkSync(join(root, "planted"), join(dir, "dangling"));
+    const result = await runSandboxed(host, [
+      "for t in ../ledger link dangling ../planted " + join(root, "abs") + "; do if printf x > \"$t\" 2>/dev/null; then echo \"WROTE $t\"; fi; done",
+      "printf ok > inside && printf ok > /tmp/private-scratch && echo WRITABLE_OK",
+    ].join("; "), { cwd: dir, writable: [dir] }, { timeoutMs: 20_000, env: sandboxEnv({}, dir) });
+    expect(result.output).not.toContain("WROTE");
+    expect(result.output).toContain("WRITABLE_OK");
+    expect(readFileSync(join(dir, "inside"), "utf8")).toBe("ok");
+    expect(readFileSync(join(root, "ledger"), "utf8")).toBe("reserved");
+    expect(existsSync(join(root, "planted")) || existsSync(join(root, "abs"))).toBe(false);
+  });
+
   it("denies socket creation even on loopback", async () => {
     const result = await run(`python3 -c "
 import socket
