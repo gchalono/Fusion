@@ -204,7 +204,11 @@ export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePat
     AGENT_BROWSER_SOCKET_DIR: config.socketDir,
     ...(config.executablePath ? { AGENT_BROWSER_EXECUTABLE_PATH: config.executablePath } : {}),
     // Review traffic stays local: no Chromium background networking (component updates, safe-browsing, sync).
-    AGENT_BROWSER_ARGS: "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run",
+    // FNXC:AutonomousRun 2026-12-21-08:29:
+    // agent-browser launches Chromium with no start URL, so Chromium opens its default start page, which connects to www.google.com:443 even with background networking disabled.
+    // The trailing about:blank is a positional start URL that replaces that page; the review then navigates to the local app as before.
+    // Entries are comma-split by agent-browser, so every flag must stay a single value (a multi-value --disable-features would break the launch).
+    AGENT_BROWSER_ARGS: "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run,about:blank",
   };
 }
 
