@@ -18,5 +18,6 @@ export type { FakeTurn, FakeToolCall, FakeScriptEntry, FakeRequest, FakeOpenAISe
 export { ensureProxyAwareDispatcher, proxyConfigured } from "./network.js";
 export { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 export { BudgetGuard, BudgetExceededError, BUDGET_REFUSAL } from "./budget.js";
+export { SpendingPolicyError, paidModelReason } from "./spending-policy.js";
 export type { BudgetOptions, BudgetSnapshot, ModelPricing } from "./budget.js";
 export { checkFusionResolution, checkStaleBuild, fusionPreflight, fusionSourceCheckout, collectProvenance, commitTrailers, engineBuildStamp, engineSourceFile, findCheckout, findPackageDir, sanitizeRepo, FusionResolutionError, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
