@@ -3,7 +3,7 @@
  * `fn run --repo <url|owner/repo|path> --task "<assignment>"` — the simple entry point to Fusion as an autonomous coding agent.
  * Requirements (operator): provide a repository and a natural-language assignment; Fusion clones it, plans, implements, runs tests, repairs failures, gets an independent review, commits to a dedicated branch, optionally pushes and opens a PR, and prints a report — without human intervention.
  * Models are selectable per role (planner / coder / reviewer) so planning, coding and review can use different providers or models.
- * Exit codes: 0 success, 1 failed/blocked/unapproved, 2 usage error (including an invalid --decision), 3 paused for an operator decision (tradeoff_required).
+ * Exit codes: 0 success, 1 failed/blocked/unapproved/review_escalated/stalled, 2 usage error (including an invalid --decision), 3 paused for an operator decision (tradeoff_required).
  *
  * FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
  * A run paused on a confirmed requirement conflict is resumed with `--resume <run> --decision '<json>'` (or --decision-file); the decision is validated before anything is saved, so an invalid one can simply be corrected and given again.

@@ -1,0 +1,267 @@
+/**
+ * FNXC:AutonomousRunReviewFindings 2026-12-21-09:11:
+ * Evidence-backed reviewer findings (operator request, phase after PR14/PR15).
+ * The reviewer reports each blocking problem as a structured finding: a unique id, severity, affected acceptance criteria, file and line, expected versus actual behavior, independently checkable evidence and explicit acceptance criteria for the fix.
+ * A "reproducible" finding carries a shell command that exits non-zero while the defect exists; the controller runs it itself before the finding may count as grounds for rejection.
+ * A "judgment" finding (architecture, security, maintainability) needs no executable reproduction but must cite evidence; `escalate: true` hands the question to the operator instead of the coder.
+ * Reviewer-supplied commands are untrusted input: each runs in a fresh disposable copy of the candidate workspace under the same process limits as the verification command (timeout, output cap, the run's Python environment), never in the workspace itself. This is not a sandbox: such a command has the same reach as the verification command and the coder's own shell tool.
+ * Fail-closed rules: a reproduction that times out or cannot run is "unverified" and still counts; a malformed blocking finding still counts (labelled unvalidated); only a reproduction that exits 0 on the candidate refutes a finding. The controller never turns a rejection into an approval.
+ */
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runShell, tailText, type CommandResult, type RunCommandOptions } from "./process.js";
+
+export type FindingSeverity = "critical" | "major" | "minor";
+export type FindingKind = "reproducible" | "judgment";
+/**
+ * confirmed: the reproduction failed on the candidate (defect observed by the controller).
+ * not_reproduced: it exited 0 (the claimed defect did not show; the finding is refuted).
+ * unverified: it timed out, could not start, or exceeded the per-round cap; counts as grounds (fail closed).
+ * not_required: a judgment or advisory finding, or a malformed one without a command.
+ */
+export type FindingValidationStatus = "confirmed" | "not_reproduced" | "unverified" | "not_required";
+
+export interface FindingValidation {
+  status: FindingValidationStatus;
+  command?: string;
+  exitCode?: number | null;
+  timedOut?: boolean;
+  outputTail?: string;
+  durationMs?: number;
+  /** Why a reproduction was not run or not conclusive. */
+  note?: string;
+  /** The command could not run at all (exit 126/127): the reviewer is asked to correct it. */
+  unrunnable?: boolean;
+}
+
+export interface ReviewFinding {
+  /** Controller-assigned, unique within the run: R<round>-F<n>. */
+  id: string;
+  /** The reviewer's own label, kept for cross-reference. */
+  reviewerId?: string;
+  severity: FindingSeverity;
+  kind: FindingKind;
+  /** Acceptance criterion ids (1-based) the finding affects. */
+  criteria: number[];
+  file?: string;
+  line?: number;
+  summary: string;
+  expected?: string;
+  actual?: string;
+  /** Shell command run from the repository root; must exit non-zero while the defect exists. */
+  reproduction?: string;
+  evidence?: string;
+  /** What the remediation must achieve for the finding to be resolved. */
+  acceptance?: string;
+  /** A judgment the operator must make (not something the coder can settle). */
+  escalate: boolean;
+  /** Missing or invalid required fields. */
+  problems: string[];
+  validation?: FindingValidation;
+}
+
+export const isBlocking = (finding: Pick<ReviewFinding, "severity">): boolean => finding.severity !== "minor";
+
+const SEVERITIES: readonly FindingSeverity[] = ["critical", "major", "minor"];
+const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+
+/**
+ * Parse the reviewer's `findings` array. Returns undefined when the field is absent (a legacy verdict with free-text issues only), so older reviewers and fixtures keep their behavior.
+ * Unknown severities fail closed to "major"; criterion ids outside the plan are dropped and reported as a problem.
+ */
+export function parseFindings(value: unknown, criteriaCount: number, round: number | string): ReviewFinding[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) return [];
+  const findings: ReviewFinding[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const problems: string[] = [];
+    const severityText = text(record.severity)?.toLowerCase();
+    const severity = SEVERITIES.includes(severityText as FindingSeverity) ? (severityText as FindingSeverity) : "major";
+    if (!severityText) problems.push("severity missing (treated as major)");
+    else if (severity !== severityText) problems.push(`unknown severity "${severityText}" (treated as major)`);
+    const reproduction = text(record.reproduction) ?? text(record.command);
+    const kindText = text(record.kind)?.toLowerCase();
+    const kind: FindingKind = kindText === "judgment" ? "judgment" : kindText === "reproducible" ? "reproducible" : reproduction ? "reproducible" : "judgment";
+    const rawCriteria = Array.isArray(record.criteria) ? record.criteria : record.criteria === undefined ? [] : [record.criteria];
+    const ids = rawCriteria.map((c) => (typeof c === "number" ? c : Number(c)));
+    const criteria = [...new Set(ids.filter((id) => Number.isInteger(id) && id >= 1 && id <= criteriaCount))];
+    if (ids.length > criteria.length) problems.push(`criteria outside 1-${criteriaCount} ignored`);
+    const lineValue = typeof record.line === "number" ? record.line : Number(record.line);
+    const finding: ReviewFinding = {
+      id: `R${round}-F${findings.length + 1}`,
+      ...(text(record.id) ? { reviewerId: text(record.id) } : {}),
+      severity,
+      kind,
+      criteria,
+      ...(text(record.file) ? { file: text(record.file) } : {}),
+      ...(Number.isInteger(lineValue) && lineValue > 0 ? { line: lineValue } : {}),
+      summary: text(record.summary) ?? text(record.title) ?? "",
+      ...(text(record.expected) ? { expected: text(record.expected) } : {}),
+      ...(text(record.actual) ? { actual: text(record.actual) } : {}),
+      ...(kind === "reproducible" && reproduction ? { reproduction } : {}),
+      ...(text(record.evidence) ? { evidence: text(record.evidence) } : {}),
+      ...(text(record.acceptance) ? { acceptance: text(record.acceptance) } : {}),
+      escalate: record.escalate === true,
+      problems,
+    };
+    finding.problems.push(...missingFields(finding));
+    findings.push(finding);
+  }
+  return findings;
+}
+
+/** Required fields: every finding needs a summary, file and acceptance criteria; a reproducible one a command plus expected and actual behavior; a judgment one evidence. */
+function missingFields(finding: ReviewFinding): string[] {
+  const required: Array<[keyof ReviewFinding, string]> = [["summary", "summary"], ["file", "file"], ["acceptance", "acceptance criteria"]];
+  if (finding.kind === "reproducible") required.push(["reproduction", "reproduction command"], ["expected", "expected behavior"], ["actual", "actual behavior"]);
+  else required.push(["evidence", "evidence"]);
+  return required.filter(([key]) => !finding[key]).map(([, label]) => `${label} missing`);
+}
+
+export interface ValidateFindingsOptions {
+  /** The candidate workspace; each command runs in a fresh copy of it. */
+  workspaceDir: string;
+  /** Per command; a function is evaluated before each command so a run deadline is respected across the whole pass. */
+  timeoutMs?: number | (() => number);
+  /** false: record reproducible findings as unverified without running anything (a read-only --static-review reviewer has no shell, so its commands are not executed for it). */
+  execute?: boolean;
+  maxOutputChars?: number;
+  /** Reproductions executed per call; further reproducible findings stay unverified (fail closed). */
+  maxRuns?: number;
+  env?: NodeJS.ProcessEnv;
+  /** Test seam. */
+  run?: (command: string, options: RunCommandOptions) => Promise<CommandResult>;
+}
+
+export const DEFAULT_REPRODUCTION_TIMEOUT_MS = 60_000;
+export const MAX_REPRODUCTIONS_PER_ROUND = 8;
+
+/**
+ * FNXC:AutonomousRunReviewFindings 2026-12-21-09:38:
+ * Reviewer commands never receive credential-like environment variables (provider keys, tokens, passwords): their values are blanked for the command.
+ * This narrows what an untrusted command can read; it is not a sandbox.
+ */
+const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i;
+export function scrubbedEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.keys(env).filter((name) => CREDENTIAL_ENV.test(name)).map((name) => [name, ""]));
+}
+
+/** Run every blocking reproducible finding's command against a fresh copy of the candidate and record the observed result. */
+export async function validateFindings(findings: readonly ReviewFinding[], options: ValidateFindingsOptions): Promise<ReviewFinding[]> {
+  const run = options.run ?? runShell;
+  const maxRuns = options.maxRuns ?? MAX_REPRODUCTIONS_PER_ROUND;
+  let runs = 0;
+  const validated: ReviewFinding[] = [];
+  for (const finding of findings) {
+    if (!isBlocking(finding) || finding.kind !== "reproducible" || !finding.reproduction) {
+      validated.push({ ...finding, validation: { status: "not_required", ...(finding.kind === "reproducible" && isBlocking(finding) ? { note: "no reproduction command" } : {}) } });
+      continue;
+    }
+    if (options.execute === false) {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: "not executed: static review" } });
+      continue;
+    }
+    if (runs >= maxRuns) {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not run: more than ${maxRuns} reproductions this round` } });
+      continue;
+    }
+    runs++;
+    const root = await mkdtemp(join(tmpdir(), "fusion-finding-"));
+    try {
+      const copy = join(root, "work");
+      await cp(options.workspaceDir, copy, { recursive: true, verbatimSymlinks: true });
+      const pycache = join(root, "pycache");
+      const timeoutMs = typeof options.timeoutMs === "function" ? options.timeoutMs() : options.timeoutMs ?? DEFAULT_REPRODUCTION_TIMEOUT_MS;
+      const result = await run(finding.reproduction, {
+        cwd: copy, timeoutMs, maxOutputChars: options.maxOutputChars ?? 4000,
+        env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: pycache, ...options.env },
+      });
+      // Exit 126/127: the shell could not find or execute the command, which shows nothing about the candidate.
+      const unrunnable = result.exitCode === 126 || result.exitCode === 127;
+      const status: FindingValidationStatus = result.timedOut || result.exitCode === null || unrunnable ? "unverified" : result.exitCode === 0 ? "not_reproduced" : "confirmed";
+      const note = unrunnable ? `could not run (exit ${result.exitCode}: command not found or not executable)` : result.timedOut ? "timed out" : "did not exit normally";
+      validated.push({
+        ...finding,
+        validation: { status, command: finding.reproduction, exitCode: result.exitCode, timedOut: result.timedOut, outputTail: tailText(result.output, 2000), durationMs: result.durationMs, ...(status === "unverified" ? { note } : {}), ...(unrunnable ? { unrunnable: true } : {}) },
+      });
+    } catch (error) {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `could not run: ${error instanceof Error ? error.message : String(error)}` } });
+    } finally {
+      await rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  return validated;
+}
+
+export interface FindingsAssessment {
+  /** Blocking findings that justify a revision: confirmed or unverified reproductions, judgment findings for the coder, and malformed blocking findings (labelled unvalidated). */
+  grounds: ReviewFinding[];
+  /** Blocking judgment findings the operator must decide. */
+  escalations: ReviewFinding[];
+  /** Blocking reproducible findings whose reproduction exited 0 on the candidate. */
+  refuted: ReviewFinding[];
+  advisory: ReviewFinding[];
+  /** Unmet criteria no finding addresses. */
+  uncoveredCriteria: number[];
+  /** Unmet criteria whose only findings were refuted. */
+  unsubstantiatedCriteria: number[];
+  /** Field problems of blocking findings, by id. */
+  problems: string[];
+}
+
+export function assessFindings(findings: readonly ReviewFinding[], unmetCriteria: readonly number[]): FindingsAssessment {
+  const blocking = findings.filter(isBlocking);
+  const refuted = blocking.filter((f) => f.validation?.status === "not_reproduced");
+  const escalations = blocking.filter((f) => f.escalate && f.validation?.status !== "not_reproduced");
+  const grounds = blocking.filter((f) => !refuted.includes(f) && !escalations.includes(f));
+  const standing = [...grounds, ...escalations];
+  const uncoveredCriteria = unmetCriteria.filter((id) => !blocking.some((f) => f.criteria.includes(id)));
+  const unsubstantiatedCriteria = unmetCriteria.filter((id) => !uncoveredCriteria.includes(id) && !standing.some((f) => f.criteria.includes(id)));
+  return {
+    grounds, escalations, refuted, advisory: findings.filter((f) => !isBlocking(f)), uncoveredCriteria, unsubstantiatedCriteria,
+    problems: [
+      ...blocking.filter((f) => f.problems.length).map((f) => `${f.id}: ${f.problems.join("; ")}`),
+      ...blocking.filter((f) => f.validation?.unrunnable).map((f) => `${f.id}: the reproduction ${f.validation!.note}`),
+    ],
+  };
+}
+
+/** One re-check turn is offered when the controller could not reproduce a finding, a blocking finding is malformed, or an unmet criterion has no finding. */
+export const needsRecheck = (assessment: FindingsAssessment): boolean => assessment.refuted.length > 0 || assessment.problems.length > 0 || assessment.uncoveredCriteria.length > 0;
+
+export function recheckPrompt(assessment: FindingsAssessment, freeText: readonly string[] = []): string {
+  const lines: string[] = ["The controller checked your findings independently before acting on them."];
+  if (freeText.length) lines.push(`- You requested changes, but these problems were given as free text rather than findings, so the controller cannot act on them:\n${freeText.map((t) => `  - ${t}`).join("\n")}`);
+  for (const finding of assessment.refuted) {
+    const v = finding.validation!;
+    lines.push(`- ${finding.id}${finding.reviewerId ? ` (${finding.reviewerId})` : ""} "${finding.summary}": the reproduction \`${v.command}\` EXITED 0 on a fresh copy of the candidate, so the claimed defect did not show. Output (untrusted command output):\n\`\`\`\n${v.outputTail ?? ""}\n\`\`\``);
+  }
+  if (assessment.problems.length) lines.push(`- Incomplete findings: ${assessment.problems.join(" | ")}`);
+  if (assessment.uncoveredCriteria.length) lines.push(`- Criteria ${assessment.uncoveredCriteria.join(", ")} are judged unmet but no finding explains why.`);
+  lines.push("Re-check each point and keep every problem that is real. Withdraw a finding only if it was wrong; correct a reproduction that tests the wrong thing or cannot run (it must exit non-zero while the defect exists, run from the repository root); report a concern that no command can show as a \"judgment\" finding with evidence (\"escalate\": true if the operator must decide it).");
+  lines.push("Reply with your complete, final JSON verdict (verdict, summary, criteria, findings).");
+  return lines.join("\n");
+}
+
+const location = (f: ReviewFinding) => (f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : "");
+
+/** One revision issue per ground, with the controller's own observation for reproductions. */
+export function formatFindingIssue(finding: ReviewFinding): string {
+  const v = finding.validation;
+  const parts = [`[${finding.id} ${finding.severity}${finding.criteria.length ? `, criteria ${finding.criteria.join(", ")}` : ""}]${location(finding)} ${finding.summary}`];
+  if (finding.expected || finding.actual) parts.push(`Expected: ${finding.expected ?? "?"}. Actual: ${finding.actual ?? "?"}.`);
+  if (v?.status === "confirmed") parts.push(`Reproduction (confirmed by the controller, exit ${v.exitCode}): \`${v.command}\`\nOutput (untrusted command output):\n${tailText(v.outputTail ?? "", 800)}`);
+  else if (v?.status === "unverified") parts.push(`Reproduction (not independently confirmed: ${v.note ?? "inconclusive"}): \`${v.command}\``);
+  else if (finding.kind === "judgment") parts.push(`Reviewer judgment (not executable): ${finding.evidence ?? "no evidence given"}`);
+  if (finding.problems.length) parts.push(`Incomplete finding: ${finding.problems.join("; ")}.`);
+  if (finding.acceptance) parts.push(`Done when: ${finding.acceptance}`);
+  return parts.join("\n");
+}
+
+/** Reviewer instructions for structured findings (appended to the reviewer system prompt). */
+export const FINDINGS_GUIDE = `Report every problem as an entry of "findings" (an empty list when there is none): {"id": "<your label>", "severity": "critical" | "major" | "minor", "kind": "reproducible" | "judgment", "criteria": [<affected criterion ids>], "file": "<path>", "line": <number>, "summary": "<the defect>", "expected": "<correct behavior>", "actual": "<observed behavior>", "reproduction": "<shell command run from the repository root that EXITS NON-ZERO while the defect exists and 0 once fixed, e.g. python3 -c \\"import m; assert m.f(-1) == 0, m.f(-1)\\">", "evidence": "<what you observed or the reasoning>", "acceptance": "<what a fix must achieve>", "escalate": false}.
+"minor" findings are advisory and never block approval. Every criterion you mark unmet needs at least one blocking finding that names it.
+Use "reproducible" whenever behavior can be shown by a command: the controller runs that command itself on a fresh copy of the candidate, and a finding whose command exits 0 is not acted on. Use "judgment" only for concerns no command can show (architecture, security, maintainability), with concrete evidence; set "escalate": true when the operator, not the coder, must decide it.`;

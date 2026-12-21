@@ -4,6 +4,7 @@
  * It states measured facts only: verification commands and exit codes the controller observed, reviewer verdicts, files changed, provider-reported usage. It never claims success the controller did not verify.
  */
 import type { RunState } from "./pipeline.js";
+import type { ReviewFinding } from "./findings.js";
 import { effectiveEscalations } from "./reasoning.js";
 
 function usd(value: number): string {
@@ -58,12 +59,27 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunStagnation 2026-12-21-09:35: a stalled run states which loop stopped, the kind of stall and the hashes, rounds or commands behind it.
+  if (state.stagnation) {
+    lines.push("## Stagnation", "", `- **${state.stagnation.kind}** in the ${state.stagnation.phase} loop: ${state.stagnation.message}`, ...state.stagnation.evidence.map((e) => `  - ${e}`), "");
+  }
+
   lines.push("## Independent review", "");
   if (state.reviews.length === 0) lines.push("No review was performed.");
   for (const r of state.reviews) {
     lines.push(`- round ${r.round}: **${r.verdict}** — ${r.summary || "(no summary)"}`);
     if (r.conflictGenuine !== undefined) lines.push(`  - coder's conflict claim ${r.conflictGenuine ? "CONFIRMED" : "refuted"}: ${r.conflictAssessment ?? "(no assessment)"}`);
-    r.issues.forEach((issue) => lines.push(`  - ${issue}`));
+    // FNXC:AutonomousRunReviewFindings 2026-12-21-09:16: structured rounds list every finding with the controller's validation, so false positives and unvalidated judgments are visible; legacy rounds keep their free-text issues.
+    if (r.findings) {
+      if (r.escalation) lines.push(`  - **escalated to the operator:** ${r.escalation}`);
+      if (r.recheck) lines.push("  - the reviewer was asked to re-check refuted or incomplete findings once");
+      r.findings.forEach((f) => lines.push(`  - \`${f.id}\` ${f.severity} ${f.kind}${f.escalate ? " (escalate)" : ""}${f.criteria.length ? `, criteria ${f.criteria.join(", ")}` : ""}${f.file ? `, ${f.file}${f.line ? `:${f.line}` : ""}` : ""}: ${f.summary} — ${validationText(f)}`));
+      if (r.falsePositives?.length) lines.push(`  - false positives (reproduction exited 0 on the candidate): ${r.falsePositives.map((f) => `\`${f.id}\` \`${f.validation?.command ?? ""}\``).join(", ")}`);
+      if (r.verdict === "revise" && !r.escalation) r.issues.filter((issue) => !issue.startsWith("[")).forEach((issue) => lines.push(`  - ${issue.split("\n")[0]}`));
+    } else {
+      if (r.issues.length) lines.push("  - free-text issues (no structured findings; not independently validated):");
+      r.issues.forEach((issue) => lines.push(`  - ${issue}`));
+    }
   }
   const criteria = state.plan?.acceptanceCriteria ?? [];
   const last = state.reviews[state.reviews.length - 1];
@@ -174,4 +190,15 @@ function evidenceNote(evidence: RunState["failureEvidence"]): string {
   if (evidence.retriesSuppressed) parts.push(`runtime retries suppressed: ${evidence.retriesSuppressed}`);
   if (evidence.requestsBlocked) parts.push(`requests blocked before transport: ${evidence.requestsBlocked}`);
   return `; ${parts.join("; ")}`;
+}
+
+function validationText(f: ReviewFinding): string {
+  const v = f.validation;
+  if (!v) return "not validated";
+  switch (v.status) {
+    case "confirmed": return `confirmed by the controller (\`${v.command}\` exit ${v.exitCode})`;
+    case "not_reproduced": return `not reproduced (\`${v.command}\` exit 0)`;
+    case "unverified": return `unverified (${v.note ?? "inconclusive"}; counted as grounds)`;
+    default: return f.severity === "minor" ? "advisory" : f.problems.length ? `not validated: ${f.problems.join("; ")}` : "reviewer judgment (no executable reproduction)";
+  }
 }

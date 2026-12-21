@@ -347,6 +347,38 @@ Limitations:
 - If the planner's start command is wrong, every frontend criterion fails, and the coder is asked to fix it.
 - Console errors are enforced as they are found. Errors that the existing app already produced are not separated out.
 
+## Evidence-backed review findings (`review_escalated`)
+
+The reviewer reports problems as structured **findings**, each with a controller-assigned id (`R<round>-F<n>`), severity (`critical`, `major`, or advisory `minor`), affected acceptance criteria, file and line, expected versus actual behavior, independently checkable evidence and acceptance criteria for the fix. Every criterion judged unmet needs a blocking finding that names it.
+
+- **Reproducible** findings carry a shell command that exits non-zero while the defect exists. The controller runs it itself, in a fresh disposable copy of the candidate (never the workspace, never the reviewer's probe copy), with a 60 s timeout, a capped output and the run's Python environment, at most 8 per round. Exit ≠ 0 → `confirmed`; exit 0 → `not_reproduced` (refuted, recorded as a false positive, not acted on); timeout → `unverified`, which still counts (fail closed); exit 126/127 (command not found or not executable) → `unverified` and the reviewer is asked to correct it. Variables whose names look like credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH`) are blanked for these commands. Under `--static-review` reviewer commands are never executed; their findings stay `unverified`.
+- **Judgment** findings (architecture, security, maintainability) need evidence but no command. They go to the coder like confirmed findings unless the reviewer sets `"escalate": true`, which hands the question to the operator.
+- A malformed blocking finding still counts, labelled as not validated, and an unmet criterion with no finding counts as an unexplained reviewer judgment: incomplete reporting never weakens a rejection.
+- When a finding is refuted or incomplete, an unmet criterion has no finding, or the reviewer rejects with only free-text issues, the same reviewer gets **one** re-check turn with the controller's observations (command, exit code, output) and answers with its final verdict. Re-check findings are numbered `R<round>r-F<n>`.
+- The coder receives only the grounds, each with the controller's observed output and the acceptance criteria. An approval that lists a confirmed blocking finding becomes a revision.
+- An escalated judgment finding always ends the run for the operator, even beside other grounds (fixing those cannot settle it), unless a confirmed requirement conflict explains every unmet criterion, in which case the run pauses as `tradeoff_required`. A rejection left with no substantiated grounds ends the run as **`review_escalated`** (exit 1): the change is committed locally and never pushed, and the report lists every finding with its validation and any free-text issues. The controller never turns a rejection into an approval, and the run is not resumable beyond finishing the local commit.
+- A browser-evidence downgrade or a failing differential is a controller-observed ground: it overrides an unsubstantiated-rejection escalation (the coder gets the ground) but not a judgment escalation.
+
+Reviewer commands are **untrusted input**, but this is not a sandbox: a command runs with the same privileges and network as the verification command and the coder's own shell tool. The disposable copy only protects the workspace that is committed. Verdicts without a `findings` field (older reviewers) keep the previous free-text behavior, labelled unstructured in the report.
+
+## Stagnation detection (`stalled`)
+
+Repair and review loops stop early, with a diagnostic, when they stop making measurable progress instead of using every remaining repair and review round:
+
+| Kind | Loop | Detected when |
+|---|---|---|
+| `unchanged_patch` | repair, review | a revision turn leaves the full binary diff against the base identical (SHA-256) while the reviewer still rejects; in the repair loop the failure signature must also be unchanged (an install, build or codegen changes no tracked file but can move the failure on) |
+| `oscillating_patch` | repair, review | the diff returns to one an earlier attempt or round already had (repair loop: with the same failure) |
+| `repeated_test_failure` | repair | three consecutive failing verifications with the same normalized failure signature (durations, timestamps, addresses and temp paths ignored) despite different patches |
+| `repeated_findings` | review | the same substantiated finding in three consecutive rounds: a reproduction counts only when the controller confirmed it, keyed by command, file and its normalized output; a judgment by file and summary |
+| `no_progress` | review | open problems (unmet criteria plus substantiated findings, or free-text issues) do not decrease across three consecutive rejecting rounds |
+
+A stall ends the run as **`stalled`** (exit 1), and `stalled.kind`, the loop and the evidence appear in the report. A review-loop stall commits locally and never pushes; a repair-loop stall commits nothing. A stalled run is not resumable (beyond finishing the local commit of a review stall), because resuming would repeat the same loop. Detection never approves, retries or changes a verdict. Repair attempts are saved with the loop cursor, so detection continues across `--resume`.
+
+Stagnation complements the existing interventions instead of preempting them: a round that judged a conflict claim is never a stall (the coder has not yet seen the refutation), and `repeated_findings` / `no_progress` fire only after the one redesign round has been tried and while the review is not converging by the grace rule. Limitation: differential reports embed generated inputs, so `repeated_test_failure` rarely fires for the differential; such loops are still bounded by `--max-repairs`.
+
+The candidate diff is never truncated: approval fingerprints, stagnation, the reviewer's view and `changes.patch` all use the whole diff (before this, git output was capped at the last 20,000 characters, hiding early files of a large change).
+
 ## Requirement conflicts (`tradeoff_required`)
 
 Some assignments contain requirements that no reasonable implementation can satisfy together (for example "remove the catastrophic backtracking" and "keep every existing match result" when one degenerate input only matched because of the backtracking). Instead of ending such a run as an ordinary failure, `fn run` can pause it for a decision:
