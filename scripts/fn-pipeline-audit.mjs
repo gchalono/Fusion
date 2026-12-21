@@ -2,7 +2,7 @@ import {src} from "./fn-audit-loader.mjs";
 import assert from "node:assert/strict";
 import {registerHooks} from "node:module";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from "node:fs";
+import {existsSync,symlinkSync,mkdtempSync,rmSync,writeFileSync,mkdirSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 registerHooks({resolve(s,c,n){
@@ -47,6 +47,20 @@ try{
     console.log(runId,state.outcome,state.failureReason,state.approval?.tree,state.budget?.reservations,calls);
     return state;
   };
+  const sibling=join(options.runsRoot,"sibling","repo");
+  mkdirSync(sibling,{recursive:true});
+  symlinkSync(sibling,join(dir,"alias"));
+  for(const [id,path] of [["inside",join(sibling,"ledger")],["alias",join(dir,"alias","ledger")]]) {
+    await assert.rejects(run(id,{budget:{...options.budget,ledgerPath:path},sourceScope:undefined}),/ledger must be outside/);
+    assert.equal(existsSync(path),false);
+  }
+  const shared=join(dir,"shared");
+  assert.equal((await run("pinned",{budget:{...options.budget,ledgerPath:shared},sourceScope:undefined})).outcome,"failed");
+  for(const ledgerPath of [undefined,join(dir,"other")]){
+    await assert.rejects(run("pinned",{budget:{...options.budget,ledgerPath}}),/ledger binding/);
+  }
+  assert.equal(calls,0);
+  console.log("PASS sibling ledger, symlink alias and changed or missing resume ledger rejected");
   assert.equal((await run("missing",{sourceScope:undefined})).outcome,"failed");
   assert.equal(calls,0);
   const absent=await run("absent",{sourceScope:{...scope,checks:[]}});

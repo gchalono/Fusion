@@ -10,10 +10,10 @@
  * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -547,16 +547,47 @@ async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; wh
   if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
 }
 
+// FNXC:AutonomousRunBudget 2026-12-21-22:03: A ledger in another worker checkout is writable by that job.
+// Pin the canonical authority before the first lease. An interrupted or missing binding must never reset shared spend.
+function bindLedger(runDir: string, ledgerPath: string | undefined): string | undefined {
+  const controller = realpathSync.native(runDir);
+  const root = dirname(controller);
+  const binding = join(controller, "ledger-binding.json");
+  let ledger: string | undefined;
+  if (ledgerPath !== undefined) {
+    const absolute = resolve(ledgerPath);
+    ledger = join(realpathSync.native(dirname(absolute)), basename(absolute));
+    const file = lstatSync(ledger, { throwIfNoEntry: false });
+    if (!ledgerPath || ledger === root || ledger.startsWith(root + "/") || /^\/(bin|lib64?|usr|proc|sys|dev)(\/|$)/.test(ledger) ||
+        (file && (!file.isFile() || file.nlink !== 1))) {
+      throw new SpendingPolicyError("ledger must be outside the runs directory and worker runtimes, in a trusted directory without links");
+    }
+  }
+  const expected = JSON.stringify({ ledger: ledger ?? null });
+  if (!existsSync(binding)) {
+    if (existsSync(join(controller, "budget.json"))) throw new SpendingPolicyError("missing original ledger binding");
+    writeFileSync(binding, expected, { flag: "wx", mode: 0o600 });
+  }
+  if (!lstatSync(binding).isFile() || readFileSync(binding, "utf8") !== expected ||
+      (ledger && existsSync(join(controller, "budget.json")) && !existsSync(ledger))) {
+    throw new SpendingPolicyError("resume must preserve the original ledger binding and ledger file");
+  }
+  return ledger;
+}
+
 export async function runAutonomousTask(requested: AutonomousRunOptions): Promise<AutonomousRunResult> {
   for (const n of [requested.maxRepairIterations, requested.maxReviewRounds, requested.maxToolCallsPerTurn]) {
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error("invalid autonomous loop limit");
   }
   const runsRoot = requested.runsRoot ?? defaultRunsRoot();
   const runId = requested.runId ?? newRunId(requested.task);
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
   const runDir = join(runsRoot, runId);
+  if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
   const prior = existing ? await loadRunState(runDir) : undefined;
+  if (prior && (prior.runId !== runId || resolve(prior.runDir) !== resolve(runDir))) throw new Error("run directory identity changed");
   // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
   if (prior && !prior.interrupt && prior.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${prior.runId} was ended by the operator's rejection of requirement conflict ${prior.decisions.at(-1)!.interruptId}; start a new run instead`);
   if (prior?.interrupt && requested.decision === undefined) throw new DecisionError(`run ${prior.runId} is waiting for an operator decision on requirement conflict ${prior.interrupt.id}; see ${join(runDir, "tradeoff.md")} and resume with --decision`);
@@ -681,6 +712,7 @@ class AutonomousRun {
     if (options.budget) {
       const budgetOptions: BudgetOptions = {
         ...options.budget,
+        ledgerPath: bindLedger(state.runDir, options.budget.ledgerPath),
         ...(options.models?.planner ? { authorizedModel: `${options.models.planner.provider}/${options.models.planner.modelId}` } : {}),
         runRecordPath: join(state.runDir, "budget.json"),
       };
