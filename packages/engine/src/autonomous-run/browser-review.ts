@@ -133,6 +133,8 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
 export async function runBrowserReview(options: {
   frontend: FrontendState; probeRoot: string; probeDir: string; runDir: string; runId: string; round: number;
   agentBrowser?: { command: string; args: string[] }; emit: (type: string, message: string) => Promise<void>;
+  /** Untrusted-child overrides for the candidate's app server (child-network.ts). */
+  serverEnv?: NodeJS.ProcessEnv;
 }): Promise<BrowserReviewSession> {
   const { frontend, probeRoot, round } = options;
   const evidenceDir = join(options.runDir, `review-${round}`, "browser");
@@ -160,7 +162,7 @@ export async function runBrowserReview(options: {
     await rm(socketDir, { recursive: true, force: true }).catch(() => {});
   };
   try {
-    server = await startAppServer(frontend.spec!, options.probeDir, { timeoutMs: 90_000 });
+    server = await startAppServer(frontend.spec!, options.probeDir, { timeoutMs: 90_000, env: options.serverEnv });
     // Also next to the probe copy as ../app-url, for scripts the reviewer writes.
     await writeFile(join(probeRoot, "app-url"), `${server.url}\n`);
     const smokeConfig = { ...base, session: "smoke", writableRoots: [evidenceDir], recordPath: join(evidenceDir, "smoke-log.jsonl") };

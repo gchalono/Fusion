@@ -7,7 +7,7 @@
  * - A cumulative ledger file lets several runs (retries) share one authorization; it is rewritten on every change so a crash still leaves the spend recorded.
  * This is not a provider-side hard cap or billing measurement; prices are operator-supplied.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface ModelPricing {
@@ -107,6 +107,84 @@ function writeAtomic(path: string, value: unknown): void {
   renameSync(tmp, path);
 }
 
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-11:07:
+ * Audit finding "concurrent budget over-authorization" (independently reproduced): each guard read the shared ledger once at start-up, so two runs started together each saw the whole ceiling as available and could both spend it; ledger writes were unlocked read-modify-write, so concurrent settlements lost each other's spend.
+ * Every reservation, settlement and refusal now holds an exclusive lock file (`<ledger>.lock`, created with O_EXCL) and re-reads the other runs' committed and pending spend before deciding, so all runs sharing a ledger share one ceiling.
+ * A lock whose holder process is gone (same host) or that is older than LOCK_STALE_MS is taken over; a live holder is waited for up to LOCK_WAIT_MS, after which the request is refused rather than sent without the lock.
+ * Known limit: lock files are host-local; runs on different machines must not share one ledger file over a network filesystem.
+ */
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 10_000;
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export class BudgetLockError extends Error {
+  constructor(message: string) {
+    super(`${BUDGET_REFUSAL}: out of budget: ${message}`);
+    this.name = "BudgetLockError";
+  }
+}
+
+/** Run `fn` while holding the exclusive lock for the ledger at `path`. */
+export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_MS): T {
+  const lock = `${path}.lock`;
+  mkdirSync(dirname(path), { recursive: true });
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      const fd = openSync(lock, "wx", 0o600);
+      writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      closeSync(fd);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    let raw = "";
+    let ageMs = 0;
+    try {
+      raw = readFileSync(lock, "utf8");
+      ageMs = Date.now() - statSync(lock).mtimeMs;
+    } catch {
+      continue; // released between our attempt and the read
+    }
+    let holder: number | undefined;
+    try {
+      holder = (JSON.parse(raw) as { pid?: number }).pid;
+    } catch {
+      holder = undefined; // being written; judged by age only
+    }
+    if ((holder !== undefined && !processAlive(holder)) || ageMs > LOCK_STALE_MS) {
+      // Take over a stale lock only if it is still the one we judged stale.
+      try {
+        if (readFileSync(lock, "utf8") === raw) unlinkSync(lock);
+      } catch {
+        // gone already
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) throw new BudgetLockError(`the budget ledger ${path} is locked by process ${holder ?? "?"}; refusing the request rather than spending without the lock`);
+    sleepSync(5);
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lock);
+    } catch {
+      // already removed
+    }
+  }
+}
+
 function readLedger(path: string, ceiling: number): LedgerFile {
   if (!existsSync(path)) return { ceilingUsd: ceiling, runs: {} };
   const parsed = JSON.parse(readFileSync(path, "utf8")) as LedgerFile;
@@ -119,15 +197,16 @@ export class BudgetGuard {
   private nextId = 1;
   private settledCount = 0;
   private refusedCount = 0;
-  readonly limitUsd: number;
-  readonly priorLedgerUsd: number;
+  private limit: number;
+  private prior = 0;
+  /** True while this guard holds the ledger lock (persist then writes without re-locking). */
+  private locked = false;
   private abandoned = 0;
   private abandonedUsd = 0;
 
   constructor(readonly options: BudgetOptions, private readonly runId: string, onChange?: (snapshot: BudgetSnapshot) => void) {
     this.onChange = onChange;
-    let prior = 0;
-    let limit = options.maxCostUsd;
+    this.limit = Math.max(0, options.maxCostUsd);
     const carried = options.runRecordPath && existsSync(options.runRecordPath) ? (JSON.parse(readFileSync(options.runRecordPath, "utf8")) as RunRecord) : undefined;
     if (carried) {
       const open = Math.max(0, carried.reservations - carried.settled);
@@ -138,21 +217,55 @@ export class BudgetGuard {
       this.abandoned = (carried.abandoned ?? 0) + open;
       this.abandonedUsd = (carried.abandonedUsd ?? 0) + carried.pendingUsd;
     }
-    if (options.ledgerPath) {
-      const ceiling = options.ledgerCeilingUsd ?? options.maxCostUsd;
-      const ledger = readLedger(options.ledgerPath, ceiling);
-      // Spend already recorded for this run id (a resume) still counts against this run; the higher of the ledger and the run's own record wins.
-      const own = ledger.runs[runId];
-      this.committed = Math.max(this.committed, own ? own.committedUsd + own.pendingUsd : 0);
-      prior = Object.entries(ledger.runs).filter(([id]) => id !== runId).reduce((sum, [, r]) => sum + r.committedUsd + r.pendingUsd, 0);
-      limit = Math.min(limit, Math.min(ceiling, ledger.ceilingUsd) - prior);
-    }
-    this.priorLedgerUsd = prior;
-    this.limitUsd = Math.max(0, limit);
     if (!(options.pricing.inputPer1M >= 0 && options.pricing.outputPer1M >= 0)) throw new Error("budget pricing must be non-negative");
     if (!Number.isInteger(options.maxOutputTokensPerCall) || options.maxOutputTokensPerCall <= 0) throw new Error("maxOutputTokensPerCall must be a positive integer");
-    // Record the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
-    if (carried && carried.reservations > carried.settled) this.persist();
+    this.locking(() => {
+      if (options.ledgerPath) {
+        // Spend already recorded for this run id (a resume) still counts against this run; the higher of the ledger and the run's own record wins.
+        const own = readLedger(options.ledgerPath, this.ledgerCeiling()).runs[runId];
+        this.committed = Math.max(this.committed, own ? own.committedUsd + own.pendingUsd : 0);
+      }
+      this.refreshLedger();
+      // Record the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
+      if (carried && carried.reservations > carried.settled) this.persist();
+    });
+  }
+
+  private ledgerCeiling(): number {
+    return this.options.ledgerCeilingUsd ?? this.options.maxCostUsd;
+  }
+
+  /** Run `fn` holding the ledger lock (a no-op wrapper without a ledger or when already held). */
+  private locking<T>(fn: () => T): T {
+    const { ledgerPath } = this.options;
+    if (!ledgerPath || this.locked) return fn();
+    return withLedgerLock(ledgerPath, () => {
+      this.locked = true;
+      try {
+        return fn();
+      } finally {
+        this.locked = false;
+      }
+    });
+  }
+
+  /** Re-read the other runs' committed and pending spend; this run's limit is what the shared ceiling leaves of it. Call with the lock held. */
+  private refreshLedger(): void {
+    const { ledgerPath } = this.options;
+    if (!ledgerPath) return;
+    const ledger = readLedger(ledgerPath, this.ledgerCeiling());
+    this.prior = Object.entries(ledger.runs).filter(([id]) => id !== this.runId).reduce((sum, [, r]) => sum + r.committedUsd + r.pendingUsd, 0);
+    this.limit = Math.max(0, Math.min(this.options.maxCostUsd, Math.min(this.ledgerCeiling(), ledger.ceilingUsd) - this.prior));
+  }
+
+  /** This run's limit as of the last ledger read: its own cap, reduced by what other runs sharing the ledger have committed or reserved. */
+  get limitUsd(): number {
+    return this.limit;
+  }
+
+  /** Other runs' committed and pending spend as of the last ledger read. */
+  get priorLedgerUsd(): number {
+    return this.prior;
   }
 
   private onChange?: (snapshot: BudgetSnapshot) => void;
@@ -194,6 +307,13 @@ export class BudgetGuard {
 
   /** Reserve worst-case cost for one request, or refuse it. */
   reserve(estimatedInputTokens: number, maxOutputTokens: number): Reservation {
+    return this.locking(() => {
+      this.refreshLedger();
+      return this.reserveLocked(estimatedInputTokens, maxOutputTokens);
+    });
+  }
+
+  private reserveLocked(estimatedInputTokens: number, maxOutputTokens: number): Reservation {
     const r = this.rates(estimatedInputTokens);
     // Any input token may be billed as a cache write, so reserve at the higher of the two rates.
     const usd = (estimatedInputTokens * Math.max(r.input, r.cacheWrite) + maxOutputTokens * r.output) / 1_000_000;
@@ -222,6 +342,10 @@ export class BudgetGuard {
    * Replace the oldest pending reservation with actual cost. Without usage the reservation is kept in full (the provider may still bill an errored request).
    */
   settle(usage: SettleUsage | undefined, reservationId?: number): number {
+    return this.locking(() => this.settleLocked(usage, reservationId));
+  }
+
+  private settleLocked(usage: SettleUsage | undefined, reservationId?: number): number {
     const id = reservationId ?? [...this.pending.keys()][0];
     if (id === undefined) return 0;
     const reservation = this.pending.get(id);
@@ -244,7 +368,8 @@ export class BudgetGuard {
       writeAtomic(runRecordPath, { committedUsd, pendingUsd, reservations, settled, refused, ...(abandoned ? { abandoned, abandonedUsd } : {}) } satisfies RunRecord);
     }
     if (!ledgerPath) return;
-    const ledger = readLedger(ledgerPath, this.options.ledgerCeilingUsd ?? this.options.maxCostUsd);
+    // Called with the lock held (reserve, settle, construction), so this read-modify-write cannot lose another run's update.
+    const ledger = readLedger(ledgerPath, this.ledgerCeiling());
     ledger.runs[this.runId] = { committedUsd: snapshot.committedUsd, pendingUsd: snapshot.pendingUsd, updatedAt: new Date().toISOString() };
     writeAtomic(ledgerPath, ledger);
   }

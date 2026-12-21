@@ -10,7 +10,7 @@
  * - Commands run on the host with the operator's permissions; this is not a sandbox for hostile repositories.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,12 +18,15 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest, findOpenPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
+import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
+import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
+import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  codingPrompt, compactionAnchor, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
@@ -36,7 +39,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { changedFiles, commitAll, diffAgainstBase, diffFingerprint, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, commitAll, commitApprovedPatch, commitFingerprint, diffAgainstBase, diffFingerprint, git, gitOk, mirrorDeliveredCommit, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -128,6 +131,8 @@ export interface VerificationRecord {
   passed: boolean;
   durationMs: number;
   outputTail: string;
+  /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
+  noTests?: boolean;
 }
 
 export interface ReviewRecord {
@@ -323,6 +328,16 @@ function effectiveFailureClass(state: Pick<RunState, "failureRecoverable" | "fai
   return undefined;
 }
 
+/** The role models a stored run recorded ("provider/model", or "default"), for the spending policy of a resume. */
+function storedModels(runDir: string): AutonomousRunOptions["models"] {
+  try {
+    const stored = (JSON.parse(readFileSync(join(runDir, "state.json"), "utf8")) as { models?: Record<string, string> }).models ?? {};
+    return Object.fromEntries(Object.entries(stored).filter(([, ref]) => ref.includes("/")).map(([role, ref]) => [role, { provider: ref.slice(0, ref.indexOf("/")), modelId: ref.slice(ref.indexOf("/") + 1) }]));
+  } catch {
+    return undefined;
+  }
+}
+
 /** A `--resume` of a run that may not continue; thrown before anything is saved. */
 /** Controller-observed grounds override only an unsubstantiated-rejection escalation; a judgment escalation stays for the operator. */
 function clearUnsubstantiated(v: ReviewVerdict): Pick<ReviewVerdict, "escalation" | "escalationKind"> {
@@ -486,6 +501,8 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
   const runsRoot = options.runsRoot ?? defaultRunsRoot();
   const runId = options.runId ?? newRunId(options.task);
   const runDir = join(runsRoot, runId);
+  // A resume without model flags runs on the models recorded at the start.
+  assertSpendingPolicy({ ...options, models: options.models ?? storedModels(runDir) });
   await mkdir(runDir, { recursive: true });
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
@@ -678,6 +695,7 @@ class AutonomousRun {
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
+      env: this.childEnv(),
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -748,6 +766,7 @@ class AutonomousRun {
         await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
       }
       await this.recordProvenance();
+      await this.startIsolation();
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
@@ -776,6 +795,7 @@ class AutonomousRun {
     } finally {
       this.restoreEnv?.();
       await this.coder?.dispose();
+      await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
     }
@@ -786,6 +806,34 @@ class AutonomousRun {
   }
 
   private restoreEnv?: () => void;
+  private egress?: EgressFilter;
+  private childHome?: string;
+
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-21-11:26:
+   * Every process that runs candidate or agent-chosen code (coder/reviewer shells, install, verify, reviewer reproductions, the differential driver, the frontend server) gets untrustedChildEnv: credentials blanked, a per-run scratch HOME, and proxy variables pointing at a local filter that refuses model-provider hosts.
+   * Fails closed: a run whose filter cannot start does not run untrusted code.
+   * This restricts; it is not a sandbox (see child-network.ts and docs/autonomous-run.md).
+   */
+  private async startIsolation(): Promise<void> {
+    this.childHome = join(this.runDir, "child-home");
+    await mkdir(this.childHome, { recursive: true });
+    const env = process.env;
+    const upstream = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || undefined;
+    try {
+      this.egress = await startEgressFilter({
+        upstream, noProxy: env.NO_PROXY || env.no_proxy, deny: customProviderHosts(),
+        onRefusal: (refusal) => void this.emit("egress-refused", `refused a command's request to ${refusal.host}: model providers are reachable only by the controller, inside the spending ceiling`),
+      });
+    } catch (error) {
+      throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
+    }
+  }
+
+  /** Environment overrides for untrusted children; recomputed per spawn because the Python venv activation edits process.env. */
+  private childEnv(): NodeJS.ProcessEnv {
+    return untrustedChildEnv({ filter: this.egress, home: this.childHome });
+  }
   private provenance?: ProvenanceManifest;
 
   private get provenancePath(): string {
@@ -947,6 +995,7 @@ class AutonomousRun {
       this.state.plan = parsePlan(result.text, this.state.task);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
+      await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
       const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview, toolingProblem: () => browserToolingProblem(this.options.agentBrowser) });
@@ -1065,9 +1114,21 @@ class AutonomousRun {
     const key = (await git(ws.dir, ["hash-object", ...["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"].filter((f) => existsSync(join(ws.dir, f)))])).output;
     if (key === this.installedManifestKey) return;
     await this.emit("install", this.state.installCommand);
-    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000 });
+    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000, env: this.childEnv() });
     this.installedManifestKey = key;
     if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
+  }
+
+  /**
+   * FNXC:AutonomousRunProbes 2026-12-21-11:14:
+   * A planner-proposed or detected verify command that only sets an exit status (`true`, `exit 0`, `echo ok`) would pass any candidate; it is dropped and the run proceeds as if none existed (the reviewer judges tests itself, and is told so).
+   * An operator's --verify is trusted as given.
+   */
+  private async rejectTrivialVerifyCommand(): Promise<void> {
+    const command = this.state.verifyCommand;
+    if (!command || this.options.verifyCommand !== undefined || !isTrivialCommand(command)) return;
+    this.state.verifyCommand = undefined;
+    await this.emit("verify-rejected", `\`${command}\` only sets an exit status and cannot verify anything; continuing without automated verification`);
   }
 
   private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
@@ -1076,6 +1137,7 @@ class AutonomousRun {
       const inspection = await inspectRepository(ws.dir);
       this.state.verifyCommand = inspection.detectedVerifyCommand ?? detectCommands(inspection.files, inspection.manifests).verify;
       this.state.installCommand ??= inspection.detectedInstallCommand;
+      await this.rejectTrivialVerifyCommand();
       if (!this.state.verifyCommand) return undefined;
       await this.emit("verify-detected", this.state.verifyCommand);
     }
@@ -1083,11 +1145,15 @@ class AutonomousRun {
     // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
     const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
     const result: CommandResult = await runShell(this.state.verifyCommand, {
-      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { PYTHONPYCACHEPREFIX: pycache },
+      cwd: ws.dir, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
     }).finally(() => rm(pycache, { recursive: true, force: true }));
+    // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command: this.state.verifyCommand, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut, durationMs: result.durationMs, outputTail: tailText(result.output, 6000),
+      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      ...(noTests ? { noTests: true } : {}),
     };
     this.state.verifications.push(record);
     await writeFile(join(this.runDir, `verify-${this.state.verifications.length}.log`), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
@@ -1215,7 +1281,7 @@ class AutonomousRun {
     const projectPython = this.projectPython();
     const driverPython = this.options.differentialDriverPython ?? (await ensureDriverPython(spec, workDir, projectPython)).python;
     const base = this.differentialBase;
-    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000) });
+    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000), env: this.childEnv() });
     const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
     const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
     // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
@@ -1469,14 +1535,15 @@ class AutonomousRun {
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
-        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, emit: (type, message) => this.emit(type, message, "reviewer") })
+        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
-      let verdict = await this.substantiateFindings(ws, reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1));
+      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1));
+      let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
@@ -1501,6 +1568,8 @@ class AutonomousRun {
         let parsed: ReturnType<typeof parseReview> | undefined;
         try {
           parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? []) : undefined;
+          // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
+          if (parsed?.malformed?.length) parsed = undefined;
         } catch {
           parsed = undefined;
         }
@@ -1531,6 +1600,30 @@ class AutonomousRun {
    * Independent review fixes: a judgment escalation wins over other grounds (fixing them cannot settle it); a rejection without findings gets the re-check and its free-text issues reach the operator; re-check ids are labelled `R<n>r-F<m>`.
    * Reviewer commands are untrusted: they run only in probe review mode, in a fresh workspace copy, with credential-named env vars blanked and a deadline re-read per command; exit 126/127 is "could not run", never confirmation.
    */
+  /**
+   * FNXC:AutonomousRunReview 2026-12-21-11:00:
+   * Audit finding "malformed or contradictory reviewer responses": a verdict that is not usable (see parseReview) is never approved and never forwarded to the coder as issues it cannot act on.
+   * If the answer held JSON, the same reviewer session is asked once to restate it consistently (no new review, no other model); a second unusable answer escalates to the operator.
+   * An answer without any JSON object may be a refusal: it is escalated at once and never re-requested, so no retry is ever sent after a refusal.
+   */
+  private async repairMalformedReview(reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
+    if (!first.malformed?.length) return first;
+    const escalate = (v: ReviewVerdict, repaired: boolean): ReviewVerdict => ({
+      ...v, verdict: "revise", issues: [], findings: undefined, escalationKind: "malformed",
+      escalation: `the reviewer's answer is not a usable verdict${repaired ? " after one format repair request" : " and contains no JSON, so it was not re-requested"}: ${v.malformed!.join("; ")}`,
+    });
+    if (first.noVerdictJson) {
+      await this.emit("review-malformed", `no JSON verdict in the reviewer's answer; escalating without re-requesting it`, "reviewer");
+      return escalate(first, false);
+    }
+    await this.emit("review-malformed", `${first.malformed.join("; ")}; asking the reviewer once to restate its verdict`, "reviewer");
+    const retry = await this.turn(reviewer, malformedReviewRequest(first.malformed));
+    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1);
+    if (!second.malformed?.length) return second;
+    await this.emit("review-malformed", `still not a usable verdict: ${second.malformed.join("; ")}; escalating to the operator`, "reviewer");
+    return escalate(second, true);
+  }
+
   private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.findings || first.verdict === "tradeoff") return first;
     const criteria = this.state.plan!.acceptanceCriteria ?? [];
@@ -1538,7 +1631,7 @@ class AutonomousRun {
     const unmetOf = (v: ReviewVerdict) => criteria.map((_, i) => i + 1).filter((id) => v.criteria.find((c) => c.id === id)?.met !== true);
     const check = async (v: ReviewVerdict) => {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
-      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe" });
+      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv() });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
@@ -1554,7 +1647,7 @@ class AutonomousRun {
       // Re-check ids use their own round label so they never collide with the first answer's ids.
       const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
-      if (parsed?.findings && parsed.verdict !== "tradeoff") {
+      if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
         ({ verdict, assessment } = await check(parsed));
         for (const f of assessment.refuted) if (!falsePositives.some((p) => p.id === f.id)) falsePositives.push(f);
       }
@@ -1585,25 +1678,35 @@ class AutonomousRun {
   private async commit(ws: Workspace): Promise<void> {
     if (this.done("committing") && this.state.commit) return;
     await this.enter("committing");
-    await this.assertApproved(ws, "commit");
-    const diff = await diffAgainstBase(ws);
-    await writeFile(join(this.runDir, "changes.patch"), diff);
+    // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
+    const patch = await binaryDiffAgainstBase(ws);
+    const fingerprint = createHash("sha256").update(patch).digest("hex");
+    const approval = this.state.approval;
+    if (approval && fingerprint !== approval.diffSha256) {
+      throw new RunFailure(`refusing to commit: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
+    }
+    const patchFile = join(this.runDir, "changes.patch");
+    await writeFile(patchFile, patch);
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
     const marker = `Autonomous Fusion run ${this.state.runId}.`;
     // FNXC:AutonomousRunProvenance 2026-12-21-06:19: machine-readable trailers (Fusion-Run-ID, task and engine identifiers) form the message's last paragraph so `git interpret-trailers --parse` reads them.
     const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task.trimEnd()}\n${this.provenance ? `\n${commitTrailers(this.provenance)}\n` : ""}`;
-    const adopted = await this.interruptedCommit(ws, marker);
+    const deliveryDir = join(this.runDir, "delivery");
+    const adopted = await this.interruptedCommit(ws, deliveryDir, marker, fingerprint);
     if (adopted) {
       this.state.commit = adopted;
       await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
     } else {
-      // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
-      // A crash inside raiseTradeoff can leave the candidate commit on HEAD without a recorded trade-off; fold it in as well so it never reaches the pushed branch.
-      const headMessage = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
-      if (this.state.tradeoffs?.length || headMessage.startsWith("Candidate pending operator decision")) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
-      this.state.commit = await commitAll(ws.dir, message);
+      // A trade-off candidate commit in the workspace never reaches the delivered branch: the delivery commit is built on the base commit from the approved patch alone (tradeoff-<id>.patch keeps the candidate).
+      const delivery = await prepareDeliveryClone(ws, deliveryDir);
+      const commit = await commitApprovedPatch(delivery, patchFile, message);
+      if (await commitFingerprint(delivery.dir, ws.baseCommit, commit) !== fingerprint) {
+        throw new RunFailure(`refusing to commit: the delivery commit ${commit.slice(0, 12)} does not reproduce the ${approval ? "approved" : "candidate"} change`);
+      }
+      this.state.commit = commit;
     }
-    this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
+    await mirrorDeliveredCommit(ws, deliveryDir, this.state.commit);
+    this.state.filesChanged = (await git(deliveryDir, ["diff", "--name-only", "--no-renames", ws.baseCommit, this.state.commit])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
     await this.complete("committing");
   }
@@ -1612,15 +1715,18 @@ class AutonomousRun {
    * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
    * A run interrupted between `git commit` and saving state finds its own final commit on top of the base with a clean tree; it is adopted instead of committing a second time.
    * Trade-off candidate commits carry the same run marker but a different subject, and are never adopted.
+   *
+   * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
+   * The commit lives in the controller-owned delivery clone; it is adopted only if it sits directly on the base, carries this run's marker and reproduces the change being committed.
    */
-  private async interruptedCommit(ws: Workspace, marker: string): Promise<string | undefined> {
-    if (!this.resumed) return undefined;
-    const parent = await git(ws.dir, ["rev-parse", "HEAD^"]);
+  private async interruptedCommit(ws: Workspace, deliveryDir: string, marker: string, fingerprint: string): Promise<string | undefined> {
+    if (!this.resumed || !existsSync(join(deliveryDir, ".git"))) return undefined;
+    const parent = await git(deliveryDir, ["rev-parse", "HEAD^"]);
     if (parent.exitCode !== 0 || parent.output.trim() !== ws.baseCommit) return undefined;
-    const message = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
+    const message = (await git(deliveryDir, ["log", "-1", "--format=%B"])).output;
     if (!message.includes(marker) || message.startsWith("Candidate pending operator decision")) return undefined;
-    if ((await git(ws.dir, ["status", "--porcelain"])).output.trim()) return undefined;
-    return gitOk(ws.dir, ["rev-parse", "HEAD"]);
+    const head = await gitOk(deliveryDir, ["rev-parse", "HEAD"]);
+    return await commitFingerprint(deliveryDir, ws.baseCommit, head) === fingerprint ? head : undefined;
   }
 
   private async deliver(ws: Workspace): Promise<void> {
@@ -1632,11 +1738,14 @@ class AutonomousRun {
       return;
     }
     await this.assertApproved(ws, "deliver");
-    if (this.resumed && (await git(ws.dir, ["rev-parse", "HEAD"])).output.trim() !== this.state.commit) {
-      throw new RunFailure(`refusing to deliver: the branch head is no longer the run's commit ${this.state.commit?.slice(0, 12)}; start a new run`);
+    // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
+    const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
+    const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
+    if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
+      throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
     if (!this.state.pushed) {
-      await pushBranch(ws, ws.remoteWasEmpty);
+      await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
       await this.save();
@@ -1647,12 +1756,12 @@ class AutonomousRun {
         await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
         return;
       }
-      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit!, ws.dir) : undefined;
+      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr} was opened before the run was interrupted`);
       this.state.prUrl = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
-      }, ws.dir);
+      }, delivery.dir);
       await this.emit("pr", this.state.prUrl);
     }
     await this.complete("delivering");

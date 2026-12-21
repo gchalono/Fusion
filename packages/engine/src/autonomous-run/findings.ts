@@ -10,6 +10,8 @@
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { untrustedChildEnv } from "./child-network.js";
+import { probeErrorProblem, probeScopeProblem } from "./probes.js";
 import { runShell, tailText, type CommandResult, type RunCommandOptions } from "./process.js";
 
 export type FindingSeverity = "critical" | "major" | "minor";
@@ -26,6 +28,8 @@ export interface FindingValidation {
   status: FindingValidationStatus;
   command?: string;
   exitCode?: number | null;
+  /** The probe could not show anything about the candidate (probes.ts): counted as unverified, never as confirmation or refutation. */
+  meaningless?: boolean;
   timedOut?: boolean;
   outputTail?: string;
   durationMs?: number;
@@ -144,9 +148,8 @@ export const MAX_REPRODUCTIONS_PER_ROUND = 8;
  * Reviewer commands never receive credential-like environment variables (provider keys, tokens, passwords): their values are blanked for the command.
  * This narrows what an untrusted command can read; it is not a sandbox.
  */
-const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i;
 export function scrubbedEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.keys(env).filter((name) => CREDENTIAL_ENV.test(name)).map((name) => [name, ""]));
+  return untrustedChildEnv({ base: env });
 }
 
 /** Run every blocking reproducible finding's command against a fresh copy of the candidate and record the observed result. */
@@ -168,6 +171,12 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not run: more than ${maxRuns} reproductions this round` } });
       continue;
     }
+    // A probe that cannot exercise the repository is neither a confirmation nor a refutation (probes.ts); it is not run.
+    const scope = probeScopeProblem(finding.reproduction, options.workspaceDir, [finding.file ?? ""]);
+    if (scope) {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not evidence: ${scope}`, meaningless: true } });
+      continue;
+    }
     runs++;
     const root = await mkdtemp(join(tmpdir(), "fusion-finding-"));
     try {
@@ -181,11 +190,13 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       });
       // Exit 126/127: the shell could not find or execute the command, which shows nothing about the candidate.
       const unrunnable = result.exitCode === 126 || result.exitCode === 127;
-      const status: FindingValidationStatus = result.timedOut || result.exitCode === null || unrunnable ? "unverified" : result.exitCode === 0 ? "not_reproduced" : "confirmed";
-      const note = unrunnable ? `could not run (exit ${result.exitCode}: command not found or not executable)` : result.timedOut ? "timed out" : "did not exit normally";
+      // A failure the probe itself explains (its own typo, a missing script or module) shows nothing about the candidate.
+      const selfInflicted = !unrunnable && !result.timedOut && result.exitCode !== null && result.exitCode !== 0 ? probeErrorProblem(result.output, options.workspaceDir) : undefined;
+      const status: FindingValidationStatus = result.timedOut || result.exitCode === null || unrunnable || selfInflicted ? "unverified" : result.exitCode === 0 ? "not_reproduced" : "confirmed";
+      const note = unrunnable ? `could not run (exit ${result.exitCode}: command not found or not executable)` : selfInflicted ? `not evidence: ${selfInflicted}` : result.timedOut ? "timed out" : "did not exit normally";
       validated.push({
         ...finding,
-        validation: { status, command: finding.reproduction, exitCode: result.exitCode, timedOut: result.timedOut, outputTail: tailText(result.output, 2000), durationMs: result.durationMs, ...(status === "unverified" ? { note } : {}), ...(unrunnable ? { unrunnable: true } : {}) },
+        validation: { status, command: finding.reproduction, exitCode: result.exitCode, timedOut: result.timedOut, outputTail: tailText(result.output, 2000), durationMs: result.durationMs, ...(status === "unverified" ? { note } : {}), ...(unrunnable ? { unrunnable: true } : {}), ...(selfInflicted ? { meaningless: true } : {}) },
       });
     } catch (error) {
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `could not run: ${error instanceof Error ? error.message : String(error)}` } });

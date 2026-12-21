@@ -181,6 +181,8 @@ export interface DifferentialRunOptions {
   /** Report file name inside workDir. */
   reportName?: string;
   timeoutMs?: number;
+  /** Overrides for the driver process, which executes candidate code (untrusted-child environment, child-network.ts). */
+  env?: NodeJS.ProcessEnv;
 }
 
 export async function writeDriver(workDir: string): Promise<string> {
@@ -214,7 +216,7 @@ export async function runDifferential(options: DifferentialRunOptions): Promise<
   const reportPath = join(options.workDir, options.reportName ?? "report.json");
   const driverPython = options.driverPython ?? options.projectPython;
   const result = await runProcess(driverPython, [driver, "run", "--spec", specPath, "--base", options.baseDir, "--candidate", options.candidateDir, "--out", reportPath, "--python", options.projectPython], {
-    cwd: options.workDir, timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000,
+    cwd: options.workDir, timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000, env: options.env,
   });
   if (!existsSync(reportPath)) {
     return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver produced no report (exit ${result.exitCode}${result.timedOut ? ", timed out" : ""}): ${result.output.slice(-2000)}` };

@@ -46,7 +46,7 @@ Options:
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
-  --max-cost-usd <usd>      Spending guard: refuse any request whose worst-case cost would exceed this (needs prices)
+  --max-cost-usd <usd>      Spending guard (required unless every role uses an offline mock/loopback model): refuse any request whose worst-case cost would exceed this (needs prices)
   --price-input <usd>       USD per 1M input tokens (guard pricing)
   --price-output <usd>      USD per 1M output tokens (guard pricing)
   --price-cached <usd>      USD per 1M cached input tokens (default: input price)
