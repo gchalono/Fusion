@@ -40,9 +40,15 @@ function roleOf(request: FakeRequest): Role {
   return "coder";
 }
 
-const plan = (verifyCommand: string | null) => ({
-  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null }) + "\n```",
+const plan = (verifyCommand: string | null, differential: unknown = null) => ({
+  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
+// Planner-authored behavioral differential: add() must keep its original results.
+const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
+// Installs a dependency module into the active (run) venv's site-packages, standing in for pip install -r requirements.txt.
+const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
+// Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
+const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
 const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
 const say = (text: string): FakeTurn => ({ text });
@@ -149,6 +155,87 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { maxReviewRounds: 2, push: true },
   },
+  // Tests pass but add() regressed: the controller's differential check catches it and the counterexample drives a repair.
+  differential: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [
+        write("calc.py", CALC_REGRESSED),
+        write("test_calc.py", TEST),
+        write("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"),
+        say("STATUS: DONE"),
+        // repair turn driven by the differential counterexample
+        write("calc.py", CALC_FIXED),
+        say("Restored add().\nSTATUS: DONE"),
+      ],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true, reviewMode: "static" },
+  },
+  // Planner spec with a typo always raises (vacuous): one correction turn, the planner withdraws it, checking is disabled visibly.
+  "differential-vacuous": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", { ...ADD_DIFFERENTIAL, call: "calc.addd(a, b)" }), say("```json\nnull\n```")],
+      coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), write("README.md", "subtract(5, 3) == 2\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static" },
+  },
+  // An operator spec that cannot run is a run failure, never silently dropped.
+  "differential-operator-invalid": {
+    seed: SEED,
+    task: TASK,
+    scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [], reviewer: [] },
+    options: { differentialSpec: { ...ADD_DIFFERENTIAL, setup: "import calc_missing", importCheck: "calc_missing" }, push: true },
+  },
+  // --no-differential: the planner's spec is ignored, so the regression the tests miss gets through (baseline behavior).
+  "differential-off": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), say("STATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { differential: false, reviewMode: "static" },
+  },
+  // The coder edits the controller's private base checkout: the comparison refuses to run.
+  "differential-tamper": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), bash("mkdir -p ../differential/base/__pycache__ && echo planted > ../differential/base/__pycache__/calc.cpython-313.pyc"), say("STATUS: DONE")],
+      reviewer: [],
+    },
+    options: { reviewMode: "static" },
+  },
+  // The coder never fixes the regression: the run fails once repairs are exhausted, without pushing.
+  "differential-exhausted": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), say("STATUS: DONE"), say("It is fine.\nSTATUS: DONE")],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 1, push: true, reviewMode: "static" },
+  },
+  // The project imports a dependency that only the install command provides (into the run venv): the self-check must run after installing.
+  "differential-deps": {
+    seed: { "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n", "test_calc.py": SEED["test_calc.py"] },
+    task: TASK,
+    scripts: {
+      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
+      coder: [write("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static" },
+  },
   "repair-exhausted": {
     seed: SEED,
     task: TASK,
@@ -215,6 +302,10 @@ const result = {
   coderSawBaseDiff: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("> def subtract")),
   reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),
   reviewerToldOfBase: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("UNMODIFIED checkout of the base revision")),
+  coderSawCounterexample: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("candidate: returns -2")),
+  coderSawPrivateBase: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("differential/base")),
+  coderSawReplaySnippet: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("result = calc.add(a, b)")),
+  reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);

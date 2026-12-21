@@ -86,6 +86,68 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  it("runs the planner's behavioral differential after passing tests and repairs a regression the tests missed", () => {
+    const r = runScenario("differential");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differential.source).toBe("planner");
+    expect(r.state.differential.selfCheck.passed).toBe(true);
+    // Unit tests passed both times; the differential failed once (add(-1, 1): 0 -> -2), then passed after the repair.
+    expect(r.state.verifications.map((v: any) => v.passed)).toEqual([true, true]);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
+    expect(r.coderSawCounterexample).toBe(true);
+    // The coder gets a replay snippet for its own checkout, never the controller-private base path.
+    expect(r.coderSawReplaySnippet).toBe(true);
+    expect(r.coderSawPrivateBase).toBe(false);
+    expect(r.reviewerSawDifferential).toBe(true);
+    expect(r.state.plan.acceptanceCriteria.at(-1)).toMatch(/^Behavior preservation/);
+    expect(r.report).toContain("Behavioral differential");
+    expect(r.files["calc.py"]).toContain("return a + b\n");
+  });
+
+  it("asks the planner to fix a vacuous differential spec, then disables checking visibly when it is withdrawn", () => {
+    const r = runScenario("differential-vacuous");
+    expect(r.state.outcome).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("differential-fix:"))).toBe(true);
+    expect(r.state.differential.disabledReason).toMatch(/withdrew/);
+    expect(r.report).toContain("Disabled: planner withdrew");
+    expect(r.leftover.planner).toBe(0);
+  });
+
+  it("installs dependencies before the differential self-check", () => {
+    const r = runScenario("differential-deps");
+    expect(r.state.differential.selfCheck?.passed).toBe(true);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([true]);
+    expect(r.state.outcome).toBe("success");
+  });
+
+  it("fails the run when an operator differential spec cannot run", () => {
+    const r = runScenario("differential-operator-invalid");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/operator differential spec unusable/);
+    expect(r.remoteBranches).toEqual(["main"]);
+  });
+
+  it("ignores planner specs with differential disabled (baseline comparison)", () => {
+    const r = runScenario("differential-off");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differential).toBeUndefined();
+    expect(r.state.differentials ?? []).toEqual([]);
+  });
+
+  it("refuses to compare against a base checkout the coder modified", () => {
+    const r = runScenario("differential-tamper");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/differential base checkout was modified/);
+  });
+
+  it("fails without pushing when differential repairs are exhausted", () => {
+    const r = runScenario("differential-exhausted");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/behavioral differential still failing after 1 repair/);
+    expect(r.remoteBranches).toEqual(["main"]);
+    expect(r.candidatePatchExists).toBe(true);
+  });
+
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");

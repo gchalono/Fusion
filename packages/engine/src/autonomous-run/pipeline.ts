@@ -21,9 +21,11 @@ import { detectCommands, inspectRepository, type RepoInspection } from "./inspec
 import { runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
+  DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
+import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
 import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
@@ -62,6 +64,12 @@ export interface AutonomousRunOptions {
   push?: boolean;
   pr?: boolean;
   draftPr?: boolean;
+  /** Operator-provided differential spec (parsed JSON); authoritative over the planner's. */
+  differentialSpec?: unknown;
+  /** false disables planner-authored differential specs (baseline for controlled comparisons). Default true. */
+  differential?: boolean;
+  /** Test seam: interpreter with Hypothesis for the differential driver. */
+  differentialDriverPython?: string;
   /** Test seam: replaces real model sessions. */
   agentFactory?: RoleAgentFactory;
   onEvent?: (event: RunEvent) => void;
@@ -127,6 +135,26 @@ export interface RunState {
   baseSnapshot?: string;
   /** Redesign revisions already requested after a stalled review (at most one per run). */
   redesignRounds?: number;
+  /** Behavioral differential configuration (see differential/runner.ts). */
+  differential?: { source: "operator" | "planner"; spec?: DifferentialSpec; disabledReason?: string; selfCheck?: DifferentialSummary };
+  /** One entry per differential run against the candidate. */
+  differentials?: DifferentialSummary[];
+}
+
+export interface DifferentialSummary {
+  passed: boolean;
+  checked: number;
+  seconds: number;
+  error?: string;
+  /** Driver/infrastructure failure (not attributable to the candidate's behavior). */
+  infrastructureError?: boolean;
+  /** Why the comparison could not detect changes, from the base outcome distribution. */
+  vacuity?: string;
+  /** Coder-facing summary: same evidence, replay snippet for the coder's checkout only (no base path). */
+  coderText: string;
+  /** Model-facing summary including counterexamples and repro command. */
+  text: string;
+  reportPath: string;
 }
 
 export interface AutonomousRunResult {
@@ -385,19 +413,24 @@ class AutonomousRun {
       fileCount: inspection.fileCount, isEmpty: inspection.isEmpty, languages: inspection.languages,
       detectedVerifyCommand: inspection.detectedVerifyCommand, detectedInstallCommand: inspection.detectedInstallCommand,
     };
-    if (this.done("planning") && this.state.plan) return;
+    if (this.done("planning") && this.state.plan) {
+      // Differential configuration is fixed at planning time; say so instead of silently ignoring new flags on resume.
+      if (this.options.differentialSpec !== undefined || this.options.differential === false) await this.emit("differential-options-ignored", "differential flags only apply before planning; this resumed run keeps its original differential configuration");
+      return;
+    }
     await this.enter("planning");
     const planner = await this.agent("planner", PLANNER_SYSTEM_PROMPT, ws.dir);
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection));
       if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`);
       this.state.plan = parsePlan(result.text, this.state.task);
+      // Operator flags win, then the planner's choice, then deterministic detection.
+      this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
+      this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
+      await this.setupDifferential(ws, planner);
     } finally {
       await planner.dispose();
     }
-    // Operator flags win, then the planner's choice, then deterministic detection.
-    this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
-    this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
     await writeFile(join(this.runDir, "plan.json"), `${JSON.stringify(this.state.plan, null, 2)}\n`);
     await this.emit("plan", `${this.state.plan.title} (${this.state.plan.steps.length} steps; verify: ${this.state.verifyCommand ?? "none yet"})`);
     await this.complete("planning");
@@ -456,19 +489,121 @@ class AutonomousRun {
     return record;
   }
 
-  /** Verify; on failure feed the output back to the coder and retry, bounded by maxRepairIterations. */
+  /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
     const maxRepairs = this.options.maxRepairIterations ?? 3;
     for (let iteration = 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
-      if (!record || record.passed) return record;
-      if (iteration >= maxRepairs) throw new RunFailure(`verification still failing after ${maxRepairs} repair attempts: ${record.command}`);
+      const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
+      if ((!record || record.passed) && (!differential || differential.passed)) return record;
+      if (iteration >= maxRepairs) {
+        throw new RunFailure(record && !record.passed
+          ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
+          : `behavioral differential still failing after ${maxRepairs} repair attempts`);
+      }
       await this.enter("coding");
-      await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}`, "coder");
-      await this.coderTurn(repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut));
+      await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
+      await this.coderTurn(record && !record.passed
+        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
+        : differentialRepairPrompt(differential!.coderText));
       await this.enter("verifying");
     }
+  }
+
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-21-01:08:
+  The spec is validated and self-checked (base against base) before any code is written: a spec that cannot run, or that sees differences between identical revisions (nondeterminism, wrong import path), would otherwise blame the coder.
+  A planner spec gets one correction turn; if it still fails, differential checking is disabled visibly (event, report, reviewer context), never silently. An operator spec that fails is a run failure.
+  */
+  private async setupDifferential(ws: Workspace, planner: RoleAgent): Promise<void> {
+    const operator = this.options.differentialSpec !== undefined;
+    let raw = operator ? this.options.differentialSpec : this.options.differential === false ? undefined : this.state.plan?.differential;
+    if (raw === undefined || raw === null) return;
+    const source = operator ? "operator" : "planner";
+    await this.prepareBaseSnapshot(ws);
+    // Dependencies first: the self-check imports the project in the run venv.
+    await this.maybeInstall(ws);
+    const disable = async (reason: string) => {
+      if (operator) throw new RunFailure(`operator differential spec unusable: ${reason}`);
+      this.state.differential = { source, disabledReason: reason };
+      await this.emit("differential-disabled", reason);
+    };
+    if (!this.state.baseSnapshot) return disable("no base checkout is available (empty remote)");
+    // Controller-private base: a separate detached checkout whose path is never shown to the coder, verified unmodified before every comparison.
+    try {
+      this.differentialBase = await snapshotBase(ws.dir, ws.baseCommit, join(this.runDir, "differential", "base"));
+    } catch (error) {
+      return disable(`could not create the private base checkout: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (let attempt = 0; ; attempt++) {
+      let problem: string;
+      try {
+        const spec = normalizeDifferentialSpec(raw);
+        const selfCheck = await this.runDifferentialOnce(spec, this.differentialBase, "self-check.json");
+        const vacuous = selfCheck.passed ? selfCheck.vacuity : undefined;
+        if (selfCheck.passed && !vacuous) {
+          this.state.differential = { source, spec, selfCheck };
+          this.state.plan!.acceptanceCriteria.push(DIFFERENTIAL_CRITERION);
+          await this.emit("differential", `${source} spec ready: base-vs-base self-check compared ${selfCheck.checked} inputs in ${selfCheck.seconds}s`);
+          return;
+        }
+        problem = vacuous
+          ? `the spec cannot detect behavioral changes: ${vacuous}\n${selfCheck.text}`
+          : `the spec reports differences between two identical copies of the original code (nondeterministic call, or wrong setup/path):\n${selfCheck.text}`;
+      } catch (error) {
+        problem = error instanceof Error ? error.message : String(error);
+      }
+      if (operator || attempt >= 1) return disable(problem.slice(0, 2000));
+      await this.emit("differential-fix", "asking the planner to correct its differential spec");
+      const fix = await this.turn(planner, `The "differential" spec in your plan cannot be used:\n${problem.slice(0, 3000)}\nReply with ONE fenced json block containing only the corrected differential spec object (or null if differential checking does not apply).`);
+      const json = extractJson(fix.text);
+      raw = json && "differential" in json ? json.differential : json;
+      if (raw === undefined || raw === null) return disable("planner withdrew the differential spec");
+    }
+  }
+
+  private projectPython(): string {
+    return this.state.pythonEnv ? join(this.state.pythonEnv, "bin", "python") : "python3";
+  }
+
+  private differentialBase = "";
+
+  /** Fails the run if the private base checkout no longer matches the base commit (it is the reference for every comparison). */
+  private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
+    const base = this.differentialBase || join(this.runDir, "differential", "base");
+    const head = (await git(base, ["rev-parse", "HEAD"])).output.trim();
+    const dirty = (await git(base, ["status", "--porcelain", "--untracked-files=all", "--ignored"])).output.trim();
+    if (head !== ws.baseCommit || dirty) throw new RunFailure(`the differential base checkout was modified (${head !== ws.baseCommit ? `HEAD ${head.slice(0, 12)}` : dirty.split("\n").slice(0, 3).join("; ")}); comparisons would be meaningless`);
+    this.differentialBase = base;
+  }
+
+  private async runDifferentialOnce(spec: DifferentialSpec, candidateDir: string, reportName: string): Promise<DifferentialSummary> {
+    const workDir = join(this.runDir, "differential");
+    const projectPython = this.projectPython();
+    const driverPython = this.options.differentialDriverPython ?? (await ensureDriverPython(spec, workDir, projectPython)).python;
+    const base = this.differentialBase;
+    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000) });
+    const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
+    const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
+    // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
+    const candidateFault = /^candidate (setup failed|worker did not start)/.test(report.error ?? "");
+    const error = report.error ?? (report.fuzz?.error ? `fuzzing error: ${report.fuzz.error}` : undefined);
+    return { passed: report.passed, checked: report.checked ?? 0, seconds: report.seconds ?? 0, error, infrastructureError: Boolean(error) && !candidateFault, vacuity: vacuityProblem(report), text, coderText, reportPath: join(workDir, reportName) };
+  }
+
+  /** Base checkout vs the coder's workspace; undefined when no differential spec is active. */
+  private async differentialCheck(ws: Workspace): Promise<DifferentialSummary | undefined> {
+    const spec = this.state.differential?.spec;
+    if (!spec) return undefined;
+    this.state.differentials ??= [];
+    await this.assertDifferentialBaseIntact(ws);
+    const summary = await this.runDifferentialOnce(spec, ws.dir, `report-${this.state.differentials.length + 1}.json`);
+    this.state.differentials.push(summary);
+    await this.emit(summary.passed ? "differential-passed" : "differential-failed", `${summary.checked} inputs in ${summary.seconds}s${summary.error ? ` — ${summary.error.slice(0, 200)}` : ""}`);
+    await this.save();
+    if (summary.infrastructureError) throw new RunFailure(`behavioral differential could not run (infrastructure error, not a regression): ${summary.error?.slice(0, 500)}`);
+    return summary;
   }
 
   private async implementVerifyReview(ws: Workspace): Promise<void> {
@@ -519,9 +654,14 @@ class AutonomousRun {
   private async review(ws: Workspace, verification: VerificationRecord | undefined): Promise<ReviewVerdict> {
     const diff = await diffAgainstBase(ws);
     const diffForReview = diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[... diff truncated; ${diff.length - 60_000} more characters — inspect files directly ...]` : diff;
-    const verificationText = verification
+    const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
+    const lastDifferential = this.state.differentials?.at(-1);
+    const differentialText = this.state.differential?.disabledReason
+      ? `\n\nBehavioral differential checking was DISABLED: ${this.state.differential.disabledReason}`
+      : lastDifferential ? `\n\n${lastDifferential.text}\nFull differential spec (judge whether its generators exercise the changed code and whether every permitted rule is narrow and required by the assignment):\n${formatDifferentialSpec(this.state.differential!.spec!)}` : "";
+    const verificationText = `${testsText}${differentialText}`;
     const probe = (this.options.reviewMode ?? "probe") === "probe";
     // Probe layout: <root>/work is a disposable copy of the workspace; <root>/base an unmodified checkout of the base commit for differential checks.
     const probeRoot = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
