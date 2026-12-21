@@ -61,7 +61,17 @@ interface RecoveryScenario {
 // Kills the driver from inside the verification command, once (the marker lives outside the workspace so it cannot dirty the diff).
 const crashingVerify = `test -e "${join(scratch, "verify-crashed")}" || { touch "${join(scratch, "verify-crashed")}"; kill -9 ${process.pid}; sleep 2; }; ${UNITTEST}`;
 
+// Kills the driver during the second verification (the first repair's result), once; the marker and counter live outside the workspace.
+const crashingSecondVerify = `n=$(cat "${join(scratch, "verify-count")}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${join(scratch, "verify-count")}"; if [ $n -eq 2 ]; then kill -9 ${process.pid}; sleep 2; fi; ${UNITTEST}`;
+const CALC_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
+
 const scenarios: Record<string, RecoveryScenario> = {
+  // FNXC:AutonomousRunStagnation 2026-12-21-10:09: repair attempts survive a crash: a coder that never changes the failing patch stalls after the same number of repairs as without the crash.
+  "repair-stall": {
+    first: { planner: [plan(crashingSecondVerify)], coder: [write("calc.py", CALC_BUGGY), write("test_calc.py", TEST), done, say("Looks fine to me.\nSTATUS: DONE")] },
+    resume: { coder: [say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE")] },
+    options: { maxRepairIterations: 3 },
+  },
   // Killed mid coder turn: calc.py is on disk, the rest is not.
   coding: {
     first: { planner: [plan(UNITTEST)], coder: [write("calc.py", CALC_FIXED), "CRASH"] },

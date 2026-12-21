@@ -59,6 +59,11 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunStagnation 2026-12-21-09:35: a stalled run states which loop stopped, the kind of stall and the hashes, rounds or commands behind it.
+  if (state.stagnation) {
+    lines.push("## Stagnation", "", `- **${state.stagnation.kind}** in the ${state.stagnation.phase} loop: ${state.stagnation.message}`, ...state.stagnation.evidence.map((e) => `  - ${e}`), "");
+  }
+
   lines.push("## Independent review", "");
   if (state.reviews.length === 0) lines.push("No review was performed.");
   for (const r of state.reviews) {

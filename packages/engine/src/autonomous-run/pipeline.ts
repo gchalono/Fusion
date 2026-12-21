@@ -30,12 +30,13 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { detectRepairStagnation, detectReviewStagnation, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { changedFiles, commitAll, diffAgainstBase, diffFingerprint, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -44,7 +45,12 @@ FNXC:AutonomousRunReviewFindings 2026-12-21-09:16:
 review_escalated: the reviewer rejected the change but the controller found no substantiated grounds the coder can act on (every reproducible finding was refuted after one re-check), or the only remaining grounds are judgment findings the reviewer escalated to the operator.
 The rejection is not converted into an approval: the change is committed locally, never pushed, and the report lists the findings and their validation.
 */
-export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "review_escalated" | "budget_exhausted" | "timed_out" | "tradeoff_required";
+/*
+FNXC:AutonomousRunStagnation 2026-12-21-09:33:
+stalled: a repair or review loop stopped making measurable progress (unchanged or oscillating patch, the same failure or substantiated finding repeating, open problems not decreasing); see stagnation.ts.
+It is terminal: resuming would spend inference on the same loop.
+*/
+export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "review_escalated" | "stalled" | "budget_exhausted" | "timed_out" | "tradeoff_required";
 
 export interface AutonomousRunOptions {
   repo: string;
@@ -141,10 +147,14 @@ export interface ReviewRecord {
   recheck?: boolean;
   /** Why this round ended the run as review_escalated. */
   escalation?: string;
+  /** SHA-256 of the diff this round reviewed (stagnation detection). */
+  diffSha256?: string;
 }
 
 export interface RunState {
   version: 1;
+  /** Why the run ended as stalled. */
+  stagnation?: StagnationDiagnostic;
   runId: string;
   runDir: string;
   task: string;
@@ -236,6 +246,8 @@ export interface LoopCursor {
   kind?: "initial" | "decision" | "revision" | "redesign";
   /** Repair turns used by the current verification step. */
   repairs?: number;
+  /** Step `verify`: patch hash and failure signature after each verification so far, so stagnation detection survives a resume. */
+  attempts?: RepairAttempt[];
 }
 
 export interface ProvenanceSummary {
@@ -339,6 +351,10 @@ export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "f
       return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
         ? { resumable: true, reason: "the review was escalated to the operator; resuming only finishes the local commit and never pushes" }
         : { resumable: false, reason: "the review was escalated to the operator (unsubstantiated rejection or a judgment the operator must make); resolve it and start a new run" };
+    case "stalled":
+      return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
+        ? { resumable: true, reason: "the review loop stalled; resuming only finishes the local commit and never pushes" }
+        : { resumable: false, reason: `the run stopped making progress (${state.failureReason ?? "stalled"}); resuming would repeat the same loop, so change the assignment or approach and start a new run` };
     case "blocked":
       return { resumable: false, reason: `the coder reported the task blocked (${state.failureReason ?? "no reason"}); revise the assignment and start a new run` };
     case "tradeoff_required":
@@ -509,7 +525,7 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
     state.failureClass = undefined;
     state.failureEvidence = undefined;
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
-    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
+    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
   }
   return new AutonomousRun(options, state, existing).execute();
 }
@@ -1085,23 +1101,33 @@ class AutonomousRun {
     await this.enter("verifying");
     const maxRepairs = this.options.maxRepairIterations ?? 3;
     const outcomes: Array<"tests" | "differential" | "pass"> = [];
+    // FNXC:AutonomousRunStagnation 2026-12-21-09:33: patch hash and failure signature after each verification of this loop; a stall stops the loop before the next repair turn is spent.
+    const attempts: RepairAttempt[] = this.state.cursor?.step === "verify" ? [...(this.state.cursor.attempts ?? [])] : [];
     // Repair turns already used by this verification step before an interruption still count toward the limit.
     for (let iteration = this.state.cursor?.step === "verify" ? this.state.cursor.repairs ?? 0 : 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
+      const failingTests = Boolean(record && !record.passed);
+      attempts.push({
+        diffSha256: await diffFingerprint(ws),
+        outcome: failingTests ? "tests" : "differential",
+        signature: failingTests ? failureSignature(record!.outputTail, record!.exitCode, record!.timedOut) : differential ? failureSignature(differential.coderText, 1, false) : undefined,
+      });
       // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
       if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
         await this.emit("differential-conflict", "the behavioral differential still differs and the coder claims a requirement conflict; sending the claim to independent review", "coder");
         return record;
       }
+      const stall = (!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined;
+      if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
         throw new RunFailure(record && !record.passed
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
-      this.state.cursor = { step: "verify", repairs: iteration + 1 };
+      this.state.cursor = { step: "verify", repairs: iteration + 1, attempts };
       await this.enter("coding");
       if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
@@ -1279,7 +1305,7 @@ class AutonomousRun {
       }
       const roundNumber = this.state.reviews.length + 1;
       this.state.reviews.push({
-        round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria,
+        round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria, diffSha256: await diffFingerprint(ws),
         ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}),
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
@@ -1305,6 +1331,24 @@ class AutonomousRun {
         settle("review_escalated");
         this.state.outcome = "review_escalated";
         await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; changes are committed locally but not pushed`, "reviewer");
+        break;
+      }
+      /*
+      FNXC:AutonomousRunStagnation 2026-12-21-09:56:
+      A round that judged a conflict claim is never a stall: a refutation is new information the coder has not seen yet, even when it left the patch unchanged while claiming.
+      Trend stalls (repeated findings, no progress) wait until the existing redesign round has been tried and are skipped while the review is converging by the grace rule, so the diagnostic never contradicts a "converging" decision.
+
+      FNXC:AutonomousRunStagnation 2026-12-21-10:03:
+      Stagnation never preempts an existing intervention: while the one redesign round is still due (a flat review trend), nothing is declared stalled; the redesign is tried first.
+      */
+      const redesignDue = reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
+      const trendChecks = (this.state.redesignRounds ?? 0) > 0 && !grantGraceRound(sessionReviews(), maxRounds);
+      const reviewStall = !claim && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
+      if (reviewStall) {
+        settle("stalled");
+        this.state.stagnation = reviewStall;
+        this.state.outcome = "stalled";
+        await this.emit("stalled", `${reviewStall.kind}: ${reviewStall.message}; changes are committed locally but not pushed`, "reviewer");
         break;
       }
       let otherDefects = false;
@@ -1364,9 +1408,24 @@ class AutonomousRun {
     await this.complete("reviewing");
   }
 
+  /** A repair-loop stall ends the run (terminal, nothing committed or pushed). */
+  private async stall(diagnostic: StagnationDiagnostic): Promise<never> {
+    this.state.stagnation = diagnostic;
+    await this.emit("stalled", `${diagnostic.kind}: ${diagnostic.message}`, "coder");
+    throw new RunFailure(`${diagnostic.kind}: ${diagnostic.message}`, "stalled", false);
+  }
+
+  /** What a recorded review round left behind, for detectReviewStagnation: substantiated grounds and open problems (unmet criteria plus grounds, or free-text issues for a legacy verdict). */
+  private reviewSnapshot(r: ReviewRecord): ReviewRoundSnapshot {
+    const criteria = this.state.plan?.acceptanceCriteria ?? [];
+    const unmet = criteria.filter((_, i) => r.criteria?.find((c) => c.id === i + 1)?.met !== true).length;
+    const grounds = (r.findings ?? []).filter((f) => f.severity !== "minor" && f.validation?.status !== "not_reproduced");
+    return { round: r.round, verdict: r.verdict, diffSha256: r.diffSha256, groundKeys: grounds.map(findingKey).filter((k): k is string => k !== undefined), openProblems: unmet + (r.findings ? grounds.length : r.issues.length) };
+  }
+
   /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
   private async recordApproval(ws: Workspace, round: number): Promise<void> {
-    this.state.approval = { diffSha256: sha256(await diffAgainstBase(ws)), round, at: new Date().toISOString() };
+    this.state.approval = { diffSha256: await diffFingerprint(ws), round, at: new Date().toISOString() };
   }
 
   /**
@@ -1376,7 +1435,7 @@ class AutonomousRun {
   private async assertApproved(ws: Workspace, action: string): Promise<void> {
     const approval = this.state.approval;
     if (!approval) return;
-    if (sha256(await diffAgainstBase(ws)) !== approval.diffSha256) {
+    if (await diffFingerprint(ws) !== approval.diffSha256) {
       throw new RunFailure(`refusing to ${action}: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
     }
   }
