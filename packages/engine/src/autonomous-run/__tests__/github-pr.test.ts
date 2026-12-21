@@ -22,14 +22,14 @@ const hasJq = (() => {
 const COMMIT = "a".repeat(40);
 const EXPECTED = { owner: "acme", repo: "app", head: "fusion/run-1", base: "main", commit: COMMIT, draft: true };
 const pr = (over: Record<string, unknown> = {}) => ({
-  html_url: "https://github.com/acme/app/pull/7", draft: true,
+  html_url: "https://github.com/acme/app/pull/7", draft: true, state: "open", merged: false,
   head: { sha: COMMIT, ref: "fusion/run-1", repo: { full_name: "acme/app" } },
   base: { ref: "main" },
   ...over,
 });
 
 describe("pullRequestMismatch", () => {
-  const info: PullRequestInfo = { url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true };
+  const info: PullRequestInfo = { url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRef: "main", draft: true, state: "open", merged: false };
 
   it("accepts exactly the delivered pull request", () => {
     expect(pullRequestMismatch(info, EXPECTED)).toEqual([]);
@@ -43,7 +43,9 @@ describe("pullRequestMismatch", () => {
     expect(pullRequestMismatch({ ...info, baseRef: "release" }, EXPECTED)).toEqual(["base is release, not main"]);
     expect(pullRequestMismatch({ ...info, draft: false }, EXPECTED)).toEqual(["draft is false, but a draft pull request was requested"]);
     expect(pullRequestMismatch({ ...info, draft: true }, { ...EXPECTED, draft: false })).toEqual(["draft is true, but a ready pull request was requested"]);
-    expect(pullRequestMismatch({ url: info.url, headSha: "", headRepo: "", headRef: "", baseRef: "", draft: undefined }, EXPECTED)).toHaveLength(5);
+    expect(pullRequestMismatch({ ...info, state: "closed" }, EXPECTED)).toContain("pull request state is closed, not open");
+    expect(pullRequestMismatch({ ...info, merged: true }, EXPECTED)).toContain("pull request merged state is true, not false");
+    expect(pullRequestMismatch({ url: info.url, headSha: "", headRepo: "", headRef: "", baseRef: "", draft: undefined, state: "", merged: undefined }, EXPECTED)).toHaveLength(7);
   });
 });
 

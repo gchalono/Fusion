@@ -28,9 +28,11 @@ export interface PullRequestInfo {
   headRef: string;
   baseRef: string;
   draft: boolean | undefined;
+  state: string;
+  merged: boolean | undefined;
 }
 
-const INFO_JQ = "{url: .html_url, headSha: .head.sha, headRepo: .head.repo.full_name, headRef: .head.ref, baseRef: .base.ref, draft: .draft}";
+const INFO_JQ = "{url: .html_url, headSha: .head.sha, headRepo: .head.repo.full_name, headRef: .head.ref, baseRef: .base.ref, draft: .draft, state: .state, merged: .merged}";
 
 function toInfo(data: unknown): PullRequestInfo | undefined {
   if (!data || typeof data !== "object") return undefined;
@@ -48,6 +50,8 @@ function toInfo(data: unknown): PullRequestInfo | undefined {
     headRef: str(d.headRef) || str(head.ref),
     baseRef: str(d.baseRef) || str(base.ref),
     draft: typeof d.draft === "boolean" ? d.draft : undefined,
+    state: str(d.state),
+    merged: typeof d.merged === "boolean" ? d.merged : undefined,
   };
 }
 
@@ -93,6 +97,17 @@ export async function findOpenPullRequest(request: Pick<PullRequestRequest, "own
   return gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
 }
 
+/** Re-read saved PR metadata from GitHub; a saved URL is only a locator, never proof of current state. */
+export async function fetchPullRequest(url: string, cwd: string): Promise<PullRequestInfo> {
+  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:\/)?$/.exec(url);
+  if (!match) throw new Error("saved pull request URL is not a canonical GitHub pull URL");
+  const [, owner, repo, number] = match;
+  const result = await runProcess("gh", ["api", `repos/${owner}/${repo}/pulls/${number}`, "--jq", INFO_JQ], { cwd, timeoutMs: 60_000 });
+  const info = result.exitCode === 0 ? parseInfo(result.output) : undefined;
+  if (!info) throw new Error(`could not revalidate saved pull request: ${result.output.trim().slice(0, 300) || "GitHub metadata unavailable"}`);
+  return info;
+}
+
 export interface ExpectedPullRequest {
   owner: string;
   repo: string;
@@ -100,6 +115,7 @@ export interface ExpectedPullRequest {
   base: string;
   commit: string;
   draft: boolean;
+  state?: "open";
 }
 
 /** Every way `info` differs from the pull request the run delivered; empty when it matches exactly. */
@@ -110,5 +126,7 @@ export function pullRequestMismatch(info: PullRequestInfo, expected: ExpectedPul
   if (info.headRef !== expected.head) problems.push(`head branch is ${info.headRef || "unknown"}, not ${expected.head}`);
   if (info.baseRef !== expected.base) problems.push(`base is ${info.baseRef || "unknown"}, not ${expected.base}`);
   if (info.draft !== expected.draft) problems.push(`draft is ${info.draft === undefined ? "unknown" : String(info.draft)}, but ${expected.draft ? "a draft" : "a ready"} pull request was requested`);
+  if (info.state !== (expected.state ?? "open")) problems.push(`pull request state is ${info.state || "unknown"}, not open`);
+  if (info.merged !== false) problems.push(`pull request merged state is ${info.merged === undefined ? "unknown" : String(info.merged)}, not false`);
   return problems;
 }

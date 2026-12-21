@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
-import { createPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
+import { createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
@@ -1919,6 +1919,13 @@ class AutonomousRun {
       if (remoteHead !== this.state.commit) {
         throw new RunFailure(`refusing to continue delivery: origin/${ws.branch} now points at ${remoteHead || "nothing"}, not the delivered commit ${this.state.commit}; inspect the remote branch and start a new run`);
       }
+    }
+    if (this.options.pr && this.state.prUrl) {
+      const gh = parseGitHubRepo(ws.repo);
+      if (!gh) throw new RunFailure("refusing to resume pull request delivery for a non-GitHub repository");
+      const savedPr = await fetchPullRequest(this.state.prUrl, delivery.dir);
+      const problems = pullRequestMismatch(savedPr, { ...gh, head: ws.branch, base: ws.baseBranch, commit: this.state.commit, draft: Boolean(this.options.draftPr), state: "open" });
+      if (problems.length > 0) throw new RunFailure(`refusing to resume saved pull request ${this.state.prUrl}: ${problems.join("; ")}`);
     }
     if (this.options.pr && !this.state.prUrl) {
       const gh = parseGitHubRepo(ws.repo);
