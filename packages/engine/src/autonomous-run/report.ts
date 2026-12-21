@@ -174,6 +174,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
       `- Limit for this run: $${b.limitUsd.toFixed(4)} (prior ledger spend $${b.priorLedgerUsd.toFixed(4)})`,
       `- Committed: $${b.committedUsd.toFixed(6)}; still reserved (unsettled): $${b.pendingUsd.toFixed(6)}`,
       `- Requests reserved: ${b.reservations}, settled: ${b.settled}, refused: ${b.refused}${b.abandoned ? `; ${b.abandoned} left open by interrupted attempts, charged at their worst case ($${(b.abandonedUsd ?? 0).toFixed(6)})` : ""}`,
+      ...(b.overruns || b.overrunUsd ? [`- **Overrun:** ${b.overruns ?? 0} request(s) cost more than their reservation, $${(b.overrunUsd ?? 0).toFixed(6)} above what was reserved${b.committedUsd > b.limitUsd + 1e-12 ? `; committed spend exceeds this run's limit by $${(b.committedUsd - b.limitUsd).toFixed(6)}` : ""}. The guard refused every later request; check the configured prices before resuming.`] : []),
       `- Prices (USD / 1M tokens): input ${b.pricing.inputPer1M}, cached ${b.pricing.cachedInputPer1M ?? b.pricing.inputPer1M}, output ${b.pricing.outputPer1M}; output cap ${b.maxOutputTokensPerCall} tokens/call`,
       "- Costs are computed from provider-reported tokens at these prices; they are not a billing statement.",
       "",

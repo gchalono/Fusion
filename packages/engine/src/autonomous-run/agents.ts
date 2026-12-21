@@ -9,7 +9,7 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
-import { BUDGET_REFUSAL, type BudgetGuard } from "./budget.js";
+import { BUDGET_REFUSAL, BudgetOverrunError, type BudgetGuard } from "./budget.js";
 import { ensureProxyAwareDispatcher } from "./network.js";
 import { classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "./provider-errors.js";
 
@@ -162,7 +162,21 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
     }
     totals.costUsd += cost;
   };
-  if (budget) installBudgetHook(session, budget, addUsage);
+  /*
+  FNXC:AutonomousRunBudget 2026-12-21-19:12:
+  A settlement above its reservation (BudgetOverrunError) is billed spend: it is added to the usage totals like any other, the session is aborted, and the turn reports the overrun as its error whatever else it ended with, so the controller stops the run as budget_exhausted instead of continuing or resuming it as a model failure.
+  */
+  const settleTurn = (usage: PiUsage | undefined, reservationId?: number): number => {
+    try {
+      return budget!.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined, reservationId);
+    } catch (error) {
+      if (!(error instanceof BudgetOverrunError)) throw error;
+      turn.overrun ??= error.message;
+      void Promise.resolve(session.abort()).catch(() => {});
+      return error.costUsd;
+    }
+  };
+  if (budget) installBudgetHook(session, budget, addUsage, settleTurn);
   // Installed after the budget hook so it wraps it: a blocked request is refused before any budget reservation.
   const guard = installRefusalGuard(session);
   /*
@@ -173,7 +187,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   FNXC:AutonomousRunBudget 2026-12-21-05:25:
   Only an overflow-recovery refusal counts, and every later assistant message clears it: Pi emits the recovery `compaction_end` after the message it recovers, so a refusal that a later response superseded must not relabel that response's unrelated error.
   */
-  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string } = { toolCalls: 0 };
+  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string; overrun?: string } = { toolCalls: 0 };
 
   const unsubscribe = session.subscribe((raw) => {
     const event = raw as unknown as SessionEventLike;
@@ -192,7 +206,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       // A request the refusal guard blocked was never sent: no model call, nothing to settle.
       if (event.message.errorMessage === REFUSAL_LATCH) return;
       const usage = event.message.usage;
-      addUsage(usage, budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0);
+      addUsage(usage, budget ? settleTurn(usage) : usage?.cost?.total ?? 0);
       const text = assistantText(event.message).trim();
       if (text) options.onEvent?.({ role: options.role, type: "text", detail: text });
     } else if (event.type === "compaction_end") {
@@ -237,24 +251,25 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       return typeof session.thinkingLevel === "string" ? session.thinkingLevel : undefined;
     },
     async prompt(text: string): Promise<AgentTurnResult> {
-      Object.assign(turn, { toolCalls: 0, abortReason: undefined, lastAssistant: undefined, compactionRefusal: undefined });
+      Object.assign(turn, { toolCalls: 0, abortReason: undefined, lastAssistant: undefined, compactionRefusal: undefined, overrun: undefined });
       let continuations = 0;
       let combined = "";
       try {
         await promptOnce(text);
-        while (!turn.abortReason && turn.lastAssistant?.stopReason === "length" && continuations < maxContinuations) {
+        while (!turn.abortReason && !turn.overrun && turn.lastAssistant?.stopReason === "length" && continuations < maxContinuations) {
           combined += assistantText(turn.lastAssistant);
           continuations += 1;
           options.onEvent?.({ role: options.role, type: "continuation", detail: `output truncated; continuing (${continuations}/${maxContinuations})` });
           await promptOnce(CONTINUE_PROMPT);
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const raw = error instanceof Error ? error.message : String(error);
+        const message = turn.overrun ? `${turn.overrun} (turn ended with: ${raw})` : raw;
         options.onEvent?.({ role: options.role, type: "error", detail: message });
         return { text: combined, stopReason: "error", toolCalls: turn.toolCalls, continuations, error: message };
       }
-      const stopReason = turn.abortReason ? "aborted" : turn.lastAssistant?.stopReason ?? "unknown";
-      let error = turn.abortReason;
+      const stopReason = turn.overrun ? "error" : turn.abortReason ? "aborted" : turn.lastAssistant?.stopReason ?? "unknown";
+      let error = turn.overrun ? `${turn.overrun}${turn.abortReason ? ` (turn ended with: ${turn.abortReason})` : ""}` : turn.abortReason;
       if (!error && stopReason === "error") error = turn.compactionRefusal ?? turn.lastAssistant?.errorMessage ?? "model error";
       if (!error && stopReason === "length") error = `output still truncated after ${maxContinuations} continuations`;
       if (error) options.onEvent?.({ role: options.role, type: "error", detail: error });
@@ -291,7 +306,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
  * Now every request that reaches the stream function without the turn hook is guarded here: reserved before transport (refused requests are never sent; Pi then records a failed compaction) and settled by its own reservation id with the response's usage.
  * Pi's prompt-cache warmer is turned off for budgeted sessions: warm requests carry the turn hook (so they are reserved) but never produce a message_end to settle them.
  */
-function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (usage: PiUsage | undefined, cost: number) => void): void {
+function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (usage: PiUsage | undefined, cost: number) => void, settleRequest: (usage: PiUsage | undefined, reservationId: number) => number): void {
   const agent = (session as unknown as { agent?: PiAgentLike }).agent;
   if (!agent) throw new Error("budget guard requires a Pi agent session with a payload hook");
   (session as unknown as { settingsManager?: { setCacheWarmingMode?: (mode: string) => void } }).settingsManager?.setCacheWarmingMode?.("off");
@@ -320,7 +335,7 @@ function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (
     const settle = (usage: PiUsage | undefined) => {
       if (settled || reservationId === undefined) return;
       settled = true;
-      record(usage, budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined, reservationId));
+      record(usage, settleRequest(usage, reservationId));
     };
     const result = guarded.result.bind(guarded);
     guarded.result = async () => {

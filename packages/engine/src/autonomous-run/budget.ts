@@ -9,6 +9,7 @@
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 
 export interface ModelPricing {
@@ -50,7 +51,17 @@ export interface BudgetOptions {
   runRecordPath?: string;
 }
 
-type RunRecord = Pick<BudgetSnapshot, "committedUsd" | "pendingUsd" | "reservations" | "settled" | "refused" | "abandoned" | "abandonedUsd">;
+type RunRecord = Pick<BudgetSnapshot, "committedUsd" | "pendingUsd" | "reservations" | "settled" | "refused" | "abandoned" | "abandonedUsd" | "overruns" | "overrunUsd"> & { owner?: LeaseOwner };
+
+/** The live guard that owns a run id's spending authority (see BudgetGuard's lease). */
+interface LeaseOwner {
+  pid: number;
+  host: string;
+  token: string;
+  /** Kernel start time of `pid` (Linux), so a reused pid is not mistaken for the owner. */
+  start?: string;
+  acquiredAt: string;
+}
 
 export interface BudgetSnapshot {
   limitUsd: number;
@@ -63,11 +74,14 @@ export interface BudgetSnapshot {
   /** Reservations left open by interrupted attempts, charged at their worst case. */
   abandoned?: number;
   abandonedUsd?: number;
+  /** Settlements whose actual cost exceeded the request's reservation, and the excess over those reservations (USD). */
+  overruns?: number;
+  overrunUsd?: number;
 }
 
 interface LedgerFile {
   ceilingUsd: number;
-  runs: Record<string, { committedUsd: number; pendingUsd: number; updatedAt: string }>;
+  runs: Record<string, { committedUsd: number; pendingUsd: number; updatedAt: string; owner?: LeaseOwner; overrunUsd?: number }>;
 }
 
 export const BUDGET_REFUSAL = "FUSION_BUDGET_EXHAUSTED";
@@ -83,6 +97,56 @@ export class BudgetExceededError extends Error {
     super(`${BUDGET_REFUSAL}: out of budget: ${message}`);
     this.name = "BudgetExceededError";
   }
+}
+
+/** Marker in every overrun message; the pipeline records the stop as a spending-guard overrun. */
+export const BUDGET_OVERRUN = "spending guard overrun";
+
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-19:12:
+ * Codex acceptance F1: `settle({input:1100000})` after a $0.75 reservation recorded $1.10 against a $1 ceiling as ordinary spend.
+ * A reservation is the guard's estimate of a request's worst case; the provider's reported usage is what was actually billed. An actual cost above the reservation means the estimate (or the operator's prices) was wrong and the ceiling may already be exceeded, so it is not ordinary spend:
+ * the actual cost is still recorded in full (it was billed), the excess is recorded separately as an overrun in the run record, the ledger and the snapshot, the guard refuses every later reservation, and settle throws this error so the caller stops the run.
+ */
+export class BudgetOverrunError extends Error {
+  constructor(readonly costUsd: number, readonly reservedUsd: number, readonly committedUsd: number, readonly limitUsd: number) {
+    super(`${BUDGET_REFUSAL}: out of budget: ${BUDGET_OVERRUN}: a request's actual cost $${costUsd.toFixed(6)} exceeded its reservation $${reservedUsd.toFixed(6)}; run spend is now $${committedUsd.toFixed(6)} against a limit of $${limitUsd.toFixed(6)}${committedUsd > limitUsd + 1e-12 ? " (ceiling exceeded)" : ""}; no further requests are authorized`);
+    this.name = "BudgetOverrunError";
+  }
+}
+
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-19:12:
+ * Codex acceptance F1: two guards with the same run id each overwrote `ledger.runs[runId]` with their own totals, so two $0.75 reservations under a $1 ceiling were both granted and the ledger showed $0.750001.
+ * A guard with a ledger or run record now holds an exclusive lease on its run id, recorded in that file under the ledger lock; a second live guard for the same run id is refused at construction, and every write re-checks the lease (see BudgetGuard).
+ */
+export class BudgetLeaseError extends Error {
+  constructor(message: string) {
+    super(`${BUDGET_REFUSAL}: out of budget: ${message}`);
+    this.name = "BudgetLeaseError";
+  }
+}
+
+/** Kernel start time of a process (field 22 of /proc/<pid>/stat), or undefined where /proc is unavailable. */
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a recorded lease owner may still be spending. Unknowable cases count as live (fail closed): another host's process, or a live pid whose start time cannot be compared.
+ * Only an owner on this host whose pid is gone, or whose pid now belongs to a process started at a different time, is stale.
+ */
+function ownerLive(owner: LeaseOwner): boolean {
+  if (owner.host !== hostname()) return true;
+  if (!processAlive(owner.pid)) return false;
+  if (owner.start === undefined) return true;
+  const start = processStart(owner.pid);
+  return start === undefined || start === owner.start;
 }
 
 export interface Reservation {
@@ -231,6 +295,20 @@ function readLedger(path: string, ceiling: number): LedgerFile {
   return { ceilingUsd: parsed.ceilingUsd ?? ceiling, runs: parsed.runs ?? {} };
 }
 
+function readRunRecord(path: string | undefined): RunRecord | undefined {
+  return path && existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunRecord) : undefined;
+}
+
+/*
+FNXC:AutonomousRunBudget 2026-12-21-19:12:
+Run-id lease (Codex acceptance F1). The lease lives in the authority file: the shared ledger's entry for the run id when there is a ledger, otherwise the run's own record.
+- Acquire: at construction, under the ledger lock (the run record's lock without a ledger), the recorded owner is read; a live owner with another token refuses the new guard, including a second guard in the same process. A missing, released or stale owner is replaced by this guard. Reading and replacing happen in one critical section, so there is no separate break-lease step to race.
+- Stale means: same host, and the owner pid is gone or now belongs to a process with a different kernel start time. That is the legitimate resume after a crash or kill. There is no time-based expiry: a slow but live owner is never taken over.
+- Fence: every reservation, settlement and refusal re-reads the owner under the lock and refuses to write if this guard no longer holds the lease.
+- Release: close() removes the owner entry if it is still this guard's; a process that dies without closing leaves a stale owner that the next resume replaces.
+Known limits: an owner recorded on another host is never judged stale (the operator removes the `owner` field by hand after making sure that run is gone); without /proc a reused pid looks live, which refuses a legitimate resume (fail closed) until the operator removes the field; the files are records in a directory the run's own commands can write, not tamper-proof state.
+*/
+
 export class BudgetGuard {
   private committed = 0;
   private readonly pending = new Map<number, Reservation>();
@@ -243,31 +321,94 @@ export class BudgetGuard {
   private locked = false;
   private abandoned = 0;
   private abandonedUsd = 0;
+  private overruns = 0;
+  private overrunUsd = 0;
+  /** Set once a settlement exceeded its reservation in this process; every later reservation is refused. */
+  private overrunLatched?: string;
+  /** This guard's lease on its run id; undefined without a ledger or run record (nothing shared to own). */
+  private readonly lease?: LeaseOwner;
+  private closed = false;
 
   constructor(readonly options: BudgetOptions, private readonly runId: string, onChange?: (snapshot: BudgetSnapshot) => void) {
     this.onChange = onChange;
     this.limit = Math.max(0, options.maxCostUsd);
-    const carried = options.runRecordPath && existsSync(options.runRecordPath) ? (JSON.parse(readFileSync(options.runRecordPath, "utf8")) as RunRecord) : undefined;
-    if (carried) {
-      const open = Math.max(0, carried.reservations - carried.settled);
-      this.committed = carried.committedUsd + carried.pendingUsd;
-      this.nextId = carried.reservations + 1;
-      this.settledCount = carried.reservations;
-      this.refusedCount = carried.refused;
-      this.abandoned = (carried.abandoned ?? 0) + open;
-      this.abandonedUsd = (carried.abandonedUsd ?? 0) + carried.pendingUsd;
-    }
     if (!(options.pricing.inputPer1M >= 0 && options.pricing.outputPer1M >= 0)) throw new Error("budget pricing must be non-negative");
     if (!Number.isInteger(options.maxOutputTokensPerCall) || options.maxOutputTokensPerCall <= 0) throw new Error("maxOutputTokensPerCall must be a positive integer");
+    if (this.authorityPath) {
+      const start = processStart(process.pid);
+      this.lease = { pid: process.pid, host: hostname(), token: randomBytes(16).toString("hex"), ...(start ? { start } : {}), acquiredAt: new Date().toISOString() };
+    }
     this.locking(() => {
+      // With a ledger, the run record's owner is checked too (best effort: that file is not under the ledger lock), so the same run directory resumed against a different ledger is still refused.
+      const owner = [this.recordedOwner(), options.ledgerPath ? readRunRecord(options.runRecordPath)?.owner : undefined].find((o) => o && ownerLive(o));
+      if (owner) {
+        throw new BudgetLeaseError(`run ${runId} is already spending under a live guard (process ${owner.pid} on ${owner.host}, since ${owner.acquiredAt}); refusing a second guard for the same run id`);
+      }
+      // Read under the lock and after the lease check, so the record is the dead owner's final state.
+      const carried = readRunRecord(options.runRecordPath);
+      if (carried) {
+        const open = Math.max(0, carried.reservations - carried.settled);
+        this.committed = carried.committedUsd + carried.pendingUsd;
+        this.nextId = carried.reservations + 1;
+        this.settledCount = carried.reservations;
+        this.refusedCount = carried.refused;
+        this.abandoned = (carried.abandoned ?? 0) + open;
+        this.abandonedUsd = (carried.abandonedUsd ?? 0) + carried.pendingUsd;
+        this.overruns = carried.overruns ?? 0;
+        this.overrunUsd = carried.overrunUsd ?? 0;
+      }
       if (options.ledgerPath) {
         // Spend already recorded for this run id (a resume) still counts against this run; the higher of the ledger and the run's own record wins.
         const own = readLedger(options.ledgerPath, this.ledgerCeiling()).runs[runId];
         this.committed = Math.max(this.committed, own ? own.committedUsd + own.pendingUsd : 0);
+        this.overrunUsd = Math.max(this.overrunUsd, own?.overrunUsd ?? 0);
       }
       this.refreshLedger();
-      // Record the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
-      if (carried && carried.reservations > carried.settled) this.persist();
+      // Record the lease, and the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
+      if (this.lease) this.persist(true);
+    });
+  }
+
+  /** The file that holds this run id's lease and whose lock serializes its writes: the shared ledger, else the run record. */
+  private get authorityPath(): string | undefined {
+    return this.options.ledgerPath ?? this.options.runRecordPath;
+  }
+
+  /** The lease owner recorded in the authority file. Call with the lock held. */
+  private recordedOwner(): LeaseOwner | undefined {
+    const { ledgerPath, runRecordPath } = this.options;
+    if (ledgerPath) return readLedger(ledgerPath, this.ledgerCeiling()).runs[this.runId]?.owner;
+    return readRunRecord(runRecordPath)?.owner;
+  }
+
+  /** Refuse to act unless this guard still holds its lease. Call with the lock held. */
+  private assertLease(): void {
+    if (this.closed) throw new BudgetLeaseError(`the spending guard for run ${this.runId} is closed`);
+    if (!this.lease) return;
+    if (this.recordedOwner()?.token !== this.lease.token) throw new BudgetLeaseError(`run ${this.runId} is no longer owned by this guard (its lease was replaced); refusing to spend or record under it`);
+  }
+
+  /**
+   * Release this guard's lease on its run id (idempotent). Spend and open reservations stay recorded; a later guard for the run id resumes from them.
+   * The guard refuses every request afterwards.
+   */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (!this.lease) return;
+    this.locking(() => {
+      if (this.recordedOwner()?.token !== this.lease!.token) return;
+      const { ledgerPath, runRecordPath } = this.options;
+      if (ledgerPath) {
+        const ledger = readLedger(ledgerPath, this.ledgerCeiling());
+        delete ledger.runs[this.runId]!.owner;
+        writeAtomic(ledgerPath, ledger);
+      }
+      const record = readRunRecord(runRecordPath);
+      if (record?.owner) {
+        delete record.owner;
+        writeAtomic(runRecordPath!, record);
+      }
     });
   }
 
@@ -275,11 +416,11 @@ export class BudgetGuard {
     return this.options.ledgerCeilingUsd ?? this.options.maxCostUsd;
   }
 
-  /** Run `fn` holding the ledger lock (a no-op wrapper without a ledger or when already held). */
+  /** Run `fn` holding the authority file's lock (a no-op wrapper without a ledger or run record, or when already held). */
   private locking<T>(fn: () => T): T {
-    const { ledgerPath } = this.options;
-    if (!ledgerPath || this.locked) return fn();
-    return withLedgerLock(ledgerPath, () => {
+    const path = this.authorityPath;
+    if (!path || this.locked) return fn();
+    return withLedgerLock(path, () => {
       this.locked = true;
       try {
         return fn();
@@ -320,6 +461,7 @@ export class BudgetGuard {
       refused: this.refusedCount,
       priorLedgerUsd: this.priorLedgerUsd,
       ...(this.abandoned ? { abandoned: this.abandoned, abandonedUsd: this.abandonedUsd } : {}),
+      ...(this.overruns || this.overrunUsd ? { overruns: this.overruns, overrunUsd: this.overrunUsd } : {}),
     };
   }
 
@@ -348,6 +490,7 @@ export class BudgetGuard {
   /** Reserve worst-case cost for one request, or refuse it. */
   reserve(estimatedInputTokens: number, maxOutputTokens: number): Reservation {
     return this.locking(() => {
+      this.assertLease();
       this.refreshLedger();
       return this.reserveLocked(estimatedInputTokens, maxOutputTokens);
     });
@@ -357,6 +500,11 @@ export class BudgetGuard {
     const r = this.rates(estimatedInputTokens);
     // Any input token may be billed as a cache write, so reserve at the higher of the two rates.
     const usd = (estimatedInputTokens * Math.max(r.input, r.cacheWrite) + maxOutputTokens * r.output) / 1_000_000;
+    if (this.overrunLatched) {
+      this.refusedCount += 1;
+      this.persist();
+      throw new BudgetExceededError(`${BUDGET_OVERRUN} earlier in this run (${this.overrunLatched}); no further requests are authorized`);
+    }
     if (usd > this.remainingUsd() + 1e-12) {
       this.refusedCount += 1;
       this.persist();
@@ -382,7 +530,10 @@ export class BudgetGuard {
    * Replace the oldest pending reservation with actual cost. Without usage the reservation is kept in full (the provider may still bill an errored request).
    */
   settle(usage: SettleUsage | undefined, reservationId?: number): number {
-    return this.locking(() => this.settleLocked(usage, reservationId));
+    return this.locking(() => {
+      this.assertLease();
+      return this.settleLocked(usage, reservationId);
+    });
   }
 
   private settleLocked(usage: SettleUsage | undefined, reservationId?: number): number {
@@ -393,24 +544,36 @@ export class BudgetGuard {
     this.pending.delete(id);
     const hasUsage = usage !== undefined && ((usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)) > 0;
     const cost = hasUsage ? this.costOf(usage) : reservation.usd;
+    // What was billed is recorded in full either way; spend above the reservation is also recorded as an overrun and stops the guard.
     this.committed += cost;
     this.settledCount += 1;
+    const excess = cost - reservation.usd;
+    if (excess > 1e-12) {
+      this.overruns += 1;
+      this.overrunUsd += excess;
+      this.overrunLatched = `request ${id}: actual $${cost.toFixed(6)} > reserved $${reservation.usd.toFixed(6)}`;
+      this.persist();
+      throw new BudgetOverrunError(cost, reservation.usd, this.committed, this.limitUsd);
+    }
     this.persist();
     return cost;
   }
 
-  private persist(): void {
+  /** Write the run record and the ledger entry. Call with the lock held; `acquire` records this guard as the lease owner instead of checking it. */
+  private persist(acquire = false): void {
+    if (!acquire) this.assertLease();
     const snapshot = this.snapshot();
     this.onChange?.(snapshot);
     const { ledgerPath, runRecordPath } = this.options;
+    const owner = this.lease && !this.closed ? { owner: this.lease } : {};
     if (runRecordPath) {
-      const { committedUsd, pendingUsd, reservations, settled, refused, abandoned, abandonedUsd } = snapshot;
-      writeAtomic(runRecordPath, { committedUsd, pendingUsd, reservations, settled, refused, ...(abandoned ? { abandoned, abandonedUsd } : {}) } satisfies RunRecord);
+      const { committedUsd, pendingUsd, reservations, settled, refused, abandoned, abandonedUsd, overruns, overrunUsd } = snapshot;
+      writeAtomic(runRecordPath, { committedUsd, pendingUsd, reservations, settled, refused, ...(abandoned ? { abandoned, abandonedUsd } : {}), ...(overruns || overrunUsd ? { overruns, overrunUsd } : {}), ...owner } satisfies RunRecord);
     }
     if (!ledgerPath) return;
-    // Called with the lock held (reserve, settle, construction), so this read-modify-write cannot lose another run's update.
+    // Called with the lock held (reserve, settle, construction), so this read-modify-write cannot lose another run's update, and the lease check above cannot go stale before the write.
     const ledger = readLedger(ledgerPath, this.ledgerCeiling());
-    ledger.runs[this.runId] = { committedUsd: snapshot.committedUsd, pendingUsd: snapshot.pendingUsd, updatedAt: new Date().toISOString() };
+    ledger.runs[this.runId] = { committedUsd: snapshot.committedUsd, pendingUsd: snapshot.pendingUsd, updatedAt: new Date().toISOString(), ...(snapshot.overrunUsd ? { overrunUsd: snapshot.overrunUsd } : {}), ...owner };
     writeAtomic(ledgerPath, ledger);
   }
 
