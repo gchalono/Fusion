@@ -347,6 +347,20 @@ Limitations:
 - If the planner's start command is wrong, every frontend criterion fails, and the coder is asked to fix it.
 - Console errors are enforced as they are found. Errors that the existing app already produced are not separated out.
 
+## Evidence-backed review findings (`review_escalated`)
+
+The reviewer reports problems as structured **findings**, each with a controller-assigned id (`R<round>-F<n>`), severity (`critical`, `major`, or advisory `minor`), affected acceptance criteria, file and line, expected versus actual behavior, independently checkable evidence and acceptance criteria for the fix. Every criterion judged unmet needs a blocking finding that names it.
+
+- **Reproducible** findings carry a shell command that exits non-zero while the defect exists. The controller runs it itself, in a fresh disposable copy of the candidate (never the workspace, never the reviewer's probe copy), with a 60 s timeout, a capped output and the run's Python environment, at most 8 per round. Exit ≠ 0 → `confirmed`; exit 0 → `not_reproduced` (refuted, recorded as a false positive, not acted on); timeout or a command that cannot run → `unverified`, which still counts (fail closed).
+- **Judgment** findings (architecture, security, maintainability) need evidence but no command. They go to the coder like confirmed findings unless the reviewer sets `"escalate": true`, which hands the question to the operator.
+- A malformed blocking finding still counts, labelled as not validated, and an unmet criterion with no finding counts as an unexplained reviewer judgment: incomplete reporting never weakens a rejection.
+- When a finding is refuted or incomplete, or an unmet criterion has no finding, the same reviewer gets **one** re-check turn with the controller's observations (command, exit code, output) and answers with its final verdict.
+- The coder receives only the grounds, each with the controller's observed output and the acceptance criteria. An approval that lists a confirmed blocking finding becomes a revision.
+- A rejection left with no substantiated grounds, or whose only grounds are escalated judgments, ends the run as **`review_escalated`** (exit 1): the change is committed locally and never pushed, and the report lists every finding with its validation. The controller never turns a rejection into an approval, and the run is not resumable beyond finishing the local commit.
+- A browser-evidence downgrade or a failing differential is a controller-observed ground and overrides an escalation.
+
+Reviewer commands are **untrusted input**, but this is not a sandbox: a command runs with the same privileges and network as the verification command and the coder's own shell tool. The disposable copy only protects the workspace that is committed. Verdicts without a `findings` field (older reviewers) keep the previous free-text behavior, labelled unstructured in the report.
+
 ## Requirement conflicts (`tradeoff_required`)
 
 Some assignments contain requirements that no reasonable implementation can satisfy together (for example "remove the catastrophic backtracking" and "keep every existing match result" when one degenerate input only matched because of the backtracking). Instead of ending such a run as an ordinary failure, `fn run` can pause it for a decision:
