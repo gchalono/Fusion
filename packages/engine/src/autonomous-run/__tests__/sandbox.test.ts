@@ -4,6 +4,7 @@
  * The isolation cases need a working sandbox on the host; they are skipped, with the detection's reason in the suite title, only when detection finds none. Detection and the fail-closed path are tested on every host through seams.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,10 +64,24 @@ describe("sandboxSelfTest", () => {
     const fake = join(bin, "unshare");
     writeFileSync(fake, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; shift 4; cwd="$2"\nwhile [ "$1" != "--" ]; do shift; done; shift\ncd "$cwd" && exec /bin/sh -c "$1"\n');
     chmodSync(fake, 0o755);
+    // The host-content read check runs first, so a backend with no isolation at all is rejected there.
+    expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/hidden file was readable/);
+    // The same stand-in with its reads blinded (cat and test return nothing) still lands the writes, and the host canary check rejects it.
+    writeFileSync(fake, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; shift 4; cwd="$2"\nwhile [ "$1" != "--" ]; do shift; done; shift\ncd "$cwd" && exec /bin/sh -c "cat() { :; }; test() { false; }; $1"\n');
     expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/write outside the writable directory landed/);
     // A stand-in that blocks writes (runs nothing) but cannot run the command at all is rejected too.
     writeFileSync(fake, "#!/bin/sh\nexit 0\n");
     expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/not writable/);
+  });
+
+  it("rejects a backend that blocks writes but exposes host files to reads", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fusion-sbx-fake-"));
+    cleanup.push(bin);
+    // Runs the command directly, but every printf is a no-op: no write can land, so only the read check can reject it.
+    const fake = join(bin, "unshare");
+    writeFileSync(fake, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; shift 4; cwd="$2"\nwhile [ "$1" != "--" ]; do shift; done; shift\ncd "$cwd" && exec /bin/sh -c "printf() { :; }; $1"\n');
+    chmodSync(fake, 0o755);
+    expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/hidden file was readable/);
   });
 });
 
@@ -134,6 +149,25 @@ describe("validateFindings without an OS sandbox", () => {
 });
 
 const host = await detectSandbox();
+
+/** Raw namespace capability, probed without the self-test under test, so a self-test false positive cannot skip its own positive control. */
+const rawUnshare = ["/usr/bin/unshare", "/bin/unshare"].find((p) => existsSync(p) && spawnSync(p, ["--user", "--map-root-user", "--mount", "--net", "--pid", "--fork", "--", "/bin/true"], { timeout: 10_000 }).status === 0);
+
+describe.skipIf(!rawUnshare)(`sandboxSelfTest on a host with working user namespaces (${rawUnshare ?? "none"})`, () => {
+  /*
+  FNXC:AutonomousRunSandbox 2026-12-21-23:28:
+  Positive control for the self-test false positive: with its fixture under /tmp (the sandbox's private tmpfs) or outside it, a correctly isolating backend must pass.
+  Before the fix, the /tmp case returned "a hidden file was readable" because the probe's own sandbox-local write was mistaken for a host file.
+  */
+  it("accepts the isolating backend whether its fixture sits under /tmp or outside it", async () => {
+    const underTmp = mkdtempSync("/tmp/fusion-sbx-base-");
+    cleanup.push(underTmp);
+    mkdirSync(OUTSIDE_TMP, { recursive: true });
+    const unshare: SandboxCapability = { kind: "unshare", executable: rawUnshare! };
+    expect(await sandboxSelfTest(unshare, 15_000, underTmp)).toBeUndefined();
+    expect(await sandboxSelfTest(unshare, 15_000, OUTSIDE_TMP)).toBeUndefined();
+  });
+});
 
 describe.skipIf(host.kind === "none")(`validateFindings in the OS sandbox (host: ${host.kind}${host.reason ? `; ${host.reason}` : ""})`, () => {
   const validate = (reproduction: string, dir: string, extra: Partial<Parameters<typeof validateFindings>[1]> = {}) => validateFindings(finding(reproduction), { workspaceDir: dir, env: {}, sandbox: host, ...extra });

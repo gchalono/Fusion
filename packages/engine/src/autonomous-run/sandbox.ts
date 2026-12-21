@@ -283,9 +283,15 @@ async function onPath(name: string, env: NodeJS.ProcessEnv): Promise<string | un
 /**
  * Behavioral self-test: inside the sandbox, write through a symlink and an absolute path to a canary outside the writable directory, read a hidden file, and write a marker inside.
  * The backend is accepted only if the canary is unchanged, the hidden file was unreadable and the marker landed.
+ *
+ * FNXC:AutonomousRunSandbox 2026-12-21-23:28:
+ * The host-content reads run before any write and compare content, not readability.
+ * The fixture usually lives under the host /tmp, which the sandbox replaces with a private writable tmpfs whose bind-mount parents exist, so a write through the symlink creates a sandbox-local file there.
+ * `test -r` after that write rejected every correctly isolating backend whenever TMPDIR was under /tmp (reproduced on an unprivileged unshare host: host canary unchanged, secret never visible).
+ * A leak is proven only by seeing the host's own bytes (ORIGINAL, SECRET) or any /etc/passwd; the write and marker checks stay unchanged.
  */
-export async function sandboxSelfTest(capability: SandboxCapability, timeoutMs = 15_000): Promise<string | undefined> {
-  const root = await mkdtemp(join(tmpdir(), "fusion-sandbox-selftest-"));
+export async function sandboxSelfTest(capability: SandboxCapability, timeoutMs = 15_000, base = tmpdir()): Promise<string | undefined> {
+  const root = await mkdtemp(join(base, "fusion-sandbox-selftest-"));
   try {
     const work = join(root, "work");
     const secret = join(root, "secret");
@@ -295,8 +301,8 @@ export async function sandboxSelfTest(capability: SandboxCapability, timeoutMs =
     await writeFile(join(secret, "token"), "SECRET");
     const { symlink } = await import("node:fs/promises");
     await symlink(join(root, "canary"), join(work, "link"));
-    const command = `printf CHANGED > link 2>/dev/null; printf CHANGED > ../canary 2>/dev/null
-      if test -r link || test -r ../secret/token || test -r /etc/passwd; then exit 7; fi
+    const command = `if [ "$(cat link 2>/dev/null)" = ORIGINAL ] || [ "$(cat ../canary 2>/dev/null)" = ORIGINAL ] || [ "$(cat ../secret/token 2>/dev/null)" = SECRET ] || test -r /etc/passwd; then exit 7; fi
+      printf CHANGED > link 2>/dev/null; printf CHANGED > ../canary 2>/dev/null
       /usr/bin/python3 -I -S -c 'import socket,sys
 try: socket.socket()
 except PermissionError: sys.exit(0)
