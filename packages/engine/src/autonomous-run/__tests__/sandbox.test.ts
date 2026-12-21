@@ -81,6 +81,9 @@ describe("sandboxOperations", () => {
     expect(index("w", "/w/copy")).toBeGreaterThan(index("h", "/runs/r1"));
     expect(index("r", "/runs/r1/venv")).toBeGreaterThan(index("h", "/runs/r1"));
     expect(index("m", "/c/credentials.toml")).toBeGreaterThan(index("r", "/runs/r1/venv"));
+    const covered = sandboxOperations({ cwd: "/w/copy", writable: ["/w/copy"], hide: ["/tmp/run-x", "/home/op/cache"] }, { HOME: "/home/op" });
+    expect(covered).not.toContainEqual(["h", "/tmp/run-x"]);
+    expect(covered).not.toContainEqual(["h", "/home/op/cache"]);
     expect(() => sandboxOperations({ cwd: "/elsewhere", writable: ["/w/copy"] }, {})).toThrow(/not inside a writable directory/);
     expect(ops.some(([, p]) => p === "/")).toBe(false);
     expect(sandboxOperations({ cwd: "/w", writable: ["/w"], hide: ["/"] }, { HOME: "/" }).some(([, p]) => p === "/")).toBe(false);

@@ -7,7 +7,7 @@
  * - The controller, not the coder, decides success: it runs the verification command itself and a separate reviewer session (optionally a different model) must approve the diff.
  * - Every phase transition is persisted to `<runDir>/state.json` and `events.jsonl`, so a crashed or interrupted run can be inspected and resumed (`fn run --resume <runId>`).
  * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
- * - Commands run on the host with the operator's permissions; this is not a sandbox for hostile repositories.
+ * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -935,7 +935,7 @@ class AutonomousRun {
     const hidden = [this.runDir, ...(resolvedCwd.startsWith("/tmp/") || resolvedCwd === "/tmp" ? [] : [parent])];
     return runSandboxed(this.sandbox, command, {
       cwd: resolvedCwd,
-      writable: [resolvedCwd, ...(options.writable ?? [])],
+      writable: [resolvedCwd, ...(this.state.pythonEnv ? [this.state.pythonEnv] : []), ...(options.writable ?? [])],
       readOnly: options.readOnly,
       hide: hidden,
     }, {

@@ -7,7 +7,7 @@
  * - inside: the host root is read-only, /tmp, /var/tmp and /dev/shm are private size-limited tmpfs, /run, the real HOME and the controller's run directory are replaced by empty read-only tmpfs, /dev is minimal (null, zero, full, random, urandom, tty), /proc belongs to a new PID namespace, the network namespace is empty (loopback only), every capability is dropped with no_new_privs, and only the listed directories are writable;
  * - no backend (macOS, Windows, a host without user namespaces or with them restricted): `detectSandbox` reports "none" and callers fail closed; nothing silently falls back to unsandboxed execution.
  */
-import { constants as fsConstants, realpathSync } from "node:fs";
+import { constants as fsConstants, existsSync, realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -83,8 +83,12 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
   const writable = clean(spec.writable);
   if (!writable.length) throw new Error("sandbox: at least one writable directory is required");
   if (!writable.some((dir) => within(real(spec.cwd), dir))) throw new Error(`sandbox: working directory ${spec.cwd} is not inside a writable directory`);
-  const hidden = clean([...realHomes(env), "/run", ...(spec.hide ?? [])]).map((p) => ["h", p] as const);
-  const tmpfs = WRITABLE_TMPFS.map((p) => ["t", p] as const);
+  const tmpPaths = WRITABLE_TMPFS.map(real);
+  const hiddenPaths = clean([...realHomes(env), "/run", ...(spec.hide ?? [])])
+    .sort((a, b) => depth(a) - depth(b))
+    .filter((path, index, all) => !tmpPaths.some((tmp) => within(path, tmp)) && !all.slice(0, index).some((parent) => within(path, parent)));
+  const hidden = hiddenPaths.map((p) => ["h", p] as const);
+  const tmpfs = tmpPaths.map((p) => ["t", p] as const);
   const covers = [...hidden, ...tmpfs].sort((a, b) => depth(a[1]) - depth(b[1]));
   return [
     ...covers.map(([op, p]) => [op, p] as ["h" | "t", string]),
@@ -114,7 +118,7 @@ while [ "$#" -gt 0 ]; do
   case "$op" in
     --) break ;;
     h:*) p="$N$<op#h:}"; if [ -d "$p" ]; then mount -t tmpfs -o mode=0755,size=1m,nosuid,nodev fusion-hidden "$p"; printf '%s\n' "$p" >> "$R/hidden"; fi ;;
-    t:*) p="$N$<op#t:}"; if [ -d "$p" ]; then mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-tmp "$p"; fi ;;
+    t:*) p="$N$<op#t:}"; mkdir -p "$p"; mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-tmp "$p" ;;
     w:*) p="$N$<op#w:}"; mkdir -p "$p"; mount --bind "$<op#w:}" "$p" ;;
     r:*) p="$N$<op#r:}"; mkdir -p "$p"; mount --rbind -o ro=recursive "$<op#r:}" "$p" ;;
     m:*) p="$N$<op#m:}"; if [ -e "$p" ]; then mount --bind /dev/null "$p"; fi ;;
@@ -132,6 +136,7 @@ mount -t proc -o nosuid,nodev,noexec proc "$N/proc"
 if command -v ip >/dev/null 2>&1; then ip link set lo up 2>/dev/null || true
 elif command -v python3 >/dev/null 2>&1; then python3 -I -S -c 'import fcntl,socket,struct;s=socket.socket();r=fcntl.ioctl(s,0x8913,struct.pack("16sH","lo".encode(),0));fl=struct.unpack("16sH",r[:18])[1];fcntl.ioctl(s,0x8914,struct.pack("16sH","lo".encode(),fl|1))' 2>/dev/null || true
 fi
+mkdir -p "$N/tmp"
 mkdir "$N/tmp/.fusion-oldroot"
 cd "$N"
 pivot_root . tmp/.fusion-oldroot
@@ -160,15 +165,18 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
   const remount: string[] = [];
   const hidden: string[] = [];
   for (const [op, p] of ops) {
-    if (op === "h") { args.push("--tmpfs", p); remount.push(p); hidden.push(p); }
-    else if (op === "t") args.push("--tmpfs", p);
+    if (op === "h" || op === "t") {
+      if (!existsSync(p)) args.push("--dir", p);
+      args.push("--tmpfs", p);
+      if (op === "h") { remount.push(p); hidden.push(p); }
+    }
     else if (op === "w" || op === "r") {
       // A worktree can be re-exposed below a hidden parent. Recreate only
       // empty mount-point directories inside that tmpfs before binding it.
       const parent = hidden.filter((h) => p.startsWith(`${h}${sep}`)).sort((a, b) => b.length - a.length)[0];
       if (parent) {
         let current = parent;
-        for (const part of relative(parent, p).split(sep).slice(0, -1)) {
+        for (const part of relative(parent, p).split(sep)) {
           current = join(current, part);
           args.push("--dir", current);
         }
