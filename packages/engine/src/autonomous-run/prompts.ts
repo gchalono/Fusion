@@ -46,8 +46,12 @@ export interface ReviewVerdict {
   criteria: CriterionResult[];
   /** Structured findings (findings.ts); undefined for a legacy verdict without a "findings" field. */
   findings?: ReviewFinding[];
-  /** Set by the controller when a rejection has no substantiated grounds the coder can act on (see AutonomousRun.substantiateFindings). */
+  /** Set by the controller when the operator must decide (see AutonomousRun.substantiateFindings). */
   escalation?: string;
+  /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it). */
+  escalationKind?: "judgment" | "unsubstantiated";
+  /** Free-text "issues" of a structured verdict: shown to the reviewer in the re-check and to the operator, never forwarded as validated grounds. */
+  reviewerIssues?: string[];
   /** Findings the controller refuted this round (their reproduction exited 0 on the candidate). */
   falsePositives?: ReviewFinding[];
   /** The reviewer was asked to re-check refuted or incomplete findings this round. */
@@ -320,10 +324,10 @@ function parseCriteria(value: unknown): CriterionResult[] {
  * Parse the reviewer verdict. With `criteria` (the plan's acceptance criteria), every criterion must be reported as met;
  * an unmet or missing criterion turns any verdict into a revision whose issues name the criterion.
  */
-export function parseReview(text: string, criteria: readonly string[] = [], round = 0): ReviewVerdict {
+export function parseReview(text: string, criteria: readonly string[] = [], round: number | string = 0): ReviewVerdict {
   const json = extractJson(text);
   const findings = parseFindings(json?.findings, criteria.length || Number.MAX_SAFE_INTEGER, round);
-  const findingsField = findings ? { findings } : {};
+  const findingsField = findings ? { findings, reviewerIssues: strList(json?.issues) } : {};
   const verdictText = (str(json?.verdict) ?? "").toLowerCase();
   const results = parseCriteria(json?.criteria);
   const issues = strList(json?.issues);

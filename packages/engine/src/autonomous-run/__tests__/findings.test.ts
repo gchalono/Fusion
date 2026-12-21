@@ -71,6 +71,23 @@ describe("validateFindings", () => {
     expect(existsSync(join(dir, "planted"))).toBe(false);
   });
 
+  it("does not pass credential-like environment variables to reviewer commands", async () => {
+    const dir = await workspace();
+    process.env.FUSION_FINDINGS_TEST_API_KEY = "secret-value";
+    try {
+      const [finding] = await validateFindings(one({ reproduction: 'test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir });
+      expect(finding!.validation).toMatchObject({ status: "not_reproduced" });
+    } finally {
+      delete process.env.FUSION_FINDINGS_TEST_API_KEY;
+    }
+  });
+
+  it("treats a command that cannot be found or executed as unverified, not confirmed", async () => {
+    const dir = await workspace();
+    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz" }), { workspaceDir: dir });
+    expect(finding!.validation).toMatchObject({ status: "unverified", exitCode: 127 });
+  });
+
   it("treats a timeout as unverified (fail closed)", async () => {
     const dir = await workspace();
     const [finding] = await validateFindings(one({ reproduction: "sleep 5" }), { workspaceDir: dir, timeoutMs: 200 });

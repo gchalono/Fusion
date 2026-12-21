@@ -312,6 +312,11 @@ function effectiveFailureClass(state: Pick<RunState, "failureRecoverable" | "fai
 }
 
 /** A `--resume` of a run that may not continue; thrown before anything is saved. */
+/** Controller-observed grounds override only an unsubstantiated-rejection escalation; a judgment escalation stays for the operator. */
+function clearUnsubstantiated(v: ReviewVerdict): Pick<ReviewVerdict, "escalation" | "escalationKind"> {
+  return v.escalationKind === "judgment" ? { escalation: v.escalation, escalationKind: v.escalationKind } : { escalation: undefined, escalationKind: undefined };
+}
+
 export class ResumeRefusedError extends Error {}
 
 /**
@@ -1269,15 +1274,15 @@ class AutonomousRun {
       // The controller's differential is authoritative: an approval while it still fails is a revision request.
       const differentialFailing = Boolean(this.state.differential?.spec) && this.state.differentials?.at(-1)?.passed === false;
       if ((verdict.verdict === "approve" || verdict.escalation) && differentialFailing) {
-        // A failing differential is a controller-observed ground, so it also overrides an escalation.
-        verdict = { ...verdict, verdict: "revise", escalation: undefined, issues: [...verdict.issues, "The controller's behavioral differential still fails; every difference must be removed or the conflict independently confirmed."] };
+        // A failing differential is a controller-observed ground, so it overrides an unsubstantiated-rejection escalation; a judgment escalation still goes to the operator.
+        verdict = { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), issues: [...verdict.issues, "The controller's behavioral differential still fails; every difference must be removed or the conflict independently confirmed."] };
       }
       const roundNumber = this.state.reviews.length + 1;
       this.state.reviews.push({
         round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria,
         ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}),
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
-        ...(verdict.escalation && verdict.verdict === "revise" && !(claim && verdict.conflictGenuine === true) ? { escalation: verdict.escalation } : {}),
+        ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
       });
       // Escalations judged by this round get its final disposition: "tradeoff_required" when it pauses, else the recorded verdict.
       const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
@@ -1294,8 +1299,9 @@ class AutonomousRun {
         await this.recordApproval(ws, roundNumber);
         break;
       }
+      // A confirmed trade-off that explains every unmet criterion takes precedence: the operator decides the conflict either way.
       const escalation = this.state.reviews.at(-1)!.escalation;
-      if (escalation) {
+      if (escalation && !(confirmed && onlyConflictUnmet(claim))) {
         settle("review_escalated");
         this.state.outcome = "review_escalated";
         await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; changes are committed locally but not pushed`, "reviewer");
@@ -1422,7 +1428,7 @@ class AutonomousRun {
           if (unverified.length) {
             await this.emit("browser-evidence-missing", `criteria ${unverified.join(", ")} need browser evidence but this review round has no browser (static review); treated as unmet`, "reviewer");
             const issue = `Frontend criteria ${unverified.join(", ")} need browser evidence, which a static review cannot provide.`;
-            verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, escalation: undefined, criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
+            verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
           }
         }
         return verdict;
@@ -1445,8 +1451,8 @@ class AutonomousRun {
       const { verdict: enforced, record } = await browser.finish(verdict);
       (this.state.browserReviews ??= []).push(record);
       if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
-      // Browser downgrades are controller-observed grounds, so they override an escalation.
-      return record.downgraded.length ? { ...enforced, escalation: undefined } : enforced;
+      // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
+      return record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
     } finally {
       await reviewer?.dispose();
       await browser?.stop();
@@ -1461,6 +1467,10 @@ class AutonomousRun {
    * Refuted, incomplete or missing findings get one re-check turn in the same reviewer session; the second answer is final.
    * Grounds are forwarded as the next revision's issues. A rejection left without grounds, or with only operator-escalated judgments, becomes an escalation; the controller never turns a rejection into an approval.
    * Legacy verdicts without a "findings" field and trade-off verdicts pass through unchanged.
+   *
+   * FNXC:AutonomousRunReviewFindings 2026-12-21-09:41:
+   * Independent review fixes: a judgment escalation wins over other grounds (fixing them cannot settle it); a rejection without findings gets the re-check and its free-text issues reach the operator; re-check ids are labelled `R<n>r-F<m>`.
+   * Reviewer commands are untrusted: they run only in probe review mode, in a fresh workspace copy, with credential-named env vars blanked and a deadline re-read per command; exit 126/127 is "could not run", never confirmation.
    */
   private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.findings || first.verdict === "tradeoff") return first;
@@ -1468,22 +1478,26 @@ class AutonomousRun {
     const round = this.state.reviews.length + 1;
     const unmetOf = (v: ReviewVerdict) => criteria.map((_, i) => i + 1).filter((id) => v.criteria.find((c) => c.id === id)?.met !== true);
     const check = async (v: ReviewVerdict) => {
-      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: this.clampToDeadline(60_000) });
+      // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
+      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe" });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
     const falsePositives = [...assessment.refuted];
     let recheck = false;
+    // A rejection with nothing actionable (no grounds, escalations, refuted findings or uncovered criteria) is re-checked too, so free-text issues are not silently dropped.
+    const unexplained = (a: FindingsAssessment, v: ReviewVerdict) => v.verdict === "revise" && !a.grounds.length && !a.escalations.length && !a.refuted.length && !a.uncoveredCriteria.length;
     // An approval needs no re-check for refuted findings: nothing would be acted on either way.
-    if (needsRecheck(assessment) && !(verdict.verdict === "approve" && assessment.problems.length === 0)) {
+    if ((needsRecheck(assessment) && !(verdict.verdict === "approve" && assessment.problems.length === 0)) || unexplained(assessment, verdict)) {
       recheck = true;
-      await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding; asking the reviewer to re-check`, "reviewer");
-      const retry = await this.turn(reviewer, recheckPrompt(assessment));
-      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, round) : undefined;
+      await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding${unexplained(assessment, verdict) ? ", rejection without findings" : ""}; asking the reviewer to re-check`, "reviewer");
+      const retry = await this.turn(reviewer, recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : []));
+      // Re-check ids use their own round label so they never collide with the first answer's ids.
+      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
       if (parsed?.findings && parsed.verdict !== "tradeoff") {
         ({ verdict, assessment } = await check(parsed));
-        for (const f of assessment.refuted) if (!falsePositives.some((p) => p.validation?.command === f.validation?.command)) falsePositives.push({ ...f, id: `${f.id}-recheck` });
+        for (const f of assessment.refuted) if (!falsePositives.some((p) => p.id === f.id)) falsePositives.push(f);
       }
     }
     const counts = verdict.findings!.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
@@ -1497,14 +1511,16 @@ class AutonomousRun {
     // Unmet criteria that no finding explains stay grounds (fail closed), stated as the reviewer's unexplained judgment.
     const uncovered = assessment.uncoveredCriteria.map((id) => `Acceptance criterion ${id} judged unmet without a structured finding (reviewer judgment, not independently validated): ${criteria[id - 1] ?? ""}`);
     const issues = [...assessment.grounds.map(formatFindingIssue), ...uncovered];
-    if (issues.length) return { ...base, verdict: "revise", issues };
+    // A judgment the operator must decide always escalates, even beside other grounds: fixing the other grounds cannot settle it.
     if (assessment.escalations.length) {
-      return { ...base, verdict: "revise", issues: assessment.escalations.map(formatFindingIssue), escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision` };
+      return { ...base, verdict: "revise", issues: [...assessment.escalations.map(formatFindingIssue), ...issues], escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision${issues.length ? ` (${issues.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
     }
+    if (issues.length) return { ...base, verdict: "revise", issues };
     if (verdict.verdict === "approve") return base;
-    // A rejection with no substantiated grounds: neither approved nor sent to the coder.
+    // A rejection with no substantiated grounds: neither approved nor sent to the coder. Free-text issues are kept in the escalation for the operator.
     const refuted = falsePositives.map((f) => f.id).join(", ");
-    return { ...base, verdict: "revise", issues: [], escalation: `the reviewer rejected the change, but no finding was substantiated${refuted ? ` (${refuted} did not reproduce)` : ""}${assessment.unsubstantiatedCriteria.length ? `; unsubstantiated criteria ${assessment.unsubstantiatedCriteria.join(", ")}` : ""}` };
+    const freeText = verdict.reviewerIssues ?? [];
+    return { ...base, verdict: "revise", issues: [], escalationKind: "unsubstantiated", escalation: `the reviewer rejected the change, but no finding was substantiated${refuted ? ` (${refuted} did not reproduce)` : ""}${assessment.unsubstantiatedCriteria.length ? `; unsubstantiated criteria ${assessment.unsubstantiatedCriteria.join(", ")}` : ""}${freeText.length ? `; free-text issues (not validated): ${freeText.join(" | ")}` : ""}` };
   }
 
   private async commit(ws: Workspace): Promise<void> {
