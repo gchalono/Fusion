@@ -86,15 +86,28 @@ describe("ledger lock", () => {
     expect(existsSync(`${lock}.break`)).toBe(false);
   });
 
-  it("recovers from a break-lock left by a process that died while taking over", () => {
+  it("fails closed on an abandoned or slow break-lock until operator recovery", () => {
     const ledger = ledgerPath();
     const lock = `${ledger}.lock`;
     writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 1, at: 0 }));
     writeFileSync(`${lock}.break`, "");
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${lock}.break`, old, old);
-    expect(withLedgerLock(ledger, () => "ran", 2_000)).toBe("ran");
-    expect(existsSync(lock)).toBe(false);
+    expect(() => withLedgerLock(ledger, () => "ran", 30)).toThrow(/locked by process/);
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(`${lock}.break`)).toBe(true);
+  });
+
+  it("never steals an aged lock from a live holder or an unknown owner", () => {
+    for (const owner of [JSON.stringify({ pid: process.pid }), "", JSON.stringify({ pid: -1 })]) {
+      const ledger = ledgerPath();
+      const lock = `${ledger}.lock`;
+      writeFileSync(lock, owner);
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lock, old, old);
+      expect(() => withLedgerLock(ledger, () => "unsafe", 30)).toThrow(/locked by process/);
+      expect(readFileSync(lock, "utf8")).toBe(owner);
+    }
   });
 
   it("releases the lock when the critical section throws", () => {
