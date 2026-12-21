@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "runId": "20261221-013530-bug-report-from-a-user-o-6c44",
+  "runDir": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44",
+  "task": "Bug report (from a user of this library):\n\nParsing becomes extremely slow, effectively hanging, when a format uses an aligned field without a type and the input contains a long run of padding but does not match.\n\nReproduction (Python 3.13):\n\n    >>> import parse, time\n    >>> t = time.time(); parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 1000 + \"x\"); time.time() - t\n    1.5   # seconds; with 2,000 spaces it is ~12 s, with 10,000 it effectively never returns\n    >>> parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")    # also slow (grows quadratically)\n    >>> parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")          # also slow\n\nExpected: these calls return None quickly (well under a second even for 10,000 characters of padding), and parsing results for inputs that DO match must not change (for example, padding around an aligned value is still stripped).\n\nPlease find the root cause, fix it in the library, and add regression tests to the existing test suite. Keep the existing test suite passing and follow the project's conventions; if an existing test encodes the exact internal pattern that your fix must change, update it to the new correct behavior and explain why.",
+  "repo": "/home/user/fusion-live/a4/parse-fork.git",
+  "createdAt": "2026-12-21T01:35:30.116Z",
+  "updatedAt": "2026-12-21T01:39:18.064Z",
+  "phase": "verifying",
+  "completedPhases": [
+    "preparing",
+    "planning"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 1,
+      "timedOut": false,
+      "passed": false,
+      "durationMs": 25,
+      "outputTail": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python3: No module named pytest\n"
+    },
+    {
+      "iteration": 1,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1242,
+      "outputTail": "........................................................................ [ 39%]\n...............................................................s........ [ 79%]\n......................................                                   [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     558     18    248     10    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 653-656, 878->882, 891\n---------------------------------------------------------------\nTOTAL                 558     18    248     10    96%\n181 passed, 1 skipped in 0.48s\n"
+    },
+    {
+      "iteration": 2,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1363,
+      "outputTail": "........................................................................ [ 39%]\n................................................................s....... [ 78%]\n.......................................                                  [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     561     15    248     10    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 662, 888->892, 900->901\n---------------------------------------------------------------\nTOTAL                 561     15    248     10    96%\n182 passed, 1 skipped in 0.51s\n"
+    },
+    {
+      "iteration": 3,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1424,
+      "outputTail": "........................................................................ [ 39%]\n.................................................................s...... [ 78%]\n........................................                                 [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     561     15    248     10    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 662, 888->892, 900->901\n---------------------------------------------------------------\nTOTAL                 561     15    248     10    96%\n183 passed, 1 skipped in 0.56s\n"
+    }
+  ],
+  "reviews": [],
+  "filesChanged": [],
+  "usage": {
+    "planner": {
+      "inputTokens": 28484,
+      "cachedInputTokens": 18304,
+      "cacheWriteTokens": 10168,
+      "outputTokens": 548,
+      "costUsd": 0.00172924,
+      "modelCalls": 4,
+      "toolCalls": 5
+    },
+    "coder": {
+      "inputTokens": 671485,
+      "cachedInputTokens": 647692,
+      "cacheWriteTokens": 23661,
+      "outputTokens": 5735,
+      "costUsd": 0.012315245,
+      "modelCalls": 44,
+      "toolCalls": 40
+    },
+    "reviewer": {
+      "inputTokens": 0,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": 0,
+      "outputTokens": 0,
+      "costUsd": 0,
+      "modelCalls": 0,
+      "toolCalls": 0
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.4,
+    "committedUsd": 0.014044484999999997,
+    "pendingUsd": 0,
+    "reservations": 48,
+    "settled": 48,
+    "refused": 0,
+    "priorLedgerUsd": 0.3802273300000001,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/repo",
+    "repo": "/home/user/fusion-live/a4/parse-fork.git",
+    "baseBranch": "main",
+    "branch": "fusion/fix-aligned-backtracking-pr1-opspec",
+    "remoteWasEmpty": false,
+    "baseCommit": "cf27a9bb66f68a42a467484693b5343be8242197"
+  },
+  "pythonEnv": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv",
+  "inspection": {
+    "fileCount": 18,
+    "isEmpty": false,
+    "languages": {
+      "git-blame-ignore-revs": 1,
+      "yml": 2,
+      "md": 1,
+      "(none)": 1,
+      "py": 9,
+      "pyi": 1,
+      "toml": 1,
+      "rst": 1,
+      "txt": 1
+    },
+    "detectedVerifyCommand": "python3 -m pytest -q"
+  },
+  "plan": {
+    "title": "Fix pathological aligned-field backtracking",
+    "summary": "The slowdown comes from the regular expressions generated for untyped aligned fields: a lazy `.+?` value is combined with greedy padding repetitions, creating excessive backtracking on long near-matches. Adjust the generated pattern to avoid that pathological interaction while preserving capture and padding-stripping behavior, then add regression coverage for the reported failures and matching cases.",
+    "steps": [
+      "Inspect the generated expressions and existing aligned-field tests to identify the safe pattern change; update the field-pattern construction in `parse/__init__.py` to avoid excessive backtracking for untyped aligned fields.",
+      "Add regression tests in `tests/test_parse.py` asserting the three reported 10,000-padding non-matches return `None` promptly, and retain assertions that matching aligned values have padding stripped.",
+      "Run the relevant tests and the complete pytest suite; update any test that asserts an internal pattern only if the corrected expression necessarily changes it, with an explanatory comment."
+    ],
+    "files": [
+      "parse/__init__.py",
+      "tests/test_parse.py"
+    ],
+    "verifyCommand": "python3 -m pytest -q",
+    "acceptanceCriteria": [
+      "For format `spam {:^} spam` and input `spam ` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.",
+      "For format `with {:>} herring` and input `with ` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.",
+      "For format `{:<} world` and input `hello` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.",
+      "Existing matching aligned-field cases continue to return the same value with padding stripped, as verified by tests.",
+      "The complete existing test suite passes.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines.",
+      "Behavior preservation: the controller's differential check (identical inputs against the original and the changed code) reports no difference outside the specification's permitted changes, and each permitted change is required by the assignment."
+    ],
+    "raw": "```json\n{\"title\":\"Fix pathological aligned-field backtracking\",\"summary\":\"The slowdown comes from the regular expressions generated for untyped aligned fields: a lazy `.+?` value is combined with greedy padding repetitions, creating excessive backtracking on long near-matches. Adjust the generated pattern to avoid that pathological interaction while preserving capture and padding-stripping behavior, then add regression coverage for the reported failures and matching cases.\",\"steps\":[\"Inspect the generated expressions and existing aligned-field tests to identify the safe pattern change; update the field-pattern construction in `parse/__init__.py` to avoid excessive backtracking for untyped aligned fields.\",\"Add regression tests in `tests/test_parse.py` asserting the three reported 10,000-padding non-matches return `None` promptly, and retain assertions that matching aligned values have padding stripped.\",\"Run the relevant tests and the complete pytest suite; update any test that asserts an internal pattern only if the corrected expression necessarily changes it, with an explanatory comment.\"],\"files\":[\"parse/__init__.py\",\"tests/test_parse.py\"],\"acceptanceCriteria\":[\"For format `spam {:^} spam` and input `spam ` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.\",\"For format `with {:>} herring` and input `with ` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.\",\"For format `{:<} world` and input `hello` followed by 10,000 spaces and `x`, parsing returns `None` in under one second in a regression test.\",\"Existing matching aligned-field cases continue to return the same value with padding stripped, as verified by tests.\",\"The complete existing test suite passes.\"],\"verifyCommand\":\"python3 -m pytest -q\",\"installCommand\":null,\"differential\":null}\n```"
+  },
+  "verifyCommand": "python3 -m pytest -q",
+  "baseSnapshot": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/base",
+  "differential": {
+    "source": "operator",
+    "spec": {
+      "language": "python",
+      "setup": "import parse",
+      "call": "parse.parse(fmt, text)",
+      "project": "None if result is None else (result.fixed, result.named)",
+      "importCheck": "parse",
+      "inputs": {
+        "fmt": {
+          "concat": [
+            {
+              "sampledFrom": [
+                "",
+                "a",
+                "x ",
+                " "
+              ]
+            },
+            {
+              "sampledFrom": [
+                "{:<}",
+                "{:>}",
+                "{:^}",
+                "{:x<}",
+                "{:x^}",
+                "{:<5}",
+                "{:>5}",
+                "{:^7}",
+                "{}",
+                "{:d}",
+                "{:^d}"
+              ]
+            },
+            {
+              "sampledFrom": [
+                "",
+                "|",
+                " ",
+                "  ",
+                " w",
+                "-x",
+                "  z",
+                ","
+              ]
+            },
+            {
+              "sampledFrom": [
+                "",
+                "{:<}",
+                "{:>}",
+                "{:^}",
+                "{}"
+              ]
+            },
+            {
+              "sampledFrom": [
+                "",
+                "|",
+                " end"
+              ]
+            }
+          ]
+        },
+        "text": {
+          "text": {
+            "alphabet": " ax|wbc,-1",
+            "maxSize": 12
+          }
+        }
+      },
+      "examples": [
+        {
+          "fmt": "spam {:^} spam",
+          "text": "spam lovely spam"
+        },
+        {
+          "fmt": "{:<} world",
+          "text": "a world"
+        },
+        {
+          "fmt": "spam {:^} spam",
+          "text": "spam                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 x"
+        }
+      ],
+      "maxExamples": 1500,
+      "seed": 0,
+      "timeoutMs": 1500,
+      "exceptions": "type",
+      "permitted": [
+        {
+          "id": "mismatch-no-longer-hangs",
+          "reason": "The bug: non-matching input with long padding hung; it must now return None quickly.",
+          "when": "base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None'"
+        }
+      ]
+    },
+    "selfCheck": {
+      "passed": true,
+      "checked": 1503,
+      "seconds": 4.9,
+      "infrastructureError": false,
+      "text": "Differential check PASSED: 1503 inputs compared (seed 0, 3 explicit examples, 1500 generated).\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (0 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 1502 values (98 distinct), 0 exceptions, 1 timeouts.",
+      "coderText": "Differential check PASSED: 1503 inputs compared (seed 0, 3 explicit examples, 1500 generated).\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (0 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 1502 values (98 distinct), 0 exceptions, 1 timeouts.",
+      "reportPath": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/self-check.json"
+    }
+  },
+  "coderStatus": {
+    "status": "done"
+  },
+  "differentials": [
+    {
+      "passed": false,
+      "checked": 40,
+      "seconds": 2.09,
+      "infrastructureError": false,
+      "text": "Differential check FAILED: 40 inputs compared (seed 0, 3 explicit examples, 37 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}{:<}\",\"text\":\"111\"}\n    base:      returns (('1', '11'), {})\n    candidate: returns (('11', '1'), {})\n  reproduce: '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/driver.py' 'repro' '--spec' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/spec.json' '--base' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/base' '--candidate' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/repo' '--python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '--args' '{\"fmt\":\"{:<}{:<}\",\"text\":\"111\"}'\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 39 values (19 distinct), 0 exceptions, 1 timeouts.",
+      "coderText": "Differential check FAILED: 40 inputs compared (seed 0, 3 explicit examples, 37 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}{:<}\",\"text\":\"111\"}\n    base:      returns (('1', '11'), {})\n    candidate: returns (('11', '1'), {})\n  reproduce: python3 -c \"import parse; fmt = \\\"{:<}{:<}\\\"; text = \\\"111\\\"; result = parse.parse(fmt, text); result = None if result is None else (result.fixed, result.named); print(repr(result))\"   (run in your checkout; JSON null/true/false map to None/True/False)\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 39 values (19 distinct), 0 exceptions, 1 timeouts.",
+      "reportPath": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/report-1.json"
+    },
+    {
+      "passed": false,
+      "checked": 89,
+      "seconds": 2.17,
+      "infrastructureError": false,
+      "text": "Differential check FAILED: 89 inputs compared (seed 0, 3 explicit examples, 86 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}\",\"text\":\" \"}\n    base:      returns ((' ',), {})\n    candidate: returns None\n  reproduce: '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/driver.py' 'repro' '--spec' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/spec.json' '--base' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/base' '--candidate' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/repo' '--python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '--args' '{\"fmt\":\"{:<}\",\"text\":\" \"}'\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 88 values (18 distinct), 0 exceptions, 1 timeouts.",
+      "coderText": "Differential check FAILED: 89 inputs compared (seed 0, 3 explicit examples, 86 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}\",\"text\":\" \"}\n    base:      returns ((' ',), {})\n    candidate: returns None\n  reproduce: python3 -c \"import parse; fmt = \\\"{:<}\\\"; text = \\\" \\\"; result = parse.parse(fmt, text); result = None if result is None else (result.fixed, result.named); print(repr(result))\"   (run in your checkout; JSON null/true/false map to None/True/False)\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 88 values (18 distinct), 0 exceptions, 1 timeouts.",
+      "reportPath": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/report-2.json"
+    },
+    {
+      "passed": false,
+      "checked": 93,
+      "seconds": 2.24,
+      "infrastructureError": false,
+      "text": "Differential check FAILED: 93 inputs compared (seed 0, 3 explicit examples, 90 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}\",\"text\":\" 1\"}\n    base:      returns ((' 1',), {})\n    candidate: returns None\n  reproduce: '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/driver.py' 'repro' '--spec' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/spec.json' '--base' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/base' '--candidate' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/repo' '--python' '/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/venv/bin/python' '--args' '{\"fmt\":\"{:<}\",\"text\":\" 1\"}'\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 92 values (22 distinct), 0 exceptions, 1 timeouts.",
+      "coderText": "Differential check FAILED: 93 inputs compared (seed 0, 3 explicit examples, 90 generated).\nMinimal generated counterexample (shrunk):\n  input {\"fmt\":\"{:<}\",\"text\":\" 1\"}\n    base:      returns ((' 1',), {})\n    candidate: returns None\n  reproduce: python3 -c \"import parse; fmt = \\\"{:<}\\\"; text = \\\" 1\\\"; result = parse.parse(fmt, text); result = None if result is None else (result.fixed, result.named); print(repr(result))\"   (run in your checkout; JSON null/true/false map to None/True/False)\nPermitted behavioral changes (from the specification, not editable by the coder):\n  - mismatch-no-longer-hangs (1 hits): The bug: non-matching input with long padding hung; it must now return None quickly. [when: base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None']\nBase outcomes: 92 values (22 distinct), 0 exceptions, 1 timeouts.",
+      "reportPath": "/home/user/fusion-live/runs/20261221-013530-bug-report-from-a-user-o-6c44/differential/report-3.json"
+    }
+  ],
+  "outcome": "failed",
+  "failureReason": "behavioral differential still failing after 3 repair attempts",
+  "durationMs": 227948
+}

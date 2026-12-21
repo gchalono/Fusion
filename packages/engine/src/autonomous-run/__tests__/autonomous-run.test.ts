@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
-import { extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
+import { DIFFERENTIAL_CRITERION, extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
 import { normalizeDifferentialSpec } from "../differential/runner.js";
-import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled } from "../pipeline.js";
+import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
+import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
@@ -255,5 +256,101 @@ describe("differential spec validation", () => {
     expect(() => normalizeDifferentialSpec({ call: "f(x)", inputs: { x: { oneOf: [{ text: {} }, { bogus: 1 }] } } })).toThrow(/oneOf\[1\]/);
     expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], permitted: [{ id: "a", when: "True" }] })).toThrow(/permitted\[0\]/);
     expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], language: "ruby" })).toThrow(/not supported/);
+  });
+});
+
+describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {
+  const claim = {
+    conflictingCriteria: [1, 2], description: "cannot do both", evidence: ["probe output"],
+    alternatives: [{ id: "A", description: "fast", satisfies: [1], violates: [2], consequences: "all-fill input returns None" }, { id: "B", description: "compatible", satisfies: [2], violates: [1], consequences: "still slow" }],
+    recommendation: { alternative: "A", rationale: "matches maintainers" }, implemented: "A",
+  };
+  const review = (body: object) => "```json\n" + JSON.stringify(body) + "\n```";
+
+  it("accepts only well-formed claims: >= 2 in-range criteria, >= 2 unique alternatives and a description", () => {
+    expect(parseTradeoffClaim(claim, 3)?.recommendation.alternative).toBe("A");
+    expect(parseTradeoffClaim({ ...claim, conflictingCriteria: [1] }, 3)).toBeUndefined();
+    expect(parseTradeoffClaim({ ...claim, conflictingCriteria: [1, 9] }, 3)).toBeUndefined();
+    expect(parseTradeoffClaim({ ...claim, alternatives: [claim.alternatives[0]] }, 3)).toBeUndefined();
+    expect(parseTradeoffClaim({ ...claim, alternatives: [claim.alternatives[0], { ...claim.alternatives[1], id: "A" }] }, 3)).toBeUndefined();
+    expect(parseTradeoffClaim({ ...claim, description: "" }, 3)).toBeUndefined();
+    // An unknown recommendation falls back to the first alternative; an unknown implemented id is dropped.
+    const loose = parseTradeoffClaim({ ...claim, recommendation: { alternative: "Q" }, implemented: "Q" }, 3)!;
+    expect([loose.recommendation.alternative, loose.implemented]).toEqual(["A", undefined]);
+    // Alternatives cannot trade away criteria outside the conflict.
+    const wide = parseTradeoffClaim({ ...claim, alternatives: [{ ...claim.alternatives[0], violates: [2, 3] }, claim.alternatives[1]] }, 3)!;
+    expect(wide.alternatives[0]!.violates).toEqual([2]);
+  });
+
+  it("parses the CONFLICT status and fails a malformed reviewer trade-off closed to revise", () => {
+    expect(parseStatus("work\nSTATUS: CONFLICT: speed vs compatibility")).toEqual({ status: "conflict", reason: "speed vs compatibility" });
+    const criteria = ["c1", "c2", "c3"];
+    const ok = parseReview(review({ verdict: "tradeoff", summary: "s", criteria: [{ id: 1, met: true }, { id: 2, met: false }, { id: 3, met: true }], issues: [], tradeoff: claim }), criteria);
+    expect(ok.verdict).toBe("tradeoff");
+    expect(ok.tradeoff?.conflictingCriteria).toEqual([1, 2]);
+    const bad = parseReview(review({ verdict: "tradeoff", summary: "s", criteria: [{ id: 1, met: true }, { id: 2, met: false }, { id: 3, met: true }], issues: [], tradeoff: { ...claim, alternatives: [] } }), criteria);
+    expect(bad.verdict).toBe("revise");
+    // A reviewer trade-off on criteria it judged met is a punt: revise.
+    const punt = parseReview(review({ verdict: "tradeoff", summary: "s", criteria: [{ id: 1, met: true }, { id: 2, met: true }, { id: 3, met: false }], issues: [], tradeoff: claim }), criteria);
+    expect(punt.verdict).toBe("revise");
+    expect(parseReview(review({ verdict: "revise", summary: "s", criteria: [], issues: ["x"], conflictGenuine: true, conflictAssessment: "real" }), criteria)).toMatchObject({ conflictGenuine: true, conflictAssessment: "real" });
+  });
+
+  const pending = (): PendingInterrupt => ({ id: "abc123", kind: "tradeoff", createdAt: "t", responseSchema: {}, payload: { ...parseTradeoffClaim(claim, 3)!, id: "abc123", raisedBy: "coder", criteriaText: { 1: "c1", 2: "c2" } } });
+  const pausedState = (): RunState => ({
+    version: 1, runId: "r", runDir: "/tmp/r", task: "Fix it.", repo: "x", createdAt: "t", updatedAt: "t", phase: "reviewing",
+    completedPhases: ["preparing", "planning", "coding"], verifications: [], reviews: [], filesChanged: [], outcome: "tradeoff_required", failureReason: "paused",
+    usage: {} as RunState["usage"], models: {},
+    plan: { title: "t", summary: "s", steps: [], files: [], acceptanceCriteria: ["c1", "c2", "c3"], raw: "" },
+    differential: { source: "operator", spec: normalizeDifferentialSpec({ setup: "import m", call: "m.f(x)", examples: [{ x: 1 }] }) },
+    interrupt: pending(), tradeoffs: [pending().payload],
+  });
+
+  it("validates a decision against the interrupt before anything changes", () => {
+    expect(() => validateDecision(pending(), { choice: "C" })).toThrow(/one of: A, B, reject/);
+    expect(() => validateDecision(pending(), { choice: "A", extra: 1 })).toThrow(/unknown decision field/);
+    expect(() => validateDecision(pending(), { choice: "A", permitted: [{ id: "x" }] })).toThrow(/permitted\[0\]/);
+    expect(() => validateDecision(pending(), { choice: "A", permitted: [{ id: "x", reason: "r", when: " " }] })).toThrow(/non-empty when/);
+    expect(() => validateDecision(pending(), { choice: "A", interruptId: "other" })).toThrow(/waiting on abc123/);
+    expect(validateDecision(pending(), { choice: "A", interruptId: "abc123" }).choice).toBe("A");
+    const state = pausedState();
+    const snapshot = JSON.stringify(state);
+    expect(() => applyOperatorDecision(state, { choice: "A", permitted: [{ id: "dup", reason: "r", when: "x == 1" }, { id: "dup", reason: "r", when: "x == 2" }] })).toThrow(DecisionError);
+    expect(() => applyOperatorDecision({ ...state, interrupt: undefined }, { choice: "A" })).toThrow(/not waiting for a decision/);
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("applies a choice: records it, amends the violated criterion and the assignment, adds permitted rules, and reopens coding", () => {
+    const next = applyOperatorDecision(pausedState(), { choice: "A", note: "ship it", permitted: [{ id: "all-fill", reason: "operator", when: "x == 2" }] }, new Date("2026-12-21T00:00:00Z"));
+    expect(next.interrupt).toBeUndefined();
+    expect(next.decisions).toEqual([{ interruptId: "abc123", choice: "A", note: "ship it", permitted: [{ id: "all-fill", reason: "operator", when: "x == 2" }], decidedAt: "2026-12-21T00:00:00.000Z" }]);
+    expect(next.plan!.acceptanceCriteria[0]).toBe("c1");
+    expect(next.plan!.acceptanceCriteria[1]).toMatch(/^c2 \[Operator decision abc123: alternative A accepted, with this consequence: all-fill input returns None\]$/);
+    expect(next.task).toMatch(/^Fix it\.\n\nOperator decision on requirement conflict abc123: implement alternative A/);
+    expect(next.task).toContain("Operator note: ship it");
+    expect(next.differential!.spec!.permitted!.map((r) => r.id)).toEqual(["all-fill"]);
+    expect(next.completedPhases).toEqual(["preparing", "planning"]);
+    expect([next.outcome, next.failureReason]).toEqual([undefined, undefined]);
+    expect(next.pendingDecision).toEqual({ interruptId: "abc123", implementedAlready: true });
+    expect(applyOperatorDecision(pausedState(), { choice: "B" }).pendingDecision?.implementedAlready).toBe(false);
+    // A decision starts a new review sequence: round limits and the redesign round count from here.
+    const reviewed = { ...pausedState(), reviews: [{ round: 1, verdict: "revise" as const, summary: "", issues: ["x"] }], redesignRounds: 1 };
+    expect(applyOperatorDecision(reviewed, { choice: "B" })).toMatchObject({ reviewBase: 1, redesignRounds: 0 });
+  });
+
+  it("requires permitted rules when the chosen alternative gives up behavior preservation", () => {
+    const state = pausedState();
+    state.plan!.acceptanceCriteria = ["c1", `${DIFFERENTIAL_CRITERION}`, "c3"];
+    expect(() => applyOperatorDecision(state, { choice: "A" })).toThrow(/needs "permitted" rules/);
+    expect(applyOperatorDecision(state, { choice: "A", permitted: [{ id: "p", reason: "r", when: "x == 1" }] }).interrupt).toBeUndefined();
+    // Alternative B violates criterion 1, not behavior preservation: no rules needed.
+    expect(applyOperatorDecision(state, { choice: "B" }).interrupt).toBeUndefined();
+  });
+
+  it("ends the run as failed when the operator rejects every alternative", () => {
+    const next = applyOperatorDecision(pausedState(), { choice: "reject", note: "rethink" });
+    expect(next.outcome).toBe("failed");
+    expect(next.failureReason).toMatch(/operator rejected every alternative for requirement conflict abc123: rethink/);
+    expect(next.completedPhases).toEqual(["preparing", "planning", "coding"]);
   });
 });

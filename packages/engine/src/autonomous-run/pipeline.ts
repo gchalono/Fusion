@@ -18,20 +18,22 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest } from "./github.js";
 import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
-import { runShell, tailText, type CommandResult } from "./process.js";
+import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
-  DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson,
+  DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
-import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
+import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
-export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "budget_exhausted" | "timed_out";
+/** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
+export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "budget_exhausted" | "timed_out" | "tradeoff_required";
 
 export interface AutonomousRunOptions {
   repo: string;
@@ -68,6 +70,8 @@ export interface AutonomousRunOptions {
   differentialSpec?: unknown;
   /** false disables planner-authored differential specs (baseline for controlled comparisons). Default true. */
   differential?: boolean;
+  /** Operator decision (parsed JSON) answering the pending trade-off interrupt of a resumed run. */
+  decision?: unknown;
   /** Test seam: interpreter with Hypothesis for the differential driver. */
   differentialDriverPython?: string;
   /** Test seam: replaces real model sessions. */
@@ -99,6 +103,9 @@ export interface ReviewRecord {
   summary: string;
   issues: string[];
   criteria?: CriterionResult[];
+  /** Set when this round assessed a coder conflict claim. */
+  conflictGenuine?: boolean;
+  conflictAssessment?: string;
 }
 
 export interface RunState {
@@ -139,6 +146,18 @@ export interface RunState {
   differential?: { source: "operator" | "planner"; spec?: DifferentialSpec; disabledReason?: string; selfCheck?: DifferentialSummary };
   /** One entry per differential run against the candidate. */
   differentials?: DifferentialSummary[];
+  /** Requirement conflict awaiting an operator decision (LangGraph-style interrupt); cleared when a valid decision is applied. */
+  interrupt?: PendingInterrupt;
+  /** Every trade-off raised in this run, in order. */
+  tradeoffs?: TradeoffReport[];
+  /** Operator decisions applied on resume, in order. */
+  decisions?: OperatorDecision[];
+  /** Coder conflict claims the reviewer refuted (bounded by MAX_CONFLICT_CLAIMS). */
+  conflictClaims?: number;
+  /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
+  reviewBase?: number;
+  /** Set by applyOperatorDecision; the next coder session starts from the decision instead of the original coding prompt. */
+  pendingDecision?: { interruptId: string; implementedAlready: boolean };
 }
 
 export interface DifferentialSummary {
@@ -196,13 +215,88 @@ export function resolveRunDir(value: string, runsRoot = defaultRunsRoot()): stri
   throw new Error(`No run found for "${value}" (looked in ${value} and ${candidate})`);
 }
 
+/** A missing, unexpected or invalid --decision; thrown before anything is saved so the operator can simply answer again. */
+export class DecisionError extends Error {}
+
+/** Once the reviewer has refuted this many coder conflict claims in a run, later CONFLICT statuses are treated as DONE. */
+export const MAX_CONFLICT_CLAIMS = 2;
+
+const PHASES_AFTER_PLANNING: RunPhase[] = ["coding", "verifying", "reviewing", "committing", "delivering", "done"];
+
+/*
+FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+Applying a decision is pure and all-or-nothing (LangGraph validates a resume value before writing it): the decision is validated against the pending interrupt's alternatives, and any operator-permitted differential rules are validated with the spec, before a new state is returned.
+The operator's ruling is recorded in the assignment and appended to each criterion the chosen alternative violates, so the fresh coder and every later reviewer judge against the decided requirement; acceptance is never relaxed without that recorded decision.
+"reject" ends the run as failed; any other choice re-opens coding from the preserved candidate.
+*/
+export function applyOperatorDecision(state: RunState, raw: unknown, now = new Date()): RunState {
+  const pending = state.interrupt;
+  if (!pending) throw new DecisionError(`run ${state.runId} is not waiting for a decision`);
+  let decision: OperatorDecision;
+  try {
+    decision = validateDecision(pending, raw, now);
+  } catch (error) {
+    throw new DecisionError(`invalid decision for ${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const next = structuredClone(state);
+  const report = pending.payload;
+  next.interrupt = undefined;
+  if (decision.choice === "reject") decision.permitted = undefined;
+  next.decisions = [...(next.decisions ?? []), decision];
+  if (decision.choice === "reject") {
+    next.outcome = "failed";
+    next.failureReason = `operator rejected every alternative for requirement conflict ${pending.id}${decision.note ? `: ${decision.note}` : ""}`;
+    return next;
+  }
+  const alternative = report.alternatives.find((a) => a.id === decision.choice)!;
+  // An accepted behavior change must be described to the controller's differential; otherwise the fresh coder would be sent repairs that undo the operator's ruling.
+  const differentialCriterion = (next.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
+  // The coder-written `violates` list is not trusted alone: keeping a preserved candidate that failed the differential also needs rules.
+  const keepsFailingCandidate = Boolean(report.differential) && decision.choice === report.implemented;
+  if (next.differential?.spec && differentialCriterion > 0 && (alternative.violates.includes(differentialCriterion) || keepsFailingCandidate) && !decision.permitted?.length) {
+    throw new DecisionError(`invalid decision for ${pending.id}: alternative ${decision.choice} gives up behavior preservation (criterion ${differentialCriterion}), so the decision needs "permitted" rules describing exactly which behavior changes are accepted`);
+  }
+  if (decision.permitted?.length) {
+    const spec = next.differential?.spec;
+    if (!spec) throw new DecisionError(`invalid decision for ${pending.id}: "permitted" needs an active differential spec`);
+    try {
+      next.differential!.spec = normalizeDifferentialSpec({ ...spec, permitted: [...(spec.permitted ?? []), ...decision.permitted] });
+    } catch (error) {
+      throw new DecisionError(`invalid decision for ${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (next.plan) {
+    for (const id of alternative.violates) {
+      const criterion = next.plan.acceptanceCriteria[id - 1];
+      if (criterion !== undefined) next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+    }
+  }
+  next.task = `${next.task}\n\n${decisionAmendment(report, decision)}`;
+  next.completedPhases = next.completedPhases.filter((p) => !PHASES_AFTER_PLANNING.includes(p));
+  next.outcome = undefined;
+  next.failureReason = undefined;
+  next.pendingDecision = { interruptId: pending.id, implementedAlready: report.implemented === decision.choice };
+  // A decision starts a new review sequence for a fresh coder: round limits, grace, stall detection and the redesign round count from here.
+  next.reviewBase = next.reviews.length;
+  next.redesignRounds = 0;
+  return next;
+}
+
+/** Compile-check operator `when` expressions before anything is saved; a syntax error would otherwise surface only after the coder had worked. */
+async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; when: string }>, python: string): Promise<void> {
+  const script = "import json, sys\nfor rule in json.loads(sys.argv[1]):\n    try:\n        compile(rule['when'], '<when>', 'eval')\n    except SyntaxError as e:\n        print(rule['id'] + ': ' + str(e)); sys.exit(1)";
+  const result = await runProcess(python, ["-I", "-c", script, JSON.stringify(rules)], { cwd: tmpdir(), timeoutMs: 30_000 });
+  if (result.exitCode === null) throw new DecisionError(`cannot check permitted rules: ${python} did not run (${tailText(result.output, 300)})`);
+  if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
+}
+
 export async function runAutonomousTask(options: AutonomousRunOptions): Promise<AutonomousRunResult> {
   const runsRoot = options.runsRoot ?? defaultRunsRoot();
   const runId = options.runId ?? newRunId(options.task);
   const runDir = join(runsRoot, runId);
   await mkdir(runDir, { recursive: true });
   const now = new Date().toISOString();
-  const state: RunState = existsSync(join(runDir, "state.json"))
+  let state: RunState = existsSync(join(runDir, "state.json"))
     ? await loadRunState(runDir)
     : {
       version: 1, runId, runDir, task: options.task, repo: options.repo, createdAt: now, updatedAt: now,
@@ -210,6 +304,22 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
       usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
       models: Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"])),
     };
+  if (!state.interrupt && state.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${state.runId} was ended by the operator's rejection of requirement conflict ${state.decisions.at(-1)!.interruptId}; start a new run instead`);
+  if (state.interrupt && options.decision === undefined) throw new DecisionError(`run ${state.runId} is waiting for an operator decision on requirement conflict ${state.interrupt.id}; see ${join(runDir, "tradeoff.md")} and resume with --decision`);
+  if (options.decision !== undefined) {
+    const decided = applyOperatorDecision(state, options.decision);
+    const permitted = decided.decisions!.at(-1)!.permitted;
+    if (permitted?.length) await assertPermittedRulesCompile(permitted, decided.pythonEnv && existsSync(join(decided.pythonEnv, "bin", "python")) ? join(decided.pythonEnv, "bin", "python") : "python3");
+    state = decided;
+    await writeFile(join(runDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+    const decision = state.decisions!.at(-1)!;
+    await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
+    if (decision.choice === "reject") {
+      const reportPath = join(runDir, "report.md");
+      await writeFile(reportPath, renderReport(state));
+      return { state, reportPath };
+    }
+  }
   const resumed = state.completedPhases.length > 0;
   return new AutonomousRun(options, state, resumed).execute();
 }
@@ -447,8 +557,65 @@ class AutonomousRun {
       status = parseStatus(result.text);
     }
     this.state.coderStatus = status;
+    this.conflictClaim = undefined;
+    if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
     await this.save();
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+  }
+
+  /** Claim from the latest coder turn, awaiting independent assessment at the next review; cleared by any later coder turn that does not repeat it. */
+  private conflictClaim?: TradeoffClaim;
+
+  /*
+  FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+  A coder CONFLICT status counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives) and only until the reviewer has refuted MAX_CONFLICT_CLAIMS claims; otherwise it is treated as DONE and the ordinary verification and review gates decide, so a claim can never be used to skip work.
+  The claim lives in memory until the next review; a crash in between loses it (the coder can claim again after resume).
+  */
+  private async recordConflictClaim(text: string, reason?: string): Promise<void> {
+    const json = extractJson(text);
+    const claim = parseTradeoffClaim(json?.conflict ?? json, this.state.plan?.acceptanceCriteria.length ?? 0);
+    if (!claim) {
+      await this.emit("conflict-claim-invalid", `coder reported a conflict (${reason ?? "unspecified"}) without a well-formed claim (needs >= 2 criteria and >= 2 alternatives); treating it as done`, "coder");
+      return;
+    }
+    if ((this.state.conflictClaims ?? 0) >= MAX_CONFLICT_CLAIMS) {
+      await this.emit("conflict-claims-exhausted", `the reviewer already refuted ${MAX_CONFLICT_CLAIMS} conflict claims; treating this one as done`, "coder");
+      return;
+    }
+    this.conflictClaim = claim;
+    await this.emit("conflict-claimed", `criteria ${claim.conflictingCriteria.join(" vs ")}: ${claim.description.slice(0, 300)}`, "coder");
+  }
+
+  /*
+  FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+  A confirmed conflict stops the run as tradeoff_required: the candidate is committed on the local run branch (never pushed) and saved as a patch, and the operator gets tradeoff.md/json with the conflicting criteria, evidence, the latest differential, the alternatives and the recommendation.
+  */
+  private async raiseTradeoff(ws: Workspace, claim: TradeoffClaim, raisedBy: "coder" | "reviewer", confirmation?: string): Promise<never> {
+    const sequence = (this.state.tradeoffs?.length ?? 0) + 1;
+    const id = interruptId(this.state.runId, sequence);
+    const criteria = this.state.plan?.acceptanceCriteria ?? [];
+    const candidatePatch = join(this.runDir, `tradeoff-${id}.patch`);
+    await writeFile(candidatePatch, await diffAgainstBase(ws));
+    const lastDifferential = this.state.differentials?.at(-1);
+    const report: TradeoffReport = {
+      ...claim, id, raisedBy, confirmation, candidatePatch,
+      criteriaText: Object.fromEntries(claim.conflictingCriteria.map((n) => [n, criteria[n - 1] ?? "(unknown)"])),
+      differential: lastDifferential && !lastDifferential.passed ? lastDifferential.text : undefined,
+    };
+    report.candidateCommit = await commitAll(ws.dir, `Candidate pending operator decision ${id} (not approved; not pushed)\n\nAutonomous Fusion run ${this.state.runId}.\n`, true);
+    // Pinned by a local ref so it survives the final commit replacing it on the branch.
+    await gitOk(ws.dir, ["update-ref", `refs/fusion/candidates/${id}`, report.candidateCommit]);
+    this.state.tradeoffs = [...(this.state.tradeoffs ?? []), report];
+    this.state.interrupt = { id, kind: "tradeoff", payload: report, responseSchema: decisionSchema(report), createdAt: new Date().toISOString() };
+    const delivery = this.options.pr ? ` --pr${this.options.draftPr ? " --draft" : ""}` : this.options.push ? " --push" : "";
+    const permittedHint = this.state.differential?.spec && report.alternatives.find((a) => a.id === report.recommendation.alternative)?.violates.includes(this.differentialCriterion())
+      ? { permitted: [{ id: "accepted-change", reason: "why this behavior change is accepted", when: "<python expression over the inputs, base and cand>" }] }
+      : {};
+    const resumeHint = `fn run --resume ${this.runDir}${delivery} --decision '${JSON.stringify({ interruptId: id, choice: report.recommendation.alternative, note: "optional guidance", ...permittedHint })}'`;
+    await writeFile(join(this.runDir, "tradeoff.json"), `${JSON.stringify(this.state.interrupt, null, 2)}\n`);
+    await writeFile(join(this.runDir, "tradeoff.md"), renderTradeoff(report, resumeHint));
+    await this.emit("tradeoff-required", `${id}: criteria ${claim.conflictingCriteria.join(" vs ")} (raised by ${raisedBy}${confirmation ? ", confirmed by the reviewer" : ""}); recommended ${report.recommendation.alternative}`);
+    throw new RunFailure(`requirement conflict ${id} needs an operator decision; see ${join(this.runDir, "tradeoff.md")}`, "tradeoff_required");
   }
 
   private installedManifestKey?: string;
@@ -497,6 +664,11 @@ class AutonomousRun {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
+      // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
+      if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
+        await this.emit("differential-conflict", "the behavioral differential still differs and the coder claims a requirement conflict; sending the claim to independent review", "coder");
+        return record;
+      }
       if (iteration >= maxRepairs) {
         throw new RunFailure(record && !record.passed
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
@@ -563,6 +735,11 @@ class AutonomousRun {
     }
   }
 
+  /** 1-based id of the behavior-preservation criterion, or 0 when no differential is active. */
+  private differentialCriterion(): number {
+    return (this.state.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
+  }
+
   private projectPython(): string {
     return this.state.pythonEnv ? join(this.state.pythonEnv, "bin", "python") : "python3";
   }
@@ -611,28 +788,78 @@ class AutonomousRun {
     await this.prepareBaseSnapshot(ws);
     this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
     await this.enter("coding");
-    await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
+    const pending = this.state.pendingDecision;
+    const report = pending && this.state.tradeoffs?.find((t) => t.id === pending.interruptId);
+    const decision = pending && this.state.decisions?.find((d) => d.interruptId === pending.interruptId);
+    if (pending && report && decision) {
+      await this.emit("decision-applied", `${report.id}: implementing alternative ${decision.choice}${pending.implementedAlready ? " (already implemented by the preserved candidate)" : ""}`, "coder");
+      // A pause implies only the conflicting criteria were unmet, so the last review's issues restate the conflict the operator just ruled on; they are not forwarded.
+      await this.coderTurn(decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready));
+      this.state.pendingDecision = undefined;
+    } else {
+      await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
+    }
     let verification = await this.verifyWithRepairs(ws);
     await this.complete("coding");
 
     const maxRounds = this.options.skipReview ? 0 : this.options.maxReviewRounds ?? 2;
+    // Round limits, grace and stall detection count only reviews since the last operator decision.
+    this.state.reviewBase ??= 0;
+    const sessionReviews = () => this.state.reviews.slice(this.state.reviewBase ?? 0);
     for (let round = 1; ; round++) {
       const files = await changedFiles(ws);
       this.state.filesChanged = files;
       if (files.length === 0) throw new RunFailure("the coder finished without changing any files");
-      if (maxRounds === 0) break;
+      if (maxRounds === 0) {
+        if (this.conflictClaim) throw new RunFailure("the coder claimed a requirement conflict but review is disabled, so it cannot be independently confirmed");
+        break;
+      }
       await this.enter("reviewing");
-      const verdict = await this.review(ws, verification);
-      this.state.reviews.push({ round, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria });
-      await this.emit("review", `round ${round}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
+      const claim = this.conflictClaim;
+      this.conflictClaim = undefined;
+      let verdict = await this.review(ws, verification, claim);
+      // The controller's differential is authoritative: an approval while it still fails is a revision request.
+      const differentialFailing = Boolean(this.state.differential?.spec) && this.state.differentials?.at(-1)?.passed === false;
+      if (verdict.verdict === "approve" && differentialFailing) {
+        verdict = { ...verdict, verdict: "revise", issues: [...verdict.issues, "The controller's behavioral differential still fails; every difference must be removed or the conflict independently confirmed."] };
+      }
+      const roundNumber = this.state.reviews.length + 1;
+      this.state.reviews.push({ round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria, ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}) });
+      await this.emit("review", `round ${roundNumber}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
       await this.save();
-      if (verdict.verdict === "approve") break;
-      const trend = this.state.reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
-      const redesign = reviewStalled(this.state.reviews) && (this.state.redesignRounds ?? 0) === 0;
-      const converging = grantGraceRound(this.state.reviews, maxRounds);
-      const withinGraceCap = this.state.reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
+      // Criteria judged unmet (or not assessed) this round; a trade-off may only stop the run when nothing outside the conflict is left to fix.
+      const unmet = (this.state.plan?.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => verdict.criteria?.find((c) => c.id === id)?.met !== true);
+      const onlyConflictUnmet = (conflict: TradeoffClaim) => unmet.every((id) => conflict.conflictingCriteria.includes(id));
+      const confirmed = claim && verdict.conflictGenuine === true;
+      // An approval that also confirms the conflict contradicts itself (the candidate implements a violating alternative): the operator decides.
+      if (verdict.verdict === "approve" && !confirmed) break;
+      let otherDefects = false;
+      if (confirmed) {
+        if (onlyConflictUnmet(claim)) await this.raiseTradeoff(ws, claim, "coder", verdict.conflictAssessment ?? verdict.summary);
+        otherDefects = true;
+        await this.emit("conflict-confirmed-pending-fixes", `the reviewer confirmed the conflict, but criteria ${unmet.filter((id) => !claim.conflictingCriteria.includes(id)).join(", ")} must be fixed first`, "reviewer");
+      } else if (verdict.verdict === "tradeoff" && verdict.tradeoff) {
+        if (onlyConflictUnmet(verdict.tradeoff)) await this.raiseTradeoff(ws, verdict.tradeoff, "reviewer");
+        otherDefects = true;
+        // Not paused: the round is a revision request, so its findings feed prior-review checks, stall and grace detection.
+        this.state.reviews.at(-1)!.verdict = "revise";
+        await this.emit("tradeoff-pending-fixes", `the reviewer reported a trade-off, but criteria ${unmet.filter((id) => !verdict.tradeoff!.conflictingCriteria.includes(id)).join(", ")} must be fixed first`, "reviewer");
+      } else if (claim) {
+        this.state.conflictClaims = (this.state.conflictClaims ?? 0) + 1;
+        await this.emit("conflict-refuted", (verdict.conflictAssessment ?? "the reviewer did not confirm the conflict").slice(0, 400), "reviewer");
+      }
+      const refuted = Boolean(claim) && !confirmed;
+      const lead = refuted
+        ? `${conflictRefutedPrompt(verdict.conflictAssessment ?? verdict.summary)}\n\n`
+        : otherDefects ? "The requirement conflict was confirmed, but other acceptance criteria are still unmet. Fix those first (keep the alternative you implemented); if the conflict remains afterwards, report it again with the CONFLICT status.\n\n" : "";
+      const reviews = sessionReviews();
+      const trend = reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
+      const redesign = reviewStalled(reviews) && (this.state.redesignRounds ?? 0) === 0;
+      const converging = grantGraceRound(reviews, maxRounds);
+      const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
       if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
         this.state.outcome = "unapproved";
+        if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
@@ -641,17 +868,17 @@ class AutonomousRun {
       if (redesign) {
         this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
         await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
-        const findings = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
-        await this.coderTurn(redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot));
+        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+        await this.coderTurn(`${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}`);
       } else {
-        await this.coderTurn(revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot));
+        await this.coderTurn(`${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}`);
       }
       verification = await this.verifyWithRepairs(ws);
     }
     await this.complete("reviewing");
   }
 
-  private async review(ws: Workspace, verification: VerificationRecord | undefined): Promise<ReviewVerdict> {
+  private async review(ws: Workspace, verification: VerificationRecord | undefined, claim?: TradeoffClaim): Promise<ReviewVerdict> {
     const diff = await diffAgainstBase(ws);
     const diffForReview = diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[... diff truncated; ${diff.length - 60_000} more characters — inspect files directly ...]` : diff;
     const testsText = verification
@@ -674,8 +901,9 @@ class AutonomousRun {
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
     const reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
     try {
-      const prior = this.state.reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
-      const result = await this.turn(reviewer, reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior));
+      const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+      const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}`);
       return parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
     } finally {
       await reviewer.dispose();
@@ -690,6 +918,8 @@ class AutonomousRun {
     await writeFile(join(this.runDir, "changes.patch"), diff);
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
     const message = `${title}\n\nAutonomous Fusion run ${this.state.runId}.\n\nAssignment:\n${this.state.task}\n`;
+    // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
+    if (this.state.tradeoffs?.length) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
     this.state.commit = await commitAll(ws.dir, message);
     this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);

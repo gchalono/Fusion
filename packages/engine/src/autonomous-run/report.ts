@@ -59,6 +59,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   if (state.reviews.length === 0) lines.push("No review was performed.");
   for (const r of state.reviews) {
     lines.push(`- round ${r.round}: **${r.verdict}** — ${r.summary || "(no summary)"}`);
+    if (r.conflictGenuine !== undefined) lines.push(`  - coder's conflict claim ${r.conflictGenuine ? "CONFIRMED" : "refuted"}: ${r.conflictAssessment ?? "(no assessment)"}`);
     r.issues.forEach((issue) => lines.push(`  - ${issue}`));
   }
   const criteria = state.plan?.acceptanceCriteria ?? [];
@@ -72,6 +73,18 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     });
   }
   lines.push("");
+
+  // FNXC:AutonomousRunTradeoff 2026-12-21-01:26: requirement conflicts and operator decisions are part of the run record, distinct from failures.
+  if (state.tradeoffs?.length) {
+    lines.push("## Requirement conflicts and operator decisions", "");
+    for (const t of state.tradeoffs) {
+      const decision = state.decisions?.find((d) => d.interruptId === t.id);
+      lines.push(`- \`${t.id}\` raised by the ${t.raisedBy}${t.confirmation ? " (independently confirmed)" : ""}: criteria ${t.conflictingCriteria.join(" vs ")} — ${t.description}`);
+      lines.push(`  - alternatives: ${t.alternatives.map((a) => `${a.id}${a.id === t.implemented ? "*" : ""}`).join(", ")}; recommended ${t.recommendation.alternative}; candidate ${t.candidateCommit ? `commit ${t.candidateCommit.slice(0, 12)} (refs/fusion/candidates/${t.id})` : "not committed"}`);
+      lines.push(`  - decision: ${decision ? `**${decision.choice}** at ${decision.decidedAt}${decision.note ? ` — ${decision.note}` : ""}${decision.permitted?.length ? ` (+${decision.permitted.length} permitted differential rule(s))` : ""}` : state.interrupt?.id === t.id ? "**pending** — see tradeoff.md" : "none"}`);
+    }
+    lines.push("");
+  }
 
   lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");
   const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 };

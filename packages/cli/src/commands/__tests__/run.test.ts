@@ -5,8 +5,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { parseRunArgs } from "../run.js";
+import { describe, expect, it, vi } from "vitest";
+
+// runRunCommand exit codes are tested against a stubbed pipeline; argument parsing uses the real module.
+const engine = vi.hoisted(() => ({ runAutonomousTask: vi.fn(), loadRunState: vi.fn() }));
+vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<typeof import("@fusion/engine")>()), runAutonomousTask: engine.runAutonomousTask, loadRunState: engine.loadRunState }));
+
+import { DecisionError } from "@fusion/engine";
+import { parseRunArgs, runRunCommand } from "../run.js";
 
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {
@@ -66,5 +72,44 @@ describe("parseRunArgs", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("accepts --decision / --decision-file only with --resume and as valid JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-run-decision-"));
+    try {
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--decision", "{\"choice\":\"A\"}"]).error).toMatch(/require --resume/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{choice: A}"]).error).toMatch(/valid JSON/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{\"choice\":\"A\"}"]).options?.decision).toEqual({ choice: "A" });
+      const file = join(dir, "decision.json");
+      writeFileSync(file, "{\"choice\":\"B\",\"note\":\"n\"}");
+      expect(parseRunArgs(["--resume", "r", "--decision-file", file]).options?.decision).toEqual({ choice: "B", note: "n" });
+      expect(parseRunArgs(["--resume", "r", "--decision-file", join(dir, "missing.json")]).error).toMatch(/cannot read --decision-file/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{}", "--decision-file", file]).error).toMatch(/not both/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("runRunCommand exit codes", () => {
+  const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
+  const quiet = ["--repo", "x", "--task", "y", "--quiet"];
+
+  it("returns 3 when the run pauses for an operator decision and 0 on success", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: state("tradeoff_required"), reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(quiet)).toBe(3);
+    expect(log.mock.calls.flat().join("\n")).toContain("Decision required: /tmp/runs/r/tradeoff.md");
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: state("success"), reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(quiet)).toBe(0);
+    log.mockRestore();
+  });
+
+  it("returns 2 for an invalid or missing decision without running anything", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    engine.runAutonomousTask.mockRejectedValueOnce(new DecisionError("invalid decision for abc: \"choice\" must be one of: A, B, reject"));
+    expect(await runRunCommand(quiet)).toBe(2);
+    expect(error.mock.calls.flat().join("\n")).toContain("must be one of");
+    error.mockRestore();
   });
 });
