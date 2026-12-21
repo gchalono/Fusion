@@ -360,11 +360,20 @@ export class BudgetGuard {
   /** This guard's lease on its run id; undefined without a ledger or run record (nothing shared to own). */
   private readonly lease?: LeaseOwner;
   private readonly pricingIdentity: string;
+  private readonly inputPricing: ModelPricing;
   private closed = false;
 
   constructor(readonly options: BudgetOptions, private readonly runId: string, onChange?: (snapshot: BudgetSnapshot) => void) {
     this.onChange = onChange;
-    this.pricingIdentity = pricingFingerprint(options.pricing);
+    this.inputPricing = options.pricing;
+    this.options = Object.freeze({ ...options, pricing: Object.freeze({ ...options.pricing }) });
+    this.pricingIdentity = pricingFingerprint(this.options.pricing);
+    if (options.authorizedModel && (!/^[^/\s]+\/\S+$/.test(options.authorizedModel) ||
+        ![options.maxCostUsd, options.pricing.inputPer1M, options.pricing.outputPer1M].every(v => Number.isFinite(v) && v > 0)
+        || Object.entries(options.pricing).some(([key, value]) => value !== undefined && (!Number.isFinite(value) || (key === "cachedInputPer1M" || key === "cacheWritePer1M" ? value < 0 : value <= 0))))) {
+      throw new Error("provider accounting requires an explicit identity, ceiling and reliable pricing");
+    }
+    if (options.ledgerCeilingUsd !== undefined && !(Number.isFinite(options.ledgerCeilingUsd) && options.ledgerCeilingUsd > 0)) throw new Error("invalid ledger ceiling");
     this.limit = Math.max(0, options.maxCostUsd);
     if (!(options.pricing.inputPer1M >= 0 && options.pricing.outputPer1M >= 0)) throw new Error("budget pricing must be non-negative");
     if (!Number.isInteger(options.maxOutputTokensPerCall) || options.maxOutputTokensPerCall <= 0) throw new Error("maxOutputTokensPerCall must be a positive integer");
@@ -397,6 +406,7 @@ export class BudgetGuard {
         this.committed = Math.max(this.committed, own ? own.committedUsd + own.pendingUsd : 0);
         this.overrunUsd = Math.max(this.overrunUsd, own?.overrunUsd ?? 0);
       }
+      if (this.overrunUsd > 0) this.overrunLatched = "prior overrun";
       this.refreshLedger();
       // Record the lease, and the closed reservations at once, so a second interruption before any new request cannot count them as abandoned twice.
       if (this.lease) this.persist(true);
@@ -533,13 +543,13 @@ export class BudgetGuard {
   private reserveLocked(estimatedInputTokens: number, maxOutputTokens: number): Reservation {
     const r = this.rates(estimatedInputTokens);
     // Any input token may be billed as a cache write, so reserve at the higher of the two rates.
-    const usd = (estimatedInputTokens * Math.max(r.input, r.cacheWrite) + maxOutputTokens * r.output) / 1_000_000;
+    const usd = (estimatedInputTokens * Math.max(r.input, r.cached, r.cacheWrite) + maxOutputTokens * r.output) / 1_000_000;
     if (this.overrunLatched) {
       this.refusedCount += 1;
       this.persist();
       throw new BudgetExceededError(`${BUDGET_OVERRUN} earlier in this run (${this.overrunLatched}); no further requests are authorized`);
     }
-    if (usd > this.remainingUsd() + 1e-12) {
+    if (!Number.isFinite(usd) || usd < 0 || !Number.isFinite(this.remainingUsd()) || usd > this.remainingUsd() + 1e-12) {
       this.refusedCount += 1;
       this.persist();
       throw new BudgetExceededError(`request reservation $${usd.toFixed(6)} exceeds remaining budget $${Math.max(0, this.remainingUsd()).toFixed(6)} (limit $${this.limitUsd.toFixed(4)})`);
@@ -581,7 +591,10 @@ export class BudgetGuard {
     if (!reservation) return 0;
     this.pending.delete(id);
     const hasUsage = usage !== undefined && ((usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)) > 0;
-    const cost = hasUsage ? this.costOf(usage) : reservation.usd;
+    const valid = usage && [usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.costUsd].every(v => v === undefined || (Number.isFinite(v) && v >= 0));
+    const reported = valid && hasUsage ? this.costOf(usage) : undefined;
+    const cost = reported !== undefined && Number.isFinite(reported) ? reported
+      : Math.max(reservation.usd, Number.isFinite(usage?.costUsd) ? usage!.costUsd! : 0);
     // What was billed is recorded in full either way; spend above the reservation is also recorded as an overrun and stops the guard.
     this.committed += cost;
     this.settledCount += 1;
@@ -628,11 +641,15 @@ export class BudgetGuard {
     if (this.options.authorizedModel && modelIdentity !== this.options.authorizedModel) {
       throw new Error(`provider accounting refused model ${modelIdentity ?? "(unknown)"}; authorized model is ${this.options.authorizedModel}`);
     }
-    if (pricingFingerprint(this.options.pricing) !== this.pricingIdentity) {
+    if (pricingFingerprint(this.inputPricing) !== this.pricingIdentity) {
       throw new Error("provider accounting refused a request because the authorized pricing identity changed");
     }
+    // FNXC:AutonomousRunBudget 2026-12-21-21:51: authorize the serialized value after hooks and detach nested mutable references.
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("invalid provider payload");
     if (this.options.authorizedModel) assertPayloadModel(this.options.authorizedModel, payload);
-    const capped: Record<string, unknown> = { ...payload };
+    const capped = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+    if (!capped || typeof capped !== "object" || Array.isArray(capped)) throw new Error("invalid serialized payload");
+    if (this.options.authorizedModel) assertPayloadModel(this.options.authorizedModel, capped);
     const cap = this.options.maxOutputTokensPerCall;
     const fields = ["max_output_tokens", "max_completion_tokens", "max_tokens"].filter((f) => f in capped);
     if (fields.length === 0) {
@@ -644,12 +661,33 @@ export class BudgetGuard {
         capped[field] = Number.isFinite(value) && value > 0 ? Math.min(value, cap) : cap;
       }
     }
-    const reservation = this.reserve(BudgetGuard.estimateInputTokens(capped), cap);
+    const body = JSON.stringify(capped);
+    const reservation = this.reserve(this.options.authorizedModel ? Buffer.byteLength(body) : BudgetGuard.estimateInputTokens(capped), cap);
     reservation.modelIdentity = modelIdentity;
     reservation.pricingIdentity = this.pricingIdentity;
     reservation.requestIdentity = createHash("sha256").update(JSON.stringify(capped)).digest("hex");
-    return { payload: capped, reservationId: reservation.id };
+    return { payload: freezeRequest(capped), reservationId: reservation.id };
   }
+
+  /** Consume the exact approved bytes once, immediately before entering the HTTP client. */
+  takeDispatch(id: number, identity: string, body: string): void {
+    const reservation = this.pending.get(id);
+    if (!reservation || !this.options.authorizedModel || identity !== this.options.authorizedModel ||
+        identity !== reservation.modelIdentity || pricingFingerprint(this.inputPricing) !== reservation.pricingIdentity ||
+        createHash("sha256").update(body).digest("hex") !== reservation.requestIdentity) {
+      throw new Error("provider accounting refused a changed, missing or reused dispatch reservation");
+    }
+    this.assertLease();
+    delete reservation.requestIdentity;
+  }
+}
+
+function freezeRequest<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeRequest(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function pricingFingerprint(pricing: ModelPricing): string {
@@ -661,7 +699,9 @@ function assertPayloadModel(authorizedIdentity: string, payload: Record<string, 
   const separator = authorizedIdentity.indexOf("/");
   const provider = authorizedIdentity.slice(0, separator);
   const modelId = authorizedIdentity.slice(separator + 1);
-  if (Object.hasOwn(payload, "model") && payload.model !== modelId) {
+  if (["modelId", "model_id", "models", "deployment", "deployment_id", "baseURL", "baseUrl", "extra_body", "service_tier"].some(k => Object.hasOwn(payload, k)) ||
+      (Object.hasOwn(payload, "n") && payload.n !== 1)) throw new Error("unsupported provider routing or billing override");
+  if (!Object.hasOwn(payload, "model") || payload.model !== modelId) {
     throw new Error(`provider accounting refused outgoing request model ${String(payload.model)}; authorized model is ${modelId}`);
   }
   if (Object.hasOwn(payload, "provider") && payload.provider !== provider) {

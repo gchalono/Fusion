@@ -40,7 +40,7 @@ describe("BudgetGuard", () => {
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-model");
     expect(() => guard.guardRequest({ messages: [] }, "anthropic/claude-sonnet")).toThrow(/authorized model/);
     expect(guard.snapshot().reservations).toBe(0);
-    const request = guard.guardRequest({ messages: [] }, "openai/gpt-4.1");
+    const request = guard.guardRequest({ model: "gpt-4.1", messages: [] }, "openai/gpt-4.1");
     expect(() => guard.settle({ input: 1, output: 1, modelIdentity: "anthropic/claude-sonnet" }, request.reservationId)).toThrow(/authorized model/);
     expect(guard.settle({ input: 1, output: 1, modelIdentity: "openai/gpt-4.1" }, request.reservationId)).toBeGreaterThan(0);
   });
@@ -48,7 +48,7 @@ describe("BudgetGuard", () => {
   it("rejects provider and model overrides in the outgoing request before reserving spend", () => {
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-payload-model");
     expect(() => guard.guardRequest({ model: "o1", messages: [] }, "openai/gpt-4.1")).toThrow(/outgoing request model/);
-    expect(() => guard.guardRequest({ provider: "anthropic", messages: [] }, "openai/gpt-4.1")).toThrow(/outgoing request provider/);
+    expect(() => guard.guardRequest({ provider: "anthropic", model: "gpt-4.1", messages: [] }, "openai/gpt-4.1")).toThrow(/outgoing request provider/);
     expect(guard.snapshot().reservations).toBe(0);
     const request = guard.guardRequest({ model: "gpt-4.1", messages: [] }, "openai/gpt-4.1");
     expect(request.reservationId).toBe(1);
@@ -58,7 +58,7 @@ describe("BudgetGuard", () => {
     const mutablePricing = { ...pricing };
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing: mutablePricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-pricing-identity");
     mutablePricing.outputPer1M += 1;
-    expect(() => guard.guardRequest({ messages: [] }, "openai/gpt-4.1")).toThrow(/pricing identity changed/);
+    expect(() => guard.guardRequest({ model: "gpt-4.1", messages: [] }, "openai/gpt-4.1")).toThrow(/pricing identity changed/);
     expect(guard.snapshot().reservations).toBe(0);
   });
 

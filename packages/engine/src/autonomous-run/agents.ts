@@ -326,11 +326,15 @@ function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (
   }
   agent.streamFunction = async (model: unknown, context: unknown, requestOptions?: Record<string, unknown>) => {
     const identity = assertAuthorizedModel(authorizedModel, model);
-    if (requestOptions?.onPayload) return stream.call(agent, model, context, requestOptions);
+    if (requestOptions?.onPayload) {
+      if (requestOptions.onPayload !== agent.onPayload) throw new Error("provider accounting refused a replacement payload hook");
+      return stream.call(agent, model, context, { ...requestOptions, onPayload: agent.onPayload, maxRetries: 0 });
+    }
     let reservationId: number | undefined;
     const guarded = await stream.call(agent, model, context, {
       ...requestOptions,
       onPayload: (payload: unknown) => {
+        if (reservationId !== undefined) throw new Error("provider accounting requires a fresh invocation for every retry");
         const request = budget.guardRequest(payload as Record<string, unknown>, identity);
         reservationId = request.reservationId;
         return request.payload;
