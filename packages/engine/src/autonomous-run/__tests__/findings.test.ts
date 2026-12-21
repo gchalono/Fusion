@@ -5,6 +5,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assessFindings, formatFindingIssue, needsRecheck, parseFindings, recheckPrompt, validateFindings, type ReviewFinding } from "../findings.js";
 
+/**
+ * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+ * These cases test result classification, not isolation (sandbox.test.ts does that): they run in the OS sandbox where one exists and, on a host without one, through the explicit operator opt-in rather than being left unverified.
+ */
+const CLASSIFY = { allowUnsandboxed: true } as const;
+
 const full = (over: Record<string, unknown> = {}) => ({
   id: "F-a", severity: "major", kind: "reproducible", criteria: [1], file: "calc.py", line: 3, summary: "add() wrong for negatives",
   expected: "add(-1, 1) == 0", actual: "-2", reproduction: "exit 1", acceptance: "add(-1, 1) returns 0", ...over,
@@ -59,14 +65,14 @@ describe("validateFindings", () => {
 
   it("confirms a reproduction that exits non-zero and refutes one that exits 0", async () => {
     const dir = await workspace();
-    const [confirmed, refuted] = await validateFindings([...one({ reproduction: "grep -q 42 value.txt" }), ...one({ reproduction: "grep -q 41 value.txt" })], { workspaceDir: dir });
+    const [confirmed, refuted] = await validateFindings([...one({ reproduction: "grep -q 42 value.txt" }), ...one({ reproduction: "grep -q 41 value.txt" })], { workspaceDir: dir, ...CLASSIFY });
     expect(confirmed!.validation).toMatchObject({ status: "confirmed", exitCode: 1, timedOut: false });
     expect(refuted!.validation).toMatchObject({ status: "not_reproduced", exitCode: 0 });
   });
 
   it("runs reviewer commands in a disposable copy, never in the workspace", async () => {
     const dir = await workspace();
-    await validateFindings(one({ reproduction: "echo tampered > value.txt; touch planted; exit 1" }), { workspaceDir: dir });
+    await validateFindings(one({ reproduction: "echo tampered > value.txt; touch planted; exit 1" }), { workspaceDir: dir, ...CLASSIFY });
     expect(await readFile(join(dir, "value.txt"), "utf8")).toBe("41\n");
     expect(existsSync(join(dir, "planted"))).toBe(false);
   });
@@ -75,7 +81,7 @@ describe("validateFindings", () => {
     const dir = await workspace();
     process.env.FUSION_FINDINGS_TEST_API_KEY = "secret-value";
     try {
-      const [finding] = await validateFindings(one({ reproduction: 'test -f value.txt && test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir });
+      const [finding] = await validateFindings(one({ reproduction: 'test -f value.txt && test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir, ...CLASSIFY });
       expect(finding!.validation).toMatchObject({ status: "not_reproduced" });
     } finally {
       delete process.env.FUSION_FINDINGS_TEST_API_KEY;
@@ -84,13 +90,13 @@ describe("validateFindings", () => {
 
   it("treats a command that cannot be found or executed as unverified, not confirmed", async () => {
     const dir = await workspace();
-    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz value.txt" }), { workspaceDir: dir });
+    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz value.txt" }), { workspaceDir: dir, ...CLASSIFY });
     expect(finding!.validation).toMatchObject({ status: "unverified", exitCode: 127 });
   });
 
   it("treats a timeout as unverified (fail closed)", async () => {
     const dir = await workspace();
-    const [finding] = await validateFindings(one({ reproduction: "sleep 5; grep -q 42 value.txt" }), { workspaceDir: dir, timeoutMs: 200 });
+    const [finding] = await validateFindings(one({ reproduction: "sleep 5; grep -q 42 value.txt" }), { workspaceDir: dir, timeoutMs: 200, ...CLASSIFY });
     expect(finding!.validation).toMatchObject({ status: "unverified", timedOut: true });
   });
 

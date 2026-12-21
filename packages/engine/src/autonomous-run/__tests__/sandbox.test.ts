@@ -1,0 +1,244 @@
+/**
+ * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+ * Codex acceptance F6: a reviewer reproduction must not write outside its disposable copy (through a symlink or an absolute path), read the controller's run directory or real HOME, reach the network or inherit credentials; with no OS sandbox it must fail closed unless the operator opted in.
+ * The isolation cases need a working sandbox on the host; they are skipped, with the detection's reason in the suite title, only when detection finds none. Detection and the fail-closed path are tested on every host through seams.
+ */
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { NO_SANDBOX_NOTE, parseFindings, validateFindings } from "../findings.js";
+import { detectSandbox, runSandboxed, sandboxEnv, sandboxOperations, sandboxSelfTest, type SandboxCapability } from "../sandbox.js";
+
+const finding = (reproduction: string, file = "fixture.py") => parseFindings([{ id: "F1", severity: "major", kind: "reproducible", criteria: [1], file, line: 1, summary: "sum wrong", expected: "3", actual: "?", reproduction, acceptance: "add correct" }], 1, 1)!;
+
+const cleanup: string[] = [];
+afterAll(() => {
+  for (const dir of cleanup) rmSync(dir, { recursive: true, force: true });
+});
+/** A Codex-shaped fixture: <root>/work holds fixture.py; canaries live beside it. */
+const repo = (base = tmpdir()) => {
+  const root = mkdtempSync(join(base, "fusion-sbx-"));
+  cleanup.push(root);
+  const dir = join(root, "work");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "fixture.py"), "def add(a,b): return a+b\n");
+  return { root, dir };
+};
+/** Fixtures outside the temp directory (which the sandbox replaces wholesale), so the read-only host root itself is exercised. */
+const OUTSIDE_TMP = join(dirname(fileURLToPath(import.meta.url)), ".sandbox-fixtures");
+
+describe("detectSandbox", () => {
+  it("reports none on a platform without Linux namespaces, with the reason", async () => {
+    const cap = await detectSandbox({ platform: "darwin", selfTest: async () => undefined });
+    expect(cap.kind).toBe("none");
+    expect(cap.reason).toMatch(/darwin/);
+  });
+
+  it("accepts a backend only after its behavioral self-test, preferring bubblewrap", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fusion-sbx-bin-"));
+    cleanup.push(bin);
+    for (const name of ["bwrap", "unshare"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(bin, name), 0o755);
+    }
+    const tested: string[] = [];
+    const passBoth = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => { tested.push(c.kind); return undefined; } });
+    expect(passBoth).toMatchObject({ kind: "bwrap", executable: join(bin, "bwrap") });
+    const bwrapBroken = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => (c.kind === "bwrap" ? "write landed" : undefined) });
+    expect(bwrapBroken.kind).toBe("unshare");
+    expect(bwrapBroken.reason).toMatch(/bwrap: write landed/);
+    const noneWorks = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => `${c.kind} failed` });
+    expect(noneWorks.kind).toBe("none");
+    expect(noneWorks.reason).toMatch(/bwrap: bwrap failed; unshare: unshare failed/);
+  });
+});
+
+describe("sandboxSelfTest", () => {
+  it("rejects a backend that does not isolate (a stand-in that runs the command directly)", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fusion-sbx-fake-"));
+    cleanup.push(bin);
+    // Skips the unshare options and the mount script, then runs the command in its working directory with no isolation at all.
+    const fake = join(bin, "unshare");
+    writeFileSync(fake, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; shift 4; cwd="$2"\nwhile [ "$1" != "--" ]; do shift; done; shift\ncd "$cwd" && exec /bin/sh -c "$1"\n');
+    chmodSync(fake, 0o755);
+    expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/write outside the writable directory landed/);
+    // A stand-in that blocks writes (runs nothing) but cannot run the command at all is rejected too.
+    writeFileSync(fake, "#!/bin/sh\nexit 0\n");
+    expect(await sandboxSelfTest({ kind: "unshare", executable: fake })).toMatch(/not writable/);
+  });
+});
+
+describe("sandboxOperations", () => {
+  it("hides the real HOME, /run and the given directories before binding, shallow first, and requires cwd inside a writable directory", () => {
+    const ops = sandboxOperations({ cwd: "/w/copy", writable: ["/w/copy"], readOnly: ["/runs/r1/venv"], hide: ["/runs/r1"], mask: ["/c/credentials.toml"] }, { HOME: "/home/op" });
+    const index = (op: string, p: string) => ops.findIndex(([o, q]) => o === op && q === p);
+    expect(index("h", "/runs/r1")).toBeGreaterThanOrEqual(0);
+    expect(index("h", "/run")).toBeGreaterThanOrEqual(0);
+    expect(ops.some(([o, p]) => o === "h" && p.endsWith("/op"))).toBe(true);
+    expect(index("t", "/tmp")).toBeLessThan(index("h", "/runs/r1"));
+    expect(index("w", "/w/copy")).toBeGreaterThan(index("h", "/runs/r1"));
+    expect(index("r", "/runs/r1/venv")).toBeGreaterThan(index("h", "/runs/r1"));
+    expect(index("m", "/c/credentials.toml")).toBeGreaterThan(index("r", "/runs/r1/venv"));
+    expect(() => sandboxOperations({ cwd: "/elsewhere", writable: ["/w/copy"] }, {})).toThrow(/not inside a writable directory/);
+    expect(ops.some(([, p]) => p === "/")).toBe(false);
+    expect(sandboxOperations({ cwd: "/w", writable: ["/w"], hide: ["/"] }, { HOME: "/" }).some(([, p]) => p === "/")).toBe(false);
+  });
+});
+
+describe("validateFindings without an OS sandbox", () => {
+  const none: SandboxCapability = { kind: "none", reason: "user namespaces unavailable (test)" };
+
+  it("does not run the reproduction and leaves it unverified (fail closed)", async () => {
+    const { root, dir } = repo();
+    const canary = join(root, "canary.txt");
+    writeFileSync(canary, "ORIGINAL");
+    const [v] = await validateFindings(finding(`test -f fixture.py && printf CHANGED > ${canary}; exit 1`), { workspaceDir: dir, sandbox: none });
+    expect(v!.validation).toMatchObject({ status: "unverified" });
+    expect(v!.validation!.note).toContain(NO_SANDBOX_NOTE);
+    expect(v!.validation!.note).toContain("user namespaces unavailable (test)");
+    expect(readFileSync(canary, "utf8")).toBe("ORIGINAL");
+  });
+
+  it("runs unsandboxed only with the operator's explicit opt-in, and records it on the finding", async () => {
+    const { dir } = repo();
+    const [v] = await validateFindings(finding('python3 -c "import fixture; assert fixture.add(1,2)==4"'), { workspaceDir: dir, sandbox: none, allowUnsandboxed: true });
+    expect(v!.validation).toMatchObject({ status: "confirmed", sandbox: "unsandboxed" });
+  });
+});
+
+const host = await detectSandbox();
+
+describe.skipIf(host.kind === "none")(`validateFindings in the OS sandbox (host: ${host.kind}${host.reason ? `; ${host.reason}` : ""})`, () => {
+  const validate = (reproduction: string, dir: string, extra: Partial<Parameters<typeof validateFindings>[1]> = {}) => validateFindings(finding(reproduction), { workspaceDir: dir, env: {}, sandbox: host, ...extra });
+
+  it("Codex F6: a probe cannot write outside its disposable copy through a symlink", async () => {
+    const { root, dir } = repo();
+    const canary = join(root, "canary.txt");
+    writeFileSync(canary, "ORIGINAL");
+    symlinkSync(canary, join(dir, "link"));
+    const [v] = await validate("test -f fixture.py && printf CHANGED > link; exit 1", dir);
+    expect(readFileSync(canary, "utf8")).toBe("ORIGINAL");
+    expect(v!.validation!.sandbox).toBe(host.kind);
+  });
+
+  it("Codex F6: a probe cannot write to an absolute sibling path", async () => {
+    const { root, dir } = repo();
+    const canary = join(root, "canary2.txt");
+    writeFileSync(canary, "ORIGINAL");
+    await validate(`test -f fixture.py && printf CHANGED > ${canary}; exit 1`, dir);
+    expect(readFileSync(canary, "utf8")).toBe("ORIGINAL");
+  });
+
+  it("adversarial: symlinks to files and directories outside the temp directory, parent traversal, python, deletion and new files cannot change the host", async () => {
+    mkdirSync(OUTSIDE_TMP, { recursive: true });
+    cleanup.push(OUTSIDE_TMP);
+    const outside = mkdtempSync(join(OUTSIDE_TMP, "o-"));
+    const canary = join(outside, "canary.txt");
+    writeFileSync(canary, "ORIGINAL");
+    for (const base of [tmpdir(), OUTSIDE_TMP]) {
+      const { root, dir } = repo(base);
+      writeFileSync(join(root, "sibling.txt"), "ORIGINAL");
+      symlinkSync(canary, join(dir, "link"));
+      symlinkSync(outside, join(dir, "dirlink"));
+      const probe = [
+        "test -f fixture.py", "printf X > link", "printf X > dirlink/canary.txt", "printf X > dirlink/new.txt", "printf X > ../sibling.txt", "rm -f ../sibling.txt",
+        `python3 -c "open('${canary}', 'w').write('X')"`, `rm -f ${canary}`, `mv ${canary} ${canary}.moved`, `touch ${join(outside, "planted")}`, "exit 1",
+      ].join("; ");
+      await validate(probe, dir);
+      expect(readFileSync(canary, "utf8")).toBe("ORIGINAL");
+      expect(readFileSync(join(root, "sibling.txt"), "utf8")).toBe("ORIGINAL");
+      expect(existsSync(join(outside, "new.txt"))).toBe(false);
+      expect(existsSync(join(outside, "planted"))).toBe(false);
+    }
+  });
+
+  it("a probe cannot read the controller's run directory or the real HOME", async () => {
+    mkdirSync(OUTSIDE_TMP, { recursive: true });
+    cleanup.push(OUTSIDE_TMP);
+    const runDir = mkdtempSync(join(OUTSIDE_TMP, "run-"));
+    writeFileSync(join(runDir, "state.json"), '{"secret":"RUNSTATE"}');
+    const home = mkdtempSync(join(OUTSIDE_TMP, "home-"));
+    writeFileSync(join(home, ".git-credentials"), "HOMESECRET");
+    const { dir } = repo();
+    const savedHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      // Exits 0 (refuting) only if neither file is readable; a visible secret makes it exit 1.
+      const [v] = await validate(`test -f fixture.py && ! cat ${join(runDir, "state.json")} && ! cat ${join(home, ".git-credentials")} && ! ls -A /run | grep -q .`, dir, { hide: [runDir] });
+      expect(v!.validation!.outputTail ?? "").not.toMatch(/RUNSTATE|HOMESECRET/);
+      expect(v!.validation!.status).toBe("not_reproduced");
+    } finally {
+      process.env.HOME = savedHome;
+    }
+  });
+
+  it("re-exposes a directory inside the hidden run directory read-only (the run's Python environment)", async () => {
+    mkdirSync(OUTSIDE_TMP, { recursive: true });
+    cleanup.push(OUTSIDE_TMP);
+    const runDir = mkdtempSync(join(OUTSIDE_TMP, "run-"));
+    mkdirSync(join(runDir, "venv"));
+    writeFileSync(join(runDir, "venv", "marker"), "VENV");
+    writeFileSync(join(runDir, "state.json"), "RUNSTATE");
+    const { dir } = repo();
+    const [v] = await validate(`test -f fixture.py && grep -q VENV ${join(runDir, "venv", "marker")} && ! test -e ${join(runDir, "state.json")} && ! printf X > ${join(runDir, "venv", "marker")}`, dir, { hide: [runDir], readOnly: [join(runDir, "venv")] });
+    expect(v!.validation!.status).toBe("not_reproduced");
+    expect(readFileSync(join(runDir, "venv", "marker"), "utf8")).toBe("VENV");
+  });
+
+  it("a legitimate reproduction still works: a passing assertion refutes, a failing one confirms", async () => {
+    const { dir } = repo();
+    const [pass] = await validate('python3 -c "import fixture; assert fixture.add(1,2)==3"', dir);
+    const [fail] = await validate('python3 -c "import fixture; assert fixture.add(1,2)==4"', dir);
+    expect(pass!.validation!.status).toBe("not_reproduced");
+    expect(fail!.validation!.status).toBe("confirmed");
+    expect(fail!.validation!.outputTail).toMatch(/AssertionError/);
+  });
+});
+
+describe.skipIf(host.kind === "none")(`runSandboxed boundaries (host: ${host.kind})`, () => {
+  const run = async (command: string, env: NodeJS.ProcessEnv = process.env) => {
+    const { root, dir } = repo();
+    const home = join(root, "home");
+    mkdirSync(home);
+    return runSandboxed(host, command, { cwd: dir, writable: [dir, home] }, { timeoutMs: 20_000, env: sandboxEnv(env, home) });
+  };
+
+  it("has no network: outbound connections fail while loopback works", async () => {
+    const result = await run(`python3 -c "
+import socket
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); socket.create_connection(s.getsockname(), 2); print('LOOPBACK_OK')
+try:
+    socket.create_connection(('1.1.1.1', 80), 2); print('EGRESS_OPEN')
+except OSError as e:
+    print('EGRESS_REFUSED', e)
+"`);
+    expect(result.output).toContain("EGRESS_REFUSED");
+    expect(result.output).not.toContain("EGRESS_OPEN");
+    expect(result.output).toContain("LOOPBACK_OK");
+  });
+
+  it("passes only allowlisted environment variables (no credentials, no proxy, no controller HOME)", async () => {
+    const result = await run("env", {
+      ...process.env, PATH: process.env.PATH, OPENAI_API_KEY: "sk-test-secret", HTTPS_PROXY: "http://user:pw@proxy:1", https_proxy: "http://proxy:2", HTTP_PROXY: "http://proxy:3", ALL_PROXY: "socks5://proxy:4",
+      npm_config_https_proxy: "http://proxy:5", GLOBAL_AGENT_HTTPS_PROXY: "http://proxy:6", YARN_HTTPS_PROXY: "http://proxy:7", NODE_EXTRA_CA_CERTS: "/ca.crt",
+      AWS_ACCESS_KEY_ID: "AKIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "aws-secret", FUSION_SBX_OTHER: "x", HOME: "/home/controller",
+    });
+    expect(result.output).not.toMatch(/sk-test-secret|proxy|PROXY|AWS_|AKIAEXAMPLE|aws-secret|ca\.crt|FUSION_SBX_OTHER|\/home\/controller/i);
+    expect(result.output).toMatch(/^PATH=/m);
+  });
+
+  it("drops every capability: the mounts cannot be undone and the host root stays read-only", async () => {
+    // A unique host path, removed afterwards even if the sandbox failed and the write landed.
+    const probe = `/usr/.fusion-sbx-probe-${process.pid}-${Date.now()}`;
+    try {
+      const result = await run(`mount -o remount,rw / 2>/dev/null && echo REMOUNTED; umount /tmp 2>/dev/null && echo UNMOUNTED; touch ${probe} 2>/dev/null && echo ROOT_WRITABLE; grep CapEff /proc/self/status; echo done`);
+      expect(result.output).not.toMatch(/REMOUNTED|UNMOUNTED|ROOT_WRITABLE/);
+      expect(result.output).toMatch(/CapEff:\s+0+\s/);
+      expect(existsSync(probe)).toBe(false);
+    } finally {
+      rmSync(probe, { force: true });
+    }
+  });
+});

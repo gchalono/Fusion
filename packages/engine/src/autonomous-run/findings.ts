@@ -4,15 +4,20 @@
  * The reviewer reports each blocking problem as a structured finding: a unique id, severity, affected acceptance criteria, file and line, expected versus actual behavior, independently checkable evidence and explicit acceptance criteria for the fix.
  * A "reproducible" finding carries a shell command that exits non-zero while the defect exists; the controller runs it itself before the finding may count as grounds for rejection.
  * A "judgment" finding (architecture, security, maintainability) needs no executable reproduction but must cite evidence; `escalate: true` hands the question to the operator instead of the coder.
- * Reviewer-supplied commands are untrusted input: each runs in a fresh disposable copy of the candidate workspace under the same process limits as the verification command (timeout, output cap, the run's Python environment), never in the workspace itself. This is not a sandbox: such a command has the same reach as the verification command and the coder's own shell tool.
+ * Reviewer-supplied commands are untrusted input: each runs in a fresh disposable copy of the candidate workspace under the same process limits as the verification command (timeout, output cap, the run's Python environment), never in the workspace itself.
+ *
+ * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+ * Codex acceptance F6: the copy alone was not isolation (a symlink in the copy, or an absolute path, wrote outside it). Each reproduction now runs in an OS sandbox (sandbox.ts): only the copy and a per-command scratch HOME are writable, the real HOME, /run and the controller's run directory are hidden, there is no network, and the environment is allowlisted.
+ * With no working sandbox (macOS, no user namespaces) a reproduction is not run and stays "unverified" (fail closed) unless the operator passed --allow-unsandboxed-commands, which is recorded on the finding, in state, report and provenance.
  * Fail-closed rules: a reproduction that times out or cannot run is "unverified" and still counts; a malformed blocking finding still counts (labelled unvalidated); only a reproduction that exits 0 on the candidate refutes a finding. The controller never turns a rejection into an approval.
  */
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { untrustedChildEnv } from "./child-network.js";
 import { probeErrorProblem, probeScopeProblem } from "./probes.js";
 import { runShell, tailText, type CommandResult, type RunCommandOptions } from "./process.js";
+import { commandSandbox, runSandboxed, sandboxEnv, toolchainBindings, type SandboxCapability } from "./sandbox.js";
 
 export type FindingSeverity = "critical" | "major" | "minor";
 export type FindingKind = "reproducible" | "judgment";
@@ -37,6 +42,8 @@ export interface FindingValidation {
   note?: string;
   /** The command could not run at all (exit 126/127): the reviewer is asked to correct it. */
   unrunnable?: boolean;
+  /** How the reproduction was isolated: an OS sandbox backend, or "unsandboxed" when the operator allowed running without one. */
+  sandbox?: "bwrap" | "unshare" | "unsandboxed";
 }
 
 export interface ReviewFinding {
@@ -136,9 +143,19 @@ export interface ValidateFindingsOptions {
   /** Reproductions executed per call; further reproducible findings stay unverified (fail closed). */
   maxRuns?: number;
   env?: NodeJS.ProcessEnv;
-  /** Test seam. */
+  /** OS sandbox for reproductions (default: the process-wide detection, sandbox.ts). */
+  sandbox?: SandboxCapability;
+  /** Operator opt-in (--allow-unsandboxed-commands): with no sandbox available, run reproductions unsandboxed instead of leaving them unverified. */
+  allowUnsandboxed?: boolean;
+  /** Directories the sandboxed command must not see (the controller's run directory); the real HOME and /run are always hidden. */
+  hide?: readonly string[];
+  /** Directories re-exposed read-only inside the sandbox (the run's Python environment, which lives in the hidden run directory). */
+  readOnly?: readonly string[];
+  /** Test seam: replaces execution entirely (no sandbox is detected or used). */
   run?: (command: string, options: RunCommandOptions) => Promise<CommandResult>;
 }
+
+export const NO_SANDBOX_NOTE = "not run: no OS sandbox available";
 
 export const DEFAULT_REPRODUCTION_TIMEOUT_MS = 60_000;
 export const MAX_REPRODUCTIONS_PER_ROUND = 8;
@@ -154,7 +171,6 @@ export function scrubbedEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
 
 /** Run every blocking reproducible finding's command against a fresh copy of the candidate and record the observed result. */
 export async function validateFindings(findings: readonly ReviewFinding[], options: ValidateFindingsOptions): Promise<ReviewFinding[]> {
-  const run = options.run ?? runShell;
   const maxRuns = options.maxRuns ?? MAX_REPRODUCTIONS_PER_ROUND;
   let runs = 0;
   const validated: ReviewFinding[] = [];
@@ -177,17 +193,34 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not evidence: ${scope}`, meaningless: true } });
       continue;
     }
+    // Never silently unsandboxed: without a sandbox the reproduction is not run unless the operator opted in.
+    const sandbox = options.run ? undefined : options.sandbox ?? await commandSandbox();
+    if (sandbox?.kind === "none" && !options.allowUnsandboxed) {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `${NO_SANDBOX_NOTE} (${sandbox.reason ?? "unknown reason"}); --allow-unsandboxed-commands runs reviewer reproductions without one` } });
+      continue;
+    }
     runs++;
     const root = await mkdtemp(join(tmpdir(), "fusion-finding-"));
     try {
       const copy = join(root, "work");
       await cp(options.workspaceDir, copy, { recursive: true, verbatimSymlinks: true });
-      const pycache = join(root, "pycache");
       const timeoutMs = typeof options.timeoutMs === "function" ? options.timeoutMs() : options.timeoutMs ?? DEFAULT_REPRODUCTION_TIMEOUT_MS;
-      const result = await run(finding.reproduction, {
-        cwd: copy, timeoutMs, maxOutputChars: options.maxOutputChars ?? 4000,
-        env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: pycache, ...options.env },
-      });
+      const limits = { timeoutMs, maxOutputChars: options.maxOutputChars ?? 4000 };
+      let result: CommandResult;
+      if (options.run) {
+        result = await options.run(finding.reproduction, { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
+      } else if (sandbox && sandbox.kind !== "none") {
+        const home = join(root, "home");
+        await mkdir(home);
+        const toolchains = toolchainBindings();
+        // The caller's overrides (credential blanks, HOME/proxy redirects) are merged first, then reduced to the allowlist; HOME and caches point into the scratch home.
+        result = await runSandboxed(sandbox, finding.reproduction, {
+          cwd: copy, writable: [copy, home], hide: options.hide, readOnly: [...(options.readOnly ?? []), ...toolchains.readOnly], mask: toolchains.mask,
+        }, { ...limits, env: sandboxEnv({ ...process.env, ...options.env }, home, toolchains.env) });
+      } else {
+        result = await runShell(finding.reproduction, { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
+      }
+      const isolation = options.run ? {} : { sandbox: sandbox && sandbox.kind !== "none" ? sandbox.kind : "unsandboxed" as const };
       // Exit 126/127: the shell could not find or execute the command, which shows nothing about the candidate.
       const unrunnable = result.exitCode === 126 || result.exitCode === 127;
       // A failure the probe itself explains (its own typo, a missing script or module) shows nothing about the candidate.
@@ -196,7 +229,7 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       const note = unrunnable ? `could not run (exit ${result.exitCode}: command not found or not executable)` : selfInflicted ? `not evidence: ${selfInflicted}` : result.timedOut ? "timed out" : "did not exit normally";
       validated.push({
         ...finding,
-        validation: { status, command: finding.reproduction, exitCode: result.exitCode, timedOut: result.timedOut, outputTail: tailText(result.output, 2000), durationMs: result.durationMs, ...(status === "unverified" ? { note } : {}), ...(unrunnable ? { unrunnable: true } : {}), ...(selfInflicted ? { meaningless: true } : {}) },
+        validation: { status, command: finding.reproduction, exitCode: result.exitCode, timedOut: result.timedOut, outputTail: tailText(result.output, 2000), durationMs: result.durationMs, ...(status === "unverified" ? { note } : {}), ...(unrunnable ? { unrunnable: true } : {}), ...(selfInflicted ? { meaningless: true } : {}), ...isolation },
       });
     } catch (error) {
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `could not run: ${error instanceof Error ? error.message : String(error)}` } });

@@ -22,6 +22,7 @@ import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
+import { commandSandbox, type SandboxCapability } from "./sandbox.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -105,6 +106,13 @@ export interface AutonomousRunOptions {
   decision?: unknown;
   /** Test seam: interpreter with Hypothesis for the differential driver. */
   differentialDriverPython?: string;
+  /**
+   * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+   * Operator opt-in (--allow-unsandboxed-commands): when no OS sandbox is available, reviewer reproductions run unsandboxed instead of staying unverified. Recorded in state, report and provenance; never the default.
+   */
+  allowUnsandboxedCommands?: boolean;
+  /** Test seam: replaces OS sandbox detection for reviewer reproductions. */
+  commandSandbox?: SandboxCapability;
   /** Test seam: replaces real model sessions. */
   agentFactory?: RoleAgentFactory;
   /** Run this one continues or re-attempts (recorded in provenance and commit trailers). */
@@ -232,6 +240,8 @@ export interface RunState {
   provenance?: ProvenanceSummary;
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
+  /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
+  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   approval?: { diffSha256: string; round: number; at: string };
 }
@@ -812,6 +822,7 @@ class AutonomousRun {
   private restoreEnv?: () => void;
   private egress?: EgressFilter;
   private childHome?: string;
+  private sandbox?: SandboxCapability;
 
   /**
    * FNXC:AutonomousRunIsolation 2026-12-21-11:26:
@@ -832,6 +843,15 @@ class AutonomousRun {
     } catch (error) {
       throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
     }
+    // FNXC:AutonomousRunSandbox 2026-12-21-19:14: reviewer reproductions run in an OS sandbox; without one they stay unverified unless the operator opted in (recorded, never silent).
+    this.sandbox = this.options.commandSandbox ?? await commandSandbox();
+    const allowUnsandboxed = this.options.allowUnsandboxedCommands === true;
+    this.state.commandSandbox = { kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed };
+    await this.emit("command-sandbox", this.sandbox.kind !== "none"
+      ? `reviewer reproductions run in an OS sandbox (${this.sandbox.kind}): no network, only the disposable copy writable, run directory and home hidden`
+      : allowUnsandboxed
+        ? `no OS sandbox available (${this.sandbox.reason ?? "unknown"}); --allow-unsandboxed-commands: reviewer reproductions run UNSANDBOXED`
+        : `no OS sandbox available (${this.sandbox.reason ?? "unknown"}); reviewer reproductions will not be run and stay unverified`);
   }
 
   /** Environment overrides for untrusted children; recomputed per spawn because the Python venv activation edits process.env. */
@@ -854,7 +874,7 @@ class AutonomousRun {
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
       browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
-      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
+      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, allowUnsandboxedCommands: o.allowUnsandboxedCommands === true, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
     };
@@ -1656,7 +1676,8 @@ class AutonomousRun {
     const unmetOf = (v: ReviewVerdict) => criteria.map((_, i) => i + 1).filter((id) => v.criteria.find((c) => c.id === id)?.met !== true);
     const check = async (v: ReviewVerdict) => {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
-      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv() });
+      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
+        sandbox: this.sandbox, allowUnsandboxed: this.options.allowUnsandboxedCommands === true, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [] });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);

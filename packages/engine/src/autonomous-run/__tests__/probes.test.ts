@@ -14,6 +14,12 @@ import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests } from "../probes.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 
+/**
+ * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+ * These cases test result classification, not isolation (sandbox.test.ts does that): they run in the OS sandbox where one exists and, on a host without one, through the explicit operator opt-in rather than being left unverified.
+ */
+const CLASSIFY = { allowUnsandboxed: true } as const;
+
 function workspace(): string {
   const dir = mkdtempSync(join(tmpdir(), "fusion-probes-ws-"));
   writeFileSync(join(dir, "value.txt"), "41\n");
@@ -102,14 +108,14 @@ describe("validateFindings: meaningless probes are neither confirmation nor refu
   });
 
   it("leaves a probe that failed on its own inline typo unverified", async () => {
-    const [validated] = await validateFindings(parseFindings([finding("python3 -c 'import calc, numpyy_missing_xyz; assert calc.add(1, 1) == 2'")], 3, 1)!, { workspaceDir: workspace() });
+    const [validated] = await validateFindings(parseFindings([finding("python3 -c 'import calc, numpyy_missing_xyz; assert calc.add(1, 1) == 2'")], 3, 1)!, { workspaceDir: workspace(), ...CLASSIFY });
     expect(validated!.validation).toMatchObject({ status: "unverified", meaningless: true });
     expect(validated!.validation!.note).toMatch(/not evidence: .*numpyy_missing_xyz/);
   });
 
   it("still confirms a failing probe that exercises the repository, and refutes a passing one", async () => {
     const dir = workspace();
-    const [confirmed, refuted] = await validateFindings(parseFindings([finding("python3 -c 'import calc; assert calc.add(1, 1) == 2'"), finding("python3 -c 'import calc; assert calc.add(1, 1) == 0'")], 3, 1)!, { workspaceDir: dir });
+    const [confirmed, refuted] = await validateFindings(parseFindings([finding("python3 -c 'import calc; assert calc.add(1, 1) == 2'"), finding("python3 -c 'import calc; assert calc.add(1, 1) == 0'")], 3, 1)!, { workspaceDir: dir, ...CLASSIFY });
     expect(confirmed!.validation).toMatchObject({ status: "confirmed", exitCode: 1 });
     expect(confirmed!.validation!.meaningless).toBeUndefined();
     expect(refuted!.validation).toMatchObject({ status: "not_reproduced", exitCode: 0 });
