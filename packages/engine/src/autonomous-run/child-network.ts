@@ -54,10 +54,15 @@ function bypassesUpstream(host: string, noProxy: string): boolean {
 
 export interface EgressRefusal { host: string; at: string }
 
+export const MAX_RECORDED_REFUSALS = 100;
+
 export interface EgressFilter {
   /** `http://127.0.0.1:<port>` */
   url: string;
+  /** The first MAX_RECORDED_REFUSALS refusals (each also reported through onRefusal). */
   refusals: EgressRefusal[];
+  /** Every refusal, including those past the recording cap. */
+  refusedTotal(): number;
   close(): Promise<void>;
 }
 
@@ -89,8 +94,12 @@ export async function startEgressFilter(options: EgressFilterOptions = {}): Prom
   if (upstream && upstream.protocol !== "http:" && upstream.protocol !== "https:") throw new Error(`unsupported upstream proxy scheme ${upstream.protocol}`);
   const auth = upstream ? proxyAuthorization(upstream) : undefined;
   const refusals: EgressRefusal[] = [];
+  let refusedTotal = 0;
   const sockets = new Set<Socket>();
+  // FNXC:AutonomousRunIsolation 2026-12-21-12:42: independent review (R11): a command retrying in a loop grew the refusal list and the event log without bound; only the first MAX_RECORDED_REFUSALS are recorded and reported, the rest are counted.
   const refuse = (host: string) => {
+    refusedTotal += 1;
+    if (refusals.length >= MAX_RECORDED_REFUSALS) return;
     const refusal = { host: normalizeHost(host), at: new Date().toISOString() };
     refusals.push(refusal);
     options.onRefusal?.(refusal);
@@ -191,6 +200,7 @@ export async function startEgressFilter(options: EgressFilterOptions = {}): Prom
   return {
     url: `http://127.0.0.1:${port}`,
     refusals,
+    refusedTotal: () => refusedTotal,
     close: () => new Promise<void>((resolve) => {
       for (const socket of sockets) socket.destroy();
       server.closeAllConnections?.();
@@ -250,6 +260,8 @@ export function untrustedChildEnv(options: UntrustedEnvOptions = {}): NodeJS.Pro
   for (const [name, value] of Object.entries(base)) if ((CREDENTIAL_ENV.test(name) || URL_WITH_PASSWORD.test(value ?? "")) && !NOT_SECRETS.has(name)) env[name] = "";
   if (options.filter) {
     for (const key of PROXY_KEYS) env[key] = options.filter.url;
+    // FNXC:AutonomousRunIsolation 2026-12-21-12:42: independent review (R11): several tools read ALL_PROXY as a SOCKS proxy, which the filter is not; they get no ALL_PROXY and use the HTTP(S) proxy variables.
+    env.ALL_PROXY = env.all_proxy = "";
     env.NO_PROXY = env.no_proxy = "localhost,127.0.0.1,::1";
     env.NODE_USE_ENV_PROXY = "1";
   }

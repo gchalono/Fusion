@@ -796,6 +796,9 @@ class AutonomousRun {
     } finally {
       this.restoreEnv?.();
       await this.coder?.dispose();
+      if (this.egress && this.egress.refusedTotal() > this.egress.refusals.length) {
+        await this.emit("egress-refused", `${this.egress.refusedTotal() - this.egress.refusals.length} further refused request(s) were counted but not recorded individually`).catch(() => {});
+      }
       await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();

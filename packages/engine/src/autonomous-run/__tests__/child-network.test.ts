@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyUsage, type CreateRoleAgentOptions, type RoleAgent } from "../agents.js";
-import { isDeniedHost, startEgressFilter, untrustedChildEnv, type EgressFilter } from "../child-network.js";
+import { isDeniedHost, MAX_RECORDED_REFUSALS, startEgressFilter, untrustedChildEnv, type EgressFilter } from "../child-network.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 
@@ -104,6 +104,15 @@ describe("egress filter", () => {
     expect(upstream.heads).toEqual([]);
   });
 
+  it("records and reports only the first refusals of a command that keeps retrying, and counts the rest", async () => {
+    const refused: string[] = [];
+    const f = await filter({ onRefusal: (r) => refused.push(r.host) });
+    for (let i = 0; i < MAX_RECORDED_REFUSALS + 5; i++) expect(await tunnel(f.url, "api.anthropic.com:443")).toMatch(/^HTTP\/1\.1 403/);
+    expect(f.refusals).toHaveLength(MAX_RECORDED_REFUSALS);
+    expect(refused).toHaveLength(MAX_RECORDED_REFUSALS);
+    expect(f.refusedTotal()).toBe(MAX_RECORDED_REFUSALS + 5);
+  });
+
   it("chains allowed CONNECTs through the upstream proxy with its credentials", async () => {
     const upstream = await fakeUpstream();
     const f = await filter({ upstream: upstream.url });
@@ -155,7 +164,10 @@ describe("untrustedChildEnv", () => {
       base: { HOME: "/root", OPENAI_API_KEY: "sk-test-do-not-record", GH_TOKEN: "t", SSH_AUTH_SOCK: "/s", AWS_SECRET_ACCESS_KEY: "a", HTTPS_PROXY: "http://upstream:3128", PATH: "/bin", GIT_TERMINAL_PROMPT: "0" },
     });
     expect(env).toMatchObject({ OPENAI_API_KEY: "", GH_TOKEN: "", SSH_AUTH_SOCK: "", AWS_SECRET_ACCESS_KEY: "", HOME: "/runs/x/child-home", GIT_CONFIG_GLOBAL: "/dev/null", npm_config_cache: "/root/.npm" });
-    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) expect(env[key]).toBe("http://127.0.0.1:9");
+    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) expect(env[key]).toBe("http://127.0.0.1:9");
+    // R11: the filter is an HTTP proxy; an inherited ALL_PROXY (often read as SOCKS) is cleared rather than pointed at it.
+    expect(env.ALL_PROXY).toBe("");
+    expect(env.all_proxy).toBe("");
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
     expect(env.PATH).toBeUndefined();
     expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
