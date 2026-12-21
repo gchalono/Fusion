@@ -27,6 +27,7 @@ import {
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
+import { browserReviewAddendumFor, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
@@ -62,6 +63,10 @@ export interface AutonomousRunOptions {
   isolatePython?: boolean;
   /** "probe" (default): reviewer gets shell/write tools in a disposable copy of the workspace. "static": read-only reviewer on the workspace itself. */
   reviewMode?: "probe" | "static";
+  /** Browser-enabled review of planner-declared frontends (default true); false is the no-browser baseline (see browser-review.ts). */
+  browserReview?: boolean;
+  /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
+  agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
   budget?: BudgetOptions;
   /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
@@ -163,6 +168,10 @@ export interface RunState {
   reasoning?: ReasoningState;
   /** Set by applyOperatorDecision; the next coder session starts from the decision instead of the original coding prompt. */
   pendingDecision?: { interruptId: string; implementedAlready: boolean };
+  /** Planner-declared frontend and the criteria that need browser evidence (see browser-review.ts). */
+  frontend?: FrontendState;
+  /** One entry per browser-enabled review round. */
+  browserReviews?: BrowserReviewRecord[];
 }
 
 export interface DifferentialSummary {
@@ -610,6 +619,13 @@ class AutonomousRun {
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview });
+      if (frontend) {
+        this.state.frontend = frontend;
+        await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
+          ? `frontend declared but browser review is off: ${frontend.disabledReason}`
+          : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence`);
+      }
     } finally {
       await planner.dispose();
     }
@@ -990,14 +1006,27 @@ class AutonomousRun {
       if (this.state.baseSnapshot) probeBase = await snapshotBase(probeDir, ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
     }
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
+    // Frontend changes: start the app in the probe copy, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
+    const frontend = this.state.frontend;
+    const browser = probeRoot && probeDir && frontend?.spec && !frontend.disabledReason
+      ? await runBrowserReview({ frontend, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, emit: (type, message) => this.emit(type, message, "reviewer") })
+      : undefined;
     const reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
     try {
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}`);
-      return parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
+      const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
+      const verdict = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? []);
+      if (!browser) return verdict;
+      // The controller enforces browser evidence: frontend criteria judged met without verified commands, or contradicted by the smoke pass, become unmet.
+      const { verdict: enforced, record } = await browser.finish(verdict);
+      (this.state.browserReviews ??= []).push(record);
+      if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
+      return enforced;
     } finally {
       await reviewer.dispose();
+      await browser?.stop();
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
     }
   }

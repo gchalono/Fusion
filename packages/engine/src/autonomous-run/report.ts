@@ -107,6 +107,18 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunBrowserReview 2026-12-21-02:26: frontend runs report the controller smoke results, the reviewer's browser commands and every criterion the controller turned unmet for missing or contradicting browser evidence.
+  if (state.frontend) {
+    lines.push("## Browser review", "");
+    if (state.frontend.disabledReason) lines.push(`Browser review was off: ${state.frontend.disabledReason}.`, "");
+    else lines.push(`- **App:** \`${state.frontend.spec?.start}\` → ${state.frontend.spec?.url}`, `- **Criteria needing browser evidence:** ${state.frontend.criteria.join(", ")}`, "");
+    for (const b of state.browserReviews ?? []) {
+      const smoke = b.smoke;
+      lines.push(`- Round ${b.round}: ${b.error ? `app not exercisable (${b.error.slice(0, 200)})` : `smoke: ${smoke?.pageErrors.length ?? 0} page error(s), ${smoke?.consoleErrors.length ?? 0} console error(s), overflow at 375px ${smoke?.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "yes" : "no"}`}; reviewer browser commands ${b.succeeded}/${b.commands} succeeded; ${b.downgraded.length ? `criteria ${b.downgraded.join(", ")} turned unmet by the controller` : "no criteria overridden"}; ${b.screenshots.length} screenshot(s) in \`${b.evidenceDir}\``);
+    }
+    lines.push("");
+  }
+
   lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");
   const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 };
   for (const role of ["planner", "coder", "reviewer"] as const) {

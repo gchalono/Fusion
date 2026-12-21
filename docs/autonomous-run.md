@@ -66,6 +66,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --static-review           Read-only reviewer (no probing in a disposable copy)
 --differential <spec.json> Operator behavioral differential spec (authoritative over the planner's)
 --no-differential         Ignore planner-authored differential specs (baseline for comparisons)
+--no-browser-review       No browser for the reviewer on frontend changes (baseline for comparisons)
 --host-python             Do not create a per-run Python virtual environment
 ```
 
@@ -84,6 +85,22 @@ Only the coder escalates: the live session is switched in place (Pi's `setThinki
 `report.md` gets a "Reasoning effort" section listing each escalation: trigger, levels, the review cycle, the run cost at that moment, the verdict of the first review of work done at the new level, and whether a conflict claim was confirmed. Usage is broken down per role and effective level. The amount spent after the first escalation is only an upper bound on its incremental cost, because it includes work the first rung would also have done. Estimate the incremental cost from paired fixed and auto runs, or from per-call cost by role and level.
 
 A resumed run keeps the policy it started with. `--thinking` or `--thinking-ladder` flags on resume that disagree with it are reported (`reasoning-options-ignored`) and not applied. A run started before adaptive reasoning existed adopts the resume flags, and its per-level usage covers only turns after the resume. `--thinking` accepts `auto` or a level (case-insensitive); a fixed level combined with `--thinking-ladder` is a usage error.
+
+## Browser-enabled review (frontend changes)
+
+When the assignment changes a web frontend, the planner declares how to serve it: `"frontend": {"start": "<command serving on {port}>", "url": "http://127.0.0.1:{port}/<page>", "criteria": [<frontend criterion ids>]}`. Only `127.0.0.1` and `localhost` URLs are accepted. The controller then adds a standard criterion: the changed pages load without console or uncaught page errors, stay usable at a 375px viewport without horizontal scrolling, and handle errors visibly. In every probe review round:
+
+1. The app starts in the reviewer's disposable copy on a free port, supervised and stopped afterwards.
+2. The controller runs a smoke pass with [agent-browser](https://github.com/vercel-labs/agent-browser) (Apache-2.0, already a Fusion dependency) driving Chromium. It loads the page, takes desktop and 375px screenshots, and collects console and uncaught page errors and horizontal overflow.
+3. The reviewer gets its own logged `agent-browser` wrapper, restricted to localhost. With it the reviewer can open pages, take accessibility snapshots, click and fill, resize the viewport, take screenshots (which it can look at with its read tool), and read console output and errors. For each frontend criterion it cites the browser commands it ran.
+4. The controller enforces the evidence:
+   - A frontend criterion judged met without cited commands that appear in the wrapper's log with exit 0, after the reviewer opened the app, becomes unmet.
+   - Uncaught page errors or phone-width overflow found by the smoke pass make the standard criterion unmet.
+   - An app that does not start or load makes every frontend criterion unmet.
+
+Screenshots and the command log are kept in `<run-dir>/review-<round>/`, and `report.md` gets a "Browser review" section. Chromium is located from `AGENT_BROWSER_EXECUTABLE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`, `/opt/pw-browsers` or `~/.cache/ms-playwright`, a discovery order adapted from OpenHands' browser tool (MIT). `FUSION_AGENT_BROWSER` overrides the agent-browser binary. Static review (`--static-review`) cannot drive a browser, so browser review is off and recorded as such. `--no-browser-review` is the baseline without the frontend criterion.
+
+Limitation: the reviewer has a shell, so the command log is protected only because its location (the run directory) is never given to the reviewer. It is not a sandbox.
 
 ## Requirement conflicts (`tradeoff_required`)
 

@@ -110,6 +110,13 @@ describe("adaptive reasoning flags", () => {
   });
 });
 
+describe("browser review flag", () => {
+  it("keeps browser review on by default and turns it off with --no-browser-review", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.browserReview).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-browser-review"]).options?.browserReview).toBe(false);
+  });
+});
+
 describe("runRunCommand exit codes", () => {
   const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
   const quiet = ["--repo", "x", "--task", "y", "--quiet"];
