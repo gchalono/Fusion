@@ -76,7 +76,14 @@ export function probeErrorProblem(output: string, workspaceDir: string): string 
   return undefined;
 }
 
-/** Test-runner output that reports zero tests collected or run. */
+const ZERO_TESTS = /collected 0 items|no tests ran|\bRan 0 tests?\b|No test files found|No tests found|\b0 passing\b|Tests:\s+0 total|running 0 tests/i;
+/** Signs that at least one test ran: a nonzero count next to a runner's own wording. */
+const SOME_TESTS = /collected [1-9]\d* items?|\bRan [1-9]\d* tests?\b|running [1-9]\d* tests?|\b[1-9]\d* (?:passed|passing|failed|failing)\b|Tests:\s+(?:\d+ \w+, )*[1-9]\d* (?:passed|failed)|Tests\s+[1-9]\d* (?:passed|failed)|test result: \w+\. [1-9]\d* passed/i;
+
+/**
+ * Test-runner output that reports zero tests collected or run, with nothing showing that any test ran.
+ * FNXC:AutonomousRunVerification 2026-12-21-12:28: independent review (R5): a single zero marker misclassified real runs: `cargo test` prints "running 0 tests" for doc tests after the unit tests ran, and monorepo runners print "No test files found" for packages without tests while others ran.
+ */
 export function ranNoTests(output: string): boolean {
-  return /collected 0 items|no tests ran|\bRan 0 tests?\b|No test files found|No tests found|\b0 passing\b|Tests:\s+0 total|running 0 tests/i.test(output);
+  return ZERO_TESTS.test(output) && !SOME_TESTS.test(output);
 }

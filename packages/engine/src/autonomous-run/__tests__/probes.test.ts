@@ -69,6 +69,15 @@ describe("probe heuristics", () => {
     expect(ranNoTests("collected 10 items\n10 passed in 0.1s")).toBe(false);
     expect(ranNoTests("Ran 10 tests in 0.010s\nOK")).toBe(false);
   });
+
+  it.each([
+    ["cargo test with empty doc tests", "running 3 tests\ntest a ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored\n\n   Doc-tests calc\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed\n"],
+    ["a monorepo where one package has no tests", "packages/a: No test files found, exiting with code 0\npackages/b:  Test Files  2 passed (2)\npackages/b:       Tests  14 passed (14)\n"],
+    ["jest with some suites empty", "No tests found related to files changed\nTests:       1 skipped, 4 passed, 5 total\n"],
+    ["mocha", "  0 passing (in suite a)\n  7 passing (12ms)\n"],
+  ])("does not call %s a run without tests", (_name, output) => {
+    expect(ranNoTests(output)).toBe(false);
+  });
 });
 
 describe("validateFindings: meaningless probes are neither confirmation nor refutation", () => {
