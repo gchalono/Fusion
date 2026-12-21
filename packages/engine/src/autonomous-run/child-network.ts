@@ -7,9 +7,11 @@
  * - the egress filter refuses CONNECT and plain-HTTP requests to known model-provider hosts and to the hosts of configured non-loopback custom providers, and forwards everything else to the original upstream proxy (or directly when there is none), so subprocesses cannot spend outside the shared ceiling through the proxy.
  * It is NOT a sandbox: a child that ignores proxy variables, connects by IP address, or reads a sensitive file by absolute path is not stopped, and the filesystem is not isolated. docs/autonomous-run.md says so.
  */
+import { existsSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
+import { join } from "node:path";
 
 /** Model-provider API hosts. A host matches an entry when it equals it or is a subdomain of it. */
 export const PROVIDER_HOSTS: readonly string[] = [
@@ -204,6 +206,23 @@ const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "A
 /** Kept even though they match the credential pattern: they name no secret and tools break without them. */
 const NOT_SECRETS = new Set(["GIT_TERMINAL_PROMPT", "TOKENIZERS_PARALLELISM", "PYTHONDONTWRITEBYTECODE"]);
 
+/**
+ * FNXC:AutonomousRunIsolation 2026-12-21-12:29:
+ * Independent review (R6): with HOME redirected, toolchain managers that default to ~/<dir> (rustup, cargo, pyenv, asdf, volta, nvm, bun, deno, Go, the pnpm store) found no toolchain, so builds and tests failed for reasons unrelated to the change.
+ * Each one that exists in the real home (and is not already set) keeps pointing there. Known trade-off: these directories are shared and writable, and CARGO_HOME can hold a crates.io token (credentials.toml).
+ */
+const TOOLCHAIN_HOMES: ReadonlyArray<[string, string]> = [
+  ["RUSTUP_HOME", ".rustup"], ["CARGO_HOME", ".cargo"], ["PYENV_ROOT", ".pyenv"], ["ASDF_DATA_DIR", ".asdf"], ["VOLTA_HOME", ".volta"],
+  ["NVM_DIR", ".nvm"], ["BUN_INSTALL", ".bun"], ["DENO_DIR", ".cache/deno"], ["GOPATH", "go"], ["npm_config_store_dir", ".local/share/pnpm/store"], ["PNPM_HOME", ".local/share/pnpm"],
+  ["UV_PYTHON_INSTALL_DIR", ".local/share/uv/python"], ["UV_TOOL_DIR", ".local/share/uv/tools"],
+];
+
+export function toolchainHomes(realHome: string, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, dir] of TOOLCHAIN_HOMES) if (!base[name] && existsSync(join(realHome, dir))) env[name] = join(realHome, dir);
+  return env;
+}
+
 /** Config and credential locations that tools consult independently of HOME, redirected into the scratch home. */
 export function configDirsUnder(home: string): NodeJS.ProcessEnv {
   return {
@@ -241,10 +260,16 @@ export function untrustedChildEnv(options: UntrustedEnvOptions = {}): NodeJS.Pro
     env.GIT_CONFIG_NOSYSTEM = "1";
     // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4): tools read their credentials from these locations even when HOME changes, so each points into the scratch home.
     Object.assign(env, configDirsUnder(options.home));
+    // Global git config is ignored, so give commits made by commands (tests that build fixture repos, the coder's own commits) an identity; nothing here is delivered.
+    for (const role of ["AUTHOR", "COMMITTER"]) {
+      env[`GIT_${role}_NAME`] = base[`GIT_${role}_NAME`] || "Fusion run";
+      env[`GIT_${role}_EMAIL`] = base[`GIT_${role}_EMAIL`] || "fusion-run@localhost";
+    }
     if (realHome) {
       env.XDG_CACHE_HOME = base.XDG_CACHE_HOME || `${realHome}/.cache`;
       env.npm_config_cache = base.npm_config_cache || `${realHome}/.npm`;
       env.PIP_CACHE_DIR = base.PIP_CACHE_DIR || `${realHome}/.cache/pip`;
+      Object.assign(env, toolchainHomes(realHome, base));
     }
   }
   return env;

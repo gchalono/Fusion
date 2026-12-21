@@ -4,7 +4,7 @@
  * Safety of these tests: provider hostnames are only ever sent to a fake upstream proxy, or as a bare CONNECT with no request after it, so even a broken filter cannot issue a real API request.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, get as httpGet } from "node:http";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -159,6 +159,17 @@ describe("untrustedChildEnv", () => {
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
     expect(env.PATH).toBeUndefined();
     expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
+  });
+
+  it("keeps toolchains installed in the real home reachable and gives commands a git identity", () => {
+    const real = mkdtempSync(join(tmpdir(), "fusion-real-home-"));
+    for (const dir of [".rustup", ".cargo", ".pyenv", "go", ".volta"]) mkdirSync(join(real, dir));
+    const env = untrustedChildEnv({ home: "/runs/x/child-home", base: { HOME: real, VOLTA_HOME: "/opt/volta" } });
+    expect(env).toMatchObject({ RUSTUP_HOME: join(real, ".rustup"), CARGO_HOME: join(real, ".cargo"), PYENV_ROOT: join(real, ".pyenv"), GOPATH: join(real, "go") });
+    // Absent in the real home: left alone. Already set: inherited unchanged.
+    expect(env.NVM_DIR).toBeUndefined();
+    expect(env.VOLTA_HOME).toBeUndefined();
+    expect(env).toMatchObject({ GIT_AUTHOR_NAME: "Fusion run", GIT_COMMITTER_EMAIL: "fusion-run@localhost" });
   });
 
   it("blanks PATs and URLs with embedded passwords, and points every config location into the scratch home", () => {
