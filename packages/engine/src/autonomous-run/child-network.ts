@@ -17,7 +17,11 @@ export const PROVIDER_HOSTS: readonly string[] = [
   "openrouter.ai", "api.mistral.ai", "api.groq.com", "api.together.xyz", "api.together.ai", "api.x.ai", "api.deepseek.com",
   "api.cohere.com", "api.cohere.ai", "api.fireworks.ai", "api.perplexity.ai", "api-inference.huggingface.co", "router.huggingface.co",
   "inference.ai.azure.com", "models.inference.ai.azure.com", "api.cerebras.ai", "api.moonshot.ai", "dashscope.aliyuncs.com",
+  // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4) found these provider endpoints missing: Azure AI services, ChatGPT, GitHub Copilot and GitHub Models.
+  "cognitiveservices.azure.com", "services.ai.azure.com", "chatgpt.com", "githubcopilot.com", "models.github.ai",
 ];
+/** Regional Vertex AI endpoints: <region>-aiplatform.googleapis.com. */
+const VERTEX_REGIONAL = /^[a-z0-9-]+-aiplatform\.googleapis\.com$/;
 /** AWS Bedrock runtime endpoints are regional: bedrock-runtime.<region>.amazonaws.com. */
 const BEDROCK = /^bedrock(?:-runtime|-agent-runtime)?(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$/;
 
@@ -28,7 +32,7 @@ export function normalizeHost(host: string): string {
 export function isDeniedHost(host: string, extra: readonly string[] = []): boolean {
   const h = normalizeHost(host);
   if (!h) return false;
-  if (BEDROCK.test(h)) return true;
+  if (BEDROCK.test(h) || VERTEX_REGIONAL.test(h)) return true;
   return [...PROVIDER_HOSTS, ...extra.map(normalizeHost)].some((entry) => entry && (h === entry || h.endsWith(`.${entry}`)));
 }
 
@@ -193,10 +197,23 @@ export async function startEgressFilter(options: EgressFilterOptions = {}): Prom
   };
 }
 
-const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION/i;
+const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION|(?:^|_)PAT(?:_|$)/i;
+/** A value carrying a URL with an embedded password (scheme://user:password@host), whatever the variable is called. */
+const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i;
 const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] as const;
 /** Kept even though they match the credential pattern: they name no secret and tools break without them. */
 const NOT_SECRETS = new Set(["GIT_TERMINAL_PROMPT", "TOKENIZERS_PARALLELISM", "PYTHONDONTWRITEBYTECODE"]);
+
+/** Config and credential locations that tools consult independently of HOME, redirected into the scratch home. */
+export function configDirsUnder(home: string): NodeJS.ProcessEnv {
+  return {
+    XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share`, XDG_STATE_HOME: `${home}/.local/state`,
+    GH_CONFIG_DIR: `${home}/.config/gh`, CLOUDSDK_CONFIG: `${home}/.config/gcloud`, AZURE_CONFIG_DIR: `${home}/.azure`,
+    AWS_CONFIG_FILE: `${home}/.aws/config`, AWS_SHARED_CREDENTIALS_FILE: `${home}/.aws/credentials`,
+    KUBECONFIG: `${home}/.kube/config`, DOCKER_CONFIG: `${home}/.docker`, GNUPGHOME: `${home}/.gnupg`, NETRC: `${home}/.netrc`,
+    NPM_CONFIG_USERCONFIG: `${home}/.npmrc`, npm_config_userconfig: `${home}/.npmrc`, PIP_CONFIG_FILE: `${home}/.config/pip/pip.conf`,
+  };
+}
 
 export interface UntrustedEnvOptions {
   filter?: Pick<EgressFilter, "url">;
@@ -211,7 +228,7 @@ export interface UntrustedEnvOptions {
 export function untrustedChildEnv(options: UntrustedEnvOptions = {}): NodeJS.ProcessEnv {
   const base = options.base ?? process.env;
   const env: NodeJS.ProcessEnv = {};
-  for (const name of Object.keys(base)) if (CREDENTIAL_ENV.test(name) && !NOT_SECRETS.has(name)) env[name] = "";
+  for (const [name, value] of Object.entries(base)) if ((CREDENTIAL_ENV.test(name) || URL_WITH_PASSWORD.test(value ?? "")) && !NOT_SECRETS.has(name)) env[name] = "";
   if (options.filter) {
     for (const key of PROXY_KEYS) env[key] = options.filter.url;
     env.NO_PROXY = env.no_proxy = "localhost,127.0.0.1,::1";
@@ -222,6 +239,8 @@ export function untrustedChildEnv(options: UntrustedEnvOptions = {}): NodeJS.Pro
     env.HOME = options.home;
     env.GIT_CONFIG_GLOBAL = "/dev/null";
     env.GIT_CONFIG_NOSYSTEM = "1";
+    // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4): tools read their credentials from these locations even when HOME changes, so each points into the scratch home.
+    Object.assign(env, configDirsUnder(options.home));
     if (realHome) {
       env.XDG_CACHE_HOME = base.XDG_CACHE_HOME || `${realHome}/.cache`;
       env.npm_config_cache = base.npm_config_cache || `${realHome}/.npm`;

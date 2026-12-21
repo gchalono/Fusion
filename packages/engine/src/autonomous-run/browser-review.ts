@@ -154,7 +154,7 @@ export async function runBrowserReview(options: {
   let wrapper: string | undefined;
   let error: string | undefined;
   let smoke: BrowserSmoke | undefined;
-  const base = { ...ab, socketDir, executablePath, writableRoots: [screenshotDir] };
+  const base = { ...ab, socketDir, executablePath, writableRoots: [screenshotDir], env: options.serverEnv };
   const stop = async () => {
     await broker?.close().catch(() => {});
     for (const session of ["smoke", "review"]) await runProcess(ab.command, [...ab.args, "--session", session, "close"], { cwd: probeRoot, timeoutMs: 30_000, env: agentBrowserEnv(base) }).catch(() => {});

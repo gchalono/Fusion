@@ -82,10 +82,11 @@ async function fakeUpstream(status = "200 Connection Established"): Promise<{ ur
 }
 
 describe("isDeniedHost", () => {
-  it.each(["api.openai.com", "API.OpenAI.com.", "eastus.openai.azure.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai", "bedrock-runtime.us-east-1.amazonaws.com", "custom-llm.example.net"])("denies %s", (host) => {
+  it.each(["api.openai.com", "API.OpenAI.com.", "eastus.openai.azure.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai", "bedrock-runtime.us-east-1.amazonaws.com", "custom-llm.example.net",
+    "us-central1-aiplatform.googleapis.com", "myres.cognitiveservices.azure.com", "proj.services.ai.azure.com", "chatgpt.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "models.github.ai"])("denies %s", (host) => {
     expect(isDeniedHost(host, ["custom-llm.example.net"])).toBe(true);
   });
-  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1"])("allows %s", (host) => {
+  it.each(["api.openai.com.evil.example", "registry.npmjs.org", "pypi.org", "github.com", "openai.com.example", "s3.us-east-1.amazonaws.com", "127.0.0.1", "storage.googleapis.com", "aiplatform.googleapis.com.evil.example", "blob.core.windows.net"])("allows %s", (host) => {
     expect(isDeniedHost(host)).toBe(false);
   });
 });
@@ -158,6 +159,20 @@ describe("untrustedChildEnv", () => {
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1");
     expect(env.PATH).toBeUndefined();
     expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
+  });
+
+  it("blanks PATs and URLs with embedded passwords, and points every config location into the scratch home", () => {
+    const home = "/runs/x/child-home";
+    const env = untrustedChildEnv({
+      home,
+      base: { HOME: "/root", GITHUB_PAT: "ghp_x", PAT: "p", PATH: "/bin", DATABASE_URL: "postgres://app:hunter2@db.internal/app", MIRROR: "https://user:pw@mirror.example/simple", PUBLIC_URL: "https://example.com/a@b", XDG_CONFIG_HOME: "/root/.config", KUBECONFIG: "/root/.kube/config" },
+    });
+    expect(env).toMatchObject({ GITHUB_PAT: "", PAT: "", DATABASE_URL: "", MIRROR: "" });
+    expect(env.PATH).toBeUndefined();
+    expect(env.PUBLIC_URL).toBeUndefined();
+    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "CLOUDSDK_CONFIG", "KUBECONFIG", "DOCKER_CONFIG", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AZURE_CONFIG_DIR", "NETRC", "GNUPGHOME"]) {
+      expect(env[key], key).toMatch(new RegExp(`^${home}/`));
+    }
   });
 });
 
