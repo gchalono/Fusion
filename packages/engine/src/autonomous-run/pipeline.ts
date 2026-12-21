@@ -36,7 +36,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { changedFiles, commitAll, diffAgainstBase, diffFingerprint, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, commitAll, commitApprovedPatch, commitFingerprint, diffAgainstBase, diffFingerprint, git, gitOk, mirrorDeliveredCommit, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -1585,25 +1585,35 @@ class AutonomousRun {
   private async commit(ws: Workspace): Promise<void> {
     if (this.done("committing") && this.state.commit) return;
     await this.enter("committing");
-    await this.assertApproved(ws, "commit");
-    const diff = await diffAgainstBase(ws);
-    await writeFile(join(this.runDir, "changes.patch"), diff);
+    // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
+    const patch = await binaryDiffAgainstBase(ws);
+    const fingerprint = createHash("sha256").update(patch).digest("hex");
+    const approval = this.state.approval;
+    if (approval && fingerprint !== approval.diffSha256) {
+      throw new RunFailure(`refusing to commit: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
+    }
+    const patchFile = join(this.runDir, "changes.patch");
+    await writeFile(patchFile, patch);
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
     const marker = `Autonomous Fusion run ${this.state.runId}.`;
     // FNXC:AutonomousRunProvenance 2026-12-21-06:19: machine-readable trailers (Fusion-Run-ID, task and engine identifiers) form the message's last paragraph so `git interpret-trailers --parse` reads them.
     const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task.trimEnd()}\n${this.provenance ? `\n${commitTrailers(this.provenance)}\n` : ""}`;
-    const adopted = await this.interruptedCommit(ws, marker);
+    const deliveryDir = join(this.runDir, "delivery");
+    const adopted = await this.interruptedCommit(ws, deliveryDir, marker, fingerprint);
     if (adopted) {
       this.state.commit = adopted;
       await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
     } else {
-      // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
-      // A crash inside raiseTradeoff can leave the candidate commit on HEAD without a recorded trade-off; fold it in as well so it never reaches the pushed branch.
-      const headMessage = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
-      if (this.state.tradeoffs?.length || headMessage.startsWith("Candidate pending operator decision")) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
-      this.state.commit = await commitAll(ws.dir, message);
+      // A trade-off candidate commit in the workspace never reaches the delivered branch: the delivery commit is built on the base commit from the approved patch alone (tradeoff-<id>.patch keeps the candidate).
+      const delivery = await prepareDeliveryClone(ws, deliveryDir);
+      const commit = await commitApprovedPatch(delivery, patchFile, message);
+      if (await commitFingerprint(delivery.dir, ws.baseCommit, commit) !== fingerprint) {
+        throw new RunFailure(`refusing to commit: the delivery commit ${commit.slice(0, 12)} does not reproduce the ${approval ? "approved" : "candidate"} change`);
+      }
+      this.state.commit = commit;
     }
-    this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
+    await mirrorDeliveredCommit(ws, deliveryDir, this.state.commit);
+    this.state.filesChanged = (await git(deliveryDir, ["diff", "--name-only", "--no-renames", ws.baseCommit, this.state.commit])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
     await this.complete("committing");
   }
@@ -1612,15 +1622,18 @@ class AutonomousRun {
    * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
    * A run interrupted between `git commit` and saving state finds its own final commit on top of the base with a clean tree; it is adopted instead of committing a second time.
    * Trade-off candidate commits carry the same run marker but a different subject, and are never adopted.
+   *
+   * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
+   * The commit lives in the controller-owned delivery clone; it is adopted only if it sits directly on the base, carries this run's marker and reproduces the change being committed.
    */
-  private async interruptedCommit(ws: Workspace, marker: string): Promise<string | undefined> {
-    if (!this.resumed) return undefined;
-    const parent = await git(ws.dir, ["rev-parse", "HEAD^"]);
+  private async interruptedCommit(ws: Workspace, deliveryDir: string, marker: string, fingerprint: string): Promise<string | undefined> {
+    if (!this.resumed || !existsSync(join(deliveryDir, ".git"))) return undefined;
+    const parent = await git(deliveryDir, ["rev-parse", "HEAD^"]);
     if (parent.exitCode !== 0 || parent.output.trim() !== ws.baseCommit) return undefined;
-    const message = (await git(ws.dir, ["log", "-1", "--format=%B"])).output;
+    const message = (await git(deliveryDir, ["log", "-1", "--format=%B"])).output;
     if (!message.includes(marker) || message.startsWith("Candidate pending operator decision")) return undefined;
-    if ((await git(ws.dir, ["status", "--porcelain"])).output.trim()) return undefined;
-    return gitOk(ws.dir, ["rev-parse", "HEAD"]);
+    const head = await gitOk(deliveryDir, ["rev-parse", "HEAD"]);
+    return await commitFingerprint(deliveryDir, ws.baseCommit, head) === fingerprint ? head : undefined;
   }
 
   private async deliver(ws: Workspace): Promise<void> {
@@ -1632,11 +1645,14 @@ class AutonomousRun {
       return;
     }
     await this.assertApproved(ws, "deliver");
-    if (this.resumed && (await git(ws.dir, ["rev-parse", "HEAD"])).output.trim() !== this.state.commit) {
-      throw new RunFailure(`refusing to deliver: the branch head is no longer the run's commit ${this.state.commit?.slice(0, 12)}; start a new run`);
+    // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
+    const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
+    const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
+    if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
+      throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
     if (!this.state.pushed) {
-      await pushBranch(ws, ws.remoteWasEmpty);
+      await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
       await this.save();
@@ -1647,12 +1663,12 @@ class AutonomousRun {
         await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
         return;
       }
-      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit!, ws.dir) : undefined;
+      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr} was opened before the run was interrupted`);
       this.state.prUrl = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
-      }, ws.dir);
+      }, delivery.dir);
       await this.emit("pr", this.state.prUrl);
     }
     await this.complete("delivering");
