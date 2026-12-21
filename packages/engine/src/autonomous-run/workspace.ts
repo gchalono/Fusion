@@ -32,10 +32,12 @@ export class GitError extends Error {
  * FNXC:AutonomousRunDelivery 2026-12-21-10:55:
  * The workspace's .git is writable by model-driven commands, so every controller git command disables hooks (including reference-transaction, which even update-ref runs) and fsmonitor; neither may run code in the controller's process context.
  */
+// FNXC:AutonomousRunDelivery 2026-12-21-21:47: clone must not run checkout filters or template hooks before inspection.
+const checkoutEnv = { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:file" };
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
 export async function git(dir: string, args: string[], timeoutMs = 120_000): Promise<CommandResult> {
-  return runProcess("git", [...NO_HOOKS, ...args], { cwd: dir, timeoutMs }, ["git", ...args].join(" "));
+  return runProcess("git", [...NO_HOOKS, ...args], { cwd: dir, timeoutMs, env: checkoutEnv, inheritEnv: false }, ["git", ...args].join(" "));
 }
 
 export async function gitOk(dir: string, args: string[], timeoutMs?: number): Promise<string> {
@@ -81,7 +83,7 @@ export interface PrepareWorkspaceOptions {
 export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promise<Workspace> {
   const repo = normalizeRepoSpec(options.repo);
   await mkdir(options.dir, { recursive: true });
-  const clone = await runProcess("git", ["clone", "--quiet", ...(options.baseBranch ? ["--branch", options.baseBranch] : []), repo, options.dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
+  const clone = await runProcess("git", [...NO_HOOKS, "clone", "--template=", "--no-local", "--no-checkout", "--quiet", ...(options.baseBranch ? ["--branch", options.baseBranch] : []), "--", repo, options.dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000, env: checkoutEnv, inheritEnv: false });
   if (clone.exitCode !== 0) throw new GitError(`could not clone ${repo}`, clone);
 
   const hasHead = (await git(options.dir, ["rev-parse", "--verify", "HEAD"])).exitCode === 0;
@@ -95,9 +97,12 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
     baseBranch = await gitOk(options.dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   }
   // Keep generated artifacts out of the agent's commit without touching the repo's own .gitignore (info/exclude is local-only).
+  await mkdir(join(options.dir, ".git", "info"), { recursive: true });
   await appendFile(join(options.dir, ".git", "info", "exclude"), `\n# fusion run: generated artifacts\n${GENERATED_ARTIFACTS.join("\n")}\n`);
   const baseCommit = await gitOk(options.dir, ["rev-parse", "HEAD"]);
-  await gitOk(options.dir, ["checkout", "-q", "-b", options.branch]);
+  const filtered = await filterAttributeFiles(options.dir, baseCommit);
+  if (filtered.length) throw new GitError(`refusing checkout of git filter drivers in ${filtered.join(", ")}`);
+  await gitOk(options.dir, ["checkout", "-q", "-f", "-b", options.branch, baseCommit]);
   return { dir: options.dir, repo, baseBranch, branch: options.branch, remoteWasEmpty: !hasHead, baseCommit };
 }
 
@@ -154,9 +159,9 @@ export interface PrivateGit {
 /** `indexFile` overrides the private index (used only to rewrite the workspace index without reading it). */
 export async function withPrivateGit<T>(objectsDir: string, workTree: string, attrSource: string, fn: (g: PrivateGit) => Promise<T>, indexFile?: string): Promise<T> {
   const gitDir = await mkdtemp(join(tmpdir(), "fusion-private-git-"));
-  const isolated = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  const isolated = checkoutEnv;
   try {
-    const init = await runProcess("git", ["init", "-q", "--bare", "--template=", gitDir], { cwd: tmpdir(), timeoutMs: 60_000, env: isolated });
+    const init = await runProcess("git", ["init", "-q", "--bare", "--template=", gitDir], { cwd: tmpdir(), timeoutMs: 60_000, env: isolated, inheritEnv: false });
     if (init.exitCode !== 0) throw new GitError("could not create a private git dir", init);
     const exclude = join(gitDir, "fusion-exclude");
     await writeFile(exclude, `${GENERATED_ARTIFACTS.join("\n")}\n`);
@@ -169,7 +174,7 @@ export async function withPrivateGit<T>(objectsDir: string, workTree: string, at
       "-c", "core.untrackedCache=false", "-c", "core.filemode=true", "-c", "core.symlinks=true", "-c", "core.ignorecase=false", "-c", "core.quotePath=true",
       "-c", "diff.suppressBlankEmpty=false", `--attr-source=${attrSource}`,
     ];
-    const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...options, ...args], { cwd: workTree, env, timeoutMs: 300_000, maxOutputChars, input }, ["git", ...args].join(" "));
+    const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...options, ...args], { cwd: workTree, env, inheritEnv: false, timeoutMs: 300_000, maxOutputChars, input }, ["git", ...args].join(" "));
     return await fn({
       run,
       ok: async (args, options) => {
@@ -227,7 +232,7 @@ function cleanMessage(message: string): string {
 export async function filterAttributeFiles(dir: string, commit: string): Promise<string[]> {
   // FNXC:AutonomousRunDelivery 2026-12-21-19:35: independent review of #33 (D1). Listing every path and reading each blob went through the 20 KB output cap, so in any real repository the root .gitattributes was cut off and nothing was refused.
   // git grep searches the base commit's attribute files directly (-a: never skip a file as binary); truncation can then only shorten a non-empty list, never empty it, and an error fails closed.
-  const found = await runProcess("git", [...NO_HOOKS, "grep", "-l", "-z", "-a", "--no-textconv", "-E", "^[[:space:]]*[^#[:space:]].*[[:space:]]filter=[^[:space:]]", commit, "--", ".gitattributes", "*/.gitattributes"], { cwd: dir, timeoutMs: 10 * 60_000 });
+  const found = await runProcess("git", [...NO_HOOKS, "grep", "-l", "-z", "-a", "--no-textconv", "-E", "^[[:space:]]*[^#[:space:]].*[[:space:]]filter=[^[:space:]]", commit, "--", ".gitattributes", "*/.gitattributes"], { cwd: dir, timeoutMs: 10 * 60_000, env: checkoutEnv, inheritEnv: false });
   if (found.exitCode === 1 && found.output.trim() === "") return [];
   if (found.exitCode !== 0) throw new GitError(`could not check ${commit}'s .gitattributes files for filter drivers`, found);
   const hits = found.output.split("\0").map((entry) => entry.replace(/^\[\.\.\. \d+ earlier characters omitted \.\.\.\]\n/, "")).filter(Boolean).map((entry) => (entry.startsWith(`${commit}:`) ? entry.slice(commit.length + 1) : entry));
@@ -452,7 +457,7 @@ export async function prepareDeliveryClone(ws: Workspace, dir: string): Promise<
     if (!base.startsWith(`tree ${EMPTY_TREE}\n`) || /^parent /m.test(base)) throw new GitError(`base commit ${ws.baseCommit} is not the empty root commit created for this run`);
     await gitOk(dir, ["update-ref", `refs/heads/${ws.baseBranch}`, ws.baseCommit]);
   } else {
-    const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-checkout", ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
+    const clone = await runProcess("git", [...NO_HOOKS, "clone", "--quiet", "--no-local", "--template=", "--no-checkout", "--", ws.repo, dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000, env: checkoutEnv, inheritEnv: false });
     if (clone.exitCode !== 0) throw new GitError(`could not clone ${ws.repo} for delivery`, clone);
     if ((await git(dir, ["cat-file", "-e", `${ws.baseCommit}^{commit}`])).exitCode !== 0) {
       await withDeliveryGit(dir, (g) => g.run(["fetch", "-q", "--no-tags", "--no-write-fetch-head", ws.repo, ws.baseCommit]));

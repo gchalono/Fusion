@@ -39,4 +39,3 @@ if sys.argv[3]:
     os.environ["PATH"] = sys.argv[3]+"/bin:/usr/bin:/bin"
 os.execv("/bin/sh", ["sh","-c",sys.argv[2]])
 `;
-

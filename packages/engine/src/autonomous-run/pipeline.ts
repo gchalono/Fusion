@@ -41,7 +41,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -1053,8 +1053,6 @@ class AutonomousRun {
     await this.enter("preparing");
     const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
     const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
-    const filtered = await filterAttributeFiles(ws.dir, ws.baseCommit);
-    if (filtered.length) throw new RunFailure(`refusing to run: ${filtered.join(", ")} assigns git filter drivers (for example Git LFS), which fn run cannot review or deliver faithfully`);
     this.state.workspace = ws;
     await this.emit("workspace", `${ws.repo} -> ${ws.dir} (base ${ws.baseBranch}${ws.remoteWasEmpty ? ", remote was empty" : ""}, branch ${ws.branch})`);
     await this.complete("preparing");
