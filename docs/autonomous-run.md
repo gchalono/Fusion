@@ -46,7 +46,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --task <text>             Assignment (or --task-file <path>)
 --model <provider/model>  Model for all roles; --planner-model / --coder-model / --reviewer-model override per role
 --thinking <level|auto>   off|minimal|low|medium|high|xhigh|max, or auto (adaptive: low → medium → high)
---thinking-ladder <l1,l2,..>  Adaptive reasoning with an explicit increasing ladder
+--thinking-ladder <l1,l2,..>  Adaptive reasoning with an explicit increasing ladder (not with a fixed --thinking level)
 --verify <command>        Verification command that must exit 0 (default: planner choice, then detection)
 --install <command>       Dependency install, re-run when manifests change
 --branch / --base         Branch to create / base branch to clone and target
@@ -77,9 +77,13 @@ A fixed `--thinking <level>` uses one level for every role (the baseline for com
 
 - **review stall**: a review round with as many findings as the previous one;
 - **persistent regression**: the same check (tests, or the behavioral differential) failing on two consecutive verifications in one repair loop;
-- **conflict claim**: the coder reports a requirement conflict, so the reviewer assessing it thinks harder.
+- **conflict claim**: the coder's requirement-conflict claim is handed to the reviewer (once per claim, not each time the coder repeats it).
 
-The live coder session is switched in place (Pi's `setThinkingLevel`, clamped to what the model supports) and later reviewer sessions start at the current rung; the planner always uses the first rung. `report.md` gets a "Reasoning effort" section with each escalation (trigger, levels, run cost at that moment), the cost incurred after the first escalation, and usage per thinking level, so the incremental cost of escalation can be weighed against the outcome.
+Only the coder escalates: the live session is switched in place (Pi's `setThinkingLevel`, clamped to what the model supports). The planner and the reviewer, which decides acceptance, always use the first rung, so a fixed run and an auto run are judged the same way. At most one escalation happens per review cycle; further triggers in the same cycle are recorded as `reasoning-escalation-suppressed` events. An escalation that does not change the coder's effective level (the model clamps it, or the runtime cannot switch) is recorded as a no-op. The rung persists across an operator decision and a resume.
+
+`report.md` gets a "Reasoning effort" section listing each escalation: trigger, levels, the review cycle, the run cost at that moment, the verdict of the first review of work done at the new level, and whether a conflict claim was confirmed. Usage is broken down per role and effective level. The amount spent after the first escalation is only an upper bound on its incremental cost, because it includes work the first rung would also have done. Estimate the incremental cost from paired fixed and auto runs, or from per-call cost by role and level.
+
+A resumed run keeps the policy it started with. `--thinking` or `--thinking-ladder` flags on resume that disagree with it are reported (`reasoning-options-ignored`) and not applied. A run started before adaptive reasoning existed adopts the resume flags, and its per-level usage covers only turns after the resume. `--thinking` accepts `auto` or a level (case-insensitive); a fixed level combined with `--thinking-ladder` is a usage error.
 
 ## Requirement conflicts (`tradeoff_required`)
 

@@ -4,6 +4,15 @@ Operator requirement: begin with inexpensive reasoning settings and increase rea
 Adaptive mode walks an ordered ladder of Pi thinking levels one rung per trigger and never steps down; the live coder session is switched in place (AgentSession.setThinkingLevel, clamped to the model's capabilities) and later reviewer sessions start at the current rung. The planner always uses the first rung.
 Fixed mode (a single --thinking level) is unchanged and stays available as the baseline for controlled comparisons.
 Every escalation records its trigger, the effective level and the run's cost at that moment, and usage is attributed per level, so a report can show the incremental cost of escalation.
+
+FNXC:AutonomousRunReasoning 2026-12-21-02:11:
+Independent review of the first cut: escalating the reviewer changed the judge that decides acceptance (and a deeper reviewer finding more issues looked like a stall, escalating again), so only the coder escalates; planner and reviewer stay on the first rung in both arms of a comparison.
+At most one escalation per review cycle (cycle = number of reviews recorded so far), so one bad round cannot climb the whole ladder and each escalation is attributable to one trigger.
+A conflict claim escalates when it is handed to the reviewer, not each time the coder repeats it.
+Usage is attributed to the level the session actually runs at after Pi clamps it to the model; an escalation that does not change the effective coder level is recorded as a no-op.
+Each escalation records the review cycle it happened in and, once known, the verdict of the first review of work done at the new level (and whether a conflict claim was confirmed), so acceptance after escalation can be measured.
+Incremental cost cannot be read off one run: the cost after an escalation includes work the cheap level would also have done; estimate it from paired fixed/auto runs or from per-call cost differences in usageByRoleLevel.
+A resumed run keeps its persisted policy and rung; conflicting --thinking flags on resume are reported as an event, not applied.
 */
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -22,8 +31,18 @@ export interface ReasoningEscalation {
   to: string;
   /** Level the live coder session actually uses after clamping to the model, when a coder session existed. */
   effectiveCoderLevel?: string;
-  /** Total run cost (USD) when the escalation happened: cost after it is the incremental cost of escalating. */
+  /** Total run cost (USD) when the escalation happened (cost after it is NOT the incremental cost; see the module notes). */
   costUsdBefore: number;
+  /** Reviews recorded when the escalation happened. */
+  cycle: number;
+  /** Round number of the first review that judges work done at the new level. */
+  firstReviewAfter: number;
+  /** Verdict of that review, filled in when it is recorded. */
+  outcome?: string;
+  /** For conflict-claim escalations: whether the reviewer confirmed the claim. */
+  claimConfirmed?: boolean;
+  /** The effective coder level did not change (clamped by the model, or no live coder could be switched). */
+  noop?: boolean;
 }
 
 export interface LevelUsage {
@@ -36,11 +55,27 @@ export interface LevelUsage {
 export interface ReasoningState {
   mode: "fixed" | "adaptive";
   ladder: string[];
-  /** Index into ladder of the current level for coder and reviewer. */
+  /** Index into ladder of the coder's current level (planner and reviewer always use ladder[0]). */
   rung: number;
   escalations: ReasoningEscalation[];
-  /** Usage attributed to the thinking level each turn ran at ("default" when no level was set). */
+  /** Usage attributed to the effective thinking level each turn ran at ("off" when none was set). */
   usageByLevel: Record<string, LevelUsage>;
+  /** Same, keyed "<role>@<level>", so per-call cost by role and level can be compared across runs. */
+  usageByRoleLevel?: Record<string, LevelUsage>;
+}
+
+/** `--thinking` value: a known level (case-insensitive) or "auto"; throws on anything else. */
+export function normalizeThinkingFlag(value: string): ThinkingLevelName | "auto" {
+  const v = value.trim().toLowerCase();
+  if (v === "auto" || (THINKING_LEVELS as readonly string[]).includes(v)) return v as ThinkingLevelName | "auto";
+  throw new Error(`unknown thinking level "${value}" (use auto|${THINKING_LEVELS.join("|")})`);
+}
+
+/** Whether explicit run options name a different policy than the persisted one (resume). */
+export function policyDiffers(state: ReasoningState, thinkingLevel: string | undefined, ladder: readonly string[] | undefined): boolean {
+  if (ladder?.length) return state.mode !== "adaptive" || state.ladder.join(",") !== ladder.join(",");
+  if (thinkingLevel) return state.mode !== "fixed" || state.ladder[0] !== thinkingLevel;
+  return false;
 }
 
 /** Validate an ordered ladder: known levels, strictly increasing effort, at least two rungs. */
@@ -74,6 +109,7 @@ export function nextRung(state: ReasoningState): number | undefined {
 /*
 FNXC:AutonomousRunReasoning 2026-12-21-02:00:
 A regression "persists" when the same check (tests, or the behavioral differential) fails on two consecutive verifications within one verify/repair loop: one failed repair at the cheap level is tolerated, the second triggers escalation, once per streak.
+The streak is per verify/repair loop (it restarts after each review round); failures separated by a review are a review problem, which the stall trigger covers.
 */
 export function persistentRegression(kinds: ReadonlyArray<"tests" | "differential" | "pass">): boolean {
   const n = kinds.length;

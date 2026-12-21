@@ -92,10 +92,15 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     const total = Object.values(state.usage).reduce((sum, u) => sum + u.costUsd, 0);
     const first = reasoning.escalations[0];
     lines.push("## Reasoning effort", "", `- **Mode:** ${reasoning.mode}${reasoning.mode === "adaptive" ? ` (ladder ${reasoning.ladder.join(" → ")}, final ${reasoning.ladder[reasoning.rung]})` : ""}`);
-    lines.push(`- **Escalations:** ${reasoning.escalations.length}${first ? `; cost after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total` : ""}`);
-    for (const e of reasoning.escalations) lines.push(`  - ${e.at.slice(11, 19)} ${e.from} → ${e.to}${e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : ""}: ${e.trigger} — ${e.detail} (run cost so far $${e.costUsdBefore.toFixed(4)})`);
-    lines.push("", "| Thinking level | Model calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|");
-    for (const [level, u] of Object.entries(reasoning.usageByLevel)) lines.push(`| ${level} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | $${u.costUsd.toFixed(4)} |`);
+    // Spend after the first escalation includes work the first rung would also have done; it bounds, not measures, the incremental cost.
+    lines.push(`- **Escalations (coder only; planner and reviewer stay at the first rung):** ${reasoning.escalations.length}${first ? `; spent after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total (an upper bound on its incremental cost)` : ""}`);
+    for (const e of reasoning.escalations) {
+      const effect = e.noop ? ` (no effect: coder stays at ${e.effectiveCoderLevel ?? "its level"})` : e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : "";
+      const result = [e.claimConfirmed === undefined ? "" : `claim ${e.claimConfirmed ? "confirmed" : "refuted"}`, e.outcome ? `next review of escalated work (round ${e.firstReviewAfter}): ${e.outcome}` : "no review of escalated work"].filter(Boolean).join("; ");
+      lines.push(`  - ${e.at.slice(11, 19)} ${e.from} → ${e.to}${effect}: ${e.trigger} — ${e.detail} (run cost so far $${e.costUsdBefore.toFixed(4)}; ${result})`);
+    }
+    lines.push("", "| Role @ thinking level | Model calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|");
+    for (const [key, u] of Object.entries(reasoning.usageByRoleLevel ?? reasoning.usageByLevel)) lines.push(`| ${key} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | $${u.costUsd.toFixed(4)} |`);
     lines.push("");
   }
 

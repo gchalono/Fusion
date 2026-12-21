@@ -13,7 +13,7 @@ import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
-import { currentLevel, initialReasoningState, nextRung, normalizeLadder, persistentRegression } from "../reasoning.js";
+import { currentLevel, initialReasoningState, nextRung, normalizeLadder, normalizeThinkingFlag, persistentRegression, policyDiffers } from "../reasoning.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -373,6 +373,25 @@ describe("adaptive reasoning policy", () => {
     const fixed = initialReasoningState("medium", undefined);
     expect([fixed.mode, currentLevel(fixed), nextRung(fixed)]).toEqual(["fixed", "medium", undefined]);
     expect(currentLevel(initialReasoningState(undefined, undefined))).toBeUndefined();
+  });
+
+  it("accepts auto or a known level for --thinking, case-insensitively", () => {
+    expect(normalizeThinkingFlag("AUTO")).toBe("auto");
+    expect(normalizeThinkingFlag(" High ")).toBe("high");
+    expect(() => normalizeThinkingFlag("turbo")).toThrow(/unknown thinking level "turbo"/);
+  });
+
+  it("detects resume options that name a different policy than the persisted one", () => {
+    const adaptive = initialReasoningState(undefined, ["low", "medium"]);
+    expect(policyDiffers(adaptive, undefined, undefined)).toBe(false);
+    expect(policyDiffers(adaptive, undefined, ["low", "medium"])).toBe(false);
+    expect(policyDiffers(adaptive, undefined, ["low", "high"])).toBe(true);
+    expect(policyDiffers(adaptive, "high", undefined)).toBe(true);
+    const fixed = initialReasoningState("low", undefined);
+    expect(policyDiffers(fixed, "low", undefined)).toBe(false);
+    expect(policyDiffers(fixed, "high", undefined)).toBe(true);
+    expect(policyDiffers(fixed, undefined, ["low", "medium"])).toBe(true);
+    expect(policyDiffers(initialReasoningState(undefined, undefined), "high", undefined)).toBe(true);
   });
 
   it("treats the second consecutive failure of the same check as a persistent regression, once per streak", () => {

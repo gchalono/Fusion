@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_THINKING_LADDER, DecisionError, normalizeLadder, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { DEFAULT_THINKING_LADDER, DecisionError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -23,7 +23,7 @@ Options:
   --coder-model <p/m>       Override the coding model
   --reviewer-model <p/m>    Override the independent review model
   --thinking <level|auto>   Thinking level for all roles (off|minimal|low|medium|high|xhigh|max), or auto: start low, escalate to medium/high on review stalls, persistent regressions and conflict claims
-  --thinking-ladder <l1,l2,..> Adaptive reasoning with an explicit increasing ladder (implies auto)
+  --thinking-ladder <l1,l2,..> Adaptive reasoning with an explicit increasing ladder (implies auto; not with a fixed --thinking level). Only the coder escalates; a resumed run keeps its original policy
   --verify <command>        Shell command that must pass (default: planner choice / detected tests)
   --install <command>       Dependency install command run before verification
   --branch <name>           Branch to create (default: fusion/<task-slug>-<id>)
@@ -155,6 +155,13 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
         return { json, quiet, error: "--decision must be valid JSON, e.g. '{\"choice\":\"A\"}'" };
       }
     }
+    let thinking: string | undefined;
+    try {
+      thinking = values.has("--thinking") ? normalizeThinkingFlag(values.get("--thinking")!) : undefined;
+    } catch (error) {
+      return { json, quiet, error: `--thinking: ${(error as Error).message}` };
+    }
+    if (thinking && thinking !== "auto" && values.has("--thinking-ladder")) return { json, quiet, error: `--thinking ${thinking} is a fixed level and cannot be combined with --thinking-ladder (use --thinking auto or omit --thinking)` };
     const all = parseModelRef(values.get("--model"));
     const models = {
       planner: parseModelRef(values.get("--planner-model")) ?? all,
@@ -165,8 +172,8 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       repo: repo ?? "",
       task: task?.trim() ?? "",
       models: Object.fromEntries(Object.entries(models).filter(([, ref]) => ref)) as AutonomousRunOptions["models"],
-      thinkingLevel: values.get("--thinking") === "auto" ? undefined : values.get("--thinking"),
-      thinkingLadder: values.has("--thinking-ladder") ? normalizeLadder(values.get("--thinking-ladder")!.split(",")) : values.get("--thinking") === "auto" ? [...DEFAULT_THINKING_LADDER] : undefined,
+      thinkingLevel: thinking === "auto" ? undefined : thinking,
+      thinkingLadder: values.has("--thinking-ladder") ? normalizeLadder(values.get("--thinking-ladder")!.split(",")) : thinking === "auto" ? [...DEFAULT_THINKING_LADDER] : undefined,
       verifyCommand: values.get("--verify"),
       installCommand: values.get("--install"),
       branch: values.get("--branch"),

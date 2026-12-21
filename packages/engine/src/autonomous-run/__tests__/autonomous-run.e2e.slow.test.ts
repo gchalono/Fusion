@@ -165,6 +165,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
     expect(p.stateUnchangedAfterInvalid).toBe(true);
     expect(p.uncompilableRule).toMatch(/^DecisionError: .*does not compile/);
+    expect(r.events.some((e: string) => e.startsWith("reasoning-options-ignored:"))).toBe(true);
+    expect(r.state.reasoning.mode).toBe("fixed");
     // The preserved candidate failed the differential, so keeping it needs permitted rules.
     expect(p.choiceWithoutRules).toMatch(/^DecisionError: .*needs "permitted" rules/);
     expect(p.candidateRef).toBe(p.state.interrupt.payload.candidateCommit);
@@ -195,26 +197,42 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
-  it("escalates reasoning effort when the review stalls, for the live coder and later reviewers", () => {
+  it("escalates only the live coder when the review stalls; planner and reviewer stay on the first rung", () => {
     const r = runScenario("reasoning-stall");
     expect(r.state.outcome).toBe("success");
-    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.from, e.to])).toEqual([["review-stall", "low", "medium"]]);
+    const [escalation, ...rest] = r.state.reasoning.escalations;
+    expect(rest).toEqual([]);
+    expect(escalation).toMatchObject({ trigger: "review-stall", from: "low", to: "medium", effectiveCoderLevel: "medium", cycle: 2, firstReviewAfter: 3, outcome: "approve" });
+    expect(escalation.noop).toBeUndefined();
     const efforts: string[] = r.efforts;
-    // Planner and everything before the stall run at the first rung; the redesign turn and the third review at medium.
     expect(efforts[0]).toBe("planner:low");
-    const firstMedium = efforts.findIndex((e) => e.endsWith(":medium"));
-    expect(efforts.slice(0, firstMedium).every((e) => e.endsWith(":low"))).toBe(true);
-    expect(efforts.slice(firstMedium)).toEqual(["coder:medium", "coder:medium", "reviewer:medium"]);
-    expect(Object.keys(r.state.reasoning.usageByLevel).sort()).toEqual(["low", "medium"]);
-    expect(r.report).toContain("## Reasoning effort");
+    expect(efforts.filter((e) => e.startsWith("reviewer:"))).toEqual(["reviewer:low", "reviewer:low", "reviewer:low"]);
+    // Coder requests before the stall at low, the redesign turn after it at medium.
+    const coder = efforts.filter((e) => e.startsWith("coder:"));
+    const firstMedium = coder.indexOf("coder:medium");
+    expect(firstMedium).toBeGreaterThan(0);
+    expect(coder.slice(0, firstMedium).every((e) => e === "coder:low")).toBe(true);
+    expect(coder.slice(firstMedium).every((e) => e === "coder:medium")).toBe(true);
+    expect(Object.keys(r.state.reasoning.usageByRoleLevel).sort()).toEqual(["coder@low", "coder@medium", "planner@low", "reviewer@low"]);
+    expect(r.report).toContain("next review of escalated work (round 3): approve");
+    expect(r.report).toContain("| coder@medium |");
+    expect(r.report).toContain("an upper bound on its incremental cost");
   });
 
-  it("escalates reasoning effort when verification fails twice in a row", () => {
+  it("escalates the coder when verification fails twice in a row", () => {
     const r = runScenario("reasoning-regression");
     expect(r.state.outcome).toBe("success");
-    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "high"]]);
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to, e.cycle, e.outcome])).toEqual([["persistent-regression", "high", 0, "approve"]]);
     expect(r.efforts.filter((e: string) => e.startsWith("coder:")).slice(-2)).toEqual(["coder:high", "coder:high"]);
-    expect(r.efforts.at(-1)).toBe("reviewer:high");
+    expect(r.efforts.at(-1)).toBe("reviewer:low");
+  });
+
+  it("escalates at most once per review cycle", () => {
+    const r = runScenario("reasoning-once-per-cycle");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "medium"]]);
+    expect(r.events.some((e: string) => e.startsWith("reasoning-escalation-suppressed:") && e.includes("conflict-claim"))).toBe(true);
+    expect(r.state.reasoning.ladder[r.state.reasoning.rung]).toBe("medium");
   });
 
   it("keeps a fixed thinking level unchanged (baseline)", () => {
@@ -222,6 +240,14 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reasoning.mode).toBe("fixed");
     expect(r.state.reasoning.escalations).toEqual([]);
     expect(new Set(r.efforts.map((e: string) => e.split(":")[1]))).toEqual(new Set(["none"]));
+  });
+
+  it("keeps an explicit fixed level for every role through a stall (baseline)", () => {
+    const r = runScenario("stall-fixed-high");
+    expect(r.state.reviews.length).toBe(3);
+    expect(r.state.reasoning.escalations).toEqual([]);
+    expect(new Set(r.efforts.map((e: string) => e.split(":")[1]))).toEqual(new Set(["high"]));
+    expect(r.report).not.toContain("## Reasoning effort");
   });
 
   it("never lets an approval stand while the controller's differential fails", () => {
@@ -247,8 +273,9 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reviews[0].conflictGenuine).toBe(false);
     expect(r.events.some((e: string) => e.startsWith("conflict-refuted:"))).toBe(true);
     expect(r.coderSawRefutation).toBe(true);
-    expect(r.state.reasoning.escalations.map((e: any) => e.trigger)).toEqual(["conflict-claim"]);
-    expect(r.efforts.filter((e: string) => e.startsWith("reviewer:"))).toEqual(["reviewer:medium", "reviewer:medium"]);
+    expect(r.state.reasoning.escalations).toMatchObject([{ trigger: "conflict-claim", to: "medium", claimConfirmed: false, firstReviewAfter: 2, outcome: "approve" }]);
+    expect(r.efforts.filter((e: string) => e.startsWith("reviewer:"))).toEqual(["reviewer:low", "reviewer:low"]);
+    expect(r.efforts.filter((e: string) => e.startsWith("coder:")).at(-1)).toBe("coder:medium");
     expect(r.state.differentials.at(-1).passed).toBe(true);
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });

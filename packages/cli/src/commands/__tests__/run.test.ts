@@ -100,6 +100,14 @@ describe("adaptive reasoning flags", () => {
     expect([fixed.thinkingLevel, fixed.thinkingLadder]).toEqual(["low", undefined]);
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "high,low"]).error).toMatch(/increase/);
   });
+
+  it("validates --thinking and rejects a fixed level combined with a ladder", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "AUTO"]).options?.thinkingLadder).toEqual(["low", "medium", "high"]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "High"]).options?.thinkingLevel).toBe("high");
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "turbo"]).error).toMatch(/unknown thinking level "turbo"/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "high", "--thinking-ladder", "low,medium"]).error).toMatch(/cannot be combined/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "auto", "--thinking-ladder", "low,medium"]).options?.thinkingLadder).toEqual(["low", "medium"]);
+  });
 });
 
 describe("runRunCommand exit codes", () => {
