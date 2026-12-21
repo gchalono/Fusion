@@ -23,11 +23,13 @@ Usage:
   driver.py worker --spec S --root DIR      (internal)
 """
 import argparse
+import hashlib
 import json
 import os
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import types
@@ -39,6 +41,10 @@ PROTOCOL_VERSION = 1
 
 
 def _worker(spec_path, root):
+    # The protocol gets a private copy of the real stdout; anything the code under test prints goes to stderr.
+    out = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
     spec = json.load(open(spec_path))
     for entry in reversed(spec.get("path", ["."])):
         sys.path.insert(0, os.path.normpath(os.path.join(root, entry)))
@@ -52,7 +58,6 @@ def _worker(spec_path, root):
             hello["importCheck"] = os.path.realpath(getattr(module, "__file__", "") or "")
     except BaseException:
         hello["setupError"] = traceback.format_exc(limit=5)
-    out = sys.stdout
     out.write(json.dumps(hello) + "\n")
     out.flush()
     call = compile(spec["call"], "<call>", "eval")
@@ -71,13 +76,20 @@ def _invoke(namespace, call, project, args):
         if project is not None:
             scope["result"] = result
             result = eval(project, scope)
-    except Exception as error:  # noqa: BLE001 - every exception is an observable behavior
-        return {"kind": "raise", "type": f"{type(error).__module__}.{type(error).__qualname__}", "message": str(error)[:500]}
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - every exception is an observable behavior
+        message = str(error)
+        return {"kind": "raise", "type": f"{type(error).__module__}.{type(error).__qualname__}", "message": message[:500], "messageHash": _digest(message)}
     try:
         data = json.loads(json.dumps(result))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         data = None
-    return {"kind": "value", "value": repr(result)[:2000], "data": data}
+    full = repr(result)
+    # Compare the full repr through its digest; only the displayed value is truncated.
+    return {"kind": "value", "value": full[:2000], "valueHash": _digest(full), "data": data}
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
 
 
 # --------------------------------------------------------------------------- driver side
@@ -96,6 +108,10 @@ class Worker:
     def start(self):
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Fresh bytecode cache: a stale .pyc with the same size and mtime as an edited source would run old code.
+        env["PYTHONPYCACHEPREFIX"] = tempfile.mkdtemp(prefix="fusion-diff-pycache-")
+        # Identical code must give identical reprs (set/dict ordering of str keys).
+        env["PYTHONHASHSEED"] = "0"
         env.pop("PYTHONPATH", None)
         self.proc = subprocess.Popen(
             [self.python, os.path.abspath(__file__), "worker", "--spec", self.spec_path, "--root", self.root],
@@ -133,9 +149,14 @@ class Worker:
         response = self._read(self.timeout_s)
         elapsed = time.monotonic() - started
         if response is None:
+            exited = self.proc.poll() is not None
             self.stop()
             self.restarts += 1
+            if exited and elapsed < self.timeout_s:
+                return {"kind": "raise", "type": "WorkerExited", "message": "the worker process exited during the call", "seconds": round(elapsed, 3)}
             return {"kind": "timeout", "seconds": round(elapsed, 3)}
+        if response.get("id") != self.next_id:
+            raise RuntimeError(f"{self.label} worker protocol error: expected response {self.next_id}, got {response.get('id')}")
         outcome = response["outcome"]
         outcome["seconds"] = round(elapsed, 4)
         return outcome
@@ -150,13 +171,13 @@ def equivalent(base, cand, exceptions):
     if base["kind"] != cand["kind"]:
         return False
     if base["kind"] == "value":
-        return base["value"] == cand["value"]
+        return base.get("valueHash", base["value"]) == cand.get("valueHash", cand["value"])
     if base["kind"] == "raise":
         if exceptions == "any":
             return True
         if exceptions == "type":
             return base["type"] == cand["type"]
-        return base["type"] == cand["type"] and base["message"] == cand["message"]
+        return base["type"] == cand["type"] and base.get("messageHash", base["message"]) == cand.get("messageHash", cand["message"])
     return True  # both timed out
 
 
@@ -167,11 +188,17 @@ class Comparator:
         self.permitted = [(rule, compile(rule["when"], f"<permitted:{rule['id']}>", "eval")) for rule in spec.get("permitted", [])]
         self.permitted_hits = {rule["id"]: 0 for rule in spec.get("permitted", [])}
         self.checked = 0
+        # Distribution of base outcomes: lets the controller reject vacuous specs (every call raising, or one constant value).
+        self.base_stats = {"value": 0, "raise": 0, "timeout": 0}
+        self.base_values = set()
 
     def compare(self, args):
         self.checked += 1
         base = self.base.call(args)
         cand = self.cand.call(args)
+        self.base_stats[base["kind"]] = self.base_stats.get(base["kind"], 0) + 1
+        if base["kind"] == "value" and len(self.base_values) < 1000:
+            self.base_values.add(base.get("valueHash", base["value"]))
         if equivalent(base, cand, self.exceptions):
             return None
         scope = {"args": args, "base": _namespace(base), "cand": _namespace(cand)}
@@ -199,7 +226,8 @@ def build_strategy(node):
         return st.text(alphabet=alphabet if alphabet is not None else st.characters(codec="utf-8"),
                        min_size=value.get("minSize", 0), max_size=value.get("maxSize", 20))
     if kind == "integers":
-        return st.integers(min_value=value.get("min"), max_value=value.get("max"))
+        # Bounded to the range JSON numbers carry exactly, so reported counterexamples replay faithfully.
+        return st.integers(min_value=value.get("min", -(2 ** 53)), max_value=value.get("max", 2 ** 53))
     if kind == "floats":
         return st.floats(min_value=value.get("min"), max_value=value.get("max"), allow_nan=value.get("allowNan", False), allow_infinity=value.get("allowInfinity", False))
     if kind == "booleans":
@@ -266,6 +294,7 @@ def run(args):
         report["fuzz"] = _fuzz(spec, comparator)
         report["checked"] = comparator.checked
         report["permittedHits"] = comparator.permitted_hits
+        report["baseOutcomes"] = dict(comparator.base_stats, distinctValues=len(comparator.base_values))
         report["workerRestarts"] = {"base": base.restarts, "candidate": cand.restarts}
         report["passed"] = not report["examples"]["differing"] and report["fuzz"].get("counterexample") is None and not report["fuzz"].get("error")
     finally:

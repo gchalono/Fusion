@@ -75,7 +75,27 @@ export interface DifferentialReport {
   permittedHits?: Record<string, number>;
   workerRestarts?: { base: number; candidate: number };
   importCheck?: Record<string, { file: string; insideRevision: boolean } | null>;
+  /** Outcome distribution on the base revision (vacuity guard). */
+  baseOutcomes?: { value: number; raise: number; timeout: number; distinctValues: number };
 }
+
+/*
+FNXC:AutonomousRunDifferential 2026-12-21-01:31:
+Independent review of the first version: a spec whose call always raised the same error (a typo) or whose projection returned a constant "passed" every comparison, so a broken planner spec silently became a no-op.
+A spec must observe varied, mostly non-exceptional behavior on the base revision before it can gate anything.
+*/
+export function vacuityProblem(report: DifferentialReport): string | undefined {
+  const stats = report.baseOutcomes;
+  if (!stats) return undefined;
+  const total = stats.value + stats.raise + stats.timeout;
+  if (total === 0) return "the spec compared no inputs";
+  if (stats.value / total < 0.1) return `the base revision returned a value for only ${stats.value} of ${total} inputs (${stats.raise} raised, ${stats.timeout} timed out); the call or setup is probably wrong, so the comparison would be vacuous`;
+  if (total >= 3 && stats.distinctValues <= 1) return `the base revision returned the same value for every input (${total} inputs); the projection or generators cannot reveal behavioral differences`;
+  return undefined;
+}
+
+const RESERVED_INPUT_NAMES = new Set(["args", "base", "cand", "result"]);
+const PYTHON_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const GENERATOR_KINDS = new Set(["text", "integers", "floats", "booleans", "none", "just", "sampledFrom", "oneOf", "lists", "tuples", "concat", "repeat", "fromRegex", "python"]);
 
@@ -88,7 +108,10 @@ export function normalizeDifferentialSpec(raw: unknown): DifferentialSpec {
   if (typeof spec.call !== "string" || !spec.call.trim()) throw new Error("differential spec needs a non-empty \"call\" expression");
   const inputs = (spec.inputs ?? {}) as Record<string, unknown>;
   if (typeof inputs !== "object" || Array.isArray(inputs)) throw new Error("\"inputs\" must map input names to generators");
-  for (const [name, node] of Object.entries(inputs)) checkGenerator(node, `inputs.${name}`);
+  for (const [name, node] of Object.entries(inputs)) {
+    if (!PYTHON_IDENTIFIER.test(name) || RESERVED_INPUT_NAMES.has(name)) throw new Error(`input name "${name}" must be a Python identifier other than ${[...RESERVED_INPUT_NAMES].join(", ")}`);
+    checkGenerator(node, `inputs.${name}`);
+  }
   const examples = spec.examples ?? [];
   if (!Array.isArray(examples) || examples.some((e) => !e || typeof e !== "object" || Array.isArray(e))) throw new Error("\"examples\" must be an array of objects mapping input names to values");
   if (Object.keys(inputs).length === 0 && examples.length === 0) throw new Error("differential spec needs \"inputs\" generators, \"examples\", or both");
@@ -103,14 +126,18 @@ export function normalizeDifferentialSpec(raw: unknown): DifferentialSpec {
     if (ids.has(r.id)) throw new Error(`permitted id "${r.id}" is duplicated`);
     ids.add(r.id);
   }
+  const setup = typeof spec.setup === "string" ? spec.setup : "";
+  // importCheck is mandatory: without it an editable install of the workspace can make BOTH workers import the candidate.
+  const importCheck = typeof spec.importCheck === "string" && spec.importCheck.trim() ? spec.importCheck.trim() : setup.match(/^\s*(?:import|from)\s+([A-Za-z_][\w.]*)/m)?.[1];
+  if (!importCheck) throw new Error("differential spec needs \"importCheck\": the module (imported in setup) whose file must lie inside each revision");
   const exceptions = spec.exceptions ?? "type";
   if (!["type", "type_and_message", "any"].includes(exceptions as string)) throw new Error("\"exceptions\" must be type, type_and_message or any");
   return {
     language: "python",
-    setup: typeof spec.setup === "string" ? spec.setup : "",
+    setup,
     call: spec.call,
     project: typeof spec.project === "string" && spec.project.trim() ? spec.project : undefined,
-    importCheck: typeof spec.importCheck === "string" && spec.importCheck.trim() ? spec.importCheck : undefined,
+    importCheck,
     path: Array.isArray(spec.path) ? spec.path.map(String) : undefined,
     inputs: inputs as Record<string, GeneratorSpec>,
     examples: examples as Array<Record<string, unknown>>,
@@ -227,7 +254,18 @@ export function formatDifferentialReport(report: DifferentialReport, spec: Diffe
   const permitted = spec.permitted ?? [];
   if (permitted.length) {
     lines.push("Permitted behavioral changes (from the specification, not editable by the coder):");
-    for (const rule of permitted) lines.push(`  - ${rule.id} (${report.permittedHits?.[rule.id] ?? 0} hits): ${rule.reason}`);
+    for (const rule of permitted) {
+      const hits = report.permittedHits?.[rule.id] ?? 0;
+      // A rule that excuses a large share of all inputs is more likely a blanket waiver than a targeted change.
+      const broad = report.checked && hits > 0.25 * report.checked ? " — WARNING: excuses more than a quarter of all compared inputs" : "";
+      lines.push(`  - ${rule.id} (${hits} hits${broad}): ${rule.reason} [when: ${rule.when}]`);
+    }
   }
+  if (report.baseOutcomes) lines.push(`Base outcomes: ${report.baseOutcomes.value} values (${report.baseOutcomes.distinctValues} distinct), ${report.baseOutcomes.raise} exceptions, ${report.baseOutcomes.timeout} timeouts.`);
   return lines.join("\n");
+}
+
+/** Full spec for audit (reviewer prompt, report): call, projection, generators and permitted expressions. */
+export function formatDifferentialSpec(spec: DifferentialSpec): string {
+  return JSON.stringify({ setup: spec.setup, importCheck: spec.importCheck, path: spec.path, call: spec.call, project: spec.project, inputs: spec.inputs, examples: spec.examples, exceptions: spec.exceptions, permitted: spec.permitted, seed: spec.seed, maxExamples: spec.maxExamples, timeoutMs: spec.timeoutMs }, null, 2);
 }

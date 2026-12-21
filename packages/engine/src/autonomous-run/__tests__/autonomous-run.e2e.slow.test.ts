@@ -101,6 +101,50 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.files["calc.py"]).toContain("return a + b\n");
   });
 
+  it("asks the planner to fix a vacuous differential spec, then disables checking visibly when it is withdrawn", () => {
+    const r = runScenario("differential-vacuous");
+    expect(r.state.outcome).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("differential-fix:"))).toBe(true);
+    expect(r.state.differential.disabledReason).toMatch(/withdrew/);
+    expect(r.report).toContain("Disabled: planner withdrew");
+    expect(r.leftover.planner).toBe(0);
+  });
+
+  it("installs dependencies before the differential self-check", () => {
+    const r = runScenario("differential-deps");
+    expect(r.state.differential.selfCheck?.passed).toBe(true);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([true]);
+    expect(r.state.outcome).toBe("success");
+  });
+
+  it("fails the run when an operator differential spec cannot run", () => {
+    const r = runScenario("differential-operator-invalid");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/operator differential spec unusable/);
+    expect(r.remoteBranches).toEqual(["main"]);
+  });
+
+  it("ignores planner specs with differential disabled (baseline comparison)", () => {
+    const r = runScenario("differential-off");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differential).toBeUndefined();
+    expect(r.state.differentials ?? []).toEqual([]);
+  });
+
+  it("refuses to compare against a base checkout the coder modified", () => {
+    const r = runScenario("differential-tamper");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/differential base checkout was modified/);
+  });
+
+  it("fails without pushing when differential repairs are exhausted", () => {
+    const r = runScenario("differential-exhausted");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/behavioral differential still failing after 1 repair/);
+    expect(r.remoteBranches).toEqual(["main"]);
+    expect(r.candidatePatchExists).toBe(true);
+  });
+
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");

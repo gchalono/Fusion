@@ -238,8 +238,14 @@ describe("python project detection", () => {
 
 describe("differential spec validation", () => {
   it("normalises defaults and clamps limits", () => {
-    const spec = normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], timeoutMs: 1, maxExamples: 10 ** 9 });
-    expect(spec).toMatchObject({ language: "python", setup: "", exceptions: "type", seed: 0, timeoutMs: 50, maxExamples: 20_000, permitted: [] });
+    const spec = normalizeDifferentialSpec({ setup: "import m", call: "f(x)", examples: [{ x: 1 }], timeoutMs: 1, maxExamples: 10 ** 9 });
+    expect(spec).toMatchObject({ language: "python", setup: "import m", importCheck: "m", exceptions: "type", seed: 0, timeoutMs: 50, maxExamples: 20_000, permitted: [] });
+  });
+
+  it("derives importCheck from setup, requires one, and rejects reserved input names", () => {
+    expect(normalizeDifferentialSpec({ setup: "import pkg.sub as s", call: "s.f()", examples: [{}] }).importCheck).toBe("pkg.sub");
+    expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }] })).toThrow(/importCheck/);
+    expect(() => normalizeDifferentialSpec({ setup: "import m", call: "m.f(base)", inputs: { base: { integers: {} } } })).toThrow(/input name "base"/);
   });
 
   it("rejects specs the driver could not run, with a message naming the problem", () => {

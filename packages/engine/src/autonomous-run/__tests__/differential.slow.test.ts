@@ -5,12 +5,12 @@
  * The parse benchmark replays Assignment 4b: identical revisions pass, every historical candidate fails with a shrunk counterexample, and the maintainers' trade-off passes only once it is explicitly permitted.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { normalizeDifferentialSpec, reproCommand, runDifferential, writeDriver, type DifferentialSpec } from "../differential/runner.js";
+import { normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, writeDriver, type DifferentialSpec } from "../differential/runner.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "fusion-differential-test-"));
@@ -95,6 +95,55 @@ describe("differential driver (example-only, no third-party packages)", () => {
     const out = JSON.parse(result.stdout);
     expect(out.difference.base.value).toBe("8");
     expect(out.difference.candidate.value).toBe("9");
+  });
+});
+
+describe("differential driver robustness (independent review findings)", () => {
+  const one = (call: string, examples: Array<Record<string, unknown>>) => normalizeDifferentialSpec({ setup: "import mod", importCheck: "mod", call, examples, timeoutMs: 1500 });
+  const compare = (name: string, baseSrc: string, candSrc: string, spec: DifferentialSpec) =>
+    runDifferential({ spec, workDir: join(scratch, `rb-${name}`), baseDir: revision(`rb-${name}-base`, baseSrc), candidateDir: revision(`rb-${name}-cand`, candSrc), projectPython: "python3" });
+
+  it("keeps the protocol intact when the code under test prints", async () => {
+    const src = "print('import-time noise')\ndef f(x):\n    print('debug', x)\n    return x + 1\n";
+    const report = await compare("print", src, src, one("mod.f(x)", [{ x: 1 }, { x: 2 }, { x: 3 }]));
+    expect(report.error).toBeUndefined();
+    expect(report.passed).toBe(true);
+  });
+
+  it("exposes vacuous specs: every call raising, or one constant value", async () => {
+    const src = "def f(x):\n    return x * 2\n";
+    const typo = await compare("typo", src, src, one("mod.gg(x)", [{ x: 1 }, { x: 2 }, { x: 3 }]));
+    expect(typo.passed).toBe(true);
+    expect(vacuityProblem(typo)).toMatch(/returned a value for only 0 of 3/);
+    const constant = await compare("const", src, src, normalizeDifferentialSpec({ setup: "import mod", call: "mod.f(x)", project: "'same'", examples: [{ x: 1 }, { x: 2 }, { x: 3 }] }));
+    expect(vacuityProblem(constant)).toMatch(/same value for every input/);
+    const healthy = await compare("healthy", src, src, one("mod.f(x)", [{ x: 1 }, { x: 2 }, { x: 3 }]));
+    expect(vacuityProblem(healthy)).toBeUndefined();
+  });
+
+  it("gives identical code identical reprs (fixed hash seed) and compares values beyond the display limit", async () => {
+    const sets = "def f(x):\n    return {'alpha' + str(x), 'beta', 'gamma', 'delta', 'epsilon'}\n";
+    expect((await compare("hashseed", sets, sets, one("mod.f(x)", [{ x: 1 }, { x: 2 }]))).passed).toBe(true);
+    const long = await compare("long", "def f(x):\n    return 'a' * 3000 + 'b'\n", "def f(x):\n    return 'a' * 3000 + 'c'\n", one("mod.f(x)", [{ x: 1 }]));
+    expect(long.passed).toBe(false);
+  });
+
+  it("reports a worker that exits as an exception outcome, not a timeout", async () => {
+    const report = await compare("exit", "def f(x):\n    return x\n", "import os\ndef f(x):\n    os._exit(3)\n", one("mod.f(x)", [{ x: 1 }]));
+    expect(report.examples!.differing[0]!.candidate).toMatchObject({ kind: "raise", type: "WorkerExited" });
+  });
+
+  it("ignores stale bytecode whose source was edited with the same size and mtime", async () => {
+    const base = revision("pyc-base", "def f(x):\n    return x*2\n");
+    const cand = revision("pyc-cand", "def f(x):\n    return x*2\n");
+    const file = join(cand, "mod.py");
+    spawnSync("python3", ["-c", `import py_compile; py_compile.compile(${JSON.stringify(file)})`]);
+    const { atime, mtime } = statSync(file);
+    writeFileSync(file, "def f(x):\n    return x*3\n");
+    utimesSync(file, atime, mtime);
+    const report = await runDifferential({ spec: one("mod.f(x)", [{ x: 2 }]), workDir: join(scratch, "rb-pyc"), baseDir: base, candidateDir: cand, projectPython: "python3" });
+    expect(report.passed).toBe(false);
+    expect(report.examples!.differing[0]!.candidate.value).toBe("6");
   });
 });
 
