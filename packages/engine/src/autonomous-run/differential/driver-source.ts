@@ -95,6 +95,10 @@ def _digest(text):
 # --------------------------------------------------------------------------- driver side
 
 
+# Sentinel returned by Worker._read when the worker closed its output.
+EOF = object()
+
+
 class Worker:
     """One revision's worker process; restarted after a timeout."""
 
@@ -118,12 +122,13 @@ class Worker:
             cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env,
         )
         self.hello = self._read(max(self.timeout_s, 30.0))
-        if self.hello is None:
+        if self.hello is None or self.hello is EOF:
             raise RuntimeError(f"{self.label} worker did not start")
         if self.hello.get("setupError"):
             raise RuntimeError(f"{self.label} setup failed:\n{self.hello['setupError']}")
 
     def _read(self, timeout_s):
+        # None on timeout; EOF when the worker closed its output (exited), which can be observed before the process is reaped.
         selector = selectors.DefaultSelector()
         selector.register(self.proc.stdout, selectors.EVENT_READ)
         ready = selector.select(timeout_s)
@@ -131,7 +136,7 @@ class Worker:
         if not ready:
             return None
         line = self.proc.stdout.readline()
-        return json.loads(line) if line else None
+        return json.loads(line) if line else EOF
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
@@ -148,8 +153,8 @@ class Worker:
         started = time.monotonic()
         response = self._read(self.timeout_s)
         elapsed = time.monotonic() - started
-        if response is None:
-            exited = self.proc.poll() is not None
+        if response is None or response is EOF:
+            exited = response is EOF or self.proc.poll() is not None
             self.stop()
             self.restarts += 1
             if exited and elapsed < self.timeout_s:
