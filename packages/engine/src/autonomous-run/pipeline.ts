@@ -39,7 +39,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, commitAll, commitApprovedPatch, commitFingerprint, diffAgainstBase, diffFingerprint, git, gitOk, mirrorDeliveredCommit, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -906,7 +906,7 @@ class AutonomousRun {
   private async prepareBaseSnapshot(ws: Workspace): Promise<void> {
     if (ws.remoteWasEmpty || this.state.baseSnapshot) return;
     try {
-      this.state.baseSnapshot = await snapshotBase(ws.dir, ws.baseCommit, join(this.runDir, "base"));
+      this.state.baseSnapshot = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(this.runDir, "base"));
       await this.emit("base-snapshot", `unmodified base checkout at ${this.state.baseSnapshot}`);
     } catch (error) {
       await this.emit("base-snapshot-unavailable", error instanceof Error ? error.message : String(error));
@@ -1091,9 +1091,8 @@ class AutonomousRun {
       criteriaText: Object.fromEntries(claim.conflictingCriteria.map((n) => [n, criteria[n - 1] ?? "(unknown)"])),
       differential: lastDifferential && !lastDifferential.passed ? lastDifferential.text : undefined,
     };
-    report.candidateCommit = await commitAll(ws.dir, `Candidate pending operator decision ${id} (not approved; not pushed)\n\nAutonomous Fusion run ${this.state.runId}.\n`, true);
     // Pinned by a local ref so it survives the final commit replacing it on the branch.
-    await gitOk(ws.dir, ["update-ref", `refs/fusion/candidates/${id}`, report.candidateCommit]);
+    report.candidateCommit = await commitWorkTreeSnapshot(ws, `Candidate pending operator decision ${id} (not approved; not pushed)\n\nAutonomous Fusion run ${this.state.runId}.\n`, `refs/fusion/candidates/${id}`);
     this.state.tradeoffs = [...(this.state.tradeoffs ?? []), report];
     this.state.interrupt = { id, kind: "tradeoff", payload: report, responseSchema: decisionSchema(report), createdAt: new Date().toISOString() };
     const delivery = this.options.pr ? ` --pr${this.options.draftPr ? " --draft" : ""}` : this.options.push ? " --push" : "";
@@ -1111,7 +1110,13 @@ class AutonomousRun {
 
   private async maybeInstall(ws: Workspace): Promise<void> {
     if (!this.state.installCommand) return;
-    const key = (await git(ws.dir, ["hash-object", ...["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"].filter((f) => existsSync(join(ws.dir, f)))])).output;
+    // Hashed in-process: `git hash-object` in the workspace would apply its (model-writable) clean filters in the controller.
+    const hash = createHash("sha256");
+    for (const f of ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"]) {
+      const path = join(ws.dir, f);
+      hash.update(`${f}\0${existsSync(path) ? createHash("sha256").update(await readFile(path)).digest("hex") : "-"}\0`);
+    }
+    const key = hash.digest("hex");
     if (key === this.installedManifestKey) return;
     await this.emit("install", this.state.installCommand);
     const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000, env: this.childEnv() });
@@ -1225,7 +1230,7 @@ class AutonomousRun {
     if (!this.state.baseSnapshot) return disable("no base checkout is available (empty remote)");
     // Controller-private base: a separate detached checkout whose path is never shown to the coder, verified unmodified before every comparison.
     try {
-      this.differentialBase = await snapshotBase(ws.dir, ws.baseCommit, join(this.runDir, "differential", "base"));
+      this.differentialBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(this.runDir, "differential", "base"));
     } catch (error) {
       return disable(`could not create the private base checkout: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1270,9 +1275,8 @@ class AutonomousRun {
   /** Fails the run if the private base checkout no longer matches the base commit (it is the reference for every comparison). */
   private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
     const base = this.differentialBase || join(this.runDir, "differential", "base");
-    const head = (await git(base, ["rev-parse", "HEAD"])).output.trim();
-    const dirty = (await git(base, ["status", "--porcelain", "--untracked-files=all", "--ignored"])).output.trim();
-    if (head !== ws.baseCommit || dirty) throw new RunFailure(`the differential base checkout was modified (${head !== ws.baseCommit ? `HEAD ${head.slice(0, 12)}` : dirty.split("\n").slice(0, 3).join("; ")}); comparisons would be meaningless`);
+    const intact = await treeMatchesBase(objectsDirOf(ws), base, ws.baseCommit).catch(() => false);
+    if (!intact) throw new RunFailure("the differential base checkout was modified (it no longer holds exactly the base commit's files); comparisons would be meaningless");
     this.differentialBase = base;
   }
 
@@ -1524,7 +1528,7 @@ class AutonomousRun {
     let probeBase: string | undefined;
     if (probeRoot && probeDir) {
       await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
-      if (this.state.baseSnapshot) probeBase = await snapshotBase(probeDir, ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
+      if (this.state.baseSnapshot) probeBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
     }
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
     // Frontend changes: start the app in the probe copy, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
