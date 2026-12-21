@@ -14,6 +14,7 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WORKER_POLICY } from "./worker-policy.js";
 import { toolchainHomes } from "./child-network.js";
 import { runProcess, type CommandResult, type RunCommandOptions } from "./process.js";
+import { createWorkerGroup, findDelegation, WORKER_LIMITS, type CgroupDelegation, type WorkerLimits } from "./worker-limits.js";
 
 export type SandboxKind = "bwrap" | "unshare";
 
@@ -23,6 +24,8 @@ export interface SandboxCapability {
   executable?: string;
   /** Why no backend (or a preferred one) is unavailable. */
   reason?: string;
+  /** Operator cgroup delegation whose enforcement passed the limits self-test; every command then runs in its own limited group. */
+  limits?: CgroupDelegation;
 }
 
 export interface SandboxSpec {
@@ -233,14 +236,20 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
 }
 
 /** Run a shell command line inside the sandbox; the environment is exactly `options.env` (nothing is inherited from the controller). */
-export async function runSandboxed(capability: SandboxCapability, command: string, spec: SandboxSpec, options: Omit<RunCommandOptions, "cwd">): Promise<CommandResult> {
+export async function runSandboxed(capability: SandboxCapability, command: string, spec: SandboxSpec, options: Omit<RunCommandOptions, "cwd">, limits: WorkerLimits = WORKER_LIMITS): Promise<CommandResult> {
   const stage = await mkdtemp(join(tmpdir(), "fusion-sandbox-stage-"));
   try {
-    const { file, args } = sandboxInvocation(capability, command, spec, stage);
+    const invocation = sandboxInvocation(capability, command, spec, stage);
     const env = sandboxEnv({}, "/tmp");
     Object.assign(env, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", CI: "1" });
-    const result = await runProcess(file, args, { ...options, env, cwd: stage, inheritEnv: false }, command);
-    return result;
+    // FNXC:AutonomousRunSandbox 2026-12-21-23:47: with a verified delegation, each command gets its own limited cgroup; a failure to create or clean it refuses the command.
+    const group = capability.limits ? await createWorkerGroup(capability.limits, limits) : undefined;
+    try {
+      const { file, args } = group ? group.wrap(invocation.file, invocation.args) : invocation;
+      return await runProcess(file, args, { ...options, env, cwd: stage, inheritEnv: false }, command);
+    } finally {
+      await group?.dispose();
+    }
   } finally {
     await rm(stage, { recursive: true, force: true }).catch(() => {});
   }
@@ -345,6 +354,51 @@ export interface DetectSandboxOptions {
   env?: NodeJS.ProcessEnv;
   /** Test seam: replaces the behavioral self-test. */
   selfTest?: (capability: SandboxCapability) => Promise<string | undefined>;
+  /** Test seam: cgroup filesystem root searched for the `fusion-workers` delegation. */
+  cgroupRoot?: string;
+  /** Test seam: replaces the limits enforcement self-test. */
+  limitsSelfTest?: (capability: SandboxCapability) => Promise<string | undefined>;
+}
+
+/**
+ * Enforcement self-test for a delegation: inside a deliberately tiny group (16 processes, 64 MiB), a command tries to start 40 processes and allocate 256 MiB.
+ * The delegation is accepted only if both are refused while a 1 MiB allocation still works, so a group that merely exists, or limits that are not enforced, never count.
+ */
+export async function limitsSelfTest(capability: SandboxCapability, tiny: WorkerLimits = { memoryBytes: 64 * 1024 * 1024, pids: 16, cpuQuotaUs: 100_000, cpuPeriodUs: 100_000 }): Promise<string | undefined> {
+  const root = await mkdtemp(join(tmpdir(), "fusion-limits-selftest-"));
+  try {
+    const probe = `import os,signal,time
+n=0
+for i in range(40):
+    try:
+        if os.fork()==0:
+            time.sleep(1); os._exit(0)
+        n+=1
+    except OSError: break
+for _ in range(n): os.wait()
+pid=os.fork()
+if pid==0:
+    try:
+        b=bytearray(256*1024*1024)
+        for k in range(0,len(b),4096): b[k]=1
+        os._exit(0)
+    except MemoryError: os._exit(3)
+st=os.waitpid(pid,0)[1]
+big="allocated" if st==0 else "refused" if os.WIFEXITED(st) and os.WEXITSTATUS(st)==3 else "killed" if os.WIFSIGNALED(st) and os.WTERMSIG(st)==signal.SIGKILL else "other"
+small=bytearray(1024*1024)
+print(n, big)`;
+    const result = await runSandboxed(capability, `/usr/bin/python3 -I -S -c '${probe}'`, { cwd: root, writable: [root] }, { timeoutMs: 20_000, maxOutputChars: 2000, env: sandboxEnv({}, root) }, tiny);
+    if (result.exitCode !== 0) return `limits self-test exited ${result.exitCode ?? "abnormally"}${result.timedOut ? " (timed out)" : ""}: ${result.output.trim().slice(-300)}`;
+    const [forks, big] = result.output.trim().split(/\s+/).slice(-2);
+    if (!(Number(forks) < 40)) return "limits self-test: the process limit was not enforced";
+    // Refused allocation (v1 typically) and an OOM kill of the allocating process (v2 typically) are both enforcement.
+    if (big !== "refused" && big !== "killed") return "limits self-test: the memory limit was not enforced";
+    return undefined;
+  } catch (error) {
+    return `limits self-test failed: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** Find a working backend: bubblewrap first, then unshare; each must pass the self-test. */
@@ -359,8 +413,16 @@ export async function detectSandbox(options: DetectSandboxOptions = {}): Promise
     if (!executable) { reasons.push(`${kind} not found`); continue; }
     const capability: SandboxCapability = { kind, executable };
     const problem = await selfTest(capability);
-    if (!problem) return reasons.length ? { ...capability, reason: reasons.join("; ") } : capability;
-    reasons.push(`${kind}: ${problem}`);
+    if (problem) { reasons.push(`${kind}: ${problem}`); continue; }
+    // A delegation that exists but does not enforce its limits is a misconfiguration: fail closed rather than run unbounded.
+    const delegation = await findDelegation(options.cgroupRoot);
+    if (delegation) {
+      const limited: SandboxCapability = { ...capability, limits: delegation };
+      const limitsProblem = await (options.limitsSelfTest ?? limitsSelfTest)(limited);
+      if (limitsProblem) return { kind: "none", reason: [...reasons, `${kind}: worker cgroup delegation (v${delegation.version}) failed its enforcement self-test: ${limitsProblem}`].join("; ") };
+      return reasons.length ? { ...limited, reason: reasons.join("; ") } : limited;
+    }
+    return reasons.length ? { ...capability, reason: reasons.join("; ") } : capability;
   }
   return { kind: "none", reason: reasons.join("; ") };
 }

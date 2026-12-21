@@ -23,6 +23,7 @@ import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
+import { WORKER_CGROUP_NAME, WORKER_LIMITS, type WorkerLimits } from "./worker-limits.js";
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -239,7 +240,7 @@ export interface RunState {
   /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
   delivery?: { push: boolean; pr: boolean; draftPr: boolean };
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
-  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean };
+  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
   behaviorEvidence?: BehaviorEvidence;
@@ -979,11 +980,22 @@ class AutonomousRun {
     }
     // Verify the OS boundary before any planner/coder/reviewer session or repository command can start.
     this.sandbox = await commandSandbox();
-    this.state.commandSandbox = { kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed: false };
+    this.state.commandSandbox = {
+      kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed: false,
+      ...(this.sandbox.limits ? { limits: { cgroup: `v${this.sandbox.limits.version}` as const, ...WORKER_LIMITS } } : {}),
+    };
     if (this.sandbox.kind === "none") {
       throw new RunFailure(`refusing to start untrusted repository execution without a working OS sandbox: ${this.sandbox.reason ?? "unknown"}`, "failed", true);
     }
-    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled and only the active workspace is writable`);
+    /*
+     * FNXC:AutonomousRunSandbox 2026-12-21-23:54:
+     * Master mandate priority 4: every model-selected command runs with bounded CPU, memory and processes, failing closed.
+     * A namespace sandbox without an operator cgroup delegation that passed its enforcement self-test is refused, with no opt-out: an unbounded fork or allocation inside the sandbox still exhausts the host.
+     */
+    if (!this.sandbox.limits) {
+      throw new RunFailure(`refusing to start untrusted repository execution without enforced worker resource limits: no ${WORKER_CGROUP_NAME} cgroup delegation (memory, pids and cpu) passed its enforcement self-test; see docs/autonomous-run.md`, "failed", true);
+    }
+    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs)`);
   }
 
   /** Worker settings do not modify the controller environment. */

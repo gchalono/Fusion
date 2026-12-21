@@ -77,7 +77,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   lines.push("## Independent review", "");
   // FNXC:AutonomousRunSandbox 2026-12-21-19:14: the report states how reviewer reproductions were isolated, including an operator's opt-in to run them unsandboxed.
   const sb = state.commandSandbox;
-  if (sb) lines.push(sb.kind !== "none" ? `Reviewer reproductions ran in an OS sandbox (${sb.kind}).` : sb.allowUnsandboxed ? `**Reviewer reproductions ran UNSANDBOXED** (--allow-unsandboxed-commands; no OS sandbox: ${sb.reason ?? "unknown"}).` : `No OS sandbox was available (${sb.reason ?? "unknown"}); reviewer reproductions were not run and stay unverified.`, "");
+  if (sb) lines.push(sb.kind !== "none" ? `Reviewer reproductions ran in an OS sandbox (${sb.kind}${sb.limits ? `; cgroup ${sb.limits.cgroup} limits: ${sb.limits.memoryBytes / 1024 / 1024} MiB, ${sb.limits.pids} processes, ${sb.limits.cpuQuotaUs / sb.limits.cpuPeriodUs} CPUs per command` : ""}).` : sb.allowUnsandboxed ? `**Reviewer reproductions ran UNSANDBOXED** (--allow-unsandboxed-commands; no OS sandbox: ${sb.reason ?? "unknown"}).` : `No OS sandbox was available (${sb.reason ?? "unknown"}); reviewer reproductions were not run and stay unverified.`, "");
   if (state.reviews.length === 0) lines.push("No review was performed.");
   for (const r of state.reviews) {
     lines.push(`- round ${r.round}: **${r.verdict}** — ${r.summary || "(no summary)"}`);

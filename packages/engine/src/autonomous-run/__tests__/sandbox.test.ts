@@ -45,12 +45,12 @@ describe("detectSandbox", () => {
       chmodSync(join(bin, name), 0o755);
     }
     const tested: string[] = [];
-    const passBoth = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => { tested.push(c.kind); return undefined; } });
+    const passBoth = await detectSandbox({ platform: "linux", env: { PATH: bin }, cgroupRoot: bin, selfTest: async (c) => { tested.push(c.kind); return undefined; } });
     expect(passBoth).toMatchObject({ kind: "bwrap", executable: join(bin, "bwrap") });
-    const bwrapBroken = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => (c.kind === "bwrap" ? "write landed" : undefined) });
+    const bwrapBroken = await detectSandbox({ platform: "linux", env: { PATH: bin }, cgroupRoot: bin, selfTest: async (c) => (c.kind === "bwrap" ? "write landed" : undefined) });
     expect(bwrapBroken.kind).toBe("unshare");
     expect(bwrapBroken.reason).toMatch(/bwrap: write landed/);
-    const noneWorks = await detectSandbox({ platform: "linux", env: { PATH: bin }, selfTest: async (c) => `${c.kind} failed` });
+    const noneWorks = await detectSandbox({ platform: "linux", env: { PATH: bin }, cgroupRoot: bin, selfTest: async (c) => `${c.kind} failed` });
     expect(noneWorks.kind).toBe("none");
     expect(noneWorks.reason).toMatch(/bwrap: bwrap failed; unshare: unshare failed/);
   });
