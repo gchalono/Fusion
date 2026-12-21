@@ -226,6 +226,13 @@ export async function runSandboxed(capability: SandboxCapability, command: strin
   }
 }
 
+/** FNXC:AutonomousRunSandbox 2026-12-21-21:50: run fixed controller helpers on untrusted input in a private worker. */
+export async function workerPython(args: string[], cwd: string, readOnly: string[] = [], timeoutMs = 120_000): Promise<CommandResult> {
+  const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+  return runSandboxed(await commandSandbox(), ["/usr/bin/python3", "-I", "-S", ...args].map(quote).join(" "),
+    { cwd, writable: [cwd], readOnly }, { timeoutMs });
+}
+
 /** Environment variables a sandboxed command may receive from the controller: locale, terminal, PATH and Python interpreter settings. Everything else is dropped. */
 const ENV_ALLOW = new Set(["PATH", "LANG", "LANGUAGE", "TZ", "TERM", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "PYTHONUTF8", "PYTHONIOENCODING", "NO_COLOR", "FORCE_COLOR", "CI"]);
 const ENV_ALLOW_PREFIX = /^LC_[A-Z]+$/;

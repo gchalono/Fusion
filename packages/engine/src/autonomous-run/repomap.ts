@@ -16,7 +16,7 @@ Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/L
 import { readFile, stat } from "node:fs/promises";
 import { basename, extname, join, parse as parsePath, resolve as resolvePath } from "node:path";
 import ts from "typescript";
-import { runProcess } from "./process.js";
+import { workerPython } from "./sandbox.js";
 
 export interface Tag {
   file: string;
@@ -153,7 +153,7 @@ FNXC:AutonomousRunRepoMap 2026-12-21-03:06:
 Review fixes: paths are resolved before the interpreter runs from its scratch directory and results are mapped back by index (a relative or unnormalized run directory used to drop every Python tag); one unparseable, too deep or oversized file no longer loses the tags of all others.
 */
 export async function extractPythonTags(dir: string, files: string[], python = "python3"): Promise<Tag[]> {
-  if (!files.length) return [];
+  if (!files.length || !["python3", "/usr/bin/python3"].includes(python)) return [];
   const root = resolvePath(dir);
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -163,7 +163,7 @@ export async function extractPythonTags(dir: string, files: string[], python = "
     await writeFile(listPath, JSON.stringify(files.map((f) => join(root, f))));
     // Results go through a file: process output is capped at 20k characters.
     const outPath = join(scratch, "tags.json");
-    const result = await runProcess(python, ["-I", "-c", PYTHON_TAGS, listPath, outPath], { cwd: scratch, timeoutMs: 120_000 });
+    const result = await workerPython(["-c", PYTHON_TAGS, listPath, outPath], scratch, [root]);
     if (result.exitCode !== 0) return [];
     const parsed = JSON.parse(await readFile(outPath, "utf8")) as Array<[number, Array<[string, "def" | "ref", number, number | null, number]>]>;
     return parsed.flatMap(([index, tags]) => tags.map(([name, kind, line, parentLine, constant]) => ({ file: files[index]!, name, kind, line, ...(parentLine ? { parentLine } : {}), ...(constant ? { constant: true } : {}) })));

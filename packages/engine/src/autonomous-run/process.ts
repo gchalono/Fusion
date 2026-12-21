@@ -45,11 +45,6 @@ function collect(child: ReturnType<typeof spawn>, cap: number): () => string {
   return () => tailText(buffer, cap);
 }
 
-/** Run a shell command line (user/planner supplied verification or install command). */
-export function runShell(command: string, options: RunCommandOptions): Promise<CommandResult> {
-  return runProcess("/bin/sh", ["-c", command], options, command);
-}
-
 /** Run an executable with argv (git plumbing). */
 export function runProcess(file: string, args: string[], options: RunCommandOptions, label = [file, ...args].join(" ")): Promise<CommandResult> {
   const started = Date.now();

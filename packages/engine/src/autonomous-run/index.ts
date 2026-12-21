@@ -16,7 +16,7 @@ export type { ReasoningState, ReasoningEscalation, EscalationTrigger, LevelUsage
 export { startFakeOpenAIServer, lastMessageText } from "./fake-openai-server.js";
 export type { FakeTurn, FakeToolCall, FakeScriptEntry, FakeRequest, FakeOpenAIServer, FakeRouter } from "./fake-openai-server.js";
 export { ensureProxyAwareDispatcher, proxyConfigured } from "./network.js";
-export { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
+export { createPythonEnv, isPythonProject } from "./python-env.js";
 export { BudgetGuard, BudgetExceededError, BUDGET_REFUSAL } from "./budget.js";
 export { SpendingPolicyError, paidModelReason } from "./spending-policy.js";
 export type { BudgetOptions, BudgetSnapshot, ModelPricing } from "./budget.js";

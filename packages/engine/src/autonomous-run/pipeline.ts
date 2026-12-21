@@ -22,16 +22,16 @@ import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
-import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
-import { runProcess, tailText, type CommandResult } from "./process.js";
+import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
+import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
-import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, vacuityProblem, normalizeDifferentialSpec, reproCommand, runDifferential, type DifferentialSpec } from "./differential/runner.js";
-import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
+import { formatDifferentialSpec, normalizeDifferentialSpec, type DifferentialSpec } from "./differential/runner.js";
+import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { partitionReviewDiff } from "./review-diff.js";
@@ -41,7 +41,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -79,7 +79,7 @@ export interface AutonomousRunOptions {
   maxToolCallsPerTurn?: number;
   verifyTimeoutMs?: number;
   skipReview?: boolean;
-  /** Per-run Python virtual environment for Python repositories (default true); false uses the host interpreter as-is. */
+  /** Per-run Python virtual environment for Python repositories (default true); false uses the worker system interpreter. */
   isolatePython?: boolean;
   /** "probe" (default): reviewer gets shell/write tools in a disposable copy of the workspace. "static": read-only reviewer on the workspace itself. */
   reviewMode?: "probe" | "static";
@@ -533,10 +533,12 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
 }
 
 /** Compile-check operator `when` expressions before anything is saved; a syntax error would otherwise surface only after the coder had worked. */
-async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; when: string }>, python: string): Promise<void> {
+async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; when: string }>): Promise<void> {
   const script = "import json, sys\nfor rule in json.loads(sys.argv[1]):\n    try:\n        compile(rule['when'], '<when>', 'eval')\n    except SyntaxError as e:\n        print(rule['id'] + ': ' + str(e)); sys.exit(1)";
-  const result = await runProcess(python, ["-I", "-c", script, JSON.stringify(rules)], { cwd: tmpdir(), timeoutMs: 30_000 });
-  if (result.exitCode === null) throw new DecisionError(`cannot check permitted rules: ${python} did not run (${tailText(result.output, 300)})`);
+  const scratch = await mkdtemp(join(tmpdir(), "fusion-rule-"));
+  const result = await workerPython(["-c", script, JSON.stringify(rules)], scratch, [], 30_000)
+    .finally(() => rm(scratch, { recursive: true, force: true }));
+  if (result.exitCode === null) throw new DecisionError(`cannot check permitted rules: worker Python did not run (${tailText(result.output, 300)})`);
   if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
 }
 
@@ -565,7 +567,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (requested.decision !== undefined && !prior) throw new DecisionError(`run ${runId} is not waiting for a decision`);
   const decided = prior && requested.decision !== undefined ? applyOperatorDecision(prior, requested.decision) : undefined;
   const decision = decided?.decisions!.at(-1);
-  if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted, decided!.pythonEnv && existsSync(join(decided!.pythonEnv, "bin", "python")) ? join(decided!.pythonEnv, "bin", "python") : "python3");
+  if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted);
   if (decision?.choice !== "reject") assertSpendingPolicy(options);
   await mkdir(runDir, { recursive: true });
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
@@ -840,6 +842,8 @@ class AutonomousRun {
       }
       await this.recordProvenance();
       await this.startIsolation();
+      if (this.state.differential?.spec) throw new RunFailure("cannot resume a differential run without an isolated driver");
+      this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
@@ -866,7 +870,6 @@ class AutonomousRun {
         if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
       }
     } finally {
-      this.restoreEnv?.();
       await this.coder?.dispose();
       // Release the run id's spending lease so a later resume (in this process or another) can take it; recorded spend stays.
       try {
@@ -887,7 +890,6 @@ class AutonomousRun {
     return { state: this.state, reportPath };
   }
 
-  private restoreEnv?: () => void;
   private egress?: EgressFilter;
   private childHome?: string;
   private sandbox?: SandboxCapability;
@@ -920,9 +922,9 @@ class AutonomousRun {
     await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled and only the active workspace is writable`);
   }
 
-  /** Environment overrides for untrusted children; recomputed per spawn because the Python venv activation edits process.env. */
+  /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
-    return untrustedChildEnv({ filter: this.egress, home: this.childHome });
+    return { ...untrustedChildEnv({ filter: this.egress, home: this.childHome }), VIRTUAL_ENV: this.state.pythonEnv };
   }
 
   /** Execute model- or repository-selected shell commands in the verified OS sandbox. */
@@ -934,7 +936,7 @@ class AutonomousRun {
     return runSandboxed(this.sandbox, command, {
       cwd: resolvedCwd,
       writable: [resolvedCwd, ...(this.state.pythonEnv ? [this.state.pythonEnv] : []), ...(options.writable ?? [])],
-      readOnly: options.readOnly,
+      readOnly: options.readOnly, venv: this.state.pythonEnv,
       hide: hidden,
     }, {
       timeoutMs: options.timeoutMs,
@@ -1024,19 +1026,10 @@ class AutonomousRun {
   private async isolateToolchain(ws: Workspace): Promise<void> {
     if (this.options.isolatePython === false || !isPythonProject(ws.dir)) return;
     const venvDir = join(this.runDir, "venv");
-    await mkdir(venvDir, { recursive: true });
-    const env = await createPythonEnv(venvDir, "python3", async (python, args) => {
-      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-      const result = await this.runIsolatedShell([python, ...args].map(quote).join(" "), ws.dir, {
-        timeoutMs: 120_000,
-        writable: [venvDir],
-      });
-      return result.exitCode === 0 ? undefined : result.output;
-    });
+    const env = await createPythonEnv(venvDir);
     if (!env) {
       throw new RunFailure("refusing to continue with host Python: isolated virtual environment creation failed");
     }
-    this.restoreEnv = activatePythonEnv(env);
     this.state.pythonEnv = env.venvDir;
     await this.emit("python-env", `isolated Python environment ${env.venvDir}`);
   }
@@ -1113,7 +1106,7 @@ class AutonomousRun {
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
-      await this.setupDifferential(ws, planner);
+      this.checkDifferential();
       const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview, toolingProblem: () => browserToolingProblem(this.options.agentBrowser) });
       if (frontend) {
         this.state.frontend = frontend;
@@ -1256,11 +1249,9 @@ class AutonomousRun {
   private async runVerifyCommand(cwd: string, iteration: number): Promise<{ record: VerificationRecord; result: CommandResult }> {
     const command = this.state.verifyCommand!;
     // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
-    const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
     const result: CommandResult = await this.runIsolatedShell(command, cwd, {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
-      env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
-    }).finally(() => rm(pycache, { recursive: true, force: true }));
+    });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
@@ -1301,7 +1292,7 @@ class AutonomousRun {
     // Repair turns already used by this verification step before an interruption still count toward the limit.
     for (let iteration = this.state.cursor?.step === "verify" ? this.state.cursor.repairs ?? 0 : 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
-      const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
+      const differential = record && !record.passed ? undefined : this.checkDifferential();
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) return record;
       const failingTests = Boolean(record && !record.passed);
@@ -1336,57 +1327,11 @@ class AutonomousRun {
     }
   }
 
-  /*
-  FNXC:AutonomousRunDifferential 2026-12-21-01:08:
-  The spec is validated and self-checked (base against base) before any code is written: a spec that cannot run, or that sees differences between identical revisions (nondeterminism, wrong import path), would otherwise blame the coder.
-  A planner spec gets one correction turn; if it still fails, differential checking is disabled visibly (event, report, reviewer context), never silently. An operator spec that fails is a run failure.
-  */
-  private async setupDifferential(ws: Workspace, planner: RoleAgent): Promise<void> {
-    const operator = this.options.differentialSpec !== undefined;
-    let raw = operator ? this.options.differentialSpec : this.options.differential === false ? undefined : this.state.plan?.differential;
-    if (raw === undefined || raw === null) return;
-    throw new RunFailure("differential execution is disabled until its driver, dependency installer, and base/candidate processes use the unified OS sandbox", "failed", true);
-    const source = operator ? "operator" : "planner";
-    await this.prepareBaseSnapshot(ws);
-    // Dependencies first: the self-check imports the project in the run venv.
-    await this.maybeInstall(ws);
-    const disable = async (reason: string) => {
-      if (operator) throw new RunFailure(`operator differential spec unusable: ${reason}`);
-      this.state.differential = { source, disabledReason: reason };
-      await this.emit("differential-disabled", reason);
-    };
-    if (!this.state.baseSnapshot) return disable("no base checkout is available (empty remote)");
-    // Controller-private base: a separate detached checkout whose path is never shown to the coder, verified unmodified before every comparison.
-    try {
-      this.differentialBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(this.runDir, "differential", "base"));
-    } catch (error) {
-      return disable(`could not create the private base checkout: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    for (let attempt = 0; ; attempt++) {
-      let problem: string;
-      try {
-        const spec = normalizeDifferentialSpec(raw);
-        const selfCheck = await this.runDifferentialOnce(spec, this.differentialBase, "self-check.json");
-        const vacuous = selfCheck.passed ? selfCheck.vacuity : undefined;
-        if (selfCheck.passed && !vacuous) {
-          this.state.differential = { source, spec, selfCheck };
-          this.state.plan!.acceptanceCriteria.push(DIFFERENTIAL_CRITERION);
-          await this.emit("differential", `${source} spec ready: base-vs-base self-check compared ${selfCheck.checked} inputs in ${selfCheck.seconds}s`);
-          return;
-        }
-        problem = vacuous
-          ? `the spec cannot detect behavioral changes: ${vacuous}\n${selfCheck.text}`
-          : `the spec reports differences between two identical copies of the original code (nondeterministic call, or wrong setup/path):\n${selfCheck.text}`;
-      } catch (error) {
-        problem = error instanceof Error ? error.message : String(error);
-      }
-      if (operator || attempt >= 1) return disable(problem.slice(0, 2000));
-      await this.emit("differential-fix", "asking the planner to correct its differential spec");
-      const fix = await this.turn(planner, `The "differential" spec in your plan cannot be used:\n${problem.slice(0, 3000)}\nReply with ONE fenced json block containing only the corrected differential spec object (or null if differential checking does not apply).`);
-      const json = extractJson(fix.text);
-      raw = json && "differential" in json ? json.differential : json;
-      if (raw === undefined || raw === null) return disable("planner withdrew the differential spec");
-    }
+  /** FNXC:AutonomousRunIsolation 2026-12-21-21:50: refuse both new and restored unsandboxed differential drivers. */
+  private checkDifferential(): DifferentialSummary | undefined {
+    const spec = this.options.differentialSpec ?? (this.options.differential === false ? undefined : this.state.plan?.differential);
+    if (spec != null || this.state.differential?.spec) throw new RunFailure("differential execution requires an isolated driver", "failed", true);
+    return undefined;
   }
 
   /** 1-based id of the behavior-preservation criterion, or 0 when no differential is active. */
@@ -1394,51 +1339,10 @@ class AutonomousRun {
     return (this.state.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
   }
 
-  private projectPython(): string {
-    return this.state.pythonEnv ? join(this.state.pythonEnv, "bin", "python") : "python3";
-  }
-
-  private differentialBase = "";
   /** Files left out of the current review round's diff; an approval must attest inspecting each (see review-diff.ts). */
   private reviewMustInspect: string[] = [];
   /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
   private reviewedFingerprint: string | undefined;
-
-  /** Fails the run if the private base checkout no longer matches the base commit (it is the reference for every comparison). */
-  private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
-    const base = this.differentialBase || join(this.runDir, "differential", "base");
-    const intact = await treeMatchesBase(objectsDirOf(ws), base, ws.baseCommit).catch(() => false);
-    if (!intact) throw new RunFailure("the differential base checkout was modified (it no longer holds exactly the base commit's files); comparisons would be meaningless");
-    this.differentialBase = base;
-  }
-
-  private async runDifferentialOnce(spec: DifferentialSpec, candidateDir: string, reportName: string): Promise<DifferentialSummary> {
-    const workDir = join(this.runDir, "differential");
-    const projectPython = this.projectPython();
-    const driverPython = this.options.differentialDriverPython ?? (await ensureDriverPython(spec, workDir, projectPython)).python;
-    const base = this.differentialBase;
-    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000), env: this.childEnv() });
-    const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
-    const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
-    // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
-    const candidateFault = /^candidate (setup failed|worker did not start)/.test(report.error ?? "");
-    const error = report.error ?? (report.fuzz?.error ? `fuzzing error: ${report.fuzz.error}` : undefined);
-    return { passed: report.passed, checked: report.checked ?? 0, seconds: report.seconds ?? 0, error, infrastructureError: Boolean(error) && !candidateFault, vacuity: vacuityProblem(report), text, coderText, reportPath: join(workDir, reportName) };
-  }
-
-  /** Base checkout vs the coder's workspace; undefined when no differential spec is active. */
-  private async differentialCheck(ws: Workspace): Promise<DifferentialSummary | undefined> {
-    const spec = this.state.differential?.spec;
-    if (!spec) return undefined;
-    this.state.differentials ??= [];
-    await this.assertDifferentialBaseIntact(ws);
-    const summary = await this.runDifferentialOnce(spec, ws.dir, `report-${this.state.differentials.length + 1}.json`);
-    this.state.differentials.push(summary);
-    await this.emit(summary.passed ? "differential-passed" : "differential-failed", `${summary.checked} inputs in ${summary.seconds}s${summary.error ? ` — ${summary.error.slice(0, 200)}` : ""}`);
-    await this.save();
-    if (summary.infrastructureError) throw new RunFailure(`behavioral differential could not run (infrastructure error, not a regression): ${summary.error?.slice(0, 500)}`, "failed", true);
-    return summary;
-  }
 
   private async implementVerifyReview(ws: Workspace): Promise<void> {
     if (this.done("reviewing")) return;

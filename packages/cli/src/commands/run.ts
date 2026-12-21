@@ -33,7 +33,7 @@ Options:
   --max-review-rounds <n>   Independent review rounds (default 2)
   --no-review               Skip the independent review
   --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)
-  --host-python             Use the host Python instead of a per-run virtual environment
+  --host-python             Use the worker system Python without a virtual environment
   --differential <spec.json> Behavioral differential spec (base vs candidate); overrides the planner's
   --no-differential         Ignore planner-authored differential specs (baseline comparison)
   --no-browser-review       Do not give the reviewer a browser for planner-declared frontends (baseline comparison)
