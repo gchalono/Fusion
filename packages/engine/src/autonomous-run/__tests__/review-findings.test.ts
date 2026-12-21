@@ -126,9 +126,12 @@ describe("evidence-backed reviewer findings", () => {
     expect(coderPrompts[1]).toContain("Reviewer judgment (not executable): The value is hard-coded twice.");
   });
 
-  it("turns an approval with a confirmed blocking finding into a revision; the reviewer's command never touches the workspace", async () => {
-    const tamper = finding({ reproduction: "echo 0 > value.txt; exit 1" });
-    const { state, coderPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("approve", [])] });
+  // R10: an approval that reports a blocking finding contradicts itself; the reviewer restates it once (here as a revision) before anything reaches the coder.
+  it("never approves with a blocking finding: the contradiction is restated, then the confirmed finding drives a revision; the reviewer's command never touches the workspace", async () => {
+    // A genuine (non-trivial) failing probe that also overwrites the file in its copy.
+    const tamper = finding({ reproduction: "echo 0 > value.txt; grep -qx 0 value.txt && exit 1" });
+    const { state, coderPrompts, reviewerPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("revise", [tamper]), verdict("approve", [])] });
+    expect(reviewerPrompts[1]).toContain("reports 1 blocking finding(s)");
     expect(state.outcome).toBe("success");
     expect(state.reviews[0]!.verdict).toBe("revise");
     expect(coderPrompts).toHaveLength(2);

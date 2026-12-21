@@ -8,6 +8,7 @@
  * This is not a provider-side hard cap or billing measurement; prices are operator-supplied.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 
 export interface ModelPricing {
@@ -134,15 +135,61 @@ export class BudgetLockError extends Error {
   }
 }
 
+/** A break-lock left by a process that died inside its few-microsecond critical section is removed after this long. */
+const BREAK_STALE_MS = 2_000;
+
+/**
+ * FNXC:AutonomousRunBudget 2026-12-21-12:23:
+ * Independent review (R2): the stale-lock takeover compared and unlinked in two steps, so a second taker could delete the lock a first taker had just created (both then ran unlocked), and release unlinked unconditionally, deleting a successor's lock after a takeover.
+ * Every lock carries a random owner token. Judging a lock stale and removing it is serialized by `<lock>.break` (O_EXCL), and release removes the lock under the same break-lock only while it still holds this process's token.
+ * Known limit: a holder that is alive but held the lock past LOCK_STALE_MS (or whose pid was reused) can still be taken over; it then no longer removes the successor's lock, but its own ledger write is not fenced.
+ */
+function underBreakLock(lock: string, fn: () => void): boolean {
+  const breaker = `${lock}.break`;
+  try {
+    closeSync(openSync(breaker, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    try {
+      if (Date.now() - statSync(breaker).mtimeMs > BREAK_STALE_MS) unlinkSync(breaker);
+    } catch {
+      // released meanwhile
+    }
+    return false;
+  }
+  try {
+    fn();
+    return true;
+  } finally {
+    try {
+      unlinkSync(breaker);
+    } catch {
+      // already removed
+    }
+  }
+}
+
+/** Remove `lock` only if it still holds exactly `expected`; false when another process is breaking or releasing it right now. */
+export function breakLockIfUnchanged(lock: string, expected: string): boolean {
+  return underBreakLock(lock, () => {
+    try {
+      if (readFileSync(lock, "utf8") === expected) unlinkSync(lock);
+    } catch {
+      // gone already
+    }
+  });
+}
+
 /** Run `fn` while holding the exclusive lock for the ledger at `path`. */
 export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_MS): T {
   const lock = `${path}.lock`;
   mkdirSync(dirname(path), { recursive: true });
   const deadline = Date.now() + waitMs;
+  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), token: randomBytes(16).toString("hex") });
   for (;;) {
     try {
       const fd = openSync(lock, "wx", 0o600);
-      writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      writeSync(fd, mine);
       closeSync(fd);
       break;
     } catch (error) {
@@ -163,13 +210,8 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
       holder = undefined; // being written; judged by age only
     }
     if ((holder !== undefined && !processAlive(holder)) || ageMs > LOCK_STALE_MS) {
-      // Take over a stale lock only if it is still the one we judged stale.
-      try {
-        if (readFileSync(lock, "utf8") === raw) unlinkSync(lock);
-      } catch {
-        // gone already
-      }
-      continue;
+      // Take over a stale lock only if it is still the one we judged stale, serialized with every other taker and releaser.
+      if (breakLockIfUnchanged(lock, raw)) continue;
     }
     if (Date.now() >= deadline) throw new BudgetLockError(`the budget ledger ${path} is locked by process ${holder ?? "?"}; refusing the request rather than spending without the lock`);
     sleepSync(5);
@@ -177,11 +219,9 @@ export function withLedgerLock<T>(path: string, fn: () => T, waitMs = LOCK_WAIT_
   try {
     return fn();
   } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // already removed
-    }
+    // Never remove a lock another process took over meanwhile; retry briefly while a breaker is busy.
+    const until = Date.now() + LOCK_WAIT_MS;
+    while (!breakLockIfUnchanged(lock, mine) && Date.now() < until) sleepSync(1);
   }
 }
 

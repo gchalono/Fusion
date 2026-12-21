@@ -39,8 +39,28 @@ describe("spending policy", () => {
     expect(() => assertSpendingPolicy({ models }, home(providers))).not.toThrow();
   });
 
-  it("lets a budgeted run use any provider", () => {
-    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1 }, models: all("openai") }, home())).not.toThrow();
+  const pricing = { inputPer1M: 0.1, outputPer1M: 0.4 };
+  it("lets a budgeted run with positive prices use any provider", () => {
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing }, models: all("openai") }, home())).not.toThrow();
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing: { ...pricing, cachedInputPer1M: 0, longContextThreshold: 200_000, longInputPer1M: 0.2, longOutputPer1M: 0.8 } }, models: all("openai") }, home())).not.toThrow();
+  });
+
+  it.each([
+    ["a zero input price", { maxCostUsd: 0.1, pricing: { ...pricing, inputPer1M: 0 } }, /input and output prices must both be positive/],
+    ["a zero output price", { maxCostUsd: 0.1, pricing: { ...pricing, outputPer1M: 0 } }, /input and output prices/],
+    ["no prices", { maxCostUsd: 0.1 }, /input and output prices/],
+    ["a non-finite price", { maxCostUsd: 0.1, pricing: { ...pricing, inputPer1M: Number.NaN } }, /input and output prices/],
+    ["a zero ceiling", { maxCostUsd: 0, pricing }, /ceiling must be a positive amount/],
+    ["an infinite ceiling", { maxCostUsd: Number.POSITIVE_INFINITY, pricing }, /ceiling must be a positive amount/],
+    ["a negative cache price", { maxCostUsd: 0.1, pricing: { ...pricing, cacheWritePer1M: -1 } }, /cache prices/],
+    ["a zero long-context price", { maxCostUsd: 0.1, pricing: { ...pricing, longContextThreshold: 1000, longOutputPer1M: 0 } }, /long-context prices/],
+    ["a zero long-context threshold", { maxCostUsd: 0.1, pricing: { ...pricing, longContextThreshold: 0 } }, /long-context threshold/],
+  ])("refuses a paid run whose budget has %s", (_name, budget, reason) => {
+    expect(() => assertSpendingPolicy({ budget, models: all("openai") }, home())).toThrow(reason);
+  });
+
+  it("does not require prices for an offline run that also has a budget", () => {
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing: { inputPer1M: 0, outputPer1M: 0 } }, models: all("mock") }, home())).not.toThrow();
   });
 
   it("refuses before preparing anything: no clone, no run directory content", async () => {

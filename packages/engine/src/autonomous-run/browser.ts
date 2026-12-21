@@ -193,11 +193,17 @@ export interface BrowserBrokerConfig {
   writableRoots: string[];
   /** Also persisted here for the run record (never read back for enforcement). */
   recordPath?: string;
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4): agent-browser and Chromium inherited the controller's full environment, so the untrusted app's page scripts could reach the provider-billing upstream proxy and the controller's credentials.
+   * The run's restricted child environment (blank credentials, scratch HOME, provider-refusing egress filter) goes underneath agent-browser's own settings.
+   */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Environment for agent-browser: pinned empty config, Chromium, per-round socket dir, localhost-only allowlist, no background networking. */
-export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePath" | "socketDir" | "allowedDomains">): NodeJS.ProcessEnv {
+export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePath" | "socketDir" | "allowedDomains" | "env">): NodeJS.ProcessEnv {
   return {
+    ...config.env,
     AGENT_BROWSER_CONFIG: join(config.socketDir, "agent-browser.config.json"),
     AGENT_BROWSER_IDLE_TIMEOUT_MS: "600000",
     AGENT_BROWSER_ALLOWED_DOMAINS: config.allowedDomains || "localhost,127.0.0.1",
