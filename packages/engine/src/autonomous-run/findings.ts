@@ -236,6 +236,8 @@ export function assessFindings(findings: readonly ReviewFinding[], unmetCriteria
     problems: [
       ...blocking.filter((f) => f.problems.length).map((f) => `${f.id}: ${f.problems.join("; ")}`),
       ...blocking.filter((f) => f.validation?.unrunnable).map((f) => `${f.id}: the reproduction ${f.validation!.note}`),
+      // FNXC:AutonomousRunReviewFindings 2026-12-21-12:38: independent review (R9): a probe that is not evidence (out of scope, or failing for its own reasons) earns the re-check turn like any incomplete finding.
+      ...blocking.filter((f) => f.validation?.meaningless && !f.validation.unrunnable).map((f) => `${f.id}: the reproduction is ${f.validation!.note ?? "not evidence"}`),
     ],
   };
 }

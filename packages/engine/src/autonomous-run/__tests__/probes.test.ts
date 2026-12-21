@@ -59,6 +59,13 @@ describe("probe heuristics", () => {
     expect(probeErrorProblem("bash: line 1: pytset: command not found\n", dir)).toMatch(/not found/);
     expect(probeErrorProblem("python3: can't open file '/w/check.py': [Errno 2] No such file or directory\n", dir)).toMatch(/script that does not exist/);
     expect(probeErrorProblem("AssertionError: add(1, 1) returned 0\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("sh: 1: pytset: not found\n", dir)).toMatch(/not found/);
+    expect(probeErrorProblem("/bin/sh: line 3: jq: command not found\n", dir)).toMatch(/not found/);
+    expect(probeErrorProblem("zsh: command not found: pytset\n", dir)).toMatch(/not found/);
+    // The application's own messages are genuine failures, not the probe's fault.
+    expect(probeErrorProblem("Error: record not found\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("calc: subcommand 'mul': command not found\n", dir)).toBeUndefined();
+    expect(probeErrorProblem("GET /items/7: not found\n", dir)).toBeUndefined();
   });
 
   it.each(["collected 0 items", "Ran 0 tests in 0.000s", "No test files found, exiting with code 0", "running 0 tests", "Tests:       0 total"])("recognizes %j as a run without tests", (output) => {

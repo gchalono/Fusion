@@ -60,7 +60,8 @@ export function probeScopeProblem(command: string, workspaceDir: string, extraNa
 
 /** Why a failing probe's failure is explained by the probe itself rather than by the candidate, or undefined. */
 export function probeErrorProblem(output: string, workspaceDir: string): string | undefined {
-  if (/(?:command not found|: not found)\s*$/m.test(output)) return "a command in the probe was not found";
+  // FNXC:AutonomousRunVerification 2026-12-21-12:38: independent review (R9): a bare ": not found" also matched the application's own messages ("Error: record not found"), discarding genuine failures; only a shell's own not-found line counts.
+  if (/^(?:\S*\/)?(?:ba|da|k|z)?sh: (?:line \d+: |\d+: )?[^\s:]+: (?:command )?not found\s*$|^zsh: command not found: \S+/m.test(output)) return "a command in the probe was not found";
   if (/can't open file|^(?:bash|sh|node): [^\n]*No such file or directory|^Error: Cannot find module '\/[^']+'/m.test(output)) return "the probe refers to a script that does not exist";
   // Python errors are blamed on the probe only when raised by its own inline code (innermost traceback frame <string>/<stdin>); the same error raised from repository code is a genuine candidate defect.
   const inline = (error: RegExp): RegExpMatchArray | undefined => {
