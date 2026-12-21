@@ -23,7 +23,7 @@ try{
   const task="Double the input", criterion="Return twice the argument";
   const scope={task,baseCommit,baseFiles:["app.py"],changes:{"app.py":"M"},checks:[{criterion,entry:"app.py",cases:[
     {argv:["4"],before:"4\n",expected:"8\n"},{argv:["-1"],before:"-1\n",expected:"-2\n"}
-  ]}]};
+  ],property:{reference:"import sys\nprint(2*int(sys.argv[1]))\n",args:[{int:[-1000,1000]}],count:8}}]};
   const models=Object.fromEntries(["planner","coder","reviewer"].map(role=>[role,{provider:"openai",modelId:"fixture"}]));
   process.env.OPENAI_API_KEY="synthetic";
   let calls=0, wrong=false, link=false;

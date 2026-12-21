@@ -92,7 +92,7 @@ describe("final verification on a clean checkout of the delivery commit", () => 
     expect(r.delivered).toBe(true);
     // Approval rested on the operator's behavioral observations of the approved tree, not on the verify command alone.
     expect(r.state.behaviorEvidence).toMatchObject({ tree: r.state.approval!.tree, policyDigest: r.state.scopeDigest });
-    expect(r.state.behaviorEvidence!.observations).toHaveLength(2);
+    expect(r.state.behaviorEvidence!.observations.map((o) => o.procedure)).toEqual([...Array(2).fill("app.py"), ...Array(8).fill("property:app.py")]);
     expect(r.state.cleanVerification).toMatchObject({ commit: r.state.commit, record: { passed: true }, excluded: { other: ["expected.txt"] } });
     expect(git(r.remote, "ls-tree", "-r", "--name-only", r.state.commit!).split("\n").sort()).toEqual([".gitignore", "app.py", "value.txt"]);
     expect(renderReport(r.state)).toMatch(/excluded inputs: .*`expected\.txt`/);

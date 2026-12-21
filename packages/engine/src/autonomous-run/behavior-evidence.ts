@@ -4,17 +4,36 @@
  * A test name, reviewer assertion, shell exit status or substring match cannot authorize a candidate.
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
 
+/**
+ * FNXC:AutonomousRunVerification 2026-12-21-23:41:
+ * Master mandate priority 2 and DIAGNOSIS "behavior weakness" (reproduced): the fixed operator cases alone let a lookup such as `8 if x==4 else -2` pass a "double any integer" check, because only the listed inputs were ever observed.
+ * Every check therefore carries an operator-owned property: a trusted reference program (part of the policy digest, never shown to models) and an argument domain.
+ * At approval the controller derives inputs from sha256(policy digest, candidate tree, criterion), so they cannot be known before the candidate tree exists, and requires the candidate's output to equal the reference's on each.
+ * The reference must reproduce every operator case first (a reference that disagrees is a policy error, not a kill), and any non-zero exit, timeout or oversized output from either side is inconclusive, never a kill.
+ */
+export type PropertyArgument = { int: [min: number, max: number] } | { oneOf: string[] };
+
+export interface BehaviorProperty {
+  /** Trusted Python source run as `reference.py <argv...>` in an otherwise empty sandbox; its stdout is the expected output. */
+  reference: string;
+  /** One generator per argument position. */
+  args: PropertyArgument[];
+  /** Generated inputs per approval (8..32). */
+  count: number;
+}
+
 export interface BehaviorCheck {
   criterion: string;
   entry: string;
   cases: { argv: string[]; before: string; expected: string }[];
+  property?: BehaviorProperty;
 }
 
 export interface BehaviorEvidence {
@@ -46,8 +65,47 @@ export function behavioralContract(scope: SourceScope): BehaviorCheck[] {
         new Set(check.cases.map(c => JSON.stringify(c.argv))).size !== check.cases.length) {
       throw new Error("behavioral procedure needs distinguishing inputs, outputs and a failing base control");
     }
+    validProperty(check.property);
   }
   return checks;
+}
+
+function validProperty(property: BehaviorProperty | undefined): asserts property is BehaviorProperty {
+  if (!property || typeof property.reference !== "string" || !property.reference.trim() || property.reference.length > 65536 ||
+      property.reference.includes("\0") || !Number.isSafeInteger(property.count) || property.count < 8 || property.count > 32 ||
+      !Array.isArray(property.args) || property.args.length < 1 || property.args.length > 8) {
+    throw new Error("behavioral check needs an independent property (reference program, argument domain, 8-32 generated inputs)");
+  }
+  let space = 1;
+  for (const arg of property.args) {
+    if (arg && "int" in arg && Array.isArray(arg.int) && arg.int.length === 2 && arg.int.every(Number.isSafeInteger) && arg.int[0] < arg.int[1]) {
+      space *= arg.int[1] - arg.int[0] + 1;
+    } else if (arg && "oneOf" in arg && Array.isArray(arg.oneOf) && arg.oneOf.length >= 2 && arg.oneOf.length <= 256 &&
+        arg.oneOf.every(v => typeof v === "string" && v.length <= 256 && !v.includes("\0")) && new Set(arg.oneOf).size === arg.oneOf.length) {
+      space *= arg.oneOf.length;
+    } else {
+      throw new Error("invalid property argument domain");
+    }
+  }
+  // A domain no larger than a few dozen inputs is a lookup table the candidate can enumerate.
+  if (space < property.count * 4) throw new Error("property argument domain is too small to be unpredictable");
+}
+
+/** Generated inputs bound to the candidate tree: a deterministic stream from sha256(policy, tree, criterion, index). */
+export function propertyInputs(property: BehaviorProperty, policyDigest: string, tree: string, criterion: string): string[][] {
+  const inputs: string[][] = [];
+  const seen = new Set<string>();
+  for (let i = 0; inputs.length < property.count && i < property.count * 64; i++) {
+    const bytes = createHash("sha256").update(JSON.stringify([policyDigest, tree, criterion, i])).digest();
+    const argv = property.args.map((arg, k) => {
+      const n = bytes.readUInt32BE((k * 4) % 28);
+      return "int" in arg ? String(arg.int[0] + (n % (arg.int[1] - arg.int[0] + 1))) : arg.oneOf[n % arg.oneOf.length]!;
+    });
+    const key = JSON.stringify(argv);
+    if (!seen.has(key)) { seen.add(key); inputs.push(argv); }
+  }
+  if (inputs.length < property.count) throw new Error("property argument domain is too small to be unpredictable");
+  return inputs;
 }
 
 export async function observeBehavior(ws: Workspace, tree: string, scope: SourceScope, policyDigest: string,
@@ -67,25 +125,56 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       if (!await treeMatchesBase(objectsDirOf(ws), cwd, revision)) throw new Error("behavioral checkout differs from Git");
       return cwd;
     };
+    // Any failure to observe (exit status, timeout, oversized output) is inconclusive: the run abstains, and it never counts as a kill.
+    const observeIn = async (cwd: string, command: string) => {
+      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true },
+        { maxOutputChars: 8192, timeoutMs: timeout() });
+      if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
+        throw new Error("inconclusive behavioral observation");
+      }
+      return result.output;
+    };
+    /*
+    The reference is trusted operator code, so all of its inputs run in one sandbox launch: a fixed wrapper starts one isolated interpreter per input and reports each exit status and output as JSON.
+    Candidate executions stay one sandbox launch per input because their output is adversarial.
+    */
+    const referenceOutputs = async (cwd: string, argvs: string[][]): Promise<string[]> => {
+      const wrapper = "import json,subprocess,sys\nout=[]\nfor a in json.loads(sys.argv[1]):\n r=subprocess.run(['/usr/bin/python3','-I','-S','-B','./reference.py',*a],capture_output=True,timeout=10)\n out.append([r.returncode,r.stdout.decode('utf-8','replace')])\nprint(json.dumps(out))";
+      const result = await runSandboxed(sandbox, ["exec /usr/bin/python3 -I -S -B -c", quote(wrapper), quote(JSON.stringify(argvs))].join(" "),
+        { cwd, writable: [cwd], readOnlyWorkspace: true }, { maxOutputChars: 1024 * 1024, timeoutMs: timeout() * 4 });
+      let parsed: unknown;
+      try { parsed = result.exitCode === 0 && !result.timedOut ? JSON.parse(result.output) : undefined; } catch { parsed = undefined; }
+      if (!Array.isArray(parsed) || parsed.length !== argvs.length || parsed.some((r) => !Array.isArray(r) || r[0] !== 0 || typeof r[1] !== "string" || r[1].length > 4096 || r[1].includes("\uFFFD"))) {
+        throw new Error("inconclusive behavioral observation");
+      }
+      return parsed.map((r) => (r as [number, string])[1]);
+    };
     const base = await prepare(ws.baseCommit, "base");
     const candidate = await prepare(tree, "candidate");
     for (const check of checks) {
       for (const test of check.cases) {
         const command = ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...test.argv.map(quote)].join(" ");
-        const observe = async (cwd: string) => {
-          const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true },
-            { maxOutputChars: 8192, timeoutMs: timeout() });
-          if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
-            throw new Error("inconclusive behavioral observation");
-          }
-          return result.output;
-        };
+        const observe = (cwd: string) => observeIn(cwd, command);
         const before = await observe(base);
         if (before !== test.before) throw new Error("operator control did not reproduce on original base");
         const observed = await observe(candidate);
         if (observed !== test.expected) throw new Error("candidate failed operator behavior for " + check.criterion);
         evidence.observations.push({ criterion: check.criterion, procedure: check.entry, input: digest(JSON.stringify(test.argv)),
           base: digest(before), actual: digest(observed), expected: digest(test.expected) });
+      }
+      const property = check.property!;
+      const oracle = join(root, `reference-${evidence.observations.length}`);
+      await mkdir(oracle);
+      await writeFile(join(oracle, "reference.py"), property.reference);
+      const generated = propertyInputs(property, policyDigest, tree, check.criterion);
+      const expectedOutputs = await referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]);
+      if (check.cases.some((c, i) => expectedOutputs[i] !== c.expected)) throw new Error("operator property disagrees with its own cases");
+      for (const [i, argv] of generated.entries()) {
+        const expected = expectedOutputs[check.cases.length + i]!;
+        const observed = await observeIn(candidate, ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...argv.map(quote)].join(" "));
+        if (observed !== expected) throw new Error("candidate failed operator behavior for " + check.criterion + " (generated input)");
+        evidence.observations.push({ criterion: check.criterion, procedure: "property:" + check.entry, input: digest(JSON.stringify(argv)),
+          base: "", actual: digest(observed), expected: digest(expected) });
       }
     }
     return evidence;

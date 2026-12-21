@@ -18,7 +18,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
-  --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks
+  --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks (cases plus a trusted reference property)
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
   --planner-model <p/m>     Override the planning model
