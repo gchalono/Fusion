@@ -211,12 +211,14 @@ describe("resumeHint", () => {
     const [line] = resumeHint(run({ runId: "r'$x`id`", runDir: join(dir, "r'$x`id`") }), "/srv/default")!;
     const command = line.replace(/^Resumable \(.+\): /, "");
     // Each argument is single-quoted with embedded quotes escaped; bash -c prints exactly the original strings.
-    const echoed = execFileSync("bash", ["-c", `set -- ${command.replace(/^fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+    const echoed = execFileSync("bash", ["-c", `shopt -s failglob; set -- ${command.replace(/^fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8", input: "", timeout: 10_000 }).split("\0").slice(0, -1);
     expect(echoed).toEqual(["--resume", "r'$x`id`", "--runs-dir", dir]);
     // A lone `$` or `'` (no space to force quoting) must still be quoted.
-    for (const [id, root] of [["r$HOME", "/srv/it's"], ["it's", "/srv/$HOME"]]) {
+    // Each lone shell metacharacter, with nothing else forcing quoting, must be quoted too (re-check: a backtick admitted to the safe set survived).
+    const lone = ["`", ";", "|", "&", "(", ")", "*", "!", "\\", "<", ">", "?", "[", "#", "~", "{", "\n"].map((c) => [`r${c}id`, `/srv/a${c}b`]);
+    for (const [id, root] of [["r$HOME", "/srv/it's"], ["it's", "/srv/$HOME"], ["r[ab]", "/srv/[ab]"], ...lone]) {
       const [only] = resumeHint(run({ runId: id, runDir: join(root, id) }), "/srv/default")!;
-      const args = execFileSync("bash", ["-c", `set -- ${only.replace(/^Resumable \(.+\): fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+      const args = execFileSync("bash", ["-c", `shopt -s failglob; set -- ${only.replace(/^Resumable \(.+\): fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8", input: "", timeout: 10_000 }).split("\0").slice(0, -1);
       expect(args).toEqual(["--resume", id, "--runs-dir", root]);
     }
   });
