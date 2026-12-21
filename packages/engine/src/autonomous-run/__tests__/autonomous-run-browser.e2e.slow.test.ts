@@ -2,6 +2,9 @@
  * FNXC:AutonomousRun 2026-12-21-03:53:
  * The browser-evidence end-to-end scenario lives in its own file so its quarantine (second load-dependent timeout sighting, see scripts/lib/test-quarantine.json) does not evict the other offline `fn run` scenarios.
  * It starts a real app server and headless Chromium, so it is skipped where no Chromium is installed.
+ *
+ * FNXC:AutonomousRun 2026-12-21-05:02:
+ * Rescued from quarantine by root-cause fixes (per-process host-extension discovery for fn run sessions; PI_OFFLINE honored by the model-registry refresh), not by changing this test; see the suite-only-flakes register.
  */
 import { describe, expect, it } from "vitest";
 import { findChromium } from "../browser.js";
