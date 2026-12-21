@@ -90,7 +90,8 @@ try{
   assert.equal(result.outcome,"success",result.failureReason);
   assert.equal(result.budget.reservations,result.budget.settled);
   assert.equal(result.approval.tree,execFileSync("git",["rev-parse","HEAD^{tree}"],{cwd:join(result.runDir,"delivery"),encoding:"utf8"}).trim());
-  assert.equal(result.behaviorEvidence.observations.length,2);
+  // Two listed operator cases plus eight inputs generated from the approved tree for the trusted property.
+  assert.deepEqual(result.behaviorEvidence.observations.map(o=>o.procedure),[...Array(2).fill("app.py"),...Array(8).fill("property:app.py")]);
   assert.equal(result.behaviorEvidence.tree,result.approval.tree);
   wrong=true;
   const bad=await run("unrelated");
