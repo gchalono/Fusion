@@ -13,7 +13,7 @@ import { normalizeDifferentialSpec } from "../differential/runner.js";
 import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
-import { currentLevel, initialReasoningState, nextRung, normalizeLadder, normalizeThinkingFlag, persistentRegression, policyDiffers } from "../reasoning.js";
+import { closePendingEscalations, currentLevel, effectiveEscalations, escalationIsNoop, initialReasoningState, nextRung, normalizeLadder, normalizeThinkingFlag, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type ReasoningEscalation } from "../reasoning.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -373,6 +373,51 @@ describe("adaptive reasoning policy", () => {
     const fixed = initialReasoningState("medium", undefined);
     expect([fixed.mode, currentLevel(fixed), nextRung(fixed)]).toEqual(["fixed", "medium", undefined]);
     expect(currentLevel(initialReasoningState(undefined, undefined))).toBeUndefined();
+  });
+
+  const esc = (over: Partial<ReasoningEscalation>): ReasoningEscalation => ({ at: "t", trigger: "review-stall", detail: "", from: "low", to: "medium", costUsdBefore: 0, cycle: 0, firstReviewAfter: 1, ...over });
+
+  it("blocks a second escalation until the first one's judging review is recorded (claim then stall)", () => {
+    const state = initialReasoningState(undefined, ["low", "medium", "high"]);
+    // Claim handed to review 2 (cycle 1): its claim is judged by review 2, its effect by review 3.
+    state.escalations.push(esc({ trigger: "conflict-claim", cycle: 1, firstReviewAfter: 3 }));
+    // Review 2 recorded: refutes the claim and stalls. The stall must be suppressed: the coder has not worked at medium yet.
+    noteEscalationOutcomes(state, 2, "revise", false);
+    expect(state.escalations[0]).toMatchObject({ claimConfirmed: false });
+    expect(state.escalations[0]!.outcome).toBeUndefined();
+    expect(pendingEscalation(state, 2)?.trigger).toBe("conflict-claim");
+    // Review 3 judges the escalated work; afterwards a new escalation is allowed.
+    noteEscalationOutcomes(state, 3, "approve");
+    expect(state.escalations[0]!.outcome).toBe("approve");
+    expect(pendingEscalation(state, 3)).toBeUndefined();
+  });
+
+  it("judges a stall or regression escalation by the next review and never blocks on no-ops", () => {
+    const state = initialReasoningState(undefined, ["low", "medium", "high"]);
+    state.escalations.push(esc({ cycle: 2, firstReviewAfter: 3, noop: true }));
+    expect(pendingEscalation(state, 2)).toBeUndefined();
+    expect(effectiveEscalations(state)).toEqual([]);
+    state.escalations.push(esc({ trigger: "persistent-regression", cycle: 2, firstReviewAfter: 3, from: "medium", to: "high" }));
+    expect(pendingEscalation(state, 2)?.trigger).toBe("persistent-regression");
+    noteEscalationOutcomes(state, 3, "tradeoff_required");
+    expect(state.escalations.map((e) => e.outcome)).toEqual(["tradeoff_required", "tradeoff_required"]);
+    // claimConfirmed only applies to conflict-claim escalations.
+    expect(state.escalations.every((e) => e.claimConfirmed === undefined)).toBe(true);
+  });
+
+  it("closes escalations still awaiting review when an operator decision restarts the review sequence", () => {
+    const state = initialReasoningState(undefined, ["low", "medium"]);
+    state.escalations.push(esc({ trigger: "conflict-claim", firstReviewAfter: 3, outcome: undefined }), esc({ outcome: "revise" }));
+    closePendingEscalations(state);
+    expect(state.escalations.map((e) => e.outcome)).toEqual(["operator-decision", "revise"]);
+  });
+
+  it("treats an escalation as a no-op only when a live coder's effective level did not change", () => {
+    expect(escalationIsNoop(false, undefined, undefined)).toBe(false); // next coder session starts at the new level
+    expect(escalationIsNoop(true, "low", undefined)).toBe(true); // runtime cannot switch
+    expect(escalationIsNoop(true, "high", "high")).toBe(true); // clamped by the model
+    expect(escalationIsNoop(true, "off", "off")).toBe(true); // non-reasoning model
+    expect(escalationIsNoop(true, "low", "medium")).toBe(false);
   });
 
   it("accepts auto or a known level for --thinking, case-insensitively", () => {

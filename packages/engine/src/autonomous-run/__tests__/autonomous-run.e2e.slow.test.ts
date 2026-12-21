@@ -227,11 +227,13 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.efforts.at(-1)).toBe("reviewer:low");
   });
 
-  it("escalates at most once per review cycle", () => {
+  it("does not escalate again while an escalation awaits its review", () => {
     const r = runScenario("reasoning-once-per-cycle");
     expect(r.state.outcome).toBe("success");
     expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "medium"]]);
     expect(r.events.some((e: string) => e.startsWith("reasoning-escalation-suppressed:") && e.includes("conflict-claim"))).toBe(true);
+    expect(r.state.reasoning.suppressed.map((s: any) => [s.trigger, s.cycle])).toEqual([["conflict-claim", 0]]);
+    expect(r.report).toContain("1 trigger(s) suppressed");
     expect(r.state.reasoning.ladder[r.state.reasoning.rung]).toBe("medium");
   });
 

@@ -4,6 +4,7 @@
  * It states measured facts only: verification commands and exit codes the controller observed, reviewer verdicts, files changed, provider-reported usage. It never claims success the controller did not verify.
  */
 import type { RunState } from "./pipeline.js";
+import { effectiveEscalations } from "./reasoning.js";
 
 function usd(value: number): string {
   return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
@@ -90,10 +91,12 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   const reasoning = state.reasoning;
   if (reasoning && (reasoning.mode === "adaptive" || Object.keys(reasoning.usageByLevel).length > 1)) {
     const total = Object.values(state.usage).reduce((sum, u) => sum + u.costUsd, 0);
-    const first = reasoning.escalations[0];
+    const effective = effectiveEscalations(reasoning);
+    const noops = reasoning.escalations.length - effective.length;
+    const first = effective[0];
     lines.push("## Reasoning effort", "", `- **Mode:** ${reasoning.mode}${reasoning.mode === "adaptive" ? ` (ladder ${reasoning.ladder.join(" → ")}, final ${reasoning.ladder[reasoning.rung]})` : ""}`);
     // Spend after the first escalation includes work the first rung would also have done; it bounds, not measures, the incremental cost.
-    lines.push(`- **Escalations (coder only; planner and reviewer stay at the first rung):** ${reasoning.escalations.length}${first ? `; spent after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total (an upper bound on its incremental cost)` : ""}`);
+    if (reasoning.mode === "adaptive") lines.push(`- **Escalations (coder only; planner and reviewer stay at the first rung):** ${effective.length}${noops ? ` (plus ${noops} with no effect on the coder)` : ""}${reasoning.suppressed?.length ? `; ${reasoning.suppressed.length} trigger(s) suppressed while an escalation awaited review` : ""}${first ? `; spent after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total (an upper bound on its incremental cost)` : ""}`);
     for (const e of reasoning.escalations) {
       const effect = e.noop ? ` (no effect: coder stays at ${e.effectiveCoderLevel ?? "its level"})` : e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : "";
       const result = [e.claimConfirmed === undefined ? "" : `claim ${e.claimConfirmed ? "confirmed" : "refuted"}`, e.outcome ? `next review of escalated work (round ${e.firstReviewAfter}): ${e.outcome}` : "no review of escalated work"].filter(Boolean).join("; ");

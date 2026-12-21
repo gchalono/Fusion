@@ -161,6 +161,12 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     } catch (error) {
       return { json, quiet, error: `--thinking: ${(error as Error).message}` };
     }
+    let ladder: string[] | undefined;
+    try {
+      ladder = values.has("--thinking-ladder") ? normalizeLadder(values.get("--thinking-ladder")!.split(",")) : undefined;
+    } catch (error) {
+      return { json, quiet, error: `--thinking-ladder: ${(error as Error).message}` };
+    }
     if (thinking && thinking !== "auto" && values.has("--thinking-ladder")) return { json, quiet, error: `--thinking ${thinking} is a fixed level and cannot be combined with --thinking-ladder (use --thinking auto or omit --thinking)` };
     const all = parseModelRef(values.get("--model"));
     const models = {
@@ -173,7 +179,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       task: task?.trim() ?? "",
       models: Object.fromEntries(Object.entries(models).filter(([, ref]) => ref)) as AutonomousRunOptions["models"],
       thinkingLevel: thinking === "auto" ? undefined : thinking,
-      thinkingLadder: values.has("--thinking-ladder") ? normalizeLadder(values.get("--thinking-ladder")!.split(",")) : thinking === "auto" ? [...DEFAULT_THINKING_LADDER] : undefined,
+      thinkingLadder: ladder ?? (thinking === "auto" ? [...DEFAULT_THINKING_LADDER] : undefined),
       verifyCommand: values.get("--verify"),
       installCommand: values.get("--install"),
       branch: values.get("--branch"),

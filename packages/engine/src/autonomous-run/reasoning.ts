@@ -1,7 +1,7 @@
 /*
 FNXC:AutonomousRunReasoning 2026-12-21-02:00:
 Operator requirement: begin with inexpensive reasoning settings and increase reasoning effort when reviews stall, regressions persist, or the coder reports a specification conflict; measure whether escalation improves acceptance relative to its incremental cost.
-Adaptive mode walks an ordered ladder of Pi thinking levels one rung per trigger and never steps down; the live coder session is switched in place (AgentSession.setThinkingLevel, clamped to the model's capabilities) and later reviewer sessions start at the current rung. The planner always uses the first rung.
+Adaptive mode walks an ordered ladder of Pi thinking levels one rung per trigger and never steps down; the live coder session is switched in place (AgentSession.setThinkingLevel, clamped to the model's capabilities). Planner and reviewer always use the first rung (see the 02:11 note).
 Fixed mode (a single --thinking level) is unchanged and stays available as the baseline for controlled comparisons.
 Every escalation records its trigger, the effective level and the run's cost at that moment, and usage is attributed per level, so a report can show the incremental cost of escalation.
 
@@ -13,6 +13,12 @@ Usage is attributed to the level the session actually runs at after Pi clamps it
 Each escalation records the review cycle it happened in and, once known, the verdict of the first review of work done at the new level (and whether a conflict claim was confirmed), so acceptance after escalation can be measured.
 Incremental cost cannot be read off one run: the cost after an escalation includes work the cheap level would also have done; estimate it from paired fixed/auto runs or from per-call cost differences in usageByRoleLevel.
 A resumed run keeps its persisted policy and rung; conflicting --thinking flags on resume are reported as an event, not applied.
+
+FNXC:AutonomousRunReasoning 2026-12-21-02:21:
+Second review: a claim escalation (made before its review is recorded) and a stall escalation after that review fell into different cycles, so the coder could climb two rungs without a turn in between and both were credited with the same review.
+An escalation is now blocked while an earlier effective escalation is still waiting for the review that judges it; blocked triggers are persisted in `suppressed`.
+No-op escalations (the live coder's effective level did not change) still advance the rung but neither block later escalations nor count as escalations in the report.
+An escalation's outcome is the final disposition of the review that judges it ("tradeoff_required" when that review pauses the run); escalations still pending at an operator decision are closed as "operator-decision".
 */
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -62,6 +68,36 @@ export interface ReasoningState {
   usageByLevel: Record<string, LevelUsage>;
   /** Same, keyed "<role>@<level>", so per-call cost by role and level can be compared across runs. */
   usageByRoleLevel?: Record<string, LevelUsage>;
+  /** Triggers that fired while an escalation was still awaiting its review (at most one effective escalation is judged at a time). */
+  suppressed?: Array<{ at: string; trigger: EscalationTrigger; cycle: number; detail: string }>;
+}
+
+/** The effective escalation still waiting for the review that judges it, if any. `reviewsRecorded` = reviews in state. */
+export function pendingEscalation(state: ReasoningState, reviewsRecorded: number): ReasoningEscalation | undefined {
+  return state.escalations.find((e) => !e.noop && e.outcome === undefined && e.firstReviewAfter > reviewsRecorded);
+}
+
+/** No-op when a live coder exists and its effective level did not change (or it could not be switched). Without a live coder the next coder starts at the new level. */
+export function escalationIsNoop(hasLiveCoder: boolean, effectiveBefore: string | undefined, effectiveAfter: string | undefined): boolean {
+  return hasLiveCoder && (effectiveAfter === undefined || effectiveAfter === effectiveBefore);
+}
+
+/** Record a newly recorded review's disposition against the escalations it judges; a review also settles the claim of a conflict escalation made at its handoff. */
+export function noteEscalationOutcomes(state: ReasoningState, round: number, disposition: string, claimConfirmed?: boolean): void {
+  for (const e of state.escalations) {
+    if (e.firstReviewAfter === round && e.outcome === undefined) e.outcome = disposition;
+    if (e.trigger === "conflict-claim" && e.firstReviewAfter === round + 1 && claimConfirmed !== undefined && e.claimConfirmed === undefined) e.claimConfirmed = claimConfirmed;
+  }
+}
+
+/** Close escalations still awaiting a review when an operator decision restarts the review sequence: later reviews judge the decision, not the escalation. */
+export function closePendingEscalations(state: ReasoningState, disposition = "operator-decision"): void {
+  for (const e of state.escalations) if (e.outcome === undefined) e.outcome = disposition;
+}
+
+/** Escalations that changed the coder's effective level (the report counts only these). */
+export function effectiveEscalations(state: ReasoningState): ReasoningEscalation[] {
+  return state.escalations.filter((e) => !e.noop);
 }
 
 /** `--thinking` value: a known level (case-insensitive) or "auto"; throws on anything else. */

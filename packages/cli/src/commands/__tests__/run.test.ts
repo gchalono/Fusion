@@ -98,7 +98,7 @@ describe("adaptive reasoning flags", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "minimal,high"]).options?.thinkingLadder).toEqual(["minimal", "high"]);
     const fixed = parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "low"]).options!;
     expect([fixed.thinkingLevel, fixed.thinkingLadder]).toEqual(["low", undefined]);
-    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "high,low"]).error).toMatch(/increase/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "high,low"]).error).toMatch(/^--thinking-ladder: .*increase/);
   });
 
   it("validates --thinking and rejects a fixed level combined with a ladder", () => {
