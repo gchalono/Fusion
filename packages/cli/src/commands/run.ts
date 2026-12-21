@@ -36,6 +36,8 @@ Options:
   --differential <spec.json> Behavioral differential spec (base vs candidate); overrides the planner's
   --no-differential         Ignore planner-authored differential specs (baseline comparison)
   --no-browser-review       Do not give the reviewer a browser for planner-declared frontends (baseline comparison)
+  --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
+  --repo-map-tokens <n>     Token budget for the repository map (default 1024)
   --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
   --decision-file <path>    Same, read from a file
   --push                    Push the branch when verified and approved
@@ -66,8 +68,8 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder"]);
-const BOOL_FLAGS = new Set(["--no-browser-review", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+const VALUE_FLAGS = new Set(["--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens"]);
+const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
   const values = new Map<string, string>();
@@ -193,6 +195,8 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       differentialSpec: values.has("--differential") ? JSON.parse(readFileSync(values.get("--differential")!, "utf8")) : undefined,
       differential: flags.has("--no-differential") ? false : undefined,
       browserReview: flags.has("--no-browser-review") ? false : undefined,
+      repoMap: flags.has("--no-repo-map") ? false : undefined,
+      repoMapTokens: int("--repo-map-tokens"),
       decision,
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),

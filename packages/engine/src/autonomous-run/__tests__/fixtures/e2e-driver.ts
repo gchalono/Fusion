@@ -162,6 +162,13 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
   },
+  // Repository-map baseline: the same short run without the map.
+  "blocked-no-repo-map": {
+    seed: SEED,
+    task: TASK,
+    scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [say("I need a production database password to continue.\nSTATUS: BLOCKED: missing credentials")], reviewer: [] },
+    options: { repoMap: false },
+  },
   // Spending guard: the planner's (scripted) usage leaves less than one worst-case coder reservation, so the coder request must be refused before transport.
   budget: {
     seed: SEED,
@@ -515,6 +522,9 @@ const result = {
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   coderSawRedesign: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("NOT converging")),
   coderSawBaseDiff: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("> def subtract")),
+  plannerSawRepoMap: server.requests.filter((r) => roleOf(r) === "planner").some((r) => JSON.stringify(r.messages).includes("<repo_map>")),
+  coderSawRepoMap: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("<repo_map>")),
+  repoMapFile: existsSync(join(state.runDir, "repo-map.txt")) ? readFileSync(join(state.runDir, "repo-map.txt"), "utf8") : undefined,
   reviewerSawBrowserTools: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("FRONTEND REVIEW")),
   browserEvidence: { smokeScreenshot: existsSync(join(state.runDir, "review-1", "browser", "smoke-375px.png")) },
   reviewerSawBase: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("BASE_HAS_NO_1SUBTRACT")),

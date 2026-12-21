@@ -17,7 +17,8 @@ import { join } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest } from "./github.js";
-import { detectCommands, inspectRepository, type RepoInspection } from "./inspect.js";
+import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
+import { buildRepoMap } from "./repomap.js";
 import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -65,6 +66,10 @@ export interface AutonomousRunOptions {
   reviewMode?: "probe" | "static";
   /** Browser-enabled review of planner-declared frontends (default true); false is the no-browser baseline (see browser-review.ts). */
   browserReview?: boolean;
+  /** Ranked repository map for planner and coder (default true); false is the pre-map baseline (see repomap.ts). */
+  repoMap?: boolean;
+  /** Token budget for the repository map (default 1024, Aider's default). */
+  repoMapTokens?: number;
   /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -170,6 +175,8 @@ export interface RunState {
   pendingDecision?: { interruptId: string; implementedAlready: boolean };
   /** Planner-declared frontend and the criteria that need browser evidence (see browser-review.ts). */
   frontend?: FrontendState;
+  /** Repository map given to planner and coder, with its cost (see repomap.ts). */
+  repoMap?: { text: string; tokens: number; tagCount: number; files: number; truncated?: boolean; seconds: number; topFiles: string[] } | { disabledReason: string };
   /** One entry per browser-enabled review round. */
   browserReviews?: BrowserReviewRecord[];
 }
@@ -599,6 +606,38 @@ class AutonomousRun {
     return ws;
   }
 
+  /*
+  FNXC:AutonomousRunRepoMap 2026-12-21-02:48:
+  Built once, before planning, from the assignment text (mentioned files and identifiers personalize the ranking) and kept in state so the coder (and a resumed run) sees the same map.
+  A map that cannot be built is recorded and the run continues without it.
+  */
+  private async buildRepoMap(ws: Workspace): Promise<string | undefined> {
+    if (this.options.repoMap === false || this.options.repoMapTokens === 0) {
+      this.state.repoMap = { disabledReason: this.options.repoMap === false ? "--no-repo-map" : "--repo-map-tokens 0" };
+      return undefined;
+    }
+    try {
+      const { files, truncated } = await listRepositoryFiles(ws.dir, 5000);
+      if (!files.length) {
+        this.state.repoMap = { disabledReason: "the repository has no files yet" };
+        return undefined;
+      }
+      const map = await buildRepoMap(ws.dir, files, this.state.task, { maxTokens: this.options.repoMapTokens ?? 1024 });
+      if (!map.map.trim()) {
+        this.state.repoMap = { disabledReason: "nothing to map" };
+        return undefined;
+      }
+      this.state.repoMap = { text: map.map, tokens: map.tokens, tagCount: map.tagCount, files: files.length, ...(truncated ? { truncated } : {}), seconds: map.seconds, topFiles: map.graphRankedFiles.slice(0, 10) };
+      await writeFile(join(this.runDir, "repo-map.txt"), map.map);
+      await this.emit("repo-map", `${map.tokens} tokens from ${map.tagCount} tags over ${files.length}${truncated ? "+ (first 5000 paths only)" : ""} files in ${map.seconds.toFixed(2)}s; top: ${map.graphRankedFiles.slice(0, 5).join(", ")}`);
+      return map.map;
+    } catch (error) {
+      this.state.repoMap = { disabledReason: `could not build: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+      await this.emit("repo-map-error", this.state.repoMap.disabledReason);
+      return undefined;
+    }
+  }
+
   private async plan(ws: Workspace, inspection: RepoInspection): Promise<void> {
     this.state.inspection = {
       fileCount: inspection.fileCount, isEmpty: inspection.isEmpty, languages: inspection.languages,
@@ -607,13 +646,14 @@ class AutonomousRun {
     if (this.done("planning") && this.state.plan) {
       // Differential configuration is fixed at planning time; say so instead of silently ignoring new flags on resume.
       if (this.options.differentialSpec !== undefined || this.options.differential === false) await this.emit("differential-options-ignored", "differential flags only apply before planning; this resumed run keeps its original differential configuration");
+      if (this.options.repoMap !== undefined || this.options.repoMapTokens !== undefined) await this.emit("repo-map-options-ignored", "repository map flags only apply before planning; this resumed run keeps the map it was planned with");
       if (this.options.browserReview === false && this.state.frontend && !this.state.frontend.disabledReason) await this.emit("browser-review-options-ignored", "--no-browser-review only applies before planning; this resumed run keeps browser review for its frontend criteria");
       return;
     }
     await this.enter("planning");
     const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
     try {
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection));
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error && !result.text.trim()) throw new RunFailure(`planner failed: ${result.error}`);
       this.state.plan = parsePlan(result.text, this.state.task);
       // Operator flags win, then the planner's choice, then deterministic detection.
@@ -889,7 +929,7 @@ class AutonomousRun {
       await this.coderTurn(decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready));
       this.state.pendingDecision = undefined;
     } else {
-      await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
+      await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined));
     }
     let verification = await this.verifyWithRepairs(ws);
     await this.complete("coding");

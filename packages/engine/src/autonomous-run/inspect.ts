@@ -53,6 +53,13 @@ async function readSmall(path: string, max = 4000): Promise<string | undefined> 
   }
 }
 
+/** Repository files (sorted walk, ignored build/dependency directories skipped), up to `limit`. */
+export async function listRepositoryFiles(dir: string, limit: number): Promise<{ files: string[]; truncated: boolean }> {
+  const files: string[] = [];
+  const truncated = await walk(dir, dir, files, limit);
+  return { files, truncated };
+}
+
 /** Best-effort guess of how to run this repository's tests. The planner may override it; `--verify` always wins. */
 export function detectCommands(files: string[], manifests: Record<string, string>): { verify?: string; install?: string } {
   const has = (name: string) => files.includes(name);
