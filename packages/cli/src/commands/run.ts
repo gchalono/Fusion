@@ -11,7 +11,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, resumeDisposition, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -309,6 +309,11 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
     if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
     if (state.outcome === "tradeoff_required") console.log(`Decision required: ${join(state.runDir, "tradeoff.md")}`);
+    // FNXC:AutonomousRunRecovery 2026-12-21-13:54: the CLI walkthrough found that a failed but resumable run gave no hint how to continue; print the exact resume command (budget_exhausted also needs a raised cap, which the reason names).
+    if (state.outcome !== "success" && state.outcome !== "tradeoff_required") {
+      const disposition = resumeDisposition(state);
+      if (disposition.resumable) console.log(`Resumable (${disposition.reason}): fn run --resume ${state.runId}`);
+    }
     console.log(`Report: ${result.reportPath}`);
   }
   if (state.outcome === "tradeoff_required") return 3;
