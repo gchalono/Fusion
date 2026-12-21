@@ -204,8 +204,47 @@ export function agentBrowserEnv(config: Pick<BrowserBrokerConfig, "executablePat
     AGENT_BROWSER_SOCKET_DIR: config.socketDir,
     ...(config.executablePath ? { AGENT_BROWSER_EXECUTABLE_PATH: config.executablePath } : {}),
     // Review traffic stays local: no Chromium background networking (component updates, safe-browsing, sync).
-    AGENT_BROWSER_ARGS: "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run",
+    // FNXC:AutonomousRun 2026-12-21-08:29:
+    // agent-browser launches Chromium with no start URL, so Chromium opens its default start page, which connects to www.google.com:443 even with background networking disabled.
+    // The trailing about:blank is a positional start URL that replaces that page; the review then navigates to the local app as before.
+    // Entries are comma-split by agent-browser (newlines do not help), so every flag must stay a single value; a multi-value --disable-features goes in the Chromium launcher instead (writeChromiumLauncher).
+    // about:blank must stay the only positional entry: a second one makes headless Chromium exit ("Multiple targets are not supported in headless mode").
+    AGENT_BROWSER_ARGS: "--disable-background-networking,--disable-component-update,--disable-sync,--disable-default-apps,--no-first-run,about:blank",
   };
+}
+
+/*
+FNXC:AutonomousRun 2026-12-21-08:46:
+Review Chromium may talk only to the app under test.
+Stock Chromium still reaches Google with background networking disabled and an about:blank start page: a network-time query (clients2.google.com) and search/omnibox preconnects (www.google.com:443).
+Those are switched off only by features in --disable-features, which AGENT_BROWSER_ARGS cannot carry (comma-split) and which Chromium honours only once (the last occurrence wins, so a second switch would drop agent-browser's own list).
+So each review round runs Chromium through a launcher script that merges every --disable-features it is given with OFFLINE_DISABLED_FEATURES into one switch, and points the component updater and the Google push service at a closed local port.
+The launcher is a POSIX shell script; on Windows the real Chromium is used directly and those connections are not suppressed.
+The measurement and the feature list follow the sandbox image's own Chromium wrapper (disabled with CHROMIUM_FULL_AS_SHIPPED=1 to observe stock behaviour).
+*/
+export const OFFLINE_DISABLED_FEATURES = ["WebUIOmniboxPopup", "WebUIOmniboxAimPopup", "WebUIReloadButton", "AimEnabled", "AutofillServerCommunication", "NetworkTimeServiceQuerying", "PreconnectToSearch", "SessionRestoreInfobar"];
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+
+/** Write the per-round Chromium launcher into `dir`; returns its path, or the real Chromium unchanged where a shell launcher cannot run (Windows). */
+export async function writeChromiumLauncher(dir: string, chromium: string): Promise<string> {
+  if (process.platform === "win32") return chromium;
+  const path = join(dir, "chromium");
+  const source = `#!/bin/sh
+# fn run browser review: Chromium without unsolicited Google traffic (see writeChromiumLauncher).
+features=${OFFLINE_DISABLED_FEATURES.join(",")}
+for arg do
+  shift
+  case $arg in
+    --disable-features=*) features="\${arg#*=},$features" ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+exec ${shellQuote(chromium)} "--component-updater=url-source=https://127.0.0.1:9/" "--gcm-mcs-endpoint=https://127.0.0.1:9" "--disable-features=$features" "$@"
+`;
+  await writeFile(path, source);
+  await chmod(path, 0o755);
+  return path;
 }
 
 /** Why a command is not allowed in browser review, or undefined when it is. */
