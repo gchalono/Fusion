@@ -8,7 +8,7 @@
  *
  * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
  * Codex acceptance F6: the copy alone was not isolation (a symlink in the copy, or an absolute path, wrote outside it). Each reproduction now runs in an OS sandbox (sandbox.ts): only the copy and a per-command scratch HOME are writable, the real HOME, /run and the controller's run directory are hidden, there is no network, and the environment is allowlisted.
- * With no working sandbox (macOS, no user namespaces) a reproduction is not run and stays "unverified" (fail closed) unless the operator passed --allow-unsandboxed-commands, which is recorded on the finding, in state, report and provenance.
+ * With no working sandbox (macOS, no user namespaces) a reproduction is not run and stays "unverified" (fail closed).
  * Fail-closed rules: a reproduction that times out or cannot run is "unverified" and still counts; a malformed blocking finding still counts (labelled unvalidated); only a reproduction that exits 0 on the candidate refutes a finding. The controller never turns a rejection into an approval.
  */
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { untrustedChildEnv } from "./child-network.js";
 import { probeErrorProblem, probeScopeProblem } from "./probes.js";
-import { runShell, tailText, type CommandResult, type RunCommandOptions } from "./process.js";
+import { tailText, type CommandResult, type RunCommandOptions } from "./process.js";
 import { commandSandbox, runSandboxed, sandboxEnv, toolchainBindings, type SandboxCapability } from "./sandbox.js";
 
 export type FindingSeverity = "critical" | "major" | "minor";
@@ -156,7 +156,7 @@ export interface ValidateFindingsOptions {
   env?: NodeJS.ProcessEnv;
   /** OS sandbox for reproductions (default: the process-wide detection, sandbox.ts). */
   sandbox?: SandboxCapability;
-  /** Operator opt-in (--allow-unsandboxed-commands): with no sandbox available, run reproductions unsandboxed instead of leaving them unverified. */
+  /** @deprecated Ignored. Untrusted reproductions are never permitted to run without an OS sandbox. */
   allowUnsandboxed?: boolean;
   /** Directories the sandboxed command must not see (the controller's run directory); the real HOME and /run are always hidden. */
   hide?: readonly string[];
@@ -204,10 +204,10 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not evidence: ${scope}`, meaningless: true } });
       continue;
     }
-    // Never silently unsandboxed: without a sandbox the reproduction is not run unless the operator opted in.
+    // Untrusted reproductions never run without OS isolation, even if a legacy caller passes the old opt-in.
     const sandbox = options.run ? undefined : options.sandbox ?? await commandSandbox();
-    if (sandbox?.kind === "none" && !options.allowUnsandboxed) {
-      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `${NO_SANDBOX_NOTE} (${sandbox.reason ?? "unknown reason"}); --allow-unsandboxed-commands runs reviewer reproductions without one` } });
+    if (sandbox?.kind === "none") {
+      validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `${NO_SANDBOX_NOTE} (${sandbox.reason ?? "unknown reason"}); unsandboxed execution is disabled` } });
       continue;
     }
     runs++;
@@ -228,10 +228,8 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
         result = await runSandboxed(sandbox, finding.reproduction, {
           cwd: copy, writable: [copy, home], hide: options.hide, readOnly: [...(options.readOnly ?? []), ...toolchains.readOnly], mask: toolchains.mask,
         }, { ...limits, env: sandboxEnv({ ...process.env, ...options.env }, home, toolchains.env) });
-      } else {
-        result = await runShell(finding.reproduction, { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
       }
-      const isolation = options.run ? {} : { sandbox: sandbox && sandbox.kind !== "none" ? sandbox.kind : "unsandboxed" as const };
+      const isolation = options.run ? {} : { sandbox: sandbox!.kind };
       // Exit 126/127: the shell could not find or execute the command, which shows nothing about the candidate.
       const unrunnable = result.exitCode === 126 || result.exitCode === 127;
       // A failure the probe itself explains (its own typo, a missing script or module) shows nothing about the candidate.

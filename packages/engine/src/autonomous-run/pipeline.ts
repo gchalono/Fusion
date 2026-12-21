@@ -13,7 +13,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -22,8 +22,8 @@ import { isTrivialCommand, ranNoTests } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
-import { commandSandbox, type SandboxCapability } from "./sandbox.js";
-import { runProcess, runShell, tailText, type CommandResult } from "./process.js";
+import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
+import { runProcess, tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
@@ -106,11 +106,6 @@ export interface AutonomousRunOptions {
   decision?: unknown;
   /** Test seam: interpreter with Hypothesis for the differential driver. */
   differentialDriverPython?: string;
-  /**
-   * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
-   * Operator opt-in (--allow-unsandboxed-commands): when no OS sandbox is available, reviewer reproductions run unsandboxed instead of staying unverified. Recorded in state, report and provenance; never the default.
-   */
-  allowUnsandboxedCommands?: boolean;
   /** Test seam: replaces OS sandbox detection for reviewer reproductions. */
   commandSandbox?: SandboxCapability;
   /** Test seam: replaces real model sessions. */
@@ -763,6 +758,10 @@ class AutonomousRun {
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
+      // Repository-selected shell commands are untrusted. Until Pi's shell
+      // spawn path can share the audited OS boundary, agents get file tools
+      // only; install, test, and reproduction commands use runIsolatedShell.
+      toolsAllowlist: ["read", "edit", "write", "grep", "find", "ls"],
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -910,20 +909,36 @@ class AutonomousRun {
     } catch (error) {
       throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
     }
-    // FNXC:AutonomousRunSandbox 2026-12-21-19:14: reviewer reproductions run in an OS sandbox; without one they stay unverified unless the operator opted in (recorded, never silent).
+    // Verify the OS boundary before any planner/coder/reviewer session or repository command can start.
     this.sandbox = this.options.commandSandbox ?? await commandSandbox();
-    const allowUnsandboxed = this.options.allowUnsandboxedCommands === true;
-    this.state.commandSandbox = { kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed };
-    await this.emit("command-sandbox", this.sandbox.kind !== "none"
-      ? `reviewer reproductions run in an OS sandbox (${this.sandbox.kind}): no network, only the disposable copy writable, run directory and home hidden`
-      : allowUnsandboxed
-        ? `no OS sandbox available (${this.sandbox.reason ?? "unknown"}); --allow-unsandboxed-commands: reviewer reproductions run UNSANDBOXED`
-        : `no OS sandbox available (${this.sandbox.reason ?? "unknown"}); reviewer reproductions will not be run and stay unverified`);
+    this.state.commandSandbox = { kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed: false };
+    if (this.sandbox.kind === "none") {
+      throw new RunFailure(`refusing to start untrusted repository execution without a working OS sandbox: ${this.sandbox.reason ?? "unknown"}`, "failed", true);
+    }
+    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled and only the active workspace is writable`);
   }
 
   /** Environment overrides for untrusted children; recomputed per spawn because the Python venv activation edits process.env. */
   private childEnv(): NodeJS.ProcessEnv {
     return untrustedChildEnv({ filter: this.egress, home: this.childHome });
+  }
+
+  /** Execute model- or repository-selected shell commands in the verified OS sandbox. */
+  private async runIsolatedShell(command: string, cwd: string, options: { timeoutMs: number; maxOutputChars?: number; env?: NodeJS.ProcessEnv; writable?: string[]; readOnly?: string[] }): Promise<CommandResult> {
+    if (!this.sandbox || this.sandbox.kind === "none") throw new RunFailure("refusing untrusted command: no verified OS sandbox is available", "failed", true);
+    const resolvedCwd = resolve(cwd);
+    const parent = dirname(resolvedCwd);
+    const hidden = [this.runDir, ...(resolvedCwd.startsWith("/tmp/") || resolvedCwd === "/tmp" ? [] : [parent])];
+    return runSandboxed(this.sandbox, command, {
+      cwd: resolvedCwd,
+      writable: [resolvedCwd, ...(options.writable ?? [])],
+      readOnly: options.readOnly,
+      hide: hidden,
+    }, {
+      timeoutMs: options.timeoutMs,
+      maxOutputChars: options.maxOutputChars,
+      env: sandboxEnv(options.env ?? this.childEnv(), "/tmp"),
+    });
   }
   private provenance?: ProvenanceManifest;
 
@@ -941,7 +956,7 @@ class AutonomousRun {
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
       browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
-      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, allowUnsandboxedCommands: o.allowUnsandboxedCommands === true, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
+      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
     };
@@ -1006,10 +1021,18 @@ class AutonomousRun {
 
   private async isolateToolchain(ws: Workspace): Promise<void> {
     if (this.options.isolatePython === false || !isPythonProject(ws.dir)) return;
-    const env = await createPythonEnv(join(this.runDir, "venv"));
+    const venvDir = join(this.runDir, "venv");
+    await mkdir(venvDir, { recursive: true });
+    const env = await createPythonEnv(venvDir, "python3", async (python, args) => {
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const result = await this.runIsolatedShell([python, ...args].map(quote).join(" "), ws.dir, {
+        timeoutMs: 120_000,
+        writable: [venvDir],
+      });
+      return result.exitCode === 0 ? undefined : result.output;
+    });
     if (!env) {
-      await this.emit("python-env-unavailable", "could not create a virtual environment; using the host Python (installs may modify it)");
-      return;
+      throw new RunFailure("refusing to continue with host Python: isolated virtual environment creation failed");
     }
     this.restoreEnv = activatePythonEnv(env);
     this.state.pythonEnv = env.venvDir;
@@ -1212,7 +1235,7 @@ class AutonomousRun {
     const key = hash.digest("hex");
     if (key === this.installedManifestKey) return;
     await this.emit("install", this.state.installCommand);
-    const result = await runShell(this.state.installCommand, { cwd: ws.dir, timeoutMs: 15 * 60_000, env: this.childEnv() });
+    const result = await this.runIsolatedShell(this.state.installCommand, ws.dir, { timeoutMs: 15 * 60_000 });
     this.installedManifestKey = key;
     if (result.exitCode !== 0) await this.emit("install-failed", tailText(result.output, 2000));
   }
@@ -1234,8 +1257,9 @@ class AutonomousRun {
     const command = this.state.verifyCommand!;
     // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
     const pycache = await mkdtemp(join(tmpdir(), "fusion-verify-pycache-"));
-    const result: CommandResult = await runShell(command, {
-      cwd, timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000, env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
+    const result: CommandResult = await this.runIsolatedShell(command, cwd, {
+      timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
+      env: { ...this.childEnv(), PYTHONPYCACHEPREFIX: pycache },
     }).finally(() => rm(pycache, { recursive: true, force: true }));
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
@@ -1321,6 +1345,7 @@ class AutonomousRun {
     const operator = this.options.differentialSpec !== undefined;
     let raw = operator ? this.options.differentialSpec : this.options.differential === false ? undefined : this.state.plan?.differential;
     if (raw === undefined || raw === null) return;
+    throw new RunFailure("differential execution is disabled until its driver, dependency installer, and base/candidate processes use the unified OS sandbox", "failed", true);
     const source = operator ? "operator" : "planner";
     await this.prepareBaseSnapshot(ws);
     // Dependencies first: the self-check imports the project in the run venv.
@@ -1661,7 +1686,7 @@ class AutonomousRun {
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
-        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), emit: (type, message) => this.emit(type, message, "reviewer") })
+        ? await Promise.reject(new RunFailure("browser server and automation commands are disabled until the browser process tree uses the unified OS sandbox", "failed", true))
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
@@ -1758,7 +1783,7 @@ class AutonomousRun {
     const check = async (v: ReviewVerdict) => {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
       const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
-        sandbox: this.sandbox, allowUnsandboxed: this.options.allowUnsandboxedCommands === true, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [] });
+        sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [] });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
@@ -1857,7 +1882,7 @@ class AutonomousRun {
     await this.emit("clean-verify", `re-running \`${this.state.verifyCommand}\` on a clean checkout of ${commit.slice(0, 12)}${excluded.other.length ? `; ignored inputs not delivered: ${excluded.other.slice(0, 10).join(", ")}${excluded.other.length > 10 || excluded.truncated ? ", ..." : ""}` : ""}`);
     let install: CleanVerification["install"];
     if (this.state.installCommand) {
-      const result = await runShell(this.state.installCommand, { cwd: dir, timeoutMs: this.clampToDeadline(15 * 60_000), env: this.childEnv() });
+      const result = await this.runIsolatedShell(this.state.installCommand, dir, { timeoutMs: this.clampToDeadline(15 * 60_000) });
       install = { command: this.state.installCommand, exitCode: result.exitCode, timedOut: result.timedOut };
       if (result.exitCode !== 0) await this.emit("install-failed", `clean checkout: ${tailText(result.output, 2000)}`);
     }

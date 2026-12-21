@@ -122,10 +122,11 @@ describe("validateFindings without an OS sandbox", () => {
     expect(readFileSync(canary, "utf8")).toBe("ORIGINAL");
   });
 
-  it("runs unsandboxed only with the operator's explicit opt-in, and records it on the finding", async () => {
+  it("ignores the legacy unsandboxed opt-in and never runs a reproduction without isolation", async () => {
     const { dir } = repo();
     const [v] = await validateFindings(finding('python3 -c "import fixture; assert fixture.add(1,2)==4"'), { workspaceDir: dir, sandbox: none, allowUnsandboxed: true });
-    expect(v!.validation).toMatchObject({ status: "confirmed", sandbox: "unsandboxed" });
+    expect(v!.validation).toMatchObject({ status: "unverified" });
+    expect(v!.validation!.note).toContain("unsandboxed execution is disabled");
   });
 });
 

@@ -31,11 +31,15 @@ export interface PythonEnv {
 }
 
 /** Create (or reuse on resume) a virtual environment. Returns undefined when no usable interpreter/venv module exists. */
-export async function createPythonEnv(venvDir: string, python = "python3"): Promise<PythonEnv | undefined> {
+export async function createPythonEnv(venvDir: string, python = "python3", run?: (python: string, args: string[]) => Promise<string | undefined>): Promise<PythonEnv | undefined> {
   const binDir = join(venvDir, process.platform === "win32" ? "Scripts" : "bin");
   if (!existsSync(join(venvDir, "pyvenv.cfg"))) {
-    const result = await runProcess(python, ["-m", "venv", venvDir], { cwd: process.cwd(), timeoutMs: 120_000 });
-    if (result.exitCode !== 0) return undefined;
+    if (run) {
+      if (await run(python, ["-m", "venv", venvDir])) return undefined;
+    } else {
+      const result = await runProcess(python, ["-m", "venv", venvDir], { cwd: process.cwd(), timeoutMs: 120_000 });
+      if (result.exitCode !== 0) return undefined;
+    }
   }
   return { venvDir, binDir };
 }
