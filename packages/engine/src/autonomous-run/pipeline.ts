@@ -106,8 +106,6 @@ export interface AutonomousRunOptions {
   decision?: unknown;
   /** Test seam: interpreter with Hypothesis for the differential driver. */
   differentialDriverPython?: string;
-  /** Test seam: replaces OS sandbox detection for reviewer reproductions. */
-  commandSandbox?: SandboxCapability;
   /** Test seam: replaces real model sessions. */
   agentFactory?: RoleAgentFactory;
   /** Run this one continues or re-attempts (recorded in provenance and commit trailers). */
@@ -914,7 +912,7 @@ class AutonomousRun {
       throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
     }
     // Verify the OS boundary before any planner/coder/reviewer session or repository command can start.
-    this.sandbox = this.options.commandSandbox ?? await commandSandbox();
+    this.sandbox = await commandSandbox();
     this.state.commandSandbox = { kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed: false };
     if (this.sandbox.kind === "none") {
       throw new RunFailure(`refusing to start untrusted repository execution without a working OS sandbox: ${this.sandbox.reason ?? "unknown"}`, "failed", true);
