@@ -21,9 +21,11 @@ export const PROVIDER_HOSTS: readonly string[] = [
   "inference.ai.azure.com", "models.inference.ai.azure.com", "api.cerebras.ai", "api.moonshot.ai", "dashscope.aliyuncs.com",
   // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4) found these provider endpoints missing: Azure AI services, ChatGPT, GitHub Copilot and GitHub Models.
   "cognitiveservices.azure.com", "services.ai.azure.com", "chatgpt.com", "githubcopilot.com", "models.github.ai",
+  // FNXC:AutonomousRunIsolation 2026-12-21-18:23: re-review of R4 found the mTLS Gemini/Vertex endpoints and the Copilot proxy still reachable.
+  "generativelanguage.mtls.googleapis.com", "aiplatform.mtls.googleapis.com", "copilot-proxy.githubusercontent.com",
 ];
 /** Regional Vertex AI endpoints: <region>-aiplatform.googleapis.com. */
-const VERTEX_REGIONAL = /^[a-z0-9-]+-aiplatform\.googleapis\.com$/;
+const VERTEX_REGIONAL = /^[a-z0-9-]+-aiplatform(?:\.mtls)?\.googleapis\.com$/;
 /** AWS Bedrock runtime endpoints are regional: bedrock-runtime.<region>.amazonaws.com. */
 const BEDROCK = /^bedrock(?:-runtime|-agent-runtime)?(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$/;
 
@@ -209,7 +211,8 @@ export async function startEgressFilter(options: EgressFilterOptions = {}): Prom
   };
 }
 
-const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION|(?:^|_)PAT(?:_|$)/i;
+// FNXC:AutonomousRunIsolation 2026-12-21-18:23: re-review of R4 found MYSQL_PWD, PGPASS, SENTRY_DSN, SLACK_WEBHOOK_URL and CI_JOB_JWT passed through; `_PWD` (never the shell's PWD/OLDPWD), PGPASS, DSN, WEBHOOK and JWT names are now credential-like too.
+const CREDENTIAL_ENV = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION|(?:^|_)PAT(?:_|$)|_PWD$|PGPASS|DSN|WEBHOOK|JWT/i;
 /** A value carrying a URL with an embedded password (scheme://user:password@host), whatever the variable is called. */
 const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i;
 const PROXY_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] as const;

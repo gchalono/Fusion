@@ -40,7 +40,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, diffManifest, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, diffManifest, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -941,6 +941,8 @@ class AutonomousRun {
     await this.enter("preparing");
     const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
     const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
+    const filtered = await filterAttributeFiles(ws.dir, ws.baseCommit);
+    if (filtered.length) throw new RunFailure(`refusing to run: ${filtered.join(", ")} assigns git filter drivers (for example Git LFS), which fn run cannot review or deliver faithfully`);
     this.state.workspace = ws;
     await this.emit("workspace", `${ws.repo} -> ${ws.dir} (base ${ws.baseBranch}${ws.remoteWasEmpty ? ", remote was empty" : ""}, branch ${ws.branch})`);
     await this.complete("preparing");
@@ -1277,6 +1279,8 @@ class AutonomousRun {
   private differentialBase = "";
   /** Files left out of the current review round's diff; an approval must attest inspecting each (see review-diff.ts). */
   private reviewMustInspect: string[] = [];
+  /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
+  private reviewedFingerprint: string | undefined;
 
   /** Fails the run if the private base checkout no longer matches the base commit (it is the reference for every comparison). */
   private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
@@ -1501,7 +1505,12 @@ class AutonomousRun {
 
   /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
   private async recordApproval(ws: Workspace, round: number): Promise<void> {
-    this.state.approval = { diffSha256: await diffFingerprint(ws), round, at: new Date().toISOString() };
+    const fingerprint = await diffFingerprint(ws);
+    // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review of the audit fixes: approval fingerprinted the tree after the review, so a change made while the reviewer worked (by a process a command left running) was approved unseen. An approval must match the tree the reviewer was shown.
+    if (round > 0 && this.reviewedFingerprint !== undefined && fingerprint !== this.reviewedFingerprint) {
+      throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
+    }
+    this.state.approval = { diffSha256: fingerprint, round, at: new Date().toISOString() };
   }
 
   /**
@@ -1517,8 +1526,11 @@ class AutonomousRun {
   }
 
   private async review(ws: Workspace, verification: VerificationRecord | undefined, claim?: TradeoffClaim): Promise<ReviewVerdict> {
+    this.reviewedFingerprint = await diffFingerprint(ws);
     const diff = await diffAgainstBase(ws);
     const partition = partitionReviewDiff(diff, await diffManifest(ws));
+    // The diff and manifest must describe the fingerprinted tree: a change while they were rendered fails closed.
+    if (await diffFingerprint(ws) !== this.reviewedFingerprint) throw new RunFailure("refusing to review: the workspace changed while the review diff was being prepared; start a new run");
     const diffForReview = partition.text;
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
