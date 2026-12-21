@@ -69,8 +69,8 @@ export interface FailureMeasurement {
   distance?: number;
 }
 
-const EXPECTED_VALUE = /\bexpected\b\D{0,40}?(-?\d+(?:\.\d+)?)/i;
-const ACTUAL_VALUE = /\b(?:actual|received|got|but was)\b\D{0,40}?(-?\d+(?:\.\d+)?)/i;
+const EXPECTED_VALUE = /\bexpected\b\D{0,40}?(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i;
+const ACTUAL_VALUE = /\b(?:actual|received|got|but was)\b\D{0,40}?(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i;
 
 /** Undefined when no assertion line carries a number (nothing measured). */
 export function failureMeasurement(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | undefined {
@@ -81,7 +81,11 @@ export function failureMeasurement(output: string, exitCode: number | null, time
   for (const line of measured) {
     const expected = line.match(EXPECTED_VALUE);
     const actual = line.match(ACTUAL_VALUE);
-    if (expected && actual) distance = (distance ?? 0) + Math.abs(Number(actual[1]) - Number(expected[1]));
+    if (expected && actual) {
+      const delta = Math.abs(Number(actual[1]) - Number(expected[1]));
+      if (!Number.isFinite(delta) || !Number.isFinite((distance ?? 0) + delta)) return undefined;
+      distance = (distance ?? 0) + delta;
+    }
   }
   return { shape: sha(`${timedOut ? "timeout" : `exit:${exitCode}`}\n${text}`), values, ...(distance !== undefined ? { distance } : {}) };
 }
