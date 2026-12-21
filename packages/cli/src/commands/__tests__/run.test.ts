@@ -2,6 +2,7 @@
  * FNXC:AutonomousRun 2026-12-20-21:27:
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -203,6 +204,29 @@ describe("resumeHint", () => {
   it("names a non-default runs directory so the command finds the run", () => {
     const [line] = resumeHint(run({ runDir: "/srv/fusion runs/r" }))!;
     expect(line).toMatch(/fn run --resume r --runs-dir '\/srv\/fusion runs'$/);
+  });
+
+  it("quotes shell metacharacters in the run id and runs directory so a pasted command runs nothing", () => {
+    const dir = "/srv/a'b $HOME `id`";
+    const [line] = resumeHint(run({ runId: "r'$x`id`", runDir: join(dir, "r'$x`id`") }), "/srv/default")!;
+    const command = line.replace(/^Resumable \(.+\): /, "");
+    // Each argument is single-quoted with embedded quotes escaped; bash -c prints exactly the original strings.
+    const echoed = execFileSync("bash", ["-c", `set -- ${command.replace(/^fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+    expect(echoed).toEqual(["--resume", "r'$x`id`", "--runs-dir", dir]);
+    // A lone `$` or `'` (no space to force quoting) must still be quoted.
+    for (const [id, root] of [["r$HOME", "/srv/it's"], ["it's", "/srv/$HOME"]]) {
+      const [only] = resumeHint(run({ runId: id, runDir: join(root, id) }), "/srv/default")!;
+      const args = execFileSync("bash", ["-c", `set -- ${only.replace(/^Resumable \(.+\): fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+      expect(args).toEqual(["--resume", id, "--runs-dir", root]);
+    }
+  });
+
+  it("compares runs directories by resolved path, not raw text", () => {
+    expect(resumeHint(run({ runDir: "/srv/runs/r" }), "/srv/runs/")![0]).toMatch(/fn run --resume r$/);
+  });
+
+  it("treats a malformed recorded model as paid", () => {
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, models: { ...offline, coder: "mock" } }))![0]).toContain("--max-cost-usd");
   });
 
   it("asks for the ceiling and prices again for a paid run, and the filled-in command passes argument validation", () => {
