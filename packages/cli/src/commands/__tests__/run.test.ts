@@ -2,6 +2,9 @@
  * FNXC:AutonomousRun 2026-12-20-21:27:
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseRunArgs } from "../run.js";
 
@@ -46,5 +49,22 @@ describe("parseRunArgs", () => {
     expect(parsed.options?.maxDurationMs).toBe(30 * 60_000);
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1"]).error).toMatch(/--price-input/);
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);
+  });
+
+  // Regression: --differential was handled but missing from the value-flag set, so every use was rejected as an unknown option (found by the first operator-spec benchmark run).
+  it("reads an operator differential spec file and disables planner specs with --no-differential", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-run-args-"));
+    try {
+      const specPath = join(dir, "spec.json");
+      writeFileSync(specPath, JSON.stringify({ setup: "import m", call: "m.f(x)", examples: [{ x: 1 }] }));
+      const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--differential", specPath]);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.options?.differentialSpec).toEqual({ setup: "import m", call: "m.f(x)", examples: [{ x: 1 }] });
+      expect(parseRunArgs(["--repo", "x", "--task", "y", `--differential=${specPath}`]).options?.differentialSpec).toMatchObject({ call: "m.f(x)" });
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-differential"]).options?.differential).toBe(false);
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--differential", join(dir, "missing.json")]).error).toMatch(/ENOENT/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
