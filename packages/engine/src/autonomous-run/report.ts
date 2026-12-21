@@ -80,7 +80,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     for (const t of state.tradeoffs) {
       const decision = state.decisions?.find((d) => d.interruptId === t.id);
       lines.push(`- \`${t.id}\` raised by the ${t.raisedBy}${t.confirmation ? " (independently confirmed)" : ""}: criteria ${t.conflictingCriteria.join(" vs ")} — ${t.description}`);
-      lines.push(`  - alternatives: ${t.alternatives.map((a) => `${a.id}${a.id === t.implemented ? "*" : ""}`).join(", ")}; recommended ${t.recommendation.alternative}; candidate ${t.candidateCommit ? `commit ${t.candidateCommit.slice(0, 12)}` : "not committed"}`);
+      lines.push(`  - alternatives: ${t.alternatives.map((a) => `${a.id}${a.id === t.implemented ? "*" : ""}`).join(", ")}; recommended ${t.recommendation.alternative}; candidate ${t.candidateCommit ? `commit ${t.candidateCommit.slice(0, 12)} (refs/fusion/candidates/${t.id})` : "not committed"}`);
       lines.push(`  - decision: ${decision ? `**${decision.choice}** at ${decision.decidedAt}${decision.note ? ` — ${decision.note}` : ""}${decision.permitted?.length ? ` (+${decision.permitted.length} permitted differential rule(s))` : ""}` : state.interrupt?.id === t.id ? "**pending** — see tradeoff.md" : "none"}`);
     }
     lines.push("");

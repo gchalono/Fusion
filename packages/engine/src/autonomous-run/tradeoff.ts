@@ -163,7 +163,7 @@ export function renderTradeoff(report: TradeoffReport, resumeHint: string): stri
     lines.push(`| ${alt.id}${mark} | ${alt.description.replace(/\|/g, "\\|")} | ${alt.satisfies.join(", ") || "-"} | ${alt.violates.join(", ") || "-"} | ${alt.consequences.replace(/\|/g, "\\|")} |`);
   }
   lines.push("", "## Recommended resolution", "", `**${report.recommendation.alternative}**: ${report.recommendation.rationale || "(no rationale given)"}`, "");
-  if (report.candidatePatch) lines.push(`Preserved candidate: ${report.candidateCommit ? `commit \`${report.candidateCommit.slice(0, 12)}\`` : "committed"} on the local run branch (not pushed); patch at \`${report.candidatePatch}\`.`, "");
+  if (report.candidatePatch) lines.push(`Preserved candidate: ${report.candidateCommit ? `commit \`${report.candidateCommit.slice(0, 12)}\`` : "committed"} (local ref \`refs/fusion/candidates/${report.id}\`, not pushed); patch at \`${report.candidatePatch}\`.`, "");
   lines.push("## How to decide", "", "Resume the run with a decision (validated before anything is saved):", "", "```bash", resumeHint, "```", "");
   return lines.join("\n");
 }

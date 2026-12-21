@@ -293,7 +293,7 @@ export function conflictRefutedPrompt(assessment: string): string {
 }
 
 /** First prompt for a fresh coder after the operator resolved a trade-off on resume. */
-export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffReport, decision: OperatorDecision, implementedAlready: boolean, openIssues: readonly string[] = []): string {
+export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffReport, decision: OperatorDecision, implementedAlready: boolean): string {
   return [
     `Assignment from the operator (including the operator's decision):\n<assignment>\n${task}\n</assignment>`,
     `Implementation plan:\n<plan>\n${formatPlan(plan)}\n</plan>`,
@@ -301,8 +301,7 @@ export function decisionResumePrompt(task: string, plan: Plan, report: TradeoffR
     implementedAlready
       ? "The working tree already implements this alternative. Check it against the decision and the plan, make any adjustment the decision implies (tests included), rerun the tests and finish with the STATUS line."
       : "The working tree implements a different alternative. Change the implementation to the chosen alternative, with tests, rerun them and finish with the STATUS line.",
-    openIssues.length ? `The last review also reported these issues, which the decision does not resolve; fix them too:\n${openIssues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}` : "",
-  ].filter(Boolean).join("\n\n");
+  ].join("\n\n");
 }
 
 /** Parse the coder's final status line. */

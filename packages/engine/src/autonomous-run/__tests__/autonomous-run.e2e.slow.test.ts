@@ -164,6 +164,10 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(p.resumeWithoutDecision).toMatch(/^DecisionError: .*waiting for an operator decision/);
     expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
     expect(p.stateUnchangedAfterInvalid).toBe(true);
+    expect(p.uncompilableRule).toMatch(/^DecisionError: .*does not compile/);
+    // The preserved candidate failed the differential, so keeping it needs permitted rules.
+    expect(p.choiceWithoutRules).toMatch(/^DecisionError: .*needs "permitted" rules/);
+    expect(p.candidateRef).toBe(p.state.interrupt.payload.candidateCommit);
     expect(r.reviewerAskedToAssess[0]).toBe(true);
     expect(r.state.outcome).toBe("success");
     expect(r.state.pushed).toBe(true);
@@ -179,6 +183,15 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     // The preserved "not approved" candidate commit is folded into one final commit before pushing.
     expect(r.branchCommitsOnRemote).toBe(1);
     expect(r.branchSubjectsOnRemote[0]).not.toMatch(/pending operator decision/);
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("asks for the other findings to be fixed before a confirmed conflict pauses the run", () => {
+    const r = runScenario("tradeoff-other-defects");
+    expect(r.events.some((e: string) => e.startsWith("conflict-confirmed-pending-fixes:") && e.includes("criteria 2 "))).toBe(true);
+    expect(r.state.reviews.map((rev: any) => rev.conflictGenuine)).toEqual([true, true]);
+    expect(r.state.outcome).toBe("tradeoff_required");
+    expect(r.files["README.md"]).toContain("subtract");
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
@@ -215,6 +228,7 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.paused.state.interrupt.payload.raisedBy).toBe("reviewer");
     expect(r.state.outcome).toBe("failed");
     expect(r.state.failureReason).toMatch(/operator rejected every alternative/);
+    expect(r.resumeAfterReject).toMatch(/^DecisionError: .*ended by the operator's rejection/);
     expect(r.remoteBranches).toEqual(["main"]);
     // No model request after the rejection: planner, three coder steps and one review, all before the pause.
     expect(r.roleSequence).toEqual(["planner", "coder", "coder", "coder", "reviewer"]);

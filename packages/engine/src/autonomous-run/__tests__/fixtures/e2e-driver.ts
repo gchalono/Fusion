@@ -61,8 +61,8 @@ const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({
 const DIFF_CRITERION = STANDARD_CRITERIA.length + 1;
 const conflict = (a: number, b: number) => ({ conflictingCriteria: [a, b], description: "Negative inputs cannot keep add() unchanged and also follow the new sign rule.", evidence: ["python3 -c 'import calc; print(calc.add(-1, 1))' -> -2"], alternatives: [{ id: "A", description: "Apply the sign rule to add()", satisfies: [a], violates: [b], consequences: "add() changes for negative a" }, { id: "B", description: "Leave add() unchanged", satisfies: [b], violates: [a], consequences: "sign rule not applied" }], recommendation: { alternative: "A", rationale: "the sign rule is the point of the task" }, implemented: "A" });
 const claimConflict = (): FakeTurn => say("```json\n" + JSON.stringify({ conflict: conflict(1, DIFF_CRITERION) }) + "\n```\nSTATUS: CONFLICT: add() cannot both change and stay unchanged");
-const criteriaExcept = (unmet: number) => Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: i + 1 !== unmet, evidence: "checked" }));
-const assess = (genuine: boolean, v: "revise" | "approve" = "revise"): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: v === "approve" ? criteriaExcept(0) : criteriaExcept(DIFF_CRITERION), issues: v === "approve" ? [] : ["behavior preservation unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
+const criteriaExcept = (...unmet: number[]) => Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+const assess = (genuine: boolean, v: "revise" | "approve" = "revise", alsoUnmet: number[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: v === "approve" ? criteriaExcept() : criteriaExcept(DIFF_CRITERION, ...alsoUnmet), issues: v === "approve" ? [] : ["behavior preservation unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
 const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "tradeoff", summary: "Genuine conflict.", criteria: criteriaExcept(2), issues: [], tradeoff: conflict(1, 2) }) + "\n```" });
 
 const CALC = "def add(a, b):\n    return a + b\n";
@@ -276,6 +276,17 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { push: true, reviewMode: "static", maxReviewRounds: 2 },
   },
+  // The conflict is confirmed but criterion 2 is also unmet: the coder must fix that first, then the re-raised conflict pauses the run.
+  "tradeoff-other-defects": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [write("calc.py", CALC_REGRESSED), write("test_calc.py", TEST), claimConflict(), write("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"), claimConflict()],
+      reviewer: [assess(true, "revise", [2]), assess(true)],
+    },
+    options: { reviewMode: "static", maxReviewRounds: 3 },
+  },
   // A CONFLICT status without a well-formed claim is treated as DONE; the ordinary gates decide.
   "conflict-invalid": {
     seed: SEED,
@@ -349,7 +360,8 @@ const common = {
 };
 let { state, reportPath } = await runAutonomousTask({ ...common, ...selected.options });
 // Snapshot of the paused run, before the resume mutates anything.
-let paused: { state: typeof state; tradeoffMd: string | null; remoteBranches: string[]; candidateCommitInBranch: boolean; resumeWithoutDecision: string; invalidDecision: string; stateUnchangedAfterInvalid: boolean } | null = null;
+let paused: Record<string, any> | null = null;
+let resumeAfterReject: string | null = null;
 if (selected.resume) {
   const tradeoffMd = existsSync(join(state.runDir, "tradeoff.md")) ? readFileSync(join(state.runDir, "tradeoff.md"), "utf8") : null;
   const candidate = state.interrupt?.payload.candidateCommit;
@@ -357,8 +369,13 @@ if (selected.resume) {
   const refusal = async (decision: unknown) => runAutonomousTask({ ...common, runId: state.runId, decision }).then(() => "accepted", (error: Error) => `${error.constructor.name}: ${error.message}`);
   const resumeWithoutDecision = await refusal(undefined);
   const invalidDecision = await refusal({ choice: "Z" });
+  // Only meaningful (and only refused) with an active differential; elsewhere these would be valid decisions and apply.
+  const withDifferential = Boolean(state.differential?.spec);
+  const uncompilableRule = withDifferential ? await refusal({ choice: "A", permitted: [{ id: "bad", reason: "r", when: "a <" }] }) : null;
+  const choiceWithoutRules = withDifferential ? await refusal({ choice: "A" }) : null;
   paused = {
-    state, tradeoffMd, resumeWithoutDecision, invalidDecision,
+    state, tradeoffMd, resumeWithoutDecision, invalidDecision, uncompilableRule, choiceWithoutRules,
+    candidateRef: state.interrupt && state.workspace ? sh(state.workspace.dir, "rev-parse", `refs/fusion/candidates/${state.interrupt.id}`) : null,
     remoteBranches: sh(remote, "branch", "--format=%(refname:short)").split("\n").filter(Boolean),
     candidateCommitInBranch: Boolean(candidate && state.workspace && sh(state.workspace.dir, "rev-list", "HEAD").split("\n").includes(candidate)),
     stateUnchangedAfterInvalid: readFileSync(join(state.runDir, "state.json"), "utf8") === before,
@@ -367,6 +384,7 @@ if (selected.resume) {
   queues.coder.push(...selected.resume.scripts.coder);
   queues.reviewer.push(...selected.resume.scripts.reviewer);
   ({ state, reportPath } = await runAutonomousTask({ ...common, ...selected.resume.options, runId: state.runId, decision: selected.resume.decision }));
+  if (state.decisions?.at(-1)?.choice === "reject") resumeAfterReject = await runAutonomousTask({ ...common, runId: state.runId }).then(() => "accepted", (error: Error) => `${error.constructor.name}: ${error.message}`);
 }
 await server.close();
 
@@ -401,6 +419,7 @@ const result = {
   coderSawReplaySnippet: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("result = calc.add(a, b)")),
   reviewerSawDifferential: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("Differential check PASSED")),
   paused,
+  resumeAfterReject,
   branchCommitsOnRemote: state.pushed && state.workspace ? Number(sh(remote, "rev-list", "--count", `main..${state.workspace.branch}`)) : null,
   branchSubjectsOnRemote: state.pushed && state.workspace ? sh(remote, "log", "--format=%s", `main..${state.workspace.branch}`).split("\n") : [],
   coderSawDecision: server.requests.filter((r) => roleOf(r) === "coder").some((r) => JSON.stringify(r.messages).includes("The operator chose alternative A")),

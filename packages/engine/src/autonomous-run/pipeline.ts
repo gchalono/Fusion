@@ -29,7 +29,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
+import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -241,6 +241,7 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   const next = structuredClone(state);
   const report = pending.payload;
   next.interrupt = undefined;
+  if (decision.choice === "reject") decision.permitted = undefined;
   next.decisions = [...(next.decisions ?? []), decision];
   if (decision.choice === "reject") {
     next.outcome = "failed";
@@ -250,7 +251,9 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   const alternative = report.alternatives.find((a) => a.id === decision.choice)!;
   // An accepted behavior change must be described to the controller's differential; otherwise the fresh coder would be sent repairs that undo the operator's ruling.
   const differentialCriterion = (next.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
-  if (next.differential?.spec && differentialCriterion > 0 && alternative.violates.includes(differentialCriterion) && !decision.permitted?.length) {
+  // The coder-written `violates` list is not trusted alone: keeping a preserved candidate that failed the differential also needs rules.
+  const keepsFailingCandidate = Boolean(report.differential) && decision.choice === report.implemented;
+  if (next.differential?.spec && differentialCriterion > 0 && (alternative.violates.includes(differentialCriterion) || keepsFailingCandidate) && !decision.permitted?.length) {
     throw new DecisionError(`invalid decision for ${pending.id}: alternative ${decision.choice} gives up behavior preservation (criterion ${differentialCriterion}), so the decision needs "permitted" rules describing exactly which behavior changes are accepted`);
   }
   if (decision.permitted?.length) {
@@ -283,6 +286,7 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
 async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; when: string }>, python: string): Promise<void> {
   const script = "import json, sys\nfor rule in json.loads(sys.argv[1]):\n    try:\n        compile(rule['when'], '<when>', 'eval')\n    except SyntaxError as e:\n        print(rule['id'] + ': ' + str(e)); sys.exit(1)";
   const result = await runProcess(python, ["-I", "-c", script, JSON.stringify(rules)], { cwd: tmpdir(), timeoutMs: 30_000 });
+  if (result.exitCode === null) throw new DecisionError(`cannot check permitted rules: ${python} did not run (${tailText(result.output, 300)})`);
   if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
 }
 
@@ -599,6 +603,8 @@ class AutonomousRun {
       differential: lastDifferential && !lastDifferential.passed ? lastDifferential.text : undefined,
     };
     report.candidateCommit = await commitAll(ws.dir, `Candidate pending operator decision ${id} (not approved; not pushed)\n\nAutonomous Fusion run ${this.state.runId}.\n`, true);
+    // Pinned by a local ref so it survives the final commit replacing it on the branch.
+    await gitOk(ws.dir, ["update-ref", `refs/fusion/candidates/${id}`, report.candidateCommit]);
     this.state.tradeoffs = [...(this.state.tradeoffs ?? []), report];
     this.state.interrupt = { id, kind: "tradeoff", payload: report, responseSchema: decisionSchema(report), createdAt: new Date().toISOString() };
     const delivery = this.options.pr ? ` --pr${this.options.draftPr ? " --draft" : ""}` : this.options.push ? " --push" : "";
@@ -787,10 +793,8 @@ class AutonomousRun {
     const decision = pending && this.state.decisions?.find((d) => d.interruptId === pending.interruptId);
     if (pending && report && decision) {
       await this.emit("decision-applied", `${report.id}: implementing alternative ${decision.choice}${pending.implementedAlready ? " (already implemented by the preserved candidate)" : ""}`, "coder");
-      const lastReview = this.state.reviews.at(-1);
-      const conflictIds = new Set(report.conflictingCriteria);
-      const openIssues = (lastReview?.issues ?? []).filter((issue) => !/^Acceptance criterion (\d+) /.test(issue) || !conflictIds.has(Number(issue.match(/^Acceptance criterion (\d+) /)![1])));
-      await this.coderTurn(decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready, report.raisedBy === "reviewer" ? [] : openIssues));
+      // A pause implies only the conflicting criteria were unmet, so the last review's issues restate the conflict the operator just ruled on; they are not forwarded.
+      await this.coderTurn(decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready));
       this.state.pendingDecision = undefined;
     } else {
       await this.coderTurn(codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed));
@@ -837,6 +841,9 @@ class AutonomousRun {
       } else if (verdict.verdict === "tradeoff" && verdict.tradeoff) {
         if (onlyConflictUnmet(verdict.tradeoff)) await this.raiseTradeoff(ws, verdict.tradeoff, "reviewer");
         otherDefects = true;
+        // Not paused: the round is a revision request, so its findings feed prior-review checks, stall and grace detection.
+        this.state.reviews.at(-1)!.verdict = "revise";
+        await this.emit("tradeoff-pending-fixes", `the reviewer reported a trade-off, but criteria ${unmet.filter((id) => !verdict.tradeoff!.conflictingCriteria.includes(id)).join(", ")} must be fixed first`, "reviewer");
       } else if (claim) {
         this.state.conflictClaims = (this.state.conflictClaims ?? 0) + 1;
         await this.emit("conflict-refuted", (verdict.conflictAssessment ?? "the reviewer did not confirm the conflict").slice(0, 400), "reviewer");
@@ -852,6 +859,7 @@ class AutonomousRun {
       const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
       if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
         this.state.outcome = "unapproved";
+        if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
       }
@@ -911,7 +919,7 @@ class AutonomousRun {
     const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
     const message = `${title}\n\nAutonomous Fusion run ${this.state.runId}.\n\nAssignment:\n${this.state.task}\n`;
     // After a trade-off the preserved candidate commit ("not approved") is folded into the single final commit; tradeoff-<id>.patch keeps the candidate.
-    if (this.state.tradeoffs?.length) await git(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
+    if (this.state.tradeoffs?.length) await gitOk(ws.dir, ["reset", "-q", "--soft", ws.baseCommit]);
     this.state.commit = await commitAll(ws.dir, message);
     this.state.filesChanged = (await git(ws.dir, ["diff", "--name-only", ws.baseCommit, "HEAD"])).output.trim().split("\n").filter(Boolean);
     await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
