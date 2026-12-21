@@ -30,6 +30,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { classifyProviderError, type ProviderFailureClass } from "./provider-errors.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
 import { changedFiles, commitAll, diffAgainstBase, git, gitOk, parseGitHubRepo, prepareWorkspace, pushBranch, snapshotBase, type Workspace } from "./workspace.js";
@@ -187,6 +188,8 @@ export interface RunState {
   cursor?: LoopCursor;
   /** Whether a failed run may be resumed (`resumeDisposition`); absent on success and on state files written before 2026-12-21. */
   failureRecoverable?: boolean;
+  /** Provider failure class when the run ended on a model/provider error (see provider-errors.ts); a policy refusal is terminal. */
+  failureClass?: ProviderFailureClass;
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
@@ -252,13 +255,26 @@ export interface AutonomousRunResult {
  * FNXC:AutonomousRunRecovery 2026-12-21-04:26:
  * Recoverable: provider/model errors after Pi's retries, planner request failures, differential infrastructure errors, timeouts, spending limits and unexpected exceptions (git, filesystem, network); resuming re-checks every gate.
  * Terminal: outcomes that resuming could only change by weakening a gate (repairs exhausted, no changes, a modified differential base, an unconfirmable conflict claim, a workspace that no longer matches the approved change).
+ *
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-05:56:
+ * A provider policy refusal is terminal too: resuming would re-send the refused request. Other provider errors stay recoverable and carry their class (provider-errors.ts).
  */
 class RunFailure extends Error {
   readonly recoverable: boolean;
-  constructor(message: string, readonly outcome: RunOutcome = "failed", recoverable?: boolean) {
+  constructor(message: string, readonly outcome: RunOutcome = "failed", recoverable?: boolean, readonly failureClass?: ProviderFailureClass) {
     super(message);
     this.recoverable = recoverable ?? (outcome === "timed_out" || outcome === "budget_exhausted");
   }
+}
+
+/**
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-06:03:
+ * State files written before provider failures were classified store a refusal as a recoverable "<role> model error: …"; classify that text so such a run (DealSpec DS-00 attempt ac01) cannot be resumed either.
+ */
+function effectiveFailureClass(state: Pick<RunState, "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "failureClass">>): ProviderFailureClass | undefined {
+  if (state.failureClass) return state.failureClass;
+  if (state.failureRecoverable && /^\w+ model error: /.test(state.failureReason ?? "")) return classifyProviderError(state.failureReason!);
+  return undefined;
 }
 
 /** A `--resume` of a run that may not continue; thrown before anything is saved. */
@@ -270,7 +286,7 @@ export class ResumeRefusedError extends Error {}
  * success, unapproved and blocked are terminal: resuming an unapproved run would grant review rounds beyond the limit. tradeoff_required resumes only with an operator decision (handled by the caller).
  * budget_exhausted resumes only once the operator raises the run's cap or ledger ceiling, because prior spend counts against it.
  */
-export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases">>): { resumable: boolean; reason: string } {
+export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass">>): { resumable: boolean; reason: string } {
   switch (state.outcome) {
     case undefined:
       return state.phase === "done" ? { resumable: false, reason: "the run already finished" } : { resumable: true, reason: `interrupted during ${state.phase}` };
@@ -289,6 +305,7 @@ export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "f
     case "budget_exhausted":
       return { resumable: true, reason: "the spending limit was reached; prior spend counts against the run, so raise --max-cost-usd or the ledger ceiling to continue" };
     case "failed":
+      if (effectiveFailureClass(state) === "policy_refusal") return { resumable: false, reason: `the model provider refused the request on policy grounds (${state.failureReason ?? "no detail"}); Fusion does not retry, rephrase or reroute a refused request: review the assignment with the operator and start a new run` };
       return state.failureRecoverable
         ? { resumable: true, reason: `recoverable failure: ${state.failureReason ?? "unknown"}` }
         : { resumable: false, reason: `terminal failure: ${state.failureReason ?? "unknown"}; start a new run` };
@@ -446,6 +463,7 @@ export async function runAutonomousTask(options: AutonomousRunOptions): Promise<
     state.outcome = undefined;
     state.failureReason = undefined;
     state.failureRecoverable = undefined;
+    state.failureClass = undefined;
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
     if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = "unapproved";
   }
@@ -638,9 +656,18 @@ class AutonomousRun {
     const result = await agent.prompt(prompt);
     this.addUsage(agent, before);
     await this.save();
-    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted");
+    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-06:03: the refusal check precedes the deadline check, so a refusal arriving after the deadline is not relabelled as a resumable timeout.
+    const failureClass = result.error && result.stopReason === "error" ? classifyProviderError(result.error) : undefined;
+    if (failureClass === "policy_refusal") {
+      await this.emit("provider-refusal", `${agent.role}: the provider refused the request on policy grounds; the run stops for operator review`, agent.role);
+      throw new RunFailure(`${agent.role} provider refusal: ${result.error}`, "failed", false, failureClass);
+    }
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
-    if (result.error && result.stopReason === "error") throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true);
+    if (result.error && result.stopReason === "error") {
+      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true, failureClass);
+    }
     return result;
   }
 
@@ -666,6 +693,7 @@ class AutonomousRun {
       this.state.outcome = failure.outcome;
       this.state.failureReason = failure.message;
       if (failure.outcome === "failed") this.state.failureRecoverable = failure.recoverable;
+      if (failure.failureClass) this.state.failureClass = failure.failureClass;
       await this.emit("failed", failure.message);
       // Preserve whatever the coder produced so the operator can inspect it.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
