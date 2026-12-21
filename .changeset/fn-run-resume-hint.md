@@ -2,5 +2,6 @@
 "@runfusion/fusion": patch
 ---
 
-summary: `fn run` prints the exact `fn run --resume <id>` command when a failed run can be resumed.
+summary: `fn run` prints how to resume a failed run, including the runs directory and, for paid runs, the ceiling to restate.
 category: feature
+dev: A resume never inherits the spending ceiling, prices, ledger or time limit; the hint shows them as placeholders. A paid resume without a ceiling now exits 2 with the policy message instead of throwing.

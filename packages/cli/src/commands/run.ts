@@ -9,9 +9,9 @@
  * A run paused on a confirmed requirement conflict is resumed with `--resume <run> --decision '<json>'` (or --decision-file); the decision is validated before anything is saved, so an invalid one can simply be corrected and given again.
  */
 import { readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, normalizeLadder, resumeDisposition, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
+import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, SpendingPolicyError, defaultRunsRoot, paidModelReason, type ModelRef, type RunState, normalizeLadder, resumeDisposition, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
@@ -263,6 +263,36 @@ export async function fusionResolutionPreflight(invoker: InvokerIdentity, stamp:
   return fusionPreflight({ cliPackageDir: invoker.packageDir, stamp });
 }
 
+function shellQuote(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-18:14:
+ * Independent review of the resume hint found the printed command was refused for paid runs (a resume inherits models and delivery, never the spending ceiling, prices, ledger or time limit) and dropped a non-default `--runs-dir`.
+ * The hint therefore names the runs directory when it is not the default, and for a run with any paid (or unrecorded) role model it shows the ceiling and price flags as placeholders the operator must fill in: spending authorization is restated on every resume, never carried over.
+ * A timed-out run notes that its time limit is not carried over.
+ * No hint for success, for tradeoff_required (which needs --decision and has its own line), or for a run the engine would refuse to resume.
+ */
+export function resumeHint(state: RunState, runsRoot = defaultRunsRoot()): string[] | undefined {
+  if (state.outcome === "success" || state.outcome === "tradeoff_required") return undefined;
+  const disposition = resumeDisposition(state);
+  if (!disposition.resumable) return undefined;
+  const command = ["fn run --resume", shellQuote(state.runId)];
+  const parent = dirname(state.runDir);
+  if (resolve(parent) !== resolve(runsRoot)) command.push("--runs-dir", shellQuote(parent));
+  const models: Partial<Record<string, ModelRef>> = {};
+  for (const [role, ref] of Object.entries(state.models ?? {})) {
+    try { models[role] = ref && ref !== "default" ? parseModelRef(ref) : undefined; } catch { models[role] = undefined; }
+  }
+  const paid = paidModelReason(models as Parameters<typeof paidModelReason>[0]);
+  if (paid) command.push("--max-cost-usd <usd> --price-input <usd-per-1M> --price-output <usd-per-1M>");
+  const lines = [`Resumable (${disposition.reason}): ${command.join(" ")}`];
+  if (paid) lines.push("  A resume never inherits spending authorization: give the ceiling and prices again (and --budget-ledger/--budget-ceiling if the run used them). The ceiling covers the whole run, including earlier spend.");
+  if (state.outcome === "timed_out") lines.push("  The time limit is not carried over: add --max-duration-minutes <n> to bound the resumed run.");
+  return lines;
+}
+
 export async function runRunCommand(argv: string[]): Promise<number> {
   const parsed = parseRunArgs(argv);
   if (parsed.help) {
@@ -294,7 +324,8 @@ export async function runRunCommand(argv: string[]): Promise<number> {
       onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
     });
   } catch (error) {
-    if (error instanceof DecisionError || error instanceof ResumeRefusedError) {
+    // FNXC:AutonomousRunRecovery 2026-12-21-18:14: a paid run without a ceiling (including a resume, which never inherits one) is refused with exit 2 and the policy's message, not an uncaught exception.
+    if (error instanceof DecisionError || error instanceof ResumeRefusedError || error instanceof SpendingPolicyError) {
       console.error(error.message);
       return 2;
     }
@@ -309,11 +340,8 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
     if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
     if (state.outcome === "tradeoff_required") console.log(`Decision required: ${join(state.runDir, "tradeoff.md")}`);
-    // FNXC:AutonomousRunRecovery 2026-12-21-13:54: the CLI walkthrough found that a failed but resumable run gave no hint how to continue; print the exact resume command (budget_exhausted also needs a raised cap, which the reason names).
-    if (state.outcome !== "success" && state.outcome !== "tradeoff_required") {
-      const disposition = resumeDisposition(state);
-      if (disposition.resumable) console.log(`Resumable (${disposition.reason}): fn run --resume ${state.runId}`);
-    }
+    // FNXC:AutonomousRunRecovery 2026-12-21-13:54: the CLI walkthrough found that a failed but resumable run gave no hint how to continue; print the resume command (budget_exhausted also needs a raised cap, which the reason names).
+    for (const line of resumeHint(state) ?? []) console.log(line);
     console.log(`Report: ${result.reportPath}`);
   }
   if (state.outcome === "tradeoff_required") return 3;
