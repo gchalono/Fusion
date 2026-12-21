@@ -296,6 +296,8 @@ When the assignment changes a web frontend, the planner declares how to serve it
 
 Screenshots and the command record are kept in `<run-dir>/review-<round>/browser/`. Each attempt starts with an empty directory, so a resumed round never reuses evidence from an earlier attempt. `report.md` gets a "Browser review" section.
 
+**Browser traffic suppression (not a security boundary).** Review Chromium starts on `about:blank` with background networking, component updates, sync and default apps disabled. On Linux and macOS each round runs it through a small launcher script that adds the features Chromium needs disabled to stop its network-time query and Google preconnects, and points the component updater and push service at a closed local port. This is best-effort suppression through Chromium launch arguments. It depends on agent-browser passing them through and on Chromium honouring them; it does not cover direct UDP (STUN, mDNS); and on Windows the launcher is not used. Do not rely on it to contain an untrusted page. Network containment needs an outer control such as the environment's proxy or firewall.
+
 Chromium is located from `AGENT_BROWSER_EXECUTABLE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`, `/opt/pw-browsers` or `~/.cache/ms-playwright`. This discovery order is adapted from OpenHands' browser tool (MIT). `FUSION_AGENT_BROWSER` overrides the agent-browser binary.
 
 Browser review is turned off, and the run records why, in these cases:

@@ -8,11 +8,11 @@
  * pure enforcement (start failure, smoke problems, incomplete checks, console errors, approve -> revise), the controller broker
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeBrowserWrapper, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
+import { afterAll, describe, expect, it } from "vitest";
+import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, mergeEvidenceRetry, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, type ReviewVerdict } from "../prompts.js";
@@ -130,6 +130,39 @@ describe("browser discovery", () => {
   it("resolves agent-browser from $FUSION_AGENT_BROWSER", () => {
     expect(resolveAgentBrowser({ FUSION_AGENT_BROWSER: "/opt/ab/bin/agent-browser.js" })).toEqual({ command: process.execPath, args: ["/opt/ab/bin/agent-browser.js"] });
     expect(resolveAgentBrowser({ FUSION_AGENT_BROWSER: "/usr/local/bin/agent-browser" })).toEqual({ command: "/usr/local/bin/agent-browser", args: [] });
+  });
+});
+
+describe("offline Chromium launcher", () => {
+  const launcherDirs: string[] = [];
+  afterAll(() => launcherDirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  // A fake Chromium (in a directory whose name needs shell quoting) that prints each argument it receives on its own line.
+  const launcher = async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-chromium-"));
+    launcherDirs.push(dir);
+    const realDir = join(dir, "it's real");
+    mkdirSync(realDir);
+    const real = join(realDir, "chrome");
+    writeFileSync(real, "#!/bin/sh\nfor a do printf '%s\\n' \"$a\"; done\n", { mode: 0o755 });
+    return writeChromiumLauncher(dir, real);
+  };
+  const argv = async (path: string, args: string[]) => (await runProcess(path, args, { cwd: tmpdir(), timeoutMs: 10_000 })).output.trim().split("\n");
+
+  it.skipIf(process.platform === "win32")("merges every --disable-features into one switch with the offline features and keeps the other arguments in order", async () => {
+    const path = await launcher();
+    const out = await argv(path, ["--headless=new", "--disable-features=Translate", "--proxy-server=http://127.0.0.1:1", "--disable-features=Foo,Bar", "about:blank"]);
+    const disabled = out.filter((a) => a.startsWith("--disable-features"));
+    expect(disabled).toHaveLength(1);
+    expect(disabled[0]!.slice("--disable-features=".length).split(",").sort()).toEqual(["Bar", "Foo", "Translate", ...OFFLINE_DISABLED_FEATURES].sort());
+    expect(out).toContain("--component-updater=url-source=https://127.0.0.1:9/");
+    expect(out).toContain("--gcm-mcs-endpoint=https://127.0.0.1:9");
+    expect(out.filter((a) => !a.startsWith("--disable-features") && !a.startsWith("--component-updater") && !a.startsWith("--gcm-mcs-endpoint"))).toEqual(["--headless=new", "--proxy-server=http://127.0.0.1:1", "about:blank"]);
+  });
+
+  it.skipIf(process.platform === "win32")("disables the offline features even when the caller disables none", async () => {
+    const out = await argv(await launcher(), ["about:blank"]);
+    expect(out.filter((a) => a.startsWith("--disable-features"))).toEqual([`--disable-features=${OFFLINE_DISABLED_FEATURES.join(",")}`]);
+    expect(out.at(-1)).toBe("about:blank");
   });
 });
 

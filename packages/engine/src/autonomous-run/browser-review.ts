@@ -20,7 +20,7 @@ Independent review fixes:
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, parseFrontendSpec, resolveAgentBrowser, shortSocketDir, startAppServer, startBrowserBroker, writeBrowserWrapper, agentBrowserEnv, type AppServer, type BrowserBroker, type BrowserLogEntry, type BrowserSmoke, type FrontendSpec } from "./browser.js";
+import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, parseFrontendSpec, resolveAgentBrowser, shortSocketDir, startAppServer, startBrowserBroker, writeBrowserWrapper, writeChromiumLauncher, agentBrowserEnv, type AppServer, type BrowserBroker, type BrowserLogEntry, type BrowserSmoke, type FrontendSpec } from "./browser.js";
 import { browserReviewAddendum, FRONTEND_CRITERION, type Plan, type ReviewVerdict } from "./prompts.js";
 import { runProcess } from "./process.js";
 
@@ -142,9 +142,11 @@ export async function runBrowserReview(options: {
   await mkdir(evidenceDir, { recursive: true });
   await mkdir(screenshotDir, { recursive: true });
   const ab = options.agentBrowser ?? resolveAgentBrowser();
-  const executablePath = findChromium();
+  const chromium = findChromium();
   // Sessions are isolated by the per-round socket directory, so short names suffice.
   const socketDir = await shortSocketDir();
+  // The caller's cleanup runs only once this function returns, so a failed launcher write removes the socket directory itself.
+  const executablePath = chromium ? await writeChromiumLauncher(socketDir, chromium).catch(async (error: unknown) => { await rm(socketDir, { recursive: true, force: true }).catch(() => {}); throw error; }) : undefined;
   let server: AppServer | undefined;
   let broker: BrowserBroker | undefined;
   let wrapper: string | undefined;
