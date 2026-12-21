@@ -18,7 +18,7 @@ const {createResolvedAgentSession}=await import(pathToFileURL(runtime+'/packages
 const events:unknown[]=[];
 const created=await createResolvedAgentSession({cwd:'/work',sessionPurpose:'merger',tools:'coding',toolsAllowlist:['read','write','bash'],mcpServers:[],customTools:[],builtinToolsAllowlist:[],defaultProvider:'phase2n-offline',defaultModelId:model,defaultThinkingLevel:'off',systemPrompt:SELF_TEST_PROMPT,skillSelection:{projectRootDir:'/work',requestedSkillNames:[],sessionPurpose:'merger'}});
 if(created.runtimeId!=='pi')throw new Error('unexpected_runtime');
-const unsubscribe=created.session.subscribe((event:any)=>{
+const unsubscribe=created.session.subscribe((event:{type:string;toolName?:string;isError?:boolean;result?:unknown;message?:{role?:string;stopReason?:string}})=>{
  if(event.type==='tool_execution_start'||event.type==='tool_execution_end')events.push({type:event.type,tool:event.toolName,isError:event.isError,result:event.result});
 });
 try {

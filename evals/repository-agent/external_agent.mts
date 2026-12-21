@@ -34,8 +34,9 @@ session.setAutoCompactionEnabled(false);
 const agent=session.agent;
 if(!agent) throw new Error("external_payload_hook_unavailable");
 const previous=agent.onPayload;
-agent.onPayload=async(payload:any, selected:any)=>{
-  const value=previous?(await previous.call(agent,payload,selected))??payload:payload;
+type ProviderPayload={model?:string;messages?:unknown;max_tokens?:number;max_completion_tokens?:number;[field:string]:unknown};
+agent.onPayload=async(payload:ProviderPayload, selected:unknown)=>{
+  const value:ProviderPayload=previous?(await previous.call(agent,payload,selected))??payload:payload;
   if(value.model!==model||!Array.isArray(value.messages)) throw new Error("external_model_mismatch");
   const fields=["max_tokens","max_completion_tokens"].filter(k=>k in value);
   if(fields.length!==1||!Number.isSafeInteger(value[fields[0]])||value[fields[0]]<=0) throw new Error("external_output_limit");
@@ -52,7 +53,7 @@ function stop(code:string){
   if(aborted) return;
   aborted=true;rejectStop(new Error(code));Promise.resolve(session.abort()).catch(()=>{});
 }
-const unsub=session.subscribe((event:any)=>{
+const unsub=session.subscribe((event:{type:string;toolName?:string;isError?:boolean;result?:unknown;message?:{role?:string;stopReason?:string}})=>{
   if(event.type==="auto_retry_start"||event.type==="auto_compaction_start") stop("unexpected_automatic_model_call");
   if(event.type==="tool_execution_start"&&++tools>60) stop("external_tool_limit");
   if(event.type==="message_end"&&event.message?.role==="assistant"&&["error","aborted"].includes(event.message.stopReason)){
