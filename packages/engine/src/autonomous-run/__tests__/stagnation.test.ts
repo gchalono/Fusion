@@ -181,4 +181,13 @@ it("uses complete scientific notation for measured progress", () => {
   expect(attempts[2]?.measurement?.distance).toBeCloseTo(0.0004, 12);
   expect(detectRepairStagnation(attempts)).toBeUndefined();
   expect(failureMeasurement("expected 1e999 actual 2", 1, false)).toBeUndefined();
+  expect(failureMeasurement("expected 1 actual 1e999", 1, false)).toBeUndefined();
+  expect(failureMeasurement("expected 1 actual 1e-999", 1, false)).toBeUndefined();
+  expect(failureMeasurement("expected 0e-999 actual 0", 1, false)?.values).toEqual([0, 0]);
+
+  const invalid: RepairAttempt[] = [0, 1, 2].map((i) => {
+    const output = "expected 1 actual 1e999";
+    return { diffSha256: `invalid-${i}`, outcome: "tests", signature: failureSignature(output, 1, false), measurement: failureMeasurement(output, 1, false) };
+  });
+  expect(detectRepairStagnation(invalid)).toMatchObject({ kind: "repeated_test_failure" });
 });

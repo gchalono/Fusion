@@ -72,17 +72,38 @@ export interface FailureMeasurement {
 const EXPECTED_VALUE = /\bexpected\b\D{0,40}?(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i;
 const ACTUAL_VALUE = /\b(?:actual|received|got|but was)\b\D{0,40}?(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i;
 
+/** Reject overflow and nonzero values rounded all the way to zero by exponent underflow. */
+function finiteMeasurement(token: string): number | undefined {
+  const value = Number(token);
+  if (!Number.isFinite(value)) return undefined;
+  const significand = token.split(/[eE]/, 1)[0]!;
+  if (value === 0 && /[1-9]/.test(significand)) return undefined;
+  return value;
+}
+
 /** Undefined when no assertion line carries a number (nothing measured). */
 export function failureMeasurement(output: string, exitCode: number | null, timedOut: boolean): FailureMeasurement | undefined {
   const { text, measured } = normalizeFailure(output, true);
-  const values = measured.flatMap((line) => (line.match(NUMBER) ?? []).map(Number)).slice(0, 64);
+  const values: number[] = [];
+  for (const line of measured) {
+    for (const token of line.match(NUMBER) ?? []) {
+      const value = finiteMeasurement(token);
+      if (value === undefined) return undefined;
+      values.push(value);
+      if (values.length === 64) break;
+    }
+    if (values.length === 64) break;
+  }
   if (!values.length) return undefined;
   let distance: number | undefined;
   for (const line of measured) {
     const expected = line.match(EXPECTED_VALUE);
     const actual = line.match(ACTUAL_VALUE);
     if (expected && actual) {
-      const delta = Math.abs(Number(actual[1]) - Number(expected[1]));
+      const expectedValue = finiteMeasurement(expected[1]!);
+      const actualValue = finiteMeasurement(actual[1]!);
+      if (expectedValue === undefined || actualValue === undefined) return undefined;
+      const delta = Math.abs(actualValue - expectedValue);
       if (!Number.isFinite(delta) || !Number.isFinite((distance ?? 0) + delta)) return undefined;
       distance = (distance ?? 0) + delta;
     }
