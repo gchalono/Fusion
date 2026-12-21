@@ -11,6 +11,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createResolvedAgentSession } from "../agents/agent-session-helpers.js";
 import { BUDGET_REFUSAL, type BudgetGuard } from "./budget.js";
 import { ensureProxyAwareDispatcher } from "./network.js";
+import { classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "./provider-errors.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
 
@@ -52,6 +53,15 @@ export interface AgentTurnResult {
   continuations: number;
   /** Set when the turn ended abnormally (provider error, deadline, tool cap). */
   error?: string;
+  /** Provider failure class of an errored turn, decided from the provider's structured evidence (raw stop reason, error code, HTTP status) before wording. */
+  failure?: ProviderFailureClassification;
+}
+
+/** What the session's refusal guard observed: the refusal that latched it, Pi retries it vetoed, and requests it refused to send afterwards. */
+export interface RefusalGuardReport {
+  refusal?: ProviderFailureClassification;
+  retriesSuppressed: number;
+  requestsBlocked: number;
 }
 
 export interface RoleAgent {
@@ -64,6 +74,8 @@ export interface RoleAgent {
   usage(): UsageTotals;
   /** Completed context compactions of this session (the runtime summarized older turns to stay within the model's context window). */
   compactions?(): number;
+  /** Refusal-guard counters of this session, when the runtime boundary is guarded. */
+  refusalGuard?(): RefusalGuardReport;
   dispose(): Promise<void>;
 }
 
@@ -111,7 +123,7 @@ interface SessionEventLike {
   type: string;
   toolName?: string;
   args?: unknown;
-  message?: { role?: string; content?: unknown; stopReason?: string; errorMessage?: string; usage?: PiUsage };
+  message?: { role?: string; content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string; usage?: PiUsage };
   /** compaction_end: trigger ("threshold" | "overflow" | "manual"), summary result, abort flag and failure message. */
   reason?: string;
   result?: { tokensBefore?: number; estimatedTokensAfter?: number };
@@ -149,6 +161,8 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
     totals.costUsd += cost;
   };
   if (budget) installBudgetHook(session, budget, addUsage);
+  // Installed after the budget hook so it wraps it: a blocked request is refused before any budget reservation.
+  const guard = installRefusalGuard(session);
   /*
   FNXC:AutonomousRunBudget 2026-12-21-05:15:
   When the spending guard refuses a context-compaction summary, Pi reports it only in `compaction_end.errorMessage`; after a refused overflow compaction the turn's last message is still the context-overflow error.
@@ -157,7 +171,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   FNXC:AutonomousRunBudget 2026-12-21-05:25:
   Only an overflow-recovery refusal counts, and every later assistant message clears it: Pi emits the recovery `compaction_end` after the message it recovers, so a refusal that a later response superseded must not relabel that response's unrelated error.
   */
-  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string } = { toolCalls: 0 };
+  const turn: { lastAssistant?: { content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string } = { toolCalls: 0 };
 
   const unsubscribe = session.subscribe((raw) => {
     const event = raw as unknown as SessionEventLike;
@@ -172,6 +186,9 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
       turn.lastAssistant = event.message;
       turn.compactionRefusal = undefined;
+      guard.observe(event.message);
+      // A request the refusal guard blocked was never sent: no model call, nothing to settle.
+      if (event.message.errorMessage === REFUSAL_LATCH) return;
       const usage = event.message.usage;
       addUsage(usage, budget ? budget.settle(usage ? { ...usage, costUsd: usage.cost?.total } : undefined) : usage?.cost?.total ?? 0);
       const text = assistantText(event.message).trim();
@@ -239,9 +256,22 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       if (!error && stopReason === "error") error = turn.compactionRefusal ?? turn.lastAssistant?.errorMessage ?? "model error";
       if (!error && stopReason === "length") error = `output still truncated after ${maxContinuations} continuations`;
       if (error) options.onEvent?.({ role: options.role, type: "error", detail: error });
-      return { text: combined + (turn.lastAssistant ? assistantText(turn.lastAssistant) : ""), stopReason, toolCalls: turn.toolCalls, continuations, ...(error ? { error } : {}) };
+      let failure = stopReason === "error" && error ? (error === turn.compactionRefusal ? classifyProviderFailure({ errorMessage: error }) : classifyProviderFailure({ ...turn.lastAssistant, errorMessage: error })) : undefined;
+      /*
+      FNXC:AutonomousRunProviderFailures 2026-12-21-08:20:
+      A refusal the guard latched during this turn wins over whatever the turn ended with: a refused compaction summary followed by the context-overflow error, a refusal arriving as the turn deadline aborts, or a refused threshold compaction after a successful response.
+      Otherwise the run would record a resumable class and `--resume` would re-send the refused content from a fresh, unlatched session.
+      */
+      const latched = guard.report().refusal;
+      if (latched && failure?.failureClass !== "policy_refusal") {
+        failure = latched;
+        error = `provider policy refusal observed during this turn${error ? ` (turn ended with: ${error})` : ""}`;
+        options.onEvent?.({ role: options.role, type: "error", detail: error });
+      }
+      return { text: combined + (turn.lastAssistant ? assistantText(turn.lastAssistant) : ""), stopReason: latched ? "error" : stopReason, toolCalls: turn.toolCalls, continuations, ...(error ? { error } : {}), ...(failure ? { failure } : {}) };
     },
     compactions: () => compactions,
+    refusalGuard: () => guard.report(),
     async dispose() {
       unsubscribe?.();
       await Promise.resolve((session as { dispose?: () => unknown }).dispose?.()).catch(() => {});
@@ -303,6 +333,81 @@ function installBudgetHook(session: AgentSession, budget: BudgetGuard, record: (
     };
     return guarded;
   };
+}
+
+interface AssistantLike {
+  stopReason?: string;
+  rawStopReason?: string;
+  errorMessage?: string;
+}
+
+/**
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-07:54:
+ * Requirement (PR14): handle provider refusals at the actual runtime boundary, including Pi's internal retry behavior; a terminal policy refusal must not trigger another provider request.
+ * Pi (1.1.0) retries at three layers, none of which recognizes policy refusals:
+ * 1. transport (`retryProviderRequest`, when `retry.provider.maxRetries` is configured) retries 408/409/429/5xx by HTTP status alone, so a refusal delivered with a 5xx status was re-sent, and the retries bypass the budget hook (it runs once, before the first attempt);
+ * 2. session auto-retry (`AgentSession._isRetryableError` → `isRetryableAssistantError`) matches status digits and retry wording anywhere in the error text;
+ * 3. compaction and summary calls (`retryAssistantCall`) use the same predicate directly.
+ * Measured before this guard: a 503 response whose body was an OpenAI usage-policy refusal cost 4 provider requests in `fn run`'s session configuration (pi.ts sets session auto-retry to 3 and leaves transport retries unset), and 12 when transport retries are also configured (3 transport attempts × 4 session attempts).
+ * The guard, per session: transport retries are pinned off for every request (defence in depth; the session layer keeps retrying transient failures, and each of its attempts passes the budget hook); Pi's retry predicate is vetoed for policy refusals (decided by `classifyProviderFailure`, structured evidence first); once a refusal is observed, every later request that goes through `agent.streamFunction` (turns, compaction, branch summaries) is refused before transport with `REFUSAL_LATCH`, and Pi's prompt-cache warmer is turned off.
+ * Rate limits, transient, malformed and unknown failures keep Pi's normal retry behavior. Nothing is rephrased, rerouted or switched to another provider.
+ * Fail closed: a session with Pi's retry machinery but without the predicate this guard vetoes is refused rather than run unguarded.
+ */
+function installRefusalGuard(session: AgentSession): { observe(message: AssistantLike): boolean; report(): RefusalGuardReport } {
+  const state: RefusalGuardReport = { retriesSuppressed: 0, requestsBlocked: 0 };
+  const target = session as unknown as {
+    _isRetryableError?: (message: AssistantLike) => boolean;
+    settingsManager?: { getRetrySettings?: unknown; setCacheWarmingMode?: (mode: string) => void };
+    agent?: PiAgentLike;
+  };  const observe = (message: AssistantLike | undefined): boolean => {
+    if (!message || message.stopReason !== "error") return false;
+    const classification = classifyProviderFailure(message);
+    if (classification.failureClass !== "policy_refusal") return false;
+    if (!state.refusal) {
+      state.refusal = classification;
+      // Pi's prompt-cache warmer replays the conversation through the model runtime directly, outside `agent.streamFunction`; it re-reads this mode before each warm, so turning it off stops a replay of the refused prompt.
+      target.settingsManager?.setCacheWarmingMode?.("off");
+    }
+    return true;
+  };
+
+  const predicate = target._isRetryableError;
+  if (typeof predicate === "function") {
+    // Pi consults the predicate twice per failed response (agent_end's willRetry flag, then the post-run retry decision); count each vetoed response once.
+    const vetoed = new WeakSet<object>();
+    target._isRetryableError = function (this: unknown, message: AssistantLike) {
+      const wouldRetry = predicate.call(this, message);
+      if (!observe(message)) return wouldRetry;
+      if (wouldRetry && !vetoed.has(message)) {
+        vetoed.add(message);
+        state.retriesSuppressed += 1;
+      }
+      return false;
+    };
+  } else if (typeof target.settingsManager?.getRetrySettings === "function") {
+    throw new Error("provider refusal guard: this Pi runtime retries failed requests but exposes no retry predicate to veto; refusing to run unguarded");
+  }
+  const agent = target.agent;
+  const stream = agent?.streamFunction;
+  if (agent && typeof stream === "function") {
+    agent.streamFunction = async (model: unknown, context: unknown, requestOptions?: Record<string, unknown>) => {
+      if (state.refusal) {
+        state.requestsBlocked += 1;
+        throw new Error(REFUSAL_LATCH);
+      }
+      const response = await stream.call(agent, model, context, { ...requestOptions, maxRetries: 0 });
+      if (typeof response?.result === "function") {
+        const result = response.result.bind(response);
+        response.result = async () => {
+          const message = await result();
+          observe(message as AssistantLike | undefined);
+          return message;
+        };
+      }
+      return response;
+    };
+  }
+  return { observe, report: () => ({ ...state, ...(state.refusal ? { refusal: { ...state.refusal } } : {}) }) };
 }
 
 function summarizeArgs(args: unknown): string {
