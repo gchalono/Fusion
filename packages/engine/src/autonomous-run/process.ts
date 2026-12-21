@@ -19,6 +19,8 @@ export interface RunCommandOptions {
   timeoutMs?: number;
   maxOutputChars?: number;
   env?: NodeJS.ProcessEnv;
+  /** Written to stdin, which is then closed; stdin is not connected when absent. */
+  input?: string;
 }
 
 /** Keep the tail: failures are usually reported at the end of test output. */
@@ -52,9 +54,13 @@ export function runProcess(file: string, args: string[], options: RunCommandOpti
     const child = spawn(file, args, {
       cwd: options.cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", CI: process.env.CI ?? "1", ...options.env },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
+    if (options.input !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
+    }
     const read = collect(child, cap);
     let timedOut = false;
     const timer = setTimeout(() => {

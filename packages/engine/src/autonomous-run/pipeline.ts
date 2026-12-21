@@ -40,7 +40,7 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, diffManifest, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
+import { binaryDiffAgainstBase, changedFiles, filterAttributeFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -1565,11 +1565,10 @@ class AutonomousRun {
   }
 
   private async review(ws: Workspace, verification: VerificationRecord | undefined, claim?: TradeoffClaim): Promise<ReviewVerdict> {
-    this.reviewedFingerprint = await diffFingerprint(ws);
-    const diff = await diffAgainstBase(ws);
-    const partition = partitionReviewDiff(diff, await diffManifest(ws));
-    // The diff and manifest must describe the fingerprinted tree: a change while they were rendered fails closed.
-    if (await diffFingerprint(ws) !== this.reviewedFingerprint) throw new RunFailure("refusing to review: the workspace changed while the review diff was being prepared; start a new run");
+    // FNXC:AutonomousRunReview 2026-12-21-19:37: independent review of #33 (D4): fingerprint, diff and manifest come from one staging of the tree, so the reviewer is shown exactly the fingerprinted tree.
+    const view = await reviewView(ws);
+    this.reviewedFingerprint = view.fingerprint;
+    const partition = partitionReviewDiff(view.diff, view.manifest);
     const diffForReview = partition.text;
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
@@ -1588,6 +1587,11 @@ class AutonomousRun {
     let probeBase: string | undefined;
     if (probeRoot && probeDir) {
       await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
+      // The reviewer inspects omitted and binary files in this copy, so it must hold the fingerprinted tree too; a change while it was copied fails closed.
+      if (await workTreeFingerprint(ws, probeDir) !== view.fingerprint) {
+        await rm(probeRoot, { recursive: true, force: true });
+        throw new RunFailure("refusing to review: the workspace changed while the review copy was being made; start a new run");
+      }
       if (this.state.baseSnapshot) probeBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
     }
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
