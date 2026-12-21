@@ -65,6 +65,18 @@ try{
   assert.equal(calls,0);
   const absent=await run("absent",{sourceScope:{...scope,checks:[]}});
   assert.equal(absent.outcome,"failed");assert.equal(calls,0);
+  // FNXC:AutonomousRunBudget 2026-12-21-22:05: The failed planner includes a usable plan but the transport rejects the entire turn.
+  const dispatch=globalThis.fetch;
+  globalThis.fetch=async (...args)=>new Response(await (await dispatch(...args)).text(),{status:500});
+  const failedPlan=await run("failedPlan");
+  assert.equal(failedPlan.outcome,"failed");
+  assert.equal(failedPlan.plan,undefined);
+  assert.equal(failedPlan.approval,undefined);
+  assert.equal(failedPlan.budget.reservations,1);
+  assert.equal(failedPlan.budget.settled,1);
+  assert.equal(calls,1);
+  globalThis.fetch=dispatch;
+  console.log("PASS valid plan in failed HTTP response denied, reservation closed");
   const isolationTest="sh -c 'test ! -r ../budget.json && test ! -r /etc/passwd && test -z \"$OPENAI_API_KEY\" && python3 -I -c \"import sys; sys.exit(0)\"'";
   link=true;
   const trap=await run("manifest",{installCommand:isolationTest});
