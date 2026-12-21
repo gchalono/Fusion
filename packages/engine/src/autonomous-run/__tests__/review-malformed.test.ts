@@ -43,19 +43,29 @@ describe("parseReview: unusable verdicts are never approvals", () => {
     expect(v.noVerdictJson).toBeUndefined();
   });
 
+  it.each([
+    { findings: [null, "bad"] },
+    { findings: { severity: "critical", summary: "broken" } },
+    { findings: null },
+    { criteria: [{ ...met()[0], evidence: "" }, ...met().slice(1)] },
+    { criteria: [...met(), { id: 99, met: true, evidence: "unscoped" }] },
+  ])("rejects malformed approval data %j", (extra) => {
+    expect(parseReview(approve(extra), CRITERIA).verdict).toBe("revise");
+  });
+
   it("merges a duplicated criterion fail-closed", () => {
     const v = parseReview(json({ verdict: "revise", summary: "s", criteria: [...met(), { id: 1, met: false }], findings: [] }), CRITERIA);
     expect(v.criteria.filter((c) => c.id === 1)).toEqual([expect.objectContaining({ id: 1, met: false })]);
   });
 
   it("accepts an approval with only minor (advisory) findings", () => {
-    const v = parseReview(approve({ findings: [{ severity: "minor", kind: "judgment", criteria: [], summary: "naming", evidence: "e" }] }), CRITERIA);
+    const v = parseReview(approve({ findings: [{ severity: "minor", kind: "judgment", criteria: [], summary: "naming", file: "value.txt", acceptance: "clear name", evidence: "e" }] }), CRITERIA);
     expect(v.verdict).toBe("approve");
     expect(v.malformed).toBeUndefined();
   });
 
-  it("keeps consistent duplicates and agreeing repeated blocks usable", () => {
-    expect(parseReview(json({ verdict: "approve", summary: "ok", criteria: [...met(), { id: 1, met: true }], findings: [] }), CRITERIA).verdict).toBe("approve");
+  it("rejects duplicate criterion IDs but keeps consistent verdict duplicates and agreeing repeated blocks usable", () => {
+    expect(parseReview(json({ verdict: "approve", summary: "ok", criteria: [...met(), { id: 1, met: true, evidence: "duplicate" }], findings: [] }), CRITERIA).verdict).toBe("revise");
     expect(parseReview(`${approve()}\n${approve()}`, CRITERIA).verdict).toBe("approve");
   });
 

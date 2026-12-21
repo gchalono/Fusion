@@ -393,6 +393,29 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
   Both are contradictions: the verdict is malformed, the same reviewer is asked once to restate it, and a second contradictory answer escalates.
   */
   if (verdictText === "approve" || verdictText === "approved") {
+    // Approvals cannot silently discard malformed structured data.
+    if (json?.findings !== undefined && (!Array.isArray(json.findings) ||
+        json.findings.some((entry) => !entry || typeof entry !== "object" || Array.isArray(entry)))) {
+      malformed.push("findings must be an array of structured objects");
+    }
+    if ((findings ?? []).some((finding) => finding.problems.length)) malformed.push("findings contain incomplete or invalid records");
+    if (criteria.length) {
+      const raw = Array.isArray(json?.criteria) ? json.criteria : [];
+      const ids = new Set<number>();
+      for (const entry of raw) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          malformed.push("criterion must be a structured object");
+          continue;
+        }
+        const item = entry as Record<string, unknown>;
+        if (typeof item.id !== "number" || !Number.isInteger(item.id) || item.id < 1 || item.id > criteria.length || ids.has(item.id)) {
+          malformed.push("criterion id must be unique and within the plan");
+        } else ids.add(item.id);
+        if (typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) {
+          malformed.push("each criterion requires a boolean assessment and nonempty evidence");
+        }
+      }
+    }
     if (unmetIds.length) malformed.push(`the verdict is "approve" but criteria ${unmetIds.join(", ")} are ${unmetIds.every((id) => !results.some((r) => r.id === id)) ? "not assessed" : "unmet or not assessed"}`);
     const blocking = (findings ?? []).filter(isBlocking);
     if (blocking.length) malformed.push(`the verdict is "approve" but it reports ${blocking.length} blocking finding(s) (${blocking.map((f) => f.id).join(", ")})`);
