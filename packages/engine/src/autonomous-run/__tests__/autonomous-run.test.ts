@@ -2,11 +2,15 @@
  * FNXC:AutonomousRun 2026-12-20-21:27:
  * Fast unit coverage for `fn run` contracts: plan/review/status parsing (review fails closed), test-command detection, model refs, and the session wrapper's truncation continuation, tool cap and deadline.
  */
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
 import { extractJson, parsePlan, parseReview, parseStatus, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
 import { grantGraceRound, MAX_GRACE_REVIEW_ROUNDS } from "../pipeline.js";
+import { isPythonProject } from "../python-env.js";
 import { normalizeRepoSpec, parseGitHubRepo } from "../workspace.js";
 
 describe("acceptance-criteria review contract", () => {
@@ -180,5 +184,23 @@ describe("revision prompt", () => {
     expect(prompt).toContain("1. budget FOOD then expense food shows two spellings");
     expect(prompt).toMatch(/invariant/);
     expect(prompt).toMatch(/EVERY code path/);
+  });
+});
+
+describe("python project detection", () => {
+  it("recognises manifests, requirements files and nested modules, and ignores other projects", () => {
+    const make = (files: string[]) => {
+      const dir = mkdtempSync(join(tmpdir(), "fusion-pyproj-"));
+      for (const file of files) {
+        mkdirSync(join(dir, file, ".."), { recursive: true });
+        writeFileSync(join(dir, file), "");
+      }
+      return dir;
+    };
+    expect(isPythonProject(make(["pyproject.toml"]))).toBe(true);
+    expect(isPythonProject(make(["requirements-dev.txt"]))).toBe(true);
+    expect(isPythonProject(make(["expense_tracker/cli.py", "README.md"]))).toBe(true);
+    expect(isPythonProject(make(["package.json", "src/index.js"]))).toBe(false);
+    expect(isPythonProject(make(["node_modules/x/setup.py"]))).toBe(false);
   });
 });

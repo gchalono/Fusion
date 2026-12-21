@@ -69,7 +69,8 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [bash("ls && cat calc.py"), plan("python3 -m unittest discover -v")],
+      // The verify command prints the interpreter prefix so the test can prove verification ran inside the per-run venv.
+      planner: [bash("ls && cat calc.py"), plan("python3 -c \"import sys; print('PREFIX=' + sys.prefix)\" && python3 -m unittest discover -v")],
       coder: [
         write("calc.py", CALC_BUGGY),
         write("test_calc.py", TEST),
@@ -178,6 +179,9 @@ const result = {
   roleSequence: seen,
   requestCount: server.requests.length,
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
+  pythonEnv: state.pythonEnv ?? null,
+  verifyLog: existsSync(join(state.runDir, "verify-1.log")) ? readFileSync(join(state.runDir, "verify-1.log"), "utf8") : "",
+  virtualEnvAfterRun: process.env.VIRTUAL_ENV ?? null,
   reviewerProbeOutput: events.filter((e: string) => e.startsWith("agent-tool:") && e.includes("PROBE_MARKER")).length,
   reviewerSawCriteria: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("Acceptance criteria:")),
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),

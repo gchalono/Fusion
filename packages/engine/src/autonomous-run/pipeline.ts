@@ -24,6 +24,7 @@ import {
   codingPrompt, parsePlan, parseReview, parseStatus, planningPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
+import { activatePythonEnv, createPythonEnv, isPythonProject } from "./python-env.js";
 import { renderReport } from "./report.js";
 import { changedFiles, commitAll, diffAgainstBase, git, parseGitHubRepo, prepareWorkspace, pushBranch, type Workspace } from "./workspace.js";
 
@@ -50,6 +51,8 @@ export interface AutonomousRunOptions {
   maxToolCallsPerTurn?: number;
   verifyTimeoutMs?: number;
   skipReview?: boolean;
+  /** Per-run Python virtual environment for Python repositories (default true); false uses the host interpreter as-is. */
+  isolatePython?: boolean;
   /** "probe" (default): reviewer gets shell/write tools in a disposable copy of the workspace. "static": read-only reviewer on the workspace itself. */
   reviewMode?: "probe" | "static";
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -118,6 +121,8 @@ export interface RunState {
   models: Partial<Record<AgentRole, string>>;
   budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
   durationMs?: number;
+  /** Per-run Python virtual environment, when one was created. */
+  pythonEnv?: string;
 }
 
 export interface AutonomousRunResult {
@@ -294,6 +299,7 @@ class AutonomousRun {
     try {
       if (this.resumed) await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ")}`);
       const ws = await this.prepare();
+      await this.isolateToolchain(ws);
       const inspection = await inspectRepository(ws.dir);
       await this.plan(ws, inspection);
       await this.implementVerifyReview(ws);
@@ -312,6 +318,7 @@ class AutonomousRun {
         if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
       }
     } finally {
+      this.restoreEnv?.();
       await this.coder?.dispose();
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
@@ -320,6 +327,20 @@ class AutonomousRun {
     await writeFile(reportPath, renderReport(this.state));
     await this.emit("report", reportPath);
     return { state: this.state, reportPath };
+  }
+
+  private restoreEnv?: () => void;
+
+  private async isolateToolchain(ws: Workspace): Promise<void> {
+    if (this.options.isolatePython === false || !isPythonProject(ws.dir)) return;
+    const env = await createPythonEnv(join(this.runDir, "venv"));
+    if (!env) {
+      await this.emit("python-env-unavailable", "could not create a virtual environment; using the host Python (installs may modify it)");
+      return;
+    }
+    this.restoreEnv = activatePythonEnv(env);
+    this.state.pythonEnv = env.venvDir;
+    await this.emit("python-env", `isolated Python environment ${env.venvDir}`);
   }
 
   private async prepare(): Promise<Workspace> {

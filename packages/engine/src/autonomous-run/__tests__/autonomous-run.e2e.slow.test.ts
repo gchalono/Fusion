@@ -47,6 +47,10 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.reviewerSawCriteria).toEqual([true, true, true]);
     // Probing review ran a command, but only in its disposable copy: the exact pushed file list and a clean workspace prove isolation.
     expect(r.reviewerProbeOutput).toBe(1);
+    // Per-run Python isolation: verification ran with the run's venv interpreter, and the host environment was restored afterwards.
+    expect(r.pythonEnv).toBe(`${r.state.runDir}/venv`);
+    expect(r.verifyLog).toContain(`PREFIX=${r.state.runDir}/venv`);
+    expect(r.virtualEnvAfterRun).toBeNull();
     expect(r.report).toContain("Acceptance criteria (final review, round 2)");
     expect(r.files["calc.py"]).toContain("return a - b");
     expect(r.files["README.md"]).toContain("subtract");
