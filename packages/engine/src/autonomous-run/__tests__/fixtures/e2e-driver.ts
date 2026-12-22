@@ -45,6 +45,7 @@ const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); ret
 const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
 // Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
 const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
+const INSTALL_CALCDEP_SCRIPT = "import os, sysconfig\nopen(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\n";
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
 const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
@@ -406,6 +407,22 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
       coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
+    },
+    options: { reviewMode: "static", push: true },
+  },
+  /*
+  FNXC:AutonomousRunVerification 2026-12-22-05:34:
+  Pipeline-level fail-closed path for D-E (RC3 validation gap reported by Claude-2): the candidate breaks its own dependency install in a file that is not an install manifest, so the run venv keeps the base install and verification passes.
+  The operator check then cannot build the candidate's dependency environment; the run must abstain (outcome unapproved), record no behavioral verdict, and deliver nothing.
+  */
+  "differential-deps-abstain": {
+    seed: { ...SEED, "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n", "install_calcdep.py": INSTALL_CALCDEP_SCRIPT },
+    task: TASK,
+    scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), changes: { "calc.py": "M", "install_calcdep.py": "M" } }),
+    scripts: {
+      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: "python3 install_calcdep.py", differential: ADD_DIFFERENTIAL }) + "\n```" }],
+      coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), writeFile("install_calcdep.py", "raise SystemExit(3)\n"), say("STATUS: DONE")],
       reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
     },
     options: { reviewMode: "static", push: true },

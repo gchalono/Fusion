@@ -151,6 +151,22 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(JSON.stringify(r.state.behaviorEvidence)).not.toContain(r.state.runDir);
   });
 
+  // FNXC:AutonomousRunVerification 2026-12-22-05:34: pipeline-level abstention when a revision's dependency environment cannot be built (e2e-driver scenario differential-deps-abstain).
+  it("abstains from approval and delivers nothing when the candidate's dependency environment cannot be built", () => {
+    const r = runScenario("differential-deps-abstain");
+    expect(r.state.outcome).toBe("unapproved");
+    expect(r.state.failureRecoverable).not.toBe(true);
+    expect(r.state.failureReason).toMatch(/^abstaining from approval: dependency environment install exited 3/);
+    expect(r.state.approval).toBeUndefined();
+    expect(r.state.commit).toBeUndefined();
+    expect(r.remoteBranches).toEqual(["main"]);
+    // The base environment was built; the candidate's install failed, so no behavioral verdict was recorded.
+    const builds = r.events.filter((e: string) => e.startsWith("operator-env:"));
+    expect(builds).toHaveLength(1);
+    expect(builds[0]).toContain(r.state.workspace.baseCommit.slice(0, 12));
+    expect(r.state.behaviorEvidence).toBeUndefined();
+  });
+
   it("fails the run when an operator differential spec cannot run", () => {
     const r = runScenario("differential-operator-invalid");
     expect(r.state.outcome).toBe("failed");

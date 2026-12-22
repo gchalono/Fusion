@@ -11,10 +11,17 @@ import { findChromium } from "../browser.js";
 import { scenarioRunner } from "./fixtures/run-scenario.js";
 
 const { runScenario } = scenarioRunner();
+const BROWSER_SCENARIO_BUDGET_MS = 60_000;
 
 describe("fn run offline end-to-end: browser-enabled review", () => {
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-05:37:
+  The scenario is a full synchronous `fn run` with three sandboxed browser review rounds. Its measured warm duration is 27.5-29.1 s (16.1-17.0 s of browser rounds; Claude-3 diagnosis, dealspec-pilot fusion/rc3/validation/claude-3/perf/DIAGNOSIS.md), so the engine's unit-scale 30 s default left 3-9% headroom.
+  One standalone run on the frozen RC3 candidate took 37.0 s; its cause was not established and it was not reproduced.
+  The test therefore has its own 60 s budget (operator-approved), enforced on the child process through runScenario's watchdog, like the other real-browser and differential slow tests that carry 120-300 s budgets. No assertion, scenario or product limit changed.
+  */
   it.skipIf(!findChromium())("requires browser evidence for frontend criteria and treats the controller smoke check as authoritative", () => {
-    const r = runScenario("browser-review");
+    const r = runScenario("browser-review", BROWSER_SCENARIO_BUDGET_MS);
     expect(r.state.outcome).toBe("success");
     expect(r.state.reviews.map((rev: any) => rev.verdict)).toEqual(["revise", "revise", "approve"]);
     const [first, second, third] = r.state.browserReviews;
@@ -34,6 +41,6 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
     expect(r.browserEvidence.smokeScreenshot).toBe(true);
     expect(r.reviewerSawBrowserTools).toBe(true);
     expect(r.report).toContain("## Browser review");
-  });
+  }, BROWSER_SCENARIO_BUDGET_MS);
 
 });
