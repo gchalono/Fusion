@@ -1361,6 +1361,7 @@ class AutonomousRun {
       this.state.cursor = { step: "verify", ...(current.repairs !== undefined ? { repairs: current.repairs } : {}), ...(current.attempts ? { attempts: current.attempts } : {}) };
     }
     await this.save();
+    await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
