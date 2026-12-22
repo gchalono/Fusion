@@ -672,6 +672,8 @@ active_lock = threading.Lock()
 active = 0
 MAX_ACTIVE = 64
 IDLE_S = 15
+bridge_identity = None
+app_bridge_identity = None
 def fault(kind):
     with fault_lock:
         faults[kind] += 1
@@ -692,6 +694,8 @@ def pinned_bridge():
         di, si = os.fstat(dirfd), os.fstat(fd)
         if name in ("", ".", "..") or not stat.S_ISSOCK(si.st_mode) or si.st_dev != di.st_dev:
             raise OSError("invalid bridge socket")
+        if bridge_identity is None or (si.st_dev, si.st_ino) != bridge_identity:
+            raise OSError("bridge socket identity differs from controller-pinned endpoint")
         peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         peer.settimeout(10)
         try:
@@ -804,19 +808,21 @@ def answers(url):
         return False
 def start(port, timeout_s):
     # App role: the planner's start command on the port the browser side chose, plus the bridge socket that connects to it.
-    global app, app_bridge_thread
+    global app, app_bridge_thread, app_bridge_identity
     url = cfg["url"].replace("{port}", str(port))
     env = dict(cfg["appEnv"], PORT=str(port), BROWSER="none")
-    app = subprocess.Popen(["/bin/sh", "-c", cfg["start"].replace("{port}", str(port))], cwd=cfg["appDir"], env=env, stdin=subprocess.DEVNULL, stdout=open(log_path, "wb"), stderr=subprocess.STDOUT, start_new_session=True)
     if cfg.get("bridge"):
         bridge = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         bridge.bind(cfg["bridge"])
         bridge.listen(64)
+        identity = os.stat(cfg["bridge"], follow_symlinks=False)
+        app_bridge_identity = (identity.st_dev, identity.st_ino)
         app_bridge_thread = serve(bridge, lambda: socket.create_connection(("127.0.0.1", port), timeout=10))
+    app = subprocess.Popen(["/bin/sh", "-c", cfg["start"].replace("{port}", str(port))], cwd=cfg["appDir"], env=env, stdin=subprocess.DEVNULL, stdout=open(log_path, "wb"), stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if answers(url):
-            return {"ok": True, "url": url, "port": port, "output": tail()}
+            return {"ok": True, "url": url, "port": port, "output": tail(), "bridgeIdentity": list(app_bridge_identity) if app_bridge_identity else None}
         if app.poll() is not None:
             return {"ok": False, "url": url, "port": port, "exited": True, "output": tail()}
         time.sleep(0.3)
@@ -855,10 +861,25 @@ while True:
         elif op == "forward" and not forwarded and cfg.get("bridge") and cfg.get("agentBrowser"):
             forwarded = True
             reply = forward()
+        elif op == "pin" and cfg.get("agentBrowser") and bridge_identity is None and isinstance(req.get("identity"), list) and len(req["identity"]) == 2 and all(type(x) is int and x >= 0 for x in req["identity"]):
+            bridge_identity = tuple(req["identity"])
+            reply = {"ok": True}
         elif op == "probe" and cfg.get("agentBrowser") and isinstance(req.get("url"), str):
             reply = {"ok": answers(req["url"])}
         elif op == "health":
             healthy = (app is not None and app.poll() is None and (not cfg.get("bridge") or (app_bridge_thread is not None and app_bridge_thread.is_alive()))) if cfg.get("start") else (forwarded and forward_server is not None and forward_server.fileno() >= 0 and forward_thread is not None and forward_thread.is_alive())
+            if healthy and cfg.get("start") and app_bridge_identity is not None:
+                try:
+                    identity = os.stat(cfg["bridge"], follow_symlinks=False)
+                    healthy = (identity.st_dev, identity.st_ino) == app_bridge_identity and stat.S_ISSOCK(identity.st_mode)
+                except OSError:
+                    healthy = False
+            if healthy and cfg.get("agentBrowser") and cfg.get("bridge"):
+                try:
+                    identity = os.stat(cfg["bridge"], follow_symlinks=False)
+                    healthy = bridge_identity is not None and (identity.st_dev, identity.st_ino) == bridge_identity and stat.S_ISSOCK(identity.st_mode)
+                except OSError:
+                    healthy = False
             if healthy and isinstance(req.get("url"), str):
                 healthy = answers(req["url"])
             reply = {"ok": bool(healthy), **status()}
@@ -1106,6 +1127,12 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
       if (!reply.ok) throw new Error(`the app did not answer at ${String(reply.url)} within ${Math.round(timeoutMs / 1000)}s${reply.exited ? " (the start command exited)" : ""}:\n${tailText(String(reply.output ?? ""), 2000)}`);
       const url = String(reply.url);
       if (browser) {
+        const identity = reply.bridgeIdentity;
+        if (!Array.isArray(identity) || identity.length !== 2 || identity.some((v) => !Number.isSafeInteger(v) || v < 0)) {
+          throw new Error("the app relay did not attest its bound bridge socket identity");
+        }
+        const pinned = await browser.request({ op: "pin", identity }, 10_000);
+        if (pinned.ok !== true) throw new Error(`the browser relay refused the app endpoint identity: ${String(pinned.error ?? "no acknowledgement")}`);
         const probe = await browser.request({ op: "probe", url }, 15_000);
         if (!probe.ok) throw new Error(`the app answered inside its sandbox but not through the forward to the browser sandbox (${url}): ${String(probe.error ?? "no answer")}`);
       }
