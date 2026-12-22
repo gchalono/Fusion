@@ -10,6 +10,43 @@
  */
 export type BehaviorRuntime = "python" | "node" | "node-typescript";
 
+/** Detect approved Node/TS acceptance BEFORE any model requests or install.
+ * An unavailable runtime must abstain immediately, not consume the operator's
+ * spending limit on a task whose mandatory checks cannot execute.
+ */
+export function requiresBehaviorNodeRuntime(checks: readonly {
+  runtime?: BehaviorRuntime;
+  probe?: { runtime: BehaviorRuntime };
+}[] | undefined): boolean {
+  return checks?.some(check => ["node", "node-typescript"].includes(check.probe?.runtime ?? check.runtime ?? "python")) ?? false;
+}
+
+/**
+ * Check the approved read-only Node toolchain before any paid request.
+ * A Node executable can exist yet be too old to run a mandatory TS probe.
+ * Never replace or fetch a missing runtime from within the candidate sandbox.
+ */
+export function behaviorRuntimePreflight(
+  checks: readonly { runtime?: BehaviorRuntime; probe?: { runtime: BehaviorRuntime } }[] | undefined,
+  runtime: { bin: string; dirs: readonly string[]; tools: Readonly<Record<string, string>> } | undefined,
+): string | undefined {
+  if (!requiresBehaviorNodeRuntime(checks)) return undefined;
+  if (!runtime?.tools.node || !runtime.dirs.includes(runtime.bin)) {
+    return "mandatory Node/TypeScript behavior checks have no approved read-only Node runtime";
+  }
+  const needsTs = checks!.some(check => (check.probe?.runtime ?? check.runtime) === "node-typescript");
+  if (!needsTs) return undefined;
+  // --experimental-strip-types was introduced in Node v22.6. Older
+  // installations can run JS but cannot execute the frozen TypeScript probe.
+  const match = /^v(\d+)\.(\d+)\.(\d+)(?:$|[-+])/.exec(runtime.tools.node);
+  if (!match) return "approved Node version cannot be verified for TypeScript acceptance";
+  const major = Number(match[1]), minor = Number(match[2]);
+  if (major < 22 || (major === 22 && minor < 6)) {
+    return "mandatory TypeScript behavior checks require approved Node v22.6.0 or newer";
+  }
+  return undefined;
+}
+
 const SUFFIX: Record<BehaviorRuntime, RegExp> = {
   python: /\.py$/,
   node: /\.(?:js|mjs|cjs)$/,
@@ -31,19 +68,6 @@ export function validateBehaviorEntry(
     throw new Error("behavioral entry must be an immutable approved-base file with a supported runtime");
   }
   return selected;
-}
-/** Mount the smallest complete trusted Node distribution, not the host HOME.
- * The bin directory alone is insufficient: npm resolves into sibling lib/.
- */
-export function nodeRuntimeMounts(nodePath: string): string[] {
-  if (nodePath === "/usr/bin/node") return [];
-  const trusted = /^\/opt\/(?:node[0-9.]*|nvm\/versions\/node\/v[0-9][^/]*)\/bin\/node$/.test(nodePath) ||
-    /^\/usr\/local\/bin\/node$/.test(nodePath) ||
-    /^\/home\/[^/]+\/\.nvm\/versions\/node\/v[0-9][^/]*\/bin\/node$/.test(nodePath);
-  if (!trusted || !nodePath.endsWith("/bin/node") || nodePath.split("/").includes("..")) {
-    throw new Error("controller Node executable is outside approved sandbox toolchain directories");
-  }
-  return [nodePath.slice(0, -"/bin/node".length)];
 }
 /** A controller-private evaluator program, never copied into a model workspace. */
 export interface OperatorBehaviorProbe {

@@ -5,8 +5,10 @@
  * contained in a candidate checkout. The evaluator supplies verified results.
  */
 import { readFileSync } from "node:fs";
+import process from "node:process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import console from "node:console";
 
 const TOOLS = ["fusion", "claude-code", "codex"];
 const SHA = /^[a-f0-9]{40}$/;

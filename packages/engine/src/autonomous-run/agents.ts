@@ -7,6 +7,7 @@
  * - Token usage and cost reported by the provider are accumulated per role for the final report.
  * Planner and reviewer use read-only tools; only the coder can write files and run shell commands.
  */
+import type { SandboxRuntime } from "./runtimes.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { controllerTransport, type Message } from "./wire-provider.js";
 import { contextDeduplicationEnabled, dedupeRepeatedToolOutputs } from "./context-dedupe.js";
@@ -113,6 +114,8 @@ export interface CreateRoleAgentOptions {
    * Prompts name the unmodified base checkout; without this mount the worker could not read it and every base comparison silently failed.
    */
   readOnly?: () => readonly string[];
+  /** P-07: controller-approved Node toolchain for sandboxed commands. */
+  runtime?: SandboxRuntime;
 }
 
 /** The subset of Pi session events this wrapper consumes. */
@@ -219,7 +222,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
         void Promise.resolve(session.abort()).catch(() => {});
       }
     } else if (event.type === "tool_execution_end") {
-      const started = event.toolCallId && toolStarts.get(event.toolCallId);
+      const started = typeof event.toolCallId === "string" ? toolStarts.get(event.toolCallId) : undefined;
       if (started !== undefined) {
         totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - started);
         toolStarts.delete(event.toolCallId!);
@@ -542,6 +545,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
               result = await runSandboxed(sandbox, input.command, {
                 cwd, writable: [cwd], readOnlyWorkspace: !writable,
                 readOnly: [...(venv ? [venv] : []), ...(options.readOnly?.() ?? [])], venv,
+                ...(options.runtime ? { runtime: options.runtime } : {}),
               }, { timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())) });
             } finally {
               totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - toolStart);

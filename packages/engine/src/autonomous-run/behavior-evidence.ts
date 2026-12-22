@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
-import { behaviorCommand, behaviorProbeCommand, nodeRuntimeMounts, probeFilename, validateBehaviorEntry, validateOperatorProbe, type BehaviorRuntime, type OperatorBehaviorProbe } from "./behavior-runtime.js";
+import { behaviorCommand, behaviorProbeCommand, probeFilename, validateBehaviorEntry, validateOperatorProbe, type BehaviorRuntime, type OperatorBehaviorProbe } from "./behavior-runtime.js";
+import type { SandboxRuntime } from "./runtimes.js";
 import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
 import type { OperatorEnv, OperatorEnvironments, OperatorEnvRecord } from "./operator-env.js";
 
@@ -190,7 +191,7 @@ export async function settleBounded<T>(tasks: (() => Promise<T>)[], limit: numbe
  * A build failure propagates as OperatorEnvError (abstain), never as BehaviorFailure.
  */
 export async function observeBehavior(ws: Workspace, tree: string, scope: SourceScope, policyDigest: string,
-  criteria: string[], timeout: () => number, challenge: BehaviorChallenge, environments?: OperatorEnvironments): Promise<BehaviorEvidence> {
+  criteria: string[], timeout: () => number, challenge: BehaviorChallenge, environments?: OperatorEnvironments, nodeRuntime?: SandboxRuntime): Promise<BehaviorEvidence> {
   const checks = behavioralContract(scope);
   if (checks.length !== criteria.length || checks.some((c,i) => c.criterion !== criteria[i])) {
     throw new Error("unmapped or changed behavioral criterion");
@@ -214,9 +215,9 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       // Node may be outside the sandbox system paths (e.g. /opt/node22).
       // Mount only the controller executable directory, read-only. The model
       // cannot choose a runtime binary or a host path.
-      const nodeMount = runtime === "python" ? [] : nodeRuntimeMounts(process.execPath);
-      const readonly = [...(env?.mounts ?? []).filter(p => p !== cwd), ...nodeMount, ...(operatorProbeDir ? [operatorProbeDir] : [])];
-      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: readonly, ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback" },
+      if (runtime !== "python" && !nodeRuntime) throw new Error("Node acceptance requires the approved controller sandbox runtime");
+      const readonly = [...(env?.mounts ?? []).filter(p => p !== cwd), ...(operatorProbeDir ? [operatorProbeDir] : [])];
+      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: readonly, ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback", ...(runtime !== "python" && nodeRuntime ? { runtime: nodeRuntime } : {}) },
         { maxOutputChars: 8192, timeoutMs: timeout() });
       if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
         throw new Error("inconclusive behavioral observation");
@@ -263,9 +264,16 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
         // separate reference sandbox and cannot be observed from here.
         await writeFile(join(probeRoot, probeFilename(runtime)), check.probe!.source, { mode: 0o400 });
       }
+      // P-07: use the approved canonical Node binary, never probe-selected paths.
+      // Use Claude-3's approved Node wrapper: Node can be installed as
+      // nodejs or via an operator-provided canonical path, not only /bin/node.
+      const nodeExecutable = nodeRuntime ? join(nodeRuntime.bin, "node") : "/usr/bin/node";
+      if (runtime !== "python" && (!nodeRuntime || !nodeRuntime.tools.node || !nodeRuntime.dirs.includes(nodeRuntime.bin))) {
+        throw new Error("behavioral Node probe requires a verified controller runtime");
+      }
       const run = (argv: string[], env?: OperatorEnv) => probeRoot
-        ? behaviorProbeCommand(runtime, join(probeRoot, probeFilename(runtime)), argv, runtime === "python" ? env?.venv : undefined, process.execPath)
-        : behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined, process.execPath);
+        ? behaviorProbeCommand(runtime, join(probeRoot, probeFilename(runtime)), argv, runtime === "python" ? env?.venv : undefined, nodeExecutable)
+        : behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined, nodeExecutable);
       // Node dependency builds are kept outside the coder workspace. To use
       // their node_modules we execute the independently built checkout only
       // after confirming its tracked source is still exactly the pinned tree.

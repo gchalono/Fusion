@@ -3,13 +3,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { behaviorCommand, nodeRuntimeMounts, validateBehaviorEntry } from "../behavior-runtime.js";
-import { behavioralContract } from "../behavior-evidence.js";
+import { behaviorCommand, behaviorRuntimePreflight, requiresBehaviorNodeRuntime, validateBehaviorEntry } from "../behavior-runtime.js";
+import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
 const approved = ["control.py", "check.mjs", "api.cjs", "frontend.js", "typecheck.ts"];
 const changes: SourceScope["changes"] = { "src/implementation.js": "M" };
-const property = {
+const property: BehaviorProperty = {
   reference: "import sys\nprint(2 * int(sys.argv[1]))\n",
   args: [{ int: [-1000, 1000] }], count: 8,
 };
@@ -44,12 +44,40 @@ describe("operator-owned executable behavioral checks", () => {
     expect(() => validateBehaviorEntry(runtime as any, entry, approved, changes)).toThrow();
   });
 
-  it("only mounts approved Node distribution roots, not arbitrary host directories", () => {
-    expect(nodeRuntimeMounts("/usr/bin/node")).toEqual([]);
-    expect(nodeRuntimeMounts("/opt/node22/bin/node")).toEqual(["/opt/node22"]);
-    expect(nodeRuntimeMounts("/opt/nvm/versions/node/v22.16.0/bin/node")).toEqual(["/opt/nvm/versions/node/v22.16.0"]);
-    expect(() => nodeRuntimeMounts("/tmp/secret/bin/node")).toThrow(/outside approved/);
-    expect(() => nodeRuntimeMounts("/opt/unrelated/bin/node")).toThrow(/outside approved/);
+  it("preflights mandatory Node or TS checks before provider spending, including private probes", () => {
+    expect(requiresBehaviorNodeRuntime(undefined)).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "python" }])).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ probe: { runtime: "python" } }])).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "node" }])).toBe(true);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "node-typescript" }])).toBe(true);
+    expect(requiresBehaviorNodeRuntime([
+      { runtime: "python" }, { probe: { runtime: "node-typescript" } },
+    ])).toBe(true);
+    // A private evaluator probe's runtime is authoritative over a legacy
+    // entry default, never chosen by candidate-controlled source.
+    expect(requiresBehaviorNodeRuntime([{ runtime: "python", probe: { runtime: "node" } }])).toBe(true);
+  });
+
+  it("fail-closes a missing, forged or unsupported Node runtime before mandatory behavior execution", () => {
+    const node = [{ runtime: "node" as const }];
+    const ts = [{ runtime: "node-typescript" as const }];
+    const runtime = (version: string) => ({
+      bin: "/controller/runtime/bin",
+      dirs: ["/controller/runtime/bin"],
+      tools: { node: version },
+    });
+    expect(behaviorRuntimePreflight(undefined, undefined)).toBeUndefined();
+    expect(behaviorRuntimePreflight([{ runtime: "python" }], undefined)).toBeUndefined();
+    expect(behaviorRuntimePreflight(node, undefined)).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, { ...runtime("v22.24.0"), dirs: [] })).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, { ...runtime("v22.24.0"), tools: {} })).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, runtime("v20.19.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight(ts, runtime("v20.19.0"))).toMatch(/v22.6.0/);
+    expect(behaviorRuntimePreflight(ts, runtime("v22.5.9"))).toMatch(/v22.6.0/);
+    expect(behaviorRuntimePreflight(ts, runtime("unparseable"))).toMatch(/cannot be verified/);
+    expect(behaviorRuntimePreflight(ts, runtime("v22.6.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight(ts, runtime("v24.1.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight([{ runtime: "python", probe: { runtime: "node-typescript" } }], runtime("v20.19.0"))).toMatch(/v22.6.0/);
   });
 
   it("refuses even an approved check when the candidate is permitted to edit it", () => {

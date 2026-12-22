@@ -22,7 +22,9 @@ const challenge = (replay: string[][] = [], secret = SECRET): BehaviorChallenge 
 const DOUBLE: BehaviorProperty = { reference: "import sys\nprint(2 * int(sys.argv[1]))\n", args: [{ int: [-1000, 1000] }], count: 8 };
 const scopeWith = (property: BehaviorProperty | undefined, baseCommit = "0".repeat(40)): SourceScope => ({
   task: "t", baseCommit, baseFiles: ["app.py"], changes: { "app.py": "M" },
-  checks: [{ criterion, entry: "app.py", cases: [{ argv: ["4"], before: "4\n", expected: "8\n" }, { argv: ["-1"], before: "-1\n", expected: "-2\n" }], ...(property ? { property } : {}) }],
+  // The candidate changes app.py. Its evaluator must never be edited by the
+  // candidate: run a controller-private probe instead of a mutable entry.
+  checks: [{ criterion, entry: "app.py", probe: { runtime: "python", source: "import runpy\nrunpy.run_path(\"./app.py\", run_name=\"__main__\")\n" }, cases: [{ argv: ["4"], before: "4\n", expected: "8\n" }, { argv: ["-1"], before: "-1\n", expected: "-2\n" }], ...(property ? { property } : {}) }],
 });
 
 function fixture() {

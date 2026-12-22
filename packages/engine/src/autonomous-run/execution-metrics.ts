@@ -82,7 +82,7 @@ export function executionMetrics(state: MetricsState) {
     ...(state.usage[r]?.runtimeReportedCostUsd !== undefined ? { runtimeReportedCostUsd: state.usage[r].runtimeReportedCostUsd } : {}),
     ...(state.usage[r]?.toolExecutionMs !== undefined ? { toolExecutionMs: state.usage[r].toolExecutionMs } : {}),
   }]));
-  const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))]));
+  const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))])) as Record<(typeof keys)[number], number>;
   const accountedCost = total.costUsd as number;
   const toolExecutionMs = roles.some((r) => state.usage[r].toolExecutionMs !== undefined)
     ? sum(roles.map((r) => state.usage[r].toolExecutionMs ?? 0)) : null;

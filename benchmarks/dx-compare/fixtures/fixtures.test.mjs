@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
+import process from "node:process";
 import { prepareFixtures } from "./prepare.mjs";
 import { compareSuite } from "../compare.mjs";
 
