@@ -1,0 +1,28 @@
+{
+  "source": "offline local execution of equivalent Node 22 TypeScript-stripped helper and synthetic benchmark",
+  "node": "v22.16.0",
+  "typescript": "tsc --noEmit --strict --target es2022 --lib es2022 execution-metrics.ts",
+  "typecheck_exit": 0,
+  "standalone_unit_tests": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "exit": 0
+  },
+  "synthetic_benchmark": {
+    "turns": 800,
+    "loops": 200,
+    "baseline_role_totals_serialization_ms": 0.3,
+    "new_stage_aggregation_and_serialization_ms": 74.12,
+    "model_calls_before": 800,
+    "model_calls_after": 800,
+    "measured_live_token_savings": false,
+    "measured_live_cost_savings": false
+  },
+  "limitations": [
+    "No Fusion checkout or lockfile dependency installation on this host.",
+    "Repository Vitest suite, engine build/typecheck and CI unexecuted.",
+    "Benchmark timings are local synthetic overhead and differ across runs. Baseline measures less work, so comparison is not a speedup ratio.",
+    "All numerical costs are test synthetic; no paid calls."
+  ]
+}
