@@ -68,6 +68,21 @@ const scenarios: Record<string, RecoveryScenario> = {
     first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), "CRASH"] },
     resume: { coder: [writeFile("test_calc.py", TEST), writeFile("README.md", README), done], reviewer: [verdict("approve")] },
   },
+  // P-05: SIGKILL after the coder status+verify cursor are durably saved,
+  // before verification begins. Resume must NOT ask the coder again.
+  "completed-coder-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+  },
+  // P-05: the same boundary for a completed REPAIR turn. The first failed
+  // verification and its repair count must survive, without a second repair.
+  "completed-repair-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), writeFile("README.md", README), done, writeFile("calc.py", CALC_FIXED), done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+    crashOnEventNth: 2,
+  },
   // Killed while the verification command runs, after the coder finished.
   verification: {
     first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
