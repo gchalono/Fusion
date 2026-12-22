@@ -32,6 +32,19 @@ export function validateBehaviorEntry(
   }
   return selected;
 }
+/** Mount the smallest complete trusted Node distribution, not the host HOME.
+ * The bin directory alone is insufficient: npm resolves into sibling lib/.
+ */
+export function nodeRuntimeMounts(nodePath: string): string[] {
+  if (nodePath === "/usr/bin/node") return [];
+  const trusted = nodePath.startsWith("/opt/") ||
+    /^\/usr\/local\/bin\/node$/.test(nodePath) ||
+    /^\/home\/[^/]+\/\.nvm\/versions\/node\/v[0-9][^/]*\/bin\/node$/.test(nodePath);
+  if (!trusted || !nodePath.endsWith("/bin/node") || nodePath.split("/").includes("..")) {
+    throw new Error("controller Node executable is outside approved sandbox toolchain directories");
+  }
+  return [nodePath.slice(0, -"/bin/node".length)];
+}
 function quote(arg: string): string {
   return "'" + arg.replaceAll("'", "'\\''") + "'";
 }
