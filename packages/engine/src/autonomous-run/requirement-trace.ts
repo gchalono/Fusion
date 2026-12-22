@@ -18,6 +18,7 @@ const id = (prefix: string, number: number) => `${prefix}-${String(number).padSt
 export function createRequirements(operator: readonly string[], planner: readonly string[]): RequirementRecord[] {
   if (!operator.length || operator.some(x => !x.trim())) throw new Error("operator behavioral criteria missing");
   if (!planner.length || planner.some(x => !x.trim())) throw new Error("planner review obligations missing");
+  if (planner.length > 24) throw new Error("planner review obligations exceed the 24-item bounded review contract");
   return [
     ...operator.map((criterion, i) => ({ id: id("OP", i + 1), source: "operator" as const, criterion, reviewIndex: i + 1 })),
     ...planner.map((criterion, i) => ({ id: id("REQ", i + 1), source: "planner" as const, criterion, reviewIndex: operator.length + i + 1 })),
