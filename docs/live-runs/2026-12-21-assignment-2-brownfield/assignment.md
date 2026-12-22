@@ -1,0 +1,13 @@
+Extend the existing expense tracker in this repository. Read the current code, tests and README first; preserve all existing commands and behavior except where this assignment explicitly changes it.
+
+1. Integer-cent money: store amounts as integer cents (e.g. "amount_cents": 1250) instead of floats, and do all arithmetic in integer cents. Accept user input like 12, 12.5, 12.50; reject more than two decimal places, non-positive, non-numeric, NaN and infinite values. Display amounts with exactly two decimals.
+2. Backward-compatible migration: data files written by the current version (float "amount" field) must keep loading without user action and must be rewritten in the new format on the next write. Converting floats to cents must round correctly (e.g. 0.1 + 0.2 style artifacts, 19.99 -> 1999). Mixed or unknown formats must produce a clear error, not a traceback.
+3. Case-insensitive categories: categories that differ only by case are the same category everywhere (list filtering, summaries, budgets, import). Keep and display the first-seen spelling of a category.
+4. Per-category monthly budgets: `budget set <category> <amount>` (same monthly limit every month), `budget list`, and `budget delete <category>`. Persist budgets in the same JSON data file. The monthly `summary` must show, per category, the spent amount, the budget (if any) and the remaining or overspent amount.
+5. CSV export: `export <file.csv>` writes all expenses with a header row (id,date,amount,category,description); amounts in decimal form with two decimals. Properly quote commas, quotes and newlines.
+6. CSV import: `import <file.csv>` reads the same columns (id optional/ignored; new ids are assigned). Validate every row; if any row is invalid, import nothing and report every invalid row with its line number (header is line 1) and the reason, with a non-zero exit code.
+7. Atomic writes: every write of the data file must be atomic (write to a temporary file in the same directory, flush and fsync, then os.replace), so a crash mid-write can never leave a truncated or corrupt data file.
+8. Comprehensive regression tests: keep the existing tests passing unless they assert behavior this assignment changes (then update them). Add tests for cents parsing/formatting, migration of an old-format file, case-insensitive categories, budgets, CSV export/import round-trip, line-numbered import errors, and atomic writes (e.g. a simulated failure during write leaves the original file intact).
+9. Update README.md to document the new commands, the new data format and the migration behavior.
+
+Use only the Python standard library. Tests must run with `python -m unittest discover -s tests`.

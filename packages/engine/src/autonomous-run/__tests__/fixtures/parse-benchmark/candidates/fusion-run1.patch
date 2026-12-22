@@ -1,0 +1,69 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..8a7ce7a 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,7 +622,8 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
+-        for part in PARSE_RE.split(self._format):
++        parts = PARSE_RE.split(self._format)
++        for index, part in enumerate(parts):
+             if not part:
+                 continue
+             elif part == "{{":
+@@ -631,7 +632,25 @@ class Parser(object):
+                 e.append(r"\}")
+             elif part[0] == "{" and part[-1] == "}":
+                 # this will be a braces-delimited field to handle
+-                e.append(self._handle_field(part))
++                expression = self._handle_field(part)
++                # A following literal may need one separating space. Keep
++                # that final space out of possessive trailing padding.
++                if index + 1 < len(parts) and parts[index + 1].startswith(" "):
++                    format_spec = part[1:-1].partition(":")[2]
++                    if format_spec.startswith("<"):
++                        alignment = "<"
++                    elif format_spec.startswith("^") or (
++                        len(format_spec) > 1 and format_spec[1] == "^"
++                    ):
++                        alignment = "^"
++                    else:
++                        alignment = None
++                    if alignment == "<":
++                        expression = expression.replace(" *+", r"(?: (?= ))*+", 1)
++                    elif alignment == "^":
++                        prefix, suffix = expression.rsplit(" *+", 1)
++                        expression = prefix + r"(?: (?= ))*+" + suffix
++                e.append(expression)
+             else:
+                 # just some text to match
+                 e.append(REGEX_SAFETY.sub(self._regex_replace, part))
+@@ -843,6 +862,12 @@ class Parser(object):
+             s = r".+?"
+ 
+         align = format["align"]
++        # A left-aligned value ends at its last non-padding character;
++        # trailing fill belongs to the padding expression. Requiring the
++        # lazy value to end in a non-space keeps it from expanding through a
++        # long padding run while still allowing internal consecutive spaces.
++        if align == "<" and not type and not format.get("width") and not format.get("precision"):
++            s = r".+?\S"
+         fill = format["fill"]
+ 
+         # handle some numeric-specific things like fill and sign
+@@ -880,11 +905,11 @@ class Parser(object):
+ 
+         # align "=" has been handled
+         if align == "<":
+-            s = "%s%s*" % (s, fill)
++            s = "%s%s*+" % (s, fill)
+         elif align == ">":
+-            s = "%s*%s" % (fill, s)
++            s = "%s*+%s" % (fill, s)
+         elif align == "^":
+-            s = "%s*%s%s*" % (fill, s, fill)
++            s = "%s*+%s%s*+" % (fill, s, fill)
+ 
+         return s
+ 

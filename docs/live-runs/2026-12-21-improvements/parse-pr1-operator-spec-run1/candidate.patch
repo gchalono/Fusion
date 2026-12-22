@@ -1,0 +1,100 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..fd03611 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,7 +622,16 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
+-        for part in PARSE_RE.split(self._format):
++        parts = PARSE_RE.split(self._format)
++        for index, part in enumerate(parts):
++            next_part = next(
++                (candidate for candidate in parts[index + 1 :] if candidate), None
++            )
++            self._next_part_is_field = bool(
++                next_part
++                and next_part.startswith("{")
++                and next_part.endswith("}")
++            )
+             if not part:
+                 continue
+             elif part == "{{":
+@@ -845,6 +854,19 @@ class Parser(object):
+         align = format["align"]
+         fill = format["fill"]
+ 
++        # For untyped aligned fields, exclude the padding character from the
++        # ends of the value. This avoids letting the lazy wildcard compete
++        # with the alignment padding repetitions during backtracking.
++        if (
++            align in ("<", ">", "^")
++            and not type
++            and not format.get("width")
++            and not format.get("precision")
++            and format["fill"] in (None, " ")
++            and not self._next_part_is_field
++        ):
++            s = r"(?:[^ ](?:.*[^ ])?|(?>(?: +)))"
++
+         # handle some numeric-specific things like fill and sign
+         if is_numeric:
+             # prefix with something (align "=" trumps zero)
+diff --git a/tests/test_parse.py b/tests/test_parse.py
+index eda0f5f..dbbc5ea 100644
+--- a/tests/test_parse.py
++++ b/tests/test_parse.py
+@@ -1,5 +1,6 @@
+ # coding: utf-8
+ import sys
++import time as time_module
+ from datetime import date
+ from datetime import datetime
+ from datetime import time
+@@ -89,6 +90,30 @@ def test_center():
+     assert r.fixed == ("there",)
+ 
+ 
++def test_aligned_field_can_capture_only_padding():
++    result = parse.parse("{:<}", " ")
++    assert result.fixed == (" ",)
++
++
++def test_adjacent_aligned_fields_preserve_original_split():
++    result = parse.parse("{:<}{:<}", "111")
++    assert result.fixed == ("1", "11")
++
++
++def test_untyped_aligned_fields_reject_long_padding_quickly():
++    cases = (
++        ("spam {:^} spam", "spam " + " " * 10000 + "x"),
++        ("with {:>} herring", "with " + " " * 10000 + "x"),
++        ("{:<} world", "hello" + " " * 10000 + "x"),
++    )
++    for format_, text in cases:
++        start = time_module.monotonic()
++        result = parse.parse(format_, text)
++        elapsed = time_module.monotonic() - start
++        assert result is None
++        assert elapsed < 1
++
++
+ def test_typed():
+     # pull a named, typed values out of string
+     r = parse.parse("hello {:d} {:w}", "hello 12 people")
+diff --git a/tests/test_pattern.py b/tests/test_pattern.py
+index 039ebde..e14f85d 100644
+--- a/tests/test_pattern.py
++++ b/tests/test_pattern.py
+@@ -40,8 +40,9 @@ def test_numbered():
+ 
+ 
+ def test_bird():
+-    # skip some trailing whitespace
+-    _test_expression("{:>}", r" *(.+?)")
++    # skip some trailing whitespace. The untyped aligned-field pattern now
++    # excludes edge padding to avoid catastrophic backtracking.
++    _test_expression("{:>}", r" *((?:[^ ](?:.*[^ ])?|(?>(?: +))))")
+ 
+ 
+ def test_format_variety():
