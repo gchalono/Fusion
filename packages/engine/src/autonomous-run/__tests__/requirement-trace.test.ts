@@ -28,6 +28,14 @@ describe("stable operator and planner requirement identity", () => {
     expect(() => assertRequirementMapping([...operator, ...planner.slice(0, 2)], rows, operator)).toThrow();
     expect(() => mapPlannerFrontend({ start: "pnpm dev", url: "http://localhost:{port}/", criteria: [4] }, 3, 2)).toThrow();
   });
+  it("accepts an explicitly recorded operator decision amendment but still binds the original operator check", () => {
+    const amendment = operator[0] + " [Operator decision C-1: alternative A accepted, with this consequence: limited behavior]";
+    const records = createRequirements(operator, planner).map(r => r.reviewIndex === 1 ? { ...r, criterion: amendment } : r);
+    expect(() => assertRequirementMapping([amendment, operator[1]!, ...planner], records, operator)).toThrow();
+    expect(() => assertRequirementMapping([amendment, operator[1]!, ...planner], records, operator, true)).not.toThrow();
+    expect(() => assertRequirementMapping([amendment, operator[1]!, ...planner], records, ["different original", operator[1]!], true)).toThrow();
+  });
+
   it("preserves frontend obligation identity after operator checks are prepended", () => {
     const mapped = mapPlannerFrontend({ start: "pnpm dev", url: "http://127.0.0.1:{port}/", criteria: [1,3] }, 3, 2) as { criteria: number[] };
     expect(mapped.criteria).toEqual([3,5]);
