@@ -342,6 +342,42 @@ jobs:
           mkdir -p "$RUNNER_TEMP/m1-in"
           cp "$d/SPEC.md" "$d/source-scope.json" "$RUNNER_TEMP/m1-in/"
           cp "$d/SPEC.md" "$d/source-scope.json" "$EV/"
+      - name: Generate and verify candidate execution payload
+        env:
+          IN_SCOPE: ${{ needs.preflight.outputs.source_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/m1-in"
+          python3 -I - "$d/SPEC.md" "$d/source-scope.json" "$d/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE" <<'PY'
+          import hashlib, json, pathlib, sys
+          spec_path = pathlib.Path(sys.argv[1]); scope_path = pathlib.Path(sys.argv[2]); out = pathlib.Path(sys.argv[3])
+          expected_spec, expected_scope = sys.argv[4], sys.argv[5]
+          spec = spec_path.read_bytes(); scope_bytes = scope_path.read_bytes()
+          if hashlib.sha256(spec).hexdigest() != expected_spec: sys.exit("SPEC SHA256 mismatch")
+          if hashlib.sha256(scope_bytes).hexdigest() != expected_scope: sys.exit("source-scope SHA256 mismatch")
+          scope = json.loads(scope_bytes)
+          if scope.get("task", "").encode() != spec: sys.exit("scope task differs from verbatim SPEC.md")
+          changes = scope.get("changes")
+          if not isinstance(changes, dict) or not changes or any(v != "A" for v in changes.values()): sys.exit("scope changes must be a non-empty map of additions")
+          paths = sorted(changes)
+          marker = b"\n\n## Operator-authorized permitted files\n\n"
+          section = marker + b"You may create only these repository paths; this list is generated from and exactly matches the enforced source-scope allowlist.\n\n"
+          section += b"".join(("- " + p + "\n").encode() for p in paths)
+          payload = spec + section
+          out.write_bytes(payload)
+          if payload[:len(spec)] != spec: sys.exit("spec prefix was modified")
+          suffix = payload[len(spec):]
+          communicated = [line[2:].decode() for line in suffix.splitlines() if line.startswith(b"- ")]
+          if communicated != paths: sys.exit("communicated paths differ from enforced scope")
+          print("spec_sha256=" + hashlib.sha256(spec).hexdigest())
+          print("execution_payload_sha256=" + hashlib.sha256(payload).hexdigest())
+          print("source_scope_sha256=" + hashlib.sha256(scope_bytes).hexdigest())
+          print("permitted_paths=" + str(len(paths)))
+          PY
+          echo "M1_SPEC_SHA256=$(sha256sum "$d/SPEC.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "M1_EXECUTION_PAYLOAD_SHA256=$(sha256sum "$d/execution-task.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "M1_SOURCE_SCOPE_SHA256=$(sha256sum "$d/source-scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          cp "$d/execution-task.md" "$EV/"
       - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
         run: |
           set -euo pipefail
@@ -402,7 +438,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/validate-runs"
           # A deliberately invalid key and a cap below one request's reservation: the guard must refuse before any request.
           env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=m1-dummy \
-            "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
+            "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
             --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
             --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
             --no-browser-review --record-exchanges "$RUNNER_TEMP/validate-exchanges.json" \
@@ -453,7 +489,7 @@ jobs:
           # Claude-1 M1 decisions: record every provider exchange (bodies only) into the scanned evidence directory, outside the repo and workspace; no browser review (the byte reservation is proven for text/JSON only).
           # Both are restated on resume: the recorder continues only the same stored path, and --no-browser-review matters if planning had not finished.
           runopts=(--no-browser-review --record-exchanges "$EV/exchanges.json")
-          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"
+          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"
                  --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
           if [[ "$INTERRUPT" -gt 0 ]]; then
             controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
@@ -501,7 +537,9 @@ jobs:
             "candidate": {"sha": os.environ["IN_SHA"], "tree": os.environ["IN_TREE"], "tarballSha256": os.environ["TGZ_SHA256"]},
             "installed": (ev / "install.txt").read_text() if (ev / "install.txt").is_file() else None,
             "buildStamps": load(ev / "build-stamp.json"),
-            "spec": {"path": ".github/m1/ledgerline/SPEC.md", "sha256": os.environ["SPEC_SHA256"]},
+            "spec": {"path": ".github/m1/ledgerline/SPEC.md", "sha256": os.environ["M1_SPEC_SHA256"]},
+            "executionPayload": {"path": "execution-task.md", "sha256": os.environ["M1_EXECUTION_PAYLOAD_SHA256"]},
+            "sourceScopeSha256": os.environ["M1_SOURCE_SCOPE_SHA256"],
             "sourceScopeSha256": os.environ["SCOPE_SHA256"],
             "testApp": {"repo": os.environ["TEST_APP"], "base": os.environ["TEST_APP_BASE"]},
             "model": os.environ["MODEL"], "prices": {"input": os.environ["PRICE_INPUT"], "cached": os.environ["PRICE_CACHED"], "output": os.environ["PRICE_OUTPUT"]},
