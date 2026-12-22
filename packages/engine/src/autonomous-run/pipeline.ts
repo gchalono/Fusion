@@ -33,7 +33,7 @@ import {
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
-import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
@@ -1282,9 +1282,14 @@ class AutonomousRun {
       return;
     }
     await this.enter("planning");
-    const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
+    const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
+    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
+      // Claude-3 R-06: operator IDs occupy the first positions even after F2
+      // appends planner review obligations. Never map browser IDs by position
+      // in the planner-authored acceptance list.
+      const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
       let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
@@ -1303,9 +1308,6 @@ class AutonomousRun {
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
       this.state.plan.acceptanceCriteria = [...operator, ...planner, ...STANDARD_CRITERIA];
-      // R-06 frontend criterion mapping belongs exclusively to Claude-3.
-      // Refuse ambiguity until their reviewed mapping can be integrated.
-      if (this.state.plan.frontend) throw new RunFailure("frontend criterion identity requires Claude-3 R-06 integration", "failed", false);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
         : this.state.plan.verifyCommand !== undefined ? "planner"
@@ -1314,10 +1316,11 @@ class AutonomousRun {
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview });
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, operator.length);
       if (frontend) {
         this.refuseUnrunnableFrontend(frontend);
         this.state.frontend = frontend;
+        if (frontend.criteriaFallback) await this.emit("browser-criteria-fallback", frontend.criteriaFallback);
         await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
           ? `frontend declared but browser review is off: ${frontend.disabledReason}`
           : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence in the sandboxed browser`);
