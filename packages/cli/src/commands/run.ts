@@ -309,7 +309,7 @@ export function runDiscoveryCommand(argv: string[], root = defaultRunsRoot()): n
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--json") json = true;
-    else if (arg === "--quiet") { /* the top-level CLI forwards this flag; read-only inspection still prints the requested result */ }
+    else if (arg === "--quiet") continue; // Top-level CLI forwards this flag; inspection remains read-only.
     else if (arg === "--runs-dir" && argv[i + 1]) root = argv[++i]!;
     else if (kind === "status" && !runId && !arg.startsWith("-")) runId = arg;
     else {
