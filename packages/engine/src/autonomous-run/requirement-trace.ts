@@ -26,12 +26,14 @@ export function createRequirements(operator: readonly string[], planner: readonl
 
 export function assertRequirementMapping(
   criteria: readonly string[], records: readonly RequirementRecord[], operator: readonly string[],
+  allowOperatorDecisionAmendments = false,
 ): void {
   if (records.length !== criteria.length || records.filter(r => r.source === "operator").length !== operator.length ||
       records.some((r,i) => r.reviewIndex !== i+1 || r.criterion !== criteria[i] ||
         r.source !== (i < operator.length ? "operator" : "planner") ||
         r.id !== id(i < operator.length ? "OP" : "REQ", i < operator.length ? i+1 : i-operator.length+1)) ||
-      operator.some((value,i) => criteria[i] !== value)) {
+      operator.some((value,i) => criteria[i] !== value &&
+        !(allowOperatorDecisionAmendments && criteria[i]?.startsWith(value + " [Operator decision ")))) {
     throw new Error("requirement identity mapping changed; refusal prevents substituting review obligations for operator checks");
   }
 }
