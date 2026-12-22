@@ -18,7 +18,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
-import { isTrivialCommand, ranNoTests } from "./probes.js";
+import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -37,6 +37,8 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
+import { planDiagnostics, planCorrectionPrompt } from "./plan-quality.js";
+import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
@@ -146,6 +148,9 @@ export interface VerificationRecord {
   outputTail: string;
   /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
   noTests?: boolean;
+  evidenceKind?: "tests" | "static" | "operator_custom" | "unsubstantiated";
+  testCountProven?: boolean;
+  evidenceNote?: string;
 }
 
 export interface ReviewRecord {
@@ -191,6 +196,7 @@ export interface RunState {
   inspection?: Pick<RepoInspection, "fileCount" | "isEmpty" | "detectedVerifyCommand" | "detectedInstallCommand" | "languages">;
   plan?: Plan;
   verifyCommand?: string;
+  verifySource?: "operator" | "planner" | "detected";
   installCommand?: string;
   coderStatus?: { status: string; reason?: string };
   verifications: VerificationRecord[];
@@ -258,6 +264,8 @@ export interface RunState {
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
+  /** Stable review obligations; reviewer citations are not independent proof. */
+  requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
   approval?: { tree?: string; diffSha256: string; round: number; at: string };
   /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
@@ -547,7 +555,11 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   if (next.plan) {
     for (const id of alternative.violates) {
       const criterion = next.plan.acceptanceCriteria[id - 1];
-      if (criterion !== undefined) next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+      if (criterion !== undefined) {
+        next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+        if (next.requirements) next.requirements = next.requirements.map(r => r.reviewIndex === id
+          ? { ...r, criterion: next.plan!.acceptanceCriteria[id - 1]! } : r);
+      }
     }
   }
   next.task = `${next.task}\n\n${decisionAmendment(report, decision)}`;
@@ -1274,10 +1286,30 @@ class AutonomousRun {
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
-      this.state.plan = parsePlan(result.text, this.state.task);
-      const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
-      this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
+      let proposed = parsePlan(result.text, this.state.task);
+      let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
+      if (problems.length) {
+        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
+        const corrected = await this.turn(planner, planCorrectionPrompt(problems, this.state.task));
+        proposed = parsePlan(corrected.text, this.state.task);
+        problems = planDiagnostics(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length);
+        if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
+      }
+      this.state.plan = proposed;
+      const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+      const planner = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
+      if (!planner.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
+      this.state.requirements = createRequirements(operator, planner);
+      // The operator's checks are fixed at the front, and the planner may only
+      // ADD review obligations. They can never replace or relax operator checks.
+      this.state.plan.acceptanceCriteria = [...operator, ...planner, ...STANDARD_CRITERIA];
+      // R-06 frontend criterion mapping belongs exclusively to Claude-3.
+      // Refuse ambiguity until their reviewed mapping can be integrated.
+      if (this.state.plan.frontend) throw new RunFailure("frontend criterion identity requires Claude-3 R-06 integration", "failed", false);
       // Operator flags win, then the planner's choice, then deterministic detection.
+      this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
+        : this.state.plan.verifyCommand !== undefined ? "planner"
+        : inspection.detectedVerifyCommand !== undefined ? "detected" : undefined;
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
@@ -1453,11 +1485,14 @@ class AutonomousRun {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
     });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, operatorVerifierAuthorized(this.state.verifySource, this.options.verifyCommand !== undefined));
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
-      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      passed: evidence.passed, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${evidence.reason ? "\n[fn run] " + evidence.reason : ""}`,
+      evidenceKind: evidence.kind, testCountProven: evidence.testCountProven,
+      ...(evidence.reason ? { evidenceNote: evidence.reason } : {}),
       ...(noTests ? { noTests: true } : {}),
     };
     return { record, result };
@@ -1471,6 +1506,7 @@ class AutonomousRun {
       this.state.installCommand ??= inspection.detectedInstallCommand;
       await this.rejectTrivialVerifyCommand();
       if (!this.state.verifyCommand) return undefined;
+      this.state.verifySource ??= "detected";
       await this.emit("verify-detected", this.state.verifyCommand);
     }
     await this.maybeInstall(ws);
@@ -1671,7 +1707,8 @@ class AutonomousRun {
         this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
         this.state.pendingDecision = undefined;
       } else {
-        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) };
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) +
+          (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
       }
       await this.save();
     }
@@ -1725,6 +1762,9 @@ class AutonomousRun {
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
       });
+      if (this.state.requirements) {
+        this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
+      }
       // Escalations judged by this round get its final disposition: "tradeoff_required" when it pauses, else the recorded verdict.
       const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
       const settle = (disposition: string) => noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
@@ -1847,6 +1887,7 @@ class AutonomousRun {
       throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
     }
     this.state.behaviorEvidence = await this.requireBehavior(ws, tree);
+    if (this.state.requirements) this.state.requirements = withOperatorProof(this.state.requirements, tree);
     this.state.approval = { tree, diffSha256: fingerprint, round, at: new Date().toISOString() };
   }
 
@@ -1871,7 +1912,7 @@ class AutonomousRun {
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
     const testsText = verification
-      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
+      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
     const lastDifferential = this.state.differentials?.at(-1);
     const differentialText = this.state.differential?.disabledReason
@@ -1908,7 +1949,11 @@ class AutonomousRun {
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
+      const legend = this.state.requirements?.length
+        ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
+          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
+        : "";
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${legend}${assessment}${browserText}`);
       const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
@@ -2069,13 +2114,22 @@ class AutonomousRun {
     if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
+    const authoritative = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+    const reviewable = criteria.slice(0, end);
+    try {
+      if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));
+      else if (reviewable.length !== authoritative.length || authoritative.some((c,i) => reviewable[i] !== c))
+        throw new Error("legacy criteria do not match operator checks");
+    } catch (error) {
+      throw new RunFailure(`unmapped or substituted requirement identity: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
     // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
     const runsRoot = dirname(this.runDir);
     const policy = this.state.scopeDigest!;
     try {
       // Only a candidate result is a verdict; an inconclusive observation, invalid operator material or an unbuildable dependency environment leaves the tree's challenge pending for replay.
       return await judgeBehavior(runsRoot, policy, tree, this.state.runId, (challenge) =>
-        observeBehavior(ws, tree, this.options.sourceScope!, policy, criteria.slice(0,end), () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments()));
+        observeBehavior(ws, tree, this.options.sourceScope!, policy, authoritative, () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments()));
     } catch (error) {
       throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
     }

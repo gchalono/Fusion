@@ -44,13 +44,13 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   lines.push("## Verification (run by the controller, not the coding agent)", "");
   if (state.verifications.length === 0) lines.push("No automated verification command was available.");
   for (const v of state.verifications) {
-    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s`);
+    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}${v.evidenceNote ? ` (${v.evidenceNote})` : ""}`);
   }
   // FNXC:AutonomousRunDelivery 2026-12-21-19:12: the gating re-run on a clean checkout of the delivery commit, and the ignored inputs it excluded (Codex acceptance F2).
   const clean = state.cleanVerification;
   if (clean) {
     const v = clean.record;
-    lines.push(`- clean checkout of commit \`${clean.commit.slice(0, 12)}\` (base + approved patch, no ignored or untracked files${clean.install ? `; install re-run: \`${clean.install.command}\` → exit ${clean.install.timedOut ? "timeout" : clean.install.exitCode}` : ""}): \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s`);
+    lines.push(`- clean checkout of commit \`${clean.commit.slice(0, 12)}\` (base + approved patch, no ignored or untracked files${clean.install ? `; install re-run: \`${clean.install.command}\` → exit ${clean.install.timedOut ? "timeout" : clean.install.exitCode}` : ""}): \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}`);
     const more = clean.excluded.truncated ? " (list truncated)" : "";
     if (clean.excluded.other.length) lines.push(`- excluded inputs: ignored files present in the workspace, not delivered and absent from the clean checkout${more}: ${clean.excluded.other.map((p) => `\`${p}\``).join(", ")}`);
     if (clean.excluded.generated.length) lines.push(`- excluded generated artifacts (not delivered; ${clean.install ? "rebuilt by the install command in the clean checkout" : "not rebuilt: no install command"})${more}: ${clean.excluded.generated.map((p) => `\`${p}\``).join(", ")}`);
@@ -93,6 +93,18 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("## Stagnation", "", `- **${state.stagnation.kind}** in the ${state.stagnation.phase} loop: ${state.stagnation.message}`, ...state.stagnation.evidence.map((e) => `  - ${e}`), "");
   }
 
+  if (state.requirements?.length) {
+    lines.push("## Requirement traceability (operator proof versus reviewer assessment)", "");
+    lines.push("| Stable ID | Origin | Review index | Requirement | Latest review | Independent proof |", "|---|---|---:|---|---|---|");
+    const safe = (v: string) => v.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").slice(0, 280);
+    for (const r of state.requirements) {
+      const reviewer = r.review ? `${r.review.met ? "met" : "unmet"} (round ${r.review.round}): ${safe(r.review.evidence || "no citation")}` : "not assessed";
+      const proof = r.controllerProof && state.approval?.tree === r.controllerProof.tree && state.behaviorEvidence?.tree === r.controllerProof.tree
+        ? `operator behavior on \`${r.controllerProof.tree.slice(0, 12)}\`` : "not independently proven by the operator contract";
+      lines.push(`| ${r.id} | ${r.source} | ${r.reviewIndex} | ${safe(r.criterion)} | ${reviewer} | ${proof} |`);
+    }
+    lines.push("", "Reviewer comments and citations describe model assessments; they are not independent controller-observed proof. Successful whole-suite verification is project-level context, not a per-requirement proof unless separately linked.", "");
+  }
   lines.push("## Independent review", "");
   // FNXC:AutonomousRunSandbox 2026-12-21-19:14: the report states how reviewer reproductions were isolated, including an operator's opt-in to run them unsandboxed.
   const sb = state.commandSandbox;

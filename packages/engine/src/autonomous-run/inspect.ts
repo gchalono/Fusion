@@ -19,6 +19,8 @@ export interface RepoInspection {
   detectedVerifyCommand?: string;
   detectedInstallCommand?: string;
   isEmpty: boolean;
+  /** Small, deterministic index of entry points and workspace relationships. */
+  architectureHints?: string[];
 }
 
 async function walk(root: string, dir: string, out: string[], limit: number): Promise<boolean> {
@@ -28,7 +30,22 @@ async function walk(root: string, dir: string, out: string[], limit: number): Pr
   } catch {
     return false;
   }
-  entries.sort((a, b) => a.name.localeCompare(b.name));
+  // Important root configuration and entry-point packages must not disappear
+  // behind a 400-file alphabetically earlier generated or fixture subtree.
+  const priority = (entry: (typeof entries)[number]): number => {
+    if (entry.isFile()) {
+      if (dir === root && (MANIFESTS.includes(entry.name) || /^(?:pnpm-lock\.yaml|yarn\.lock|package-lock\.json|README(?:\.\w+)?|bun\.lockb?)$/i.test(entry.name) ||
+          /^(?:pnpm-workspace\.yaml|turbo\.json|nx\.json|vitest\.config\.[^.]+|jest\.config\.[^.]+|pytest\.ini|tox\.ini|tsconfig(?:\.[^.]+)?\.json|go\.work)$/i.test(entry.name))) return 0;
+      if (/^(?:index|main|app|server|cli|test_[^.]+|[^.]+\.test|[^.]+\.spec)\./i.test(entry.name)) return 1;
+      return 3;
+    }
+    if (entry.isDirectory()) {
+      if (/^(?:src|lib|packages|apps|services|cmd|internal|tests|test|__tests__|integration|api)$/i.test(entry.name)) return 2;
+      return 4;
+    }
+    return 5;
+  };
+  entries.sort((a, b) => priority(a) - priority(b) || a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (out.length >= limit) return true;
     const full = join(dir, entry.name);
@@ -105,6 +122,23 @@ export async function inspectRepository(dir: string, fileLimit = 400): Promise<R
     languages[ext] = (languages[ext] ?? 0) + 1;
   }
   const detected = detectCommands(files, manifests);
+  const hints: string[] = [];
+  const pkg = manifests["package.json"];
+  if (pkg) {
+    try {
+      const data = JSON.parse(pkg) as { workspaces?: string[] | { packages?: string[] }; main?: string; bin?: string | Record<string,string>; exports?: unknown };
+      const spaces = Array.isArray(data.workspaces) ? data.workspaces : data.workspaces?.packages;
+      if (spaces?.length) hints.push("Workspace packages: " + spaces.slice(0, 8).join(", "));
+      if (typeof data.main === "string") hints.push("Package entry: " + data.main);
+      if (typeof data.bin === "string") hints.push("CLI entry: " + data.bin);
+      else if (data.bin && typeof data.bin === "object") hints.push("CLI commands: " + Object.keys(data.bin).slice(0, 8).join(", "));
+      if (data.exports !== undefined) hints.push("Package exposes public exports; check downstream import compatibility");
+    } catch { /* malformed manifests are handled by the package manager and planner */ }
+  }
+  const entrypoints = files.filter(x => /(?:^|\/)(?:index|main|app|server|cli)\.(?:tsx?|jsx?|py|go|rs)$/.test(x)).slice(0, 6);
+  if (entrypoints.length) hints.push("Entry points: " + entrypoints.join(", "));
+  const tests = files.filter(x => /(?:^|\/)(?:__tests__|tests?|integration)\/|(?:\.test|\.spec)\.[jt]sx?$|(?:^|\/)test_.*\.py$/.test(x)).slice(0, 6);
+  if (tests.length) hints.push("Test surface: " + tests.join(", "));
   return {
     fileCount: files.length,
     files,
@@ -115,6 +149,7 @@ export async function inspectRepository(dir: string, fileLimit = 400): Promise<R
     detectedVerifyCommand: detected.verify,
     detectedInstallCommand: detected.install,
     isEmpty: files.length === 0,
+    architectureHints: hints.slice(0, 8),
   };
 }
 
@@ -126,6 +161,7 @@ export function formatInspection(inspection: RepoInspection): string {
   ];
   if (inspection.files.length > 200) lines.push(`  ... ${inspection.files.length - 200} more`);
   for (const [name, text] of Object.entries(inspection.manifests)) lines.push("", `--- ${name} ---`, text);
+  if (inspection.architectureHints?.length) lines.push("", "Architecture hints:", ...inspection.architectureHints.map(x => "  " + x));
   if (inspection.readme) lines.push("", "--- README (excerpt) ---", inspection.readme);
   if (inspection.detectedVerifyCommand) lines.push("", `Detected test command: ${inspection.detectedVerifyCommand}`);
   return lines.join("\n");
