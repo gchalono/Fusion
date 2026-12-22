@@ -8,11 +8,11 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fake-openai-server.js";
+import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { createRoleAgent } from "../../agents.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
+import { CALC, CALC_CRITERIA, CALC_FIXED, CALC_README, CALC_SEED, CALC_TASK, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
-type Role = "planner" | "coder" | "reviewer" | "summarizer";
 type Step = FakeTurn | "CRASH";
 type Scripts = Partial<Record<Role, Step[]>>;
 const [scenario, scratch, phase] = process.argv.slice(2) as [string, string, "first" | "resume"];
@@ -20,28 +20,16 @@ const [scenario, scratch, phase] = process.argv.slice(2) as [string, string, "fi
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.com", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.com" } }).trim();
 
-function roleOf(request: FakeRequest): Role {
-  const system = JSON.stringify(request.messages.find((m) => m.role === "system" || m.role === "developer") ?? "");
-  if (system.includes("planning agent")) return "planner";
-  if (system.includes("review agent")) return "reviewer";
-  if (system.includes("context summarization assistant")) return "summarizer";
-  return "coder";
-}
 
-const CALC = "def add(a, b):\n    return a + b\n";
-const CALC_FIXED = `${CALC}\n\ndef subtract(a, b):\n    return a - b\n`;
-const TEST = "import unittest\nfrom calc import add, subtract\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_subtract(self):\n        self.assertEqual(subtract(5, 3), 2)\n";
-const README = "# Calculator\n\n```python\nfrom calc import subtract\nsubtract(5, 3)  # 2\n```\n";
-const TASK = "Add a subtract(a, b) function to the calculator with unit tests, and document usage in README.md.";
+const TEST = CALC_TEST;
+const README = CALC_README;
+const TASK = CALC_TASK;
 const FINDING = "README.md does not document subtract usage";
-const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
-const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
-const say = (text: string): FakeTurn => ({ text });
 const done = say("Implemented subtract with tests and docs.\nSTATUS: DONE");
 const plan = (verifyCommand: string): FakeTurn => say("```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract", "Add tests", "Document usage"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential: null }) + "\n```");
-const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => say("```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```");
+const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => say("```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```");
 const UNITTEST = "python3 -m unittest discover -v";
-const writeAll = [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), write("README.md", README)];
+const writeAll = [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", README)];
 
 interface RecoveryScenario {
   first: Scripts;
@@ -50,6 +38,8 @@ interface RecoveryScenario {
   resumeOptions?: Partial<AutonomousRunOptions>;
   /** Kill the first phase when an emitted event (`type:message`) starts with this. */
   crashOnEvent?: string;
+  /** Which occurrence of `crashOnEvent` kills the phase (default 1). */
+  crashOnEventNth?: number;
   /** Edit the workspace by hand between the crash and the resume. */
   tamper?: boolean;
   /** The first coder turn ends with a provider error (as after Pi's retries gave up); the first phase then finishes on its own instead of crashing. */
@@ -58,33 +48,35 @@ interface RecoveryScenario {
   mutateCrashed?: (state: Record<string, unknown>) => void;
 }
 
-// Kills the driver from inside the verification command, once (the marker lives outside the workspace so it cannot dirty the diff).
-const crashingVerify = `test -e "${join(scratch, "verify-crashed")}" || { touch "${join(scratch, "verify-crashed")}"; kill -9 ${process.pid}; sleep 2; }; ${UNITTEST}`;
-
-// Kills the driver during the second verification (the first repair's result), once; the marker and counter live outside the workspace.
-const crashingSecondVerify = `n=$(cat "${join(scratch, "verify-count")}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${join(scratch, "verify-count")}"; if [ $n -eq 2 ]; then kill -9 ${process.pid}; sleep 2; fi; ${UNITTEST}`;
 const CALC_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
 
 const scenarios: Record<string, RecoveryScenario> = {
   // FNXC:AutonomousRunStagnation 2026-12-21-10:09: repair attempts survive a crash: a coder that never changes the failing patch stalls after the same number of repairs as without the crash.
   "repair-stall": {
-    first: { planner: [plan(crashingSecondVerify)], coder: [write("calc.py", CALC_BUGGY), write("test_calc.py", TEST), done, say("Looks fine to me.\nSTATUS: DONE")] },
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), done, say("Looks fine to me.\nSTATUS: DONE")] },
     resume: { coder: [say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE")] },
     options: { maxRepairIterations: 3 },
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-22-01:05:
+    Verification now runs in the command sandbox's own PID namespace, so a verify command can no longer signal the controller; the crash is the controller's own kill at the start of the second verification (after the first repair), which leaves the same durable state: one failed verification recorded and a repair in flight.
+    */
+    crashOnEvent: "phase:verifying",
+    crashOnEventNth: 2,
   },
   // Killed mid coder turn: calc.py is on disk, the rest is not.
   coding: {
-    first: { planner: [plan(UNITTEST)], coder: [write("calc.py", CALC_FIXED), "CRASH"] },
-    resume: { coder: [write("test_calc.py", TEST), write("README.md", README), done], reviewer: [verdict("approve")] },
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), "CRASH"] },
+    resume: { coder: [writeFile("test_calc.py", TEST), writeFile("README.md", README), done], reviewer: [verdict("approve")] },
   },
   // Killed while the verification command runs, after the coder finished.
   verification: {
-    first: { planner: [plan(crashingVerify)], coder: [...writeAll, done] },
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
     resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "phase:verifying",
   },
   // Killed during the round-2 review: round 1 asked for docs and the coder added them.
   review: {
-    first: { planner: [plan(UNITTEST)], coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), done, write("README.md", README), done], reviewer: [verdict("revise", [FINDING]), "CRASH"] },
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), done, writeFile("README.md", README), done], reviewer: [verdict("revise", [FINDING]), "CRASH"] },
     resume: { reviewer: [verdict("approve")] },
     options: { maxReviewRounds: 2 },
     resumeOptions: { thinkingLevel: "high" },
@@ -99,7 +91,7 @@ const scenarios: Record<string, RecoveryScenario> = {
   compaction: {
     first: {
       planner: [plan(UNITTEST)],
-      coder: [...writeAll, ..."abcdef".split("").map((c) => bash(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20, cached_tokens: 110000 } }],
+      coder: [...writeAll, ..."abcdef".split("").map((c) => worker(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20, cached_tokens: 110000 } }],
       // FNXC:AutonomousRunBudget 2026-12-21-19:58: 110k of the reported 120k prompt tokens are cache hits, so the billed cost stays within the request's reservation (an actual cost above it is a spending-guard overrun that stops the run).
       summarizer: ["CRASH"],
     },
@@ -155,8 +147,7 @@ if (phase === "first") {
   const seed = join(scratch, "seed");
   mkdirSync(seed, { recursive: true });
   git(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "calc.py"), CALC);
-  writeFileSync(join(seed, "test_calc.py"), "import unittest\nfrom calc import add\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n");
+  for (const [file, content] of Object.entries(CALC_SEED)) writeFileSync(join(seed, file), content);
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", remote, "main");
@@ -172,20 +163,19 @@ const server = await startFakeOpenAIServer((request) => {
   if (step === "CRASH") process.kill(process.pid, "SIGKILL");
   return step === "CRASH" ? undefined : step;
 });
-mkdirSync(join(process.env.HOME!, ".fusion"), { recursive: true });
-writeFileSync(join(process.env.HOME!, ".fusion", "settings.json"), JSON.stringify({
-  customProviders: [{ id: "fake", name: "fake", apiType: "openai-compatible", baseUrl: server.baseUrl, apiKey: "offline", models: [{ id: "scripted", name: "scripted", contextWindow: 64000, maxTokens: 4096 }] }],
-}));
+routeControllerToFake(server.baseUrl);
 
 const events: string[] = [];
+let crashSightings = 0;
 const common: AutonomousRunOptions = {
   repo: remote,
   task: TASK,
   runsRoot,
-  models: { planner: { provider: "fake", modelId: "scripted" }, coder: { provider: "fake", modelId: "scripted" }, reviewer: { provider: "fake", modelId: "scripted" } },
+  models: OFFLINE_MODELS,
+  sourceScope: calcScope(git(remote, "rev-parse", "main"), Object.keys(CALC_SEED)),
   plannerTurnTimeoutMs: 60_000,
   coderTurnTimeoutMs: 60_000,
-  budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000, ledgerPath, ledgerCeilingUsd: 2 },
+  budget: { maxCostUsd: 1, pricing: OFFLINE_PRICING, maxOutputTokensPerCall: 4000, ledgerPath, ledgerCeilingUsd: 2 },
   ...selected.options,
   ...(selected.providerErrorOnce && phase === "first"
     ? {
@@ -199,7 +189,7 @@ const common: AutonomousRunOptions = {
   onEvent: (event) => {
     const line = `${event.type}:${event.message}`;
     events.push(line);
-    if (phase === "first" && selected.crashOnEvent && line.startsWith(selected.crashOnEvent)) process.kill(process.pid, "SIGKILL");
+    if (phase === "first" && selected.crashOnEvent && line.startsWith(selected.crashOnEvent) && ++crashSightings === (selected.crashOnEventNth ?? 1)) process.kill(process.pid, "SIGKILL");
   },
 };
 
