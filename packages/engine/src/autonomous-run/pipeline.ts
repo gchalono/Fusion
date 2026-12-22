@@ -35,6 +35,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { executionMetrics, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -196,6 +197,8 @@ export interface RunState {
   outcome?: RunOutcome;
   failureReason?: string;
   usage: Record<AgentRole, UsageTotals>;
+  /** Redacted per-turn stage counters; optional for legacy saved runs. */
+  turns?: TurnMetric[];
   models: Partial<Record<AgentRole, string>>;
   budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
   durationMs?: number;
@@ -866,8 +869,13 @@ class AutonomousRun {
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
     this.clampToDeadline(1);
     const before = agent.usage();
+    const startedAt = Date.now();
     const result = await agent.prompt(prompt);
     this.addUsage(agent, before);
+    // Controller-owned phase and numeric counters only; never serialize prompts or model text.
+    (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
+      wallMs: Math.max(0, Date.now() - startedAt), error: Boolean(result.error),
+      ...usageDelta(before, agent.usage()), });
     await this.save();
     // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
     // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
@@ -987,6 +995,8 @@ class AutonomousRun {
     }
     const reportPath = join(this.runDir, "report.md");
     await writeFile(reportPath, renderReport(this.state));
+    // Numeric-only machine-readable export complements the existing human-readable usage report.
+    await writeFile(join(this.runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(this.state), null, 2)}\n`);
     await this.emit("report", reportPath);
     return { state: this.state, reportPath };
   }
