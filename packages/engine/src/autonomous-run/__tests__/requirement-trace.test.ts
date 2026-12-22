@@ -36,6 +36,10 @@ describe("stable operator and planner requirement identity", () => {
     expect(() => assertRequirementMapping([amendment, operator[1]!, ...planner], records, ["different original", operator[1]!], true)).toThrow();
   });
 
+  it("refuses 25 planner obligations before an unbounded reviewer prompt can be constructed", () => {
+    expect(() => createRequirements(operator, Array.from({ length: 25 }, (_, i) => `criterion ${i}`))).toThrow(/24-item/);
+  });
+
   it("preserves frontend obligation identity after operator checks are prepended", () => {
     const mapped = mapPlannerFrontend({ start: "pnpm dev", url: "http://127.0.0.1:{port}/", criteria: [1,3] }, 3, 2) as { criteria: number[] };
     expect(mapped.criteria).toEqual([3,5]);
