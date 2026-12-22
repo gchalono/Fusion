@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
-import { browserToolingProblem, enforceBrowserEvidence, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
+import { browserToolingProblem, enforceBrowserEvidence, frontendCriteriaGuide, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, STANDARD_CRITERIA, type ReviewVerdict } from "../prompts.js";
 
@@ -22,9 +22,12 @@ const entry = (args: string[], exit: number | null = 0): BrowserLogEntry => ({ a
 const URL_ = "http://127.0.0.1:4555/index.html";
 
 describe("frontend declaration", () => {
-  it("accepts a local start command and URL and keeps only valid criterion ids", () => {
-    expect(parseFrontendSpec({ start: " npm run dev -- --port {port} ", url: "http://localhost:{port}/app", criteria: [1, 2, 2, 9, 0, "x"] }, 3))
+  // FNXC:AutonomousRunBrowser 2026-12-22-10:01: R-06 replaced the silent drop of invalid ids with whole-list rejection (callers fail closed).
+  it("accepts a local start command and URL and a criterion id list only when every id is valid", () => {
+    expect(parseFrontendSpec({ start: " npm run dev -- --port {port} ", url: "http://localhost:{port}/app", criteria: [1, 2, 2] }, 3))
       .toEqual({ start: "npm run dev -- --port {port}", url: "http://localhost:{port}/app", criteria: [1, 2] });
+    expect(parseFrontendSpec({ start: "x", url: "http://localhost:{port}/", criteria: [1, 2, 2, 9, 0, "x"] }, 3))
+      .toEqual({ start: "x", url: "http://localhost:{port}/", criteria: [], criteriaRejected: true });
   });
 
   it("rejects remote URLs, missing start commands and non-objects", () => {
@@ -41,18 +44,18 @@ describe("frontend declaration", () => {
   it("adds the frontend criterion only when a browser review will actually run", () => {
     const plan = () => parsePlan("```json\n" + JSON.stringify({ title: "t", acceptanceCriteria: ["form works"], frontend: { start: "serve {port}", url: "http://127.0.0.1:{port}/", criteria: [1] } }) + "\n```", "task");
     const probe = plan();
-    const active = setupFrontend(probe, {});
+    const active = setupFrontend(probe, {}, 1);
     expect(probe.acceptanceCriteria.at(-1)).toBe(FRONTEND_CRITERION);
     expect(active).toMatchObject({ criteria: [1, probe.acceptanceCriteria.length], standardCriterion: probe.acceptanceCriteria.length });
     for (const [options, reason] of [[{ browserReview: false }, "--no-browser-review"], [{ reviewMode: "static" as const }, "static review"], [{ skipReview: true }, "review is disabled"]] as const) {
       const p = plan();
-      const state = setupFrontend(p, options);
+      const state = setupFrontend(p, options, 1);
       expect(state?.disabledReason).toContain(reason);
       expect(p.acceptanceCriteria).not.toContain(FRONTEND_CRITERION);
     }
     const invalid = parsePlan("```json\n" + JSON.stringify({ title: "t", frontend: { start: "x", url: "https://example.com" } }) + "\n```", "task");
-    expect(setupFrontend(invalid, {})?.disabledReason).toMatch(/invalid/);
-    expect(setupFrontend(parsePlan("```json\n{\"title\":\"t\",\"frontend\":null}\n```", "task"), {})).toBeUndefined();
+    expect(setupFrontend(invalid, {}, 1)?.disabledReason).toMatch(/invalid/);
+    expect(setupFrontend(parsePlan("```json\n{\"title\":\"t\",\"frontend\":null}\n```", "task"), {}, 1)).toBeUndefined();
   });
 
   /*
@@ -74,16 +77,28 @@ describe("frontend declaration", () => {
     it("never attaches browser evidence to a standard criterion and never drops an operator criterion for an id from the planner's own list", () => {
       // The planner's own criterion 3 ("The page renders") is the frontend one; after replacement id 3 is the Tests criterion.
       const plan = planned({ criteria: [3] });
-      const state = setupFrontend(plan, {})!;
+      const state = setupFrontend(plan, {}, operator.length)!;
       expect(state.criteria.filter((id) => standardIds.includes(id))).toEqual([]);
       expect(state.criteria).toEqual([1, 2, plan.acceptanceCriteria.length]);
       expect(plan.acceptanceCriteria.at(-1)).toBe(FRONTEND_CRITERION);
+      expect(state.criteriaFallback).toMatch(/not all valid operator criteria/);
+    });
+
+    it("keeps valid operator-criterion ids as declared against the numbered operator list the planner is shown", () => {
+      const plan = planned({ criteria: [2] });
+      const state = setupFrontend(plan, {}, operator.length)!;
+      expect(state.criteria).toEqual([2, plan.acceptanceCriteria.length]);
+      expect(state.spec?.criteria).toEqual([2]);
+      expect(state.criteriaFallback).toBeUndefined();
+      const guide = frontendCriteriaGuide(operator);
+      expect(guide).toContain(`1. ${operator[0]}\n2. ${operator[1]}`);
+      expect(guide).not.toContain(STANDARD_CRITERIA[0]);
     });
 
     it("fails closed to every operator criterion when the declared ids are missing, empty, out of range or malformed", () => {
       for (const frontend of [{}, { criteria: [] }, { criteria: [9] }, { criteria: [1, 0] }, { criteria: [1, "x"] }, { criteria: [1.5] }, { criteria: "1" }]) {
         const plan = planned(frontend);
-        expect(setupFrontend(plan, {})!.criteria, JSON.stringify(frontend)).toEqual([1, 2, plan.acceptanceCriteria.length]);
+        expect(setupFrontend(plan, {}, operator.length)!.criteria, JSON.stringify(frontend)).toEqual([1, 2, plan.acceptanceCriteria.length]);
       }
     });
   });
@@ -94,14 +109,14 @@ describe("frontend declaration", () => {
   */
   it("fails closed for a reviewed frontend without the sandbox, agent-browser or Chromium, and never for the baseline", () => {
     const plan = () => parsePlan("```json\n" + JSON.stringify({ title: "t", acceptanceCriteria: ["form works"], frontend: { start: "serve {port}", url: "http://127.0.0.1:{port}/", criteria: [1] } }) + "\n```", "task");
-    const active = setupFrontend(plan(), {});
+    const active = setupFrontend(plan(), {}, 1);
     for (const problem of ["no verified OS sandbox (unshare: self-test failed)", "no Chromium found", "agent-browser is not available (x)"]) {
       expect(frontendRefusal(active, () => problem)).toMatch(new RegExp(`^frontend declared but browser review cannot run: ${problem.replace(/[()]/g, "\\$&")}\\..*never on the host.*--no-browser-review`));
     }
     expect(frontendRefusal(active, () => undefined)).toBeUndefined();
     let asked = 0;
     for (const options of [{ browserReview: false }, { reviewMode: "static" as const }, { skipReview: true }]) {
-      expect(frontendRefusal(setupFrontend(plan(), options), () => { asked += 1; return "no Chromium found"; })).toBeUndefined();
+      expect(frontendRefusal(setupFrontend(plan(), options, 1), () => { asked += 1; return "no Chromium found"; })).toBeUndefined();
     }
     expect(frontendRefusal(undefined, () => "no Chromium found")).toBeUndefined();
     expect(asked).toBe(0);

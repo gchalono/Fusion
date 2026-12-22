@@ -33,7 +33,7 @@ import {
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
-import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
@@ -1218,9 +1218,12 @@ class AutonomousRun {
       return;
     }
     await this.enter("planning");
-    const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
+    const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
+    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
+      // FNXC:AutonomousRunBrowser 2026-12-22-10:01: R-06 — the planner sees the operator criteria numbered as the reviewer will, so its frontend ids reference that list (setupFrontend validates and fails closed).
+      const operatorCriteria = (this.options.sourceScope?.checks ?? []).map((check) => check.criterion).filter((c): c is string => typeof c === "string");
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)) + (frontendGuide ? frontendCriteriaGuide(operatorCriteria) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       this.state.plan = parsePlan(result.text, this.state.task);
       const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
@@ -1230,10 +1233,11 @@ class AutonomousRun {
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview });
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, criteria.length);
       if (frontend) {
         this.refuseUnrunnableFrontend(frontend);
         this.state.frontend = frontend;
+        if (frontend.criteriaFallback) await this.emit("browser-criteria-fallback", frontend.criteriaFallback);
         await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
           ? `frontend declared but browser review is off: ${frontend.disabledReason}`
           : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence in the sandboxed browser`);

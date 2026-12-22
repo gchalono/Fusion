@@ -25,6 +25,8 @@ export interface FrontendSpec {
   url: string;
   /** 1-based acceptance-criterion ids that are frontend behavior (the controller adds the standard frontend criterion). */
   criteria: number[];
+  /** The planner's id list was missing, empty or not entirely valid operator-criterion ids (see parseFrontendSpec). */
+  criteriaRejected?: true;
 }
 
 export interface BrowserLogEntry {
@@ -58,8 +60,15 @@ export function parseFrontendSpec(raw: unknown, criteriaCount: number): Frontend
   const start = typeof r.start === "string" ? r.start.trim() : "";
   const url = typeof r.url === "string" ? r.url.trim() : "";
   if (!start || !/^https?:\/\/(127\.0\.0\.1|localhost):\{port\}(\/|$)/.test(url)) return undefined;
-  const criteria = Array.isArray(r.criteria) ? [...new Set(r.criteria.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= criteriaCount))] : [];
-  return { start, url, criteria };
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-10:01:
+  R-06 (release blocker): invalid ids were silently dropped, so a frontend criterion could lose its browser-evidence requirement without notice.
+  The id list is accepted only as a whole: a non-empty array of integers within 1..criteriaCount (the operator criteria); otherwise `criteria` is empty and `criteriaRejected` is set so the caller fails closed.
+  */
+  const declared = r.criteria;
+  const valid = Array.isArray(declared) && declared.length > 0
+    && declared.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= criteriaCount);
+  return valid ? { start, url, criteria: [...new Set(declared as number[])] } : { start, url, criteria: [], criteriaRejected: true };
 }
 
 /** Chromium for agent-browser: explicit env first, then Playwright's browser caches (as OpenHands' browser tool does), else agent-browser's own default. */
