@@ -9,8 +9,8 @@ const verification = (iteration: number, output = "AssertionError: Expected: 4, 
   passed: false, outputTail: output,
 });
 const check = (
-  patches = [attempt(), attempt()],
-  runs = [verification(0), verification(1)],
+  patches: Parameters<typeof detectUnchangedFailingRepair>[0] = [attempt(), attempt()],
+  runs: Parameters<typeof detectUnchangedFailingRepair>[1] = [verification(0), verification(1)],
   conflict = false,
 ) => detectUnchangedFailingRepair(patches, runs, conflict);
 

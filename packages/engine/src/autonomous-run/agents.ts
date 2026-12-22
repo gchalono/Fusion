@@ -219,7 +219,7 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
         void Promise.resolve(session.abort()).catch(() => {});
       }
     } else if (event.type === "tool_execution_end") {
-      const started = event.toolCallId && toolStarts.get(event.toolCallId);
+      const started = typeof event.toolCallId === "string" ? toolStarts.get(event.toolCallId) : undefined;
       if (started !== undefined) {
         totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - started);
         toolStarts.delete(event.toolCallId!);
