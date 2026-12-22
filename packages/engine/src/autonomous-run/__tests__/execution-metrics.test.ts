@@ -77,6 +77,12 @@ describe("execution metrics (numeric-only, offline)", () => {
   it("does not serialize task text, evidence, provider prompts or tool output", () => {
     const state = { outcome: "failed", usage: { planner: blank(), coder: blank(), reviewer: blank() },
       verifications: [], reviews: [], task: "PROTECTED TASK TEXT", hiddenFixture: { key: "SECRET" } };
+    // Treat even a hostile/legacy state with unexpected nested fields as untrusted.
+    (state.usage.planner as typeof state.usage.planner & { leakedPrompt: string }).leakedPrompt = "PROTECTED ROLE PROMPT";
+    (state as typeof state & { budget: Record<string, unknown> }).budget = {
+      committedUsd: 0, pendingUsd: 0, reservations: 0, settled: 0, refused: 0,
+      apiKey: "SECRET TOKEN",
+    };
     const result = JSON.stringify(executionMetrics(state));
     expect(result).not.toContain("PROTECTED");
     expect(result).not.toContain("SECRET");
