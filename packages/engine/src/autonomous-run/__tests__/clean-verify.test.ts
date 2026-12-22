@@ -36,6 +36,8 @@ async function run(script: Script, fx: ValueFixture = fixture()) {
   const events: string[] = [];
   const result = await runAutonomousTask({
     repo: remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: script.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-clean-runs-")), runId: script.runId,
+    // FNXC:AutonomousRunVerification 2026-12-22-19:05: the scripted verifier is passed as the operator's --verify-command. A planner-selected custom verifier that exits 0 without recognizable test evidence is unsubstantiated by design (classifyVerification), and this fixture tests the clean-checkout re-run of that verifier, not its provenance.
+    verifyCommand: script.verify,
     isolatePython: false, repoMap: false, browserReview: false, differential: false, push: script.push ?? true,
     agentFactory: async (options) => ({
       role: options.role,

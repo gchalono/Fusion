@@ -45,6 +45,8 @@ async function run(script: { values: string[]; reviews: string[]; verify?: strin
     repoMap: false,
     browserReview: false,
     differential: false,
+    // FNXC:AutonomousRunVerification 2026-12-22-19:05: the scripted verifier is passed as the operator's --verify-command. A planner-selected custom verifier that exits 0 without recognizable test evidence is unsubstantiated by design (classifyVerification), and this fixture tests repair-loop progress, not verifier provenance.
+    verifyCommand: script.verify ?? undefined,
     agentFactory: async (options) => {
       const agent = {
         role: options.role,
