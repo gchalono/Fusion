@@ -512,13 +512,13 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
     else smoke.incomplete.push("375px overflow check");
     const messages = (await query("console", "console", "--json"))?.messages;
     if (Array.isArray(messages)) {
-      const errorsOnly = messages.filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\\.ico/i.test(String(m.text ?? ""))).map((m: { text?: string }) => String(m.text ?? "").slice(0, 300));
+      const errorsOnly = messages.filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\.ico/i.test(String(m.text ?? ""))).map((m: { text?: string }) => String(m.text ?? "").slice(0, 300));
       const blocked = (text: string) => /ERR_BLOCKED_BY_CLIENT|ERR_ACCESS_DENIED|blocked by (the )?(domain )?allow/i.test(text);
       smoke.blockedRequests = errorsOnly.filter(blocked).slice(0, 20);
       smoke.consoleErrors = errorsOnly.filter((t) => !blocked(t)).slice(0, 20);
     } else smoke.incomplete.push("console error check");
     const errors = (await query("errors", "errors", "--json"))?.errors;
-    if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\\n")[0]!.slice(0, 300)).slice(0, 20);
+    if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\n")[0]!.slice(0, 300)).slice(0, 20);
     else smoke.incomplete.push("page error check");
     if (!initial || (await identity()) !== initial) smoke.incomplete.push("final document identity");
     smoke.ok = true;
