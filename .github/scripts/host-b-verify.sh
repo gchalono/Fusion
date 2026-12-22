@@ -34,6 +34,8 @@ if e["PURPOSE"]=="official" and (r.get("official") is not True or not r.get("tre
 if r.get("node")!=e["NODE_VERSION"] or r.get("pnpm")!=e["PNPM_VERSION"]:
  raise SystemExit("Host A toolchain identity mismatch")
 if r.get("workflow",{}).get("repository")!="gchalono/Fusion":raise SystemExit("Foreign receipt")
+if str(r.get("workflow",{}).get("run_id"))!=e.get("GITHUB_RUN_ID"):
+ raise SystemExit("Host A receipt was not produced by this exact workflow run")
 print("PASS Host A receipt, toolchain, exact source and purpose identity")
 PY
 NODE_TAR="node-$NODE_VERSION-linux-x64.tar.xz"
