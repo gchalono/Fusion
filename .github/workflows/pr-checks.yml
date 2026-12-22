@@ -13,9 +13,13 @@ name: PR Checks
 # Everything that used to run here as shards / slow tier / inventory guard is
 # non-blocking and lives in full-suite.yml (push to main).
 
+# FNXC:ReleaseCI 2026-12-22-10:58:
+# The production successor (claude/production-successor) and the codex/* integration bases it stacks on had no CI:
+# this gate only matched PRs into main, so successor PRs (#59, #64-#67) ran nothing. The same four blocking jobs now gate
+# PRs into those bases too. GitHub reads pull_request workflows from the PR merge commit, so the base branch must carry this file.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, claude/production-successor, "codex/**"]
 
 concurrency:
   group: pr-checks-${{ github.ref }}
