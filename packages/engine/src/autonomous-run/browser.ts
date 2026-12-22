@@ -764,15 +764,20 @@ def serve(server, connect):
                 fault("capacity")
                 client.close()
                 continue
-            try:
-                upstream = connect()
-            except OSError:
-                fault("connect")
-                client.close()
-                with active_lock:
-                    active -= 1
-                continue
-            threading.Thread(target=bridge_pipe, args=(client, upstream), daemon=True).start()
+            def handle(peer):
+                global active
+                try:
+                    upstream = connect()
+                except OSError:
+                    fault("connect")
+                    peer.close()
+                    with active_lock:
+                        active -= 1
+                    return
+                bridge_pipe(peer, upstream)
+            # Admit or refuse in the accept loop. Connection establishment must
+            # not stall subsequent admission or the 65th capacity refusal.
+            threading.Thread(target=handle, args=(client,), daemon=True).start()
     worker = threading.Thread(target=loop, daemon=True)
     worker.start()
     return worker
