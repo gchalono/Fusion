@@ -36,6 +36,7 @@ import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { usageProgress } from "./progress.js";
+import { replaceCheckpoint } from "./checkpoint-store.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -461,7 +462,15 @@ export function newRunId(task: string): string {
 }
 
 export async function loadRunState(runDir: string): Promise<RunState> {
-  return JSON.parse(await readFile(join(runDir, "state.json"), "utf8")) as RunState;
+  const path = join(runDir, "state.json");
+  try {
+    const record = JSON.parse(await readFile(path, "utf8")) as RunState;
+    if (!record || typeof record !== "object" || typeof record.runId !== "string" || typeof record.phase !== "string" ||
+        !Array.isArray(record.completedPhases)) throw new Error("invalid checkpoint schema");
+    return record;
+  } catch {
+    throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (the raw parse/error detail is intentionally withheld)`);
+  }
 }
 
 /**
@@ -641,7 +650,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     state.delivery = recordedDelivery;
   }
   if (decision) {
-    await writeFile(join(runDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+    await replaceCheckpoint(join(runDir, "state.json"), state);
     await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
@@ -746,7 +755,7 @@ class AutonomousRun {
 
   private async save(): Promise<void> {
     this.state.updatedAt = new Date().toISOString();
-    await writeFile(join(this.runDir, "state.json"), `${JSON.stringify(this.state, null, 2)}\n`);
+    await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
   }
 
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
