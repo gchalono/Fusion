@@ -45,12 +45,23 @@ function processesIn(ns: string): number[] {
 
 /** Start-command prefix that prints the session's own cgroup and PID namespace, so leftovers are attributed to this session only. */
 const IDENTIFY = "cat /proc/self/cgroup; readlink /proc/self/ns/pid";
-function identity(output: string): { group: string; ns: string } {
-  const group = /\b(w-\d+-[0-9a-f]{12})\b/.exec(output)?.[1];
+function identity(output: string): { group?: string; ns: string } {
+  // cgroup v2 namespaces present 0::/ to the worker, not the host's worker
+  // group. Correlate host PIDs in the actual PID namespace to live host-side
+  // cgroup.procs entries. The isolated process cannot forge this observation.
   const ns = /pid:\[\d+\]/.exec(output)?.[0];
-  expect(group, output).toBeDefined();
   expect(ns, output).toBeDefined();
-  return { group: group!, ns: ns! };
+  const pids = new Set(processesIn(ns!));
+  const groups = workerGroups().filter(dir => /\/w-\d+-[0-9a-f]{12}$/.test(dir));
+  const group = groups.map(dir => {
+    let members = "";
+    try { members = readFileSync(join(dir, "cgroup.procs"), "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return { dir, matches: members.split(/\s+/).some(pid => pids.has(Number(pid))) };
+  }).find(item => item.matches)?.dir.split("/").at(-1);
+  return { group, ns: ns! };
 }
 const groupsNamed = (group: string) => workerGroups().filter((dir) => dir.endsWith(`/${group}`));
 
@@ -108,21 +119,24 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     const started = await box.startApp(30_000);
     expect((await box.agentBrowser(["--session", "t", "open", started.url])).exit).toBe(0);
     const { group, ns } = identity(started.output);
-    expect(groupsNamed(group).length).toBeGreaterThan(0);
+    expect(group, started.output).toBeDefined();
+    expect(groupsNamed(group!).length).toBeGreaterThan(0);
     expect(processesIn(ns).length).toBeGreaterThan(2);
     await box.stop();
     expect(processesIn(ns)).toEqual([]);
-    expect(groupsNamed(group)).toEqual([]);
+    expect(groupsNamed(group!)).toEqual([]);
   });
 
   it("leaves no process and no cgroup behind after an early failure", async () => {
     const { box } = await session(`${IDENTIFY}; sleep 1000 & echo STARTING; exit 3`);
     const failure = await box.startApp(30_000).then(() => "", (error: Error) => error.message);
     expect(failure).toMatch(/the start command exited[\s\S]*STARTING/);
-    const { group, ns } = identity(failure);
+    const { ns } = identity(failure);
     await box.stop();
     expect(processesIn(ns)).toEqual([]);
-    expect(groupsNamed(group)).toEqual([]);
+    // The early-exiting sandbox may already have removed its cgroup before
+    // its error is observed. Demand no orphaned worker group on the host.
+    expect(workerGroups().filter(dir => /\/w-\d+-[0-9a-f]{12}$/.test(dir))).toEqual([]);
   });
 
   it("refuses without a verified sandbox and without Chromium before starting anything", async () => {
