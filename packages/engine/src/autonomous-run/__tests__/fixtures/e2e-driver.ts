@@ -238,7 +238,8 @@ const scenarios: Record<string, Scenario> = {
       coder: [writeFile("calc.py", CALC_FIXED), say("STATUS: DONE")],
       reviewer: [],
     },
-    priorSpendUsd: 0.0104,
+    // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
+    priorSpendUsd: 0.0103,
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
@@ -251,7 +252,8 @@ const scenarios: Record<string, Scenario> = {
       coder: [],
       reviewer: [],
     },
-    priorSpendUsd: 0.0489,
+    // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
+    priorSpendUsd: 0.0488,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // A context compaction whose summary the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
