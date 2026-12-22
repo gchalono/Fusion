@@ -35,7 +35,7 @@ Options:
   --no-review               Skip the independent review
   --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)
   --host-python             Use the worker system Python without a virtual environment
-  --differential <spec.json> Unavailable until a worker driver is supported
+  --differential <spec.json> Operator differential spec run against the base and candidate in the worker sandbox
   --no-differential         Ignore planner-authored differential specs (baseline comparison)
   --no-browser-review       Do not give the reviewer a browser for planner-declared frontends (baseline comparison)
   --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
