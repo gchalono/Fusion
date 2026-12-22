@@ -13,7 +13,7 @@ const tool = (id: string, content: string): Message => ({ role: "tool", tool_cal
 
 describe("context dedupe: realistic synthetic coding transcripts", () => {
   it("keeps independent results and tool-call linkage on successive successful runs", () => {
-    const result = dedupeRepeatedToolOutputs([...base, call("a"), tool("a", big("tests")),
+    const result = dedupeRepeatedToolOutputs<Message>([...base, call("a"), tool("a", big("tests")),
       { role: "assistant", content: "Run the same tests again to confirm." }, call("b"), tool("b", big("tests"))]);
     expect(result.replaced).toBe(1);
     expect(result.messages[3].content).toBe(big("tests"));

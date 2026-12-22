@@ -7,6 +7,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import process from "node:process";
+import console from "node:console";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const tasks = JSON.parse(readFileSync(join(HERE, "tasks.json"), "utf8")).tasks;
