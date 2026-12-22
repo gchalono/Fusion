@@ -224,6 +224,7 @@ describe("browser broker", () => {
     const session: BrowserSandbox = {
       async startApp() { return { url: URL_, port: 4555, output: "" }; },
       async appOutput() { return ""; },
+      async health() { return { ok: true, faults: {} }; },
       async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
       async stop() {},
     };
@@ -365,24 +366,51 @@ describe("browser broker", () => {
     }
   });
 
-  it("records unparseable smoke checks as incomplete and treats network idle as best-effort", async () => {
+  it("fails closed on unreadable document identity and unparseable smoke checks", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-"));
     const calls: string[][] = [];
     try {
       const smoke = await browserSmoke(async (...args) => {
         calls.push(args);
-        if (args[0] === "screenshot") writeFileSync(args[1], "synthetic image");
+        if (args[0] === "screenshot") writeFileSync(args[1]!, "synthetic image");
         return { exit: args[0] === "wait" ? 1 : 0, output: "not JSON" };
       }, URL_, dir);
       expect(smoke.ok).toBe(true);
-      expect(smoke.mobileOverflow).toBeUndefined();
-      expect(smoke.incomplete).toEqual(["375px overflow check", "console error check", "page error check"]);
-      expect(calls.filter(args => args[0] === "eval")).toHaveLength(2);
-      expect(calls.filter(args => args[0] === "console")).toHaveLength(2);
-      expect(calls.filter(args => args[0] === "errors")).toHaveLength(2);
-      expect(smoke.screenshots).toHaveLength(2);
+      expect(smoke.incomplete).toContain("authorized initial URL, redirect or document identity");
+      expect(smoke.incomplete).toContain("375px overflow check");
+      expect(smoke.incomplete).toContain("console error check");
+      expect(smoke.incomplete).toContain("page error check");
+      expect(smoke.incomplete).toContain("final document identity");
       expect(calls.at(-1)).toEqual(["close"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("pins every smoke observation to the authorized document, catching redirects, replacement and pushState", async () => {
+    for (const attack of ["none", "redirect", "replace", "pushState"] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "fn-browser-navigation-"));
+      let reads = 0;
+      const doc = (url: string, origin: number, history: number, redirect = 0) =>
+        JSON.stringify({ success: true, data: { result: JSON.stringify({ url, origin, history, navigation: [{ name: url, start: 0, redirect, type: "navigate" }] }) } });
+      try {
+        const smoke = await browserSmoke(async (...args) => {
+          if (args[0] === "screenshot") writeFileSync(args[1]!, "synthetic");
+          if (args[0] === "eval" && args[1]?.startsWith("JSON.stringify(")) {
+            reads += 1;
+            if (attack === "redirect") return { exit: 0, output: doc(URL_, 100, 1, 1) };
+            if (attack === "replace" && reads > 2) return { exit: 0, output: doc(URL_, 200, 1) };
+            if (attack === "pushState" && reads > 2) return { exit: 0, output: doc(URL_, 100, 2) };
+            return { exit: 0, output: doc(URL_, 100, 1) };
+          }
+          if (args[0] === "eval") return { exit: 0, output: JSON.stringify({ success: true, data: { result: false } }) };
+          if (args[0] === "console") return { exit: 0, output: JSON.stringify({ success: true, data: { messages: [] } }) };
+          if (args[0] === "errors") return { exit: 0, output: JSON.stringify({ success: true, data: { errors: [] } }) };
+          return { exit: 0, output: "" };
+        }, URL_, dir);
+        expect(smoke.ok).toBe(true);
+        if (attack === "none") expect(smoke.incomplete).toEqual([]);
+        else expect(smoke.incomplete.length).toBeGreaterThan(0);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
   });
   it("reports a failed smoke open and still closes the helper session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-fail-"));
