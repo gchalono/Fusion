@@ -632,7 +632,7 @@ Connections are only ever initiated from the browser side; the app side can reac
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
 const RELAY_SOURCE = String.raw`
-import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import errno, json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
     # PID 1 reaps orphans and ends the namespace when the relay ends.
@@ -684,15 +684,21 @@ MAX_ACTIVE = 64
 IDLE_S = 15
 bridge_identity = None
 app_bridge_identity = None
-def fault(kind):
+# FNXC:BrowserEvidenceRelay 2026-12-22-20:20: each fault keeps a bounded diagnostic record (direction, operation, errno; never payload bytes) so a refused review names which side of the forward failed. Diagnostic only: the counters and final health are unchanged.
+fault_detail = []
+MAX_FAULT_DETAIL = 32
+def fault(kind, detail=None):
     with fault_lock:
         faults[kind] += 1
+        if len(fault_detail) < MAX_FAULT_DETAIL:
+            fault_detail.append(dict(detail or {}, kind=kind))
 def status():
     with fault_lock:
         counts = dict(faults)
+        detail = list(fault_detail)
     with active_lock:
         n = active
-    return {"faults": counts, "active": n}
+    return {"faults": counts, "faultDetail": detail, "active": n}
 def pinned_bridge():
     # Never connect by a pathname controlled by the candidate.
     directory, name = os.path.split(cfg["bridge"])
@@ -735,11 +741,13 @@ def bridge_pipe(client, upstream):
                 peer.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-    def move(source, target):
+    def move(source, target, direction):
+        op = "recv"
         try:
             source.settimeout(1)
             target.settimeout(1)
             while not abort.is_set():
+                op = "recv"
                 try:
                     data = source.recv(65536)
                 except socket.timeout:
@@ -754,16 +762,17 @@ def bridge_pipe(client, upstream):
                         pass
                     return
                 last[0] = time.monotonic()
+                op = "send"
                 target.sendall(data)
                 last[0] = time.monotonic()
-        except OSError:
+        except OSError as error:
             if not abort.is_set():
-                fault("pipe")
+                fault("pipe", {"direction": direction, "op": op, "errno": errno.errorcode.get(error.errno or 0, str(error.errno))})
                 stop_pair()
-    worker = threading.Thread(target=move, args=(upstream, client), daemon=True)
+    worker = threading.Thread(target=move, args=(upstream, client, "upstream->client"), daemon=True)
     worker.start()
     try:
-        move(client, upstream)
+        move(client, upstream, "client->upstream")
         worker.join(timeout=IDLE_S + 3)
         if worker.is_alive():
             stop_pair()
@@ -984,7 +993,7 @@ export interface BrowserSandbox {
   startApp(timeoutMs?: number): Promise<{ url: string; port: number; output: string }>;
   /** The app's combined output so far (candidate-controlled text). */
   appOutput(): Promise<string>;
-  health(url: string): Promise<{ ok: boolean; faults: Record<string, number>; error?: string }>;
+  health(url: string): Promise<{ ok: boolean; faults: Record<string, number>; faultDetail?: Array<Record<string, unknown>>; error?: string }>;
   /** Run one agent-browser command (arguments after the program) inside the browser sandbox. */
   agentBrowser(args: string[], timeoutMs?: number): Promise<{ exit: number | null; output: string }>;
   /** End both sessions and confirm that their processes and cgroups are gone; rejects when that cannot be confirmed. */
@@ -1173,7 +1182,13 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
           const counts = side.faults;
           if (counts && typeof counts === "object") for (const [key, value] of Object.entries(counts)) faults[key] = (faults[key] ?? 0) + Number(value);
         }
-        return { ok: a.ok === true && b.ok === true && finalA.ok === true && Object.values(faults).every((n) => n === 0), faults,
+        // FNXC:BrowserEvidenceRelay 2026-12-22-20:20: per-fault detail tagged with the relay that saw it (app = bridge->app forward, browser = browser->bridge forward).
+        const faultDetail: Array<Record<string, unknown>> = [];
+        for (const [relay, side] of [["app", finalA], ["browser", b]] as const) {
+          const detail = (side as { faultDetail?: unknown }).faultDetail;
+          if (Array.isArray(detail)) for (const entry of detail.slice(0, 32)) if (entry && typeof entry === "object") faultDetail.push({ relay, ...(entry as Record<string, unknown>) });
+        }
+        return { ok: a.ok === true && b.ok === true && finalA.ok === true && Object.values(faults).every((n) => n === 0), faults, faultDetail,
           ...((a.error || b.error) ? { error: String(a.error ?? b.error) } : {}) };
       } catch (error) {
         return { ok: false, faults: {}, error: String(error) };

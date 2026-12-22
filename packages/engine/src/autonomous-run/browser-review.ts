@@ -49,6 +49,8 @@ export interface BrowserReviewRecord {
   succeeded: number;
   /** Sum of relay-side fault counters at final health (zero required for approval). */
   bridgeFaults?: Record<string, number>;
+  /** FNXC:BrowserEvidenceRelay 2026-12-22-20:20: bounded per-fault diagnostics (relay, direction, operation, errno), recorded with the refusal. */
+  bridgeFaultDetail?: Array<Record<string, unknown>>;
   /** Criteria the reviewer was asked to back with evidence before the verdict was enforced. */
   evidenceRequested?: number[];
   /** Criteria the controller turned unmet, and why. */
@@ -289,7 +291,7 @@ export async function runBrowserReview(options: {
       const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
         round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
-        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length, bridgeFaults: health.faults,
+        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length, bridgeFaults: health.faults, ...(health.faultDetail?.length ? { bridgeFaultDetail: health.faultDetail } : {}),
         ...(evidenceRequested ? { evidenceRequested } : {}),
         downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
       };
