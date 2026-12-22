@@ -173,13 +173,21 @@ describe("provenance manifest", () => {
   });
 
   it("renders commit trailers that git parses as trailers", async () => {
-    const manifest = await collectProvenance({ runId: "run-3", parentRunId: "run-2", attempt: 1, task: "Do Y.", repo: "r", models: {}, config: {}, stamp: null });
+    // FNXC:AutonomousRunProvenance 2026-12-22-01:43: source exports have no .git.
+    // Exercise a real, known revision even when the runner itself has no checkout.
+    const { worktree } = fusionCheckoutWithWorktree();
+    const expected = sh(worktree, "rev-parse", "--verify", "HEAD^{commit}");
+    const manifest = await collectProvenance({
+      runId: "run-3", parentRunId: "run-2", attempt: 1, task: "Do Y.", repo: "r", models: {}, config: {}, stamp: null,
+      invoker: { name: "@runfusion/fusion", packageDir: join(worktree, "packages", "cli") },
+    });
     const message = `Title\n\nAssignment:\nDo Y.\n\n${commitTrailers(manifest)}\n`;
     const parsed = execFileSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" });
     expect(parsed).toContain("Fusion-Run-ID: run-3\n");
     expect(parsed).toContain("Fusion-Parent-Run-ID: run-2\n");
     expect(parsed).toContain(`Fusion-Task-SHA256: ${manifest.task.sha256}\n`);
     expect(parsed).toMatch(/Fusion-Engine-Commit: [0-9a-f]{40}(-dirty)?\n/);
+    expect(parsed).toContain(`Fusion-Engine-Commit: ${expected}\n`);
     expect(parsed).toContain("Fusion-Authored-By: fn-run\n");
   });
 

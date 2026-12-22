@@ -615,6 +615,12 @@ export class BudgetGuard {
     // What was billed is recorded in full either way; spend above the reservation is also recorded as an overrun and stops the guard.
     this.committed += cost;
     this.settledCount += 1;
+    // FNXC:AutonomousRunBudget 2026-12-22-02:02: unknown usage retains the full
+    // reservation as spend, with the same abandoned accounting as crash recovery.
+    if (reported === undefined || !Number.isFinite(reported)) {
+      this.abandoned += 1;
+      this.abandonedUsd += cost;
+    }
     const excess = cost - reservation.usd;
     if (excess > 1e-12) {
       this.overruns += 1;

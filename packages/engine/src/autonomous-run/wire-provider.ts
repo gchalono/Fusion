@@ -34,6 +34,26 @@ function usageOf(response: Completion): SettleUsage | undefined {
   return { input: prompt - cached, cacheRead: cached, output };
 }
 
+// FNXC:AutonomousRunBudget 2026-12-22-02:02: validate the complete tool batch
+// before any command can execute. JSON function arguments are untrusted provider data.
+function validateToolCalls(value: unknown): asserts value is ToolCall[] {
+  if (!Array.isArray(value) || !value.length) throw new Error("invalid provider tool calls");
+  const ids = new Set<string>();
+  for (const call of value) {
+    if (!call || typeof call.id !== "string" || !call.id.trim() || ids.has(call.id)
+        || call.type !== "function" || call.function?.name !== "worker" || typeof call.function.arguments !== "string") {
+      throw new Error("unsupported provider tool");
+    }
+    ids.add(call.id);
+    const args: unknown = JSON.parse(call.function.arguments);
+    if (!args || typeof args !== "object" || Array.isArray(args)
+        || Object.keys(args).length !== 1 || !("command" in args)
+        || typeof args.command !== "string" || !args.command.trim()) {
+      throw new Error("invalid worker command");
+    }
+  }
+}
+
 export function controllerTransport(model: ModelRef, guard: BudgetGuard, record: (usage: SettleUsage | undefined, cost: number) => void) {
   const identity = authorizedModelIdentity(model);
   const id = model.modelId;
@@ -57,26 +77,33 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
       });
       if (!response.ok) throw new Error(String(response.status) + ": " + (await response.text()).slice(0, 2000));
       const data = await response.json() as Completion;
-      if (data.model !== id) throw new Error("provider response model differs from the authorized request");
+      if (!data || typeof data !== "object" || data.model !== id) throw new Error("provider response model differs from the authorized request");
       usage = usageOf(data);
       if (!usage) throw new Error("missing or invalid provider usage");
       const choice = data.choices?.[0];
       const message = choice?.message;
       if (message?.refusal || choice?.finish_reason === "content_filter") throw new Error(REFUSAL_LATCH);
-      if (data.choices?.length !== 1 || !message || message.role !== "assistant") throw new Error("invalid provider response");
-      if (choice?.finish_reason === "tool_calls" && purpose === "turn" && Array.isArray(message.tool_calls) && message.tool_calls.length) {
-        for (const call of message.tool_calls) {
-          if (typeof call?.id !== "string" || !call.id || call.type !== "function" || call.function?.name !== "worker"
-              || typeof call.function.arguments !== "string") throw new Error("unsupported provider tool");
-        }
+      if (!Array.isArray(data.choices) || data.choices.length !== 1 || !message || message.role !== "assistant") throw new Error("invalid provider response");
+      if (message.tool_calls !== undefined && !Array.isArray(message.tool_calls)) throw new Error("invalid provider tool calls");
+      if (choice?.finish_reason === "tool_calls" && purpose === "turn") {
+        validateToolCalls(message.tool_calls);
+        if (message.content !== undefined && message.content !== null && typeof message.content !== "string") throw new Error("invalid provider tool content");
+        signal.throwIfAborted();
         return { role: "assistant", content: null, tool_calls: message.tool_calls };
       }
       if (choice?.finish_reason !== "stop" || message.tool_calls?.length || typeof message.content !== "string" || !message.content.trim()) {
         throw new Error("incomplete provider response");
       }
+      signal.throwIfAborted();
       return { role: "assistant", content: message.content };
     } finally {
-      record(usage, guard.settle(usage, reservationId, identity));
+      // Record billed exposure even when settlement throws an overrun.
+      const before = guard.snapshot().committedUsd;
+      try {
+        guard.settle(usage, reservationId, identity);
+      } finally {
+        record(usage, guard.snapshot().committedUsd - before);
+      }
     }
   };
 }

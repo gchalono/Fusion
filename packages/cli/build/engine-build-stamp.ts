@@ -19,7 +19,13 @@ const PROVENANCE_MODULE = /[\\/]autonomous-run[\\/]provenance\.ts$/;
 
 function gitOutput(cwd: string, args: string[]): string | undefined {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }).trim();
+    // FNXC:AutonomousRunProvenance 2026-12-22-01:36: Git hooks export their own worktree, index and object paths.
+    // Probe this source directory with the same config isolation as the runtime checkout reader.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")));
+    env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
+    env.GIT_CONFIG_NOSYSTEM = "1";
+    env.GIT_OPTIONAL_LOCKS = "0";
+    return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + env.GIT_CONFIG_GLOBAL, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }).trim();
   } catch {
     return undefined;
   }
@@ -41,10 +47,11 @@ function packageVersion(file: string): string | undefined {
 
 export function engineBuildStampText(sourceFile: string, now = new Date()): string {
   const dir = dirname(sourceFile);
-  const commit = gitOutput(dir, ["rev-parse", "HEAD"]);
+  const head = gitOutput(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const commit = head && /^[0-9a-f]{40}$/.test(head) ? head : undefined;
   const status = gitOutput(dir, ["status", "--porcelain", "--untracked-files=normal"]);
   const top = gitOutput(dir, ["rev-parse", "--show-toplevel"]);
-  const packagesTree = top && commit ? gitOutput(top, ["rev-parse", "HEAD:packages"]) : undefined;
+  const packagesTree = top && commit ? gitOutput(top, ["rev-parse", "--verify", commit + ":packages"]) : undefined;
   return JSON.stringify({
     engineSourceFile: sourceFile,
     engineVersion: packageVersion(sourceFile),
