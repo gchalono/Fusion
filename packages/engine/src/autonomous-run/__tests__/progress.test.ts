@@ -21,7 +21,7 @@ describe("offline execution progress formatting", () => {
     expect(progress).toContain("coder turn complete");
     expect(progress).toContain("590 in / 115 out");
     expect(progress).toContain("calls: 4");
-    expect(progress).toContain("settled $0.1300, pending $0.2700, remaining $0.6000");
+    expect(progress).toContain("settled $0.1300, pending $0.2700, remaining run cap $0.6000");
     expect(progress).toContain("checks: 1 pass / 1 fail | reviews: 1");
   });
 
