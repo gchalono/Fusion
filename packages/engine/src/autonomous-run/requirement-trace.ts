@@ -53,20 +53,3 @@ export function withOperatorProof(requirements: readonly RequirementRecord[], tr
   return requirements.map(r => r.source === "operator"
     ? { ...r, controllerProof: { tree, kind: "operator_behavior" as const } } : r);
 }
-
-/** Translate frontend indices from the original planner criteria to the
- * appended REQ-* section. Reject invalid IDs instead of silently reusing an
- * unrelated OP-* index. The trusted browser enforcement remains unchanged.
- */
-export function mapPlannerFrontend(
-  frontend: unknown, plannerCount: number, operatorCount: number,
-): unknown {
-  if (frontend === null || frontend === undefined) return frontend;
-  if (!frontend || typeof frontend !== "object" || Array.isArray(frontend)) throw new Error("invalid planner frontend declaration");
-  const raw = frontend as Record<string, unknown>;
-  if (!Array.isArray(raw.criteria)) throw new Error("planner frontend needs explicit criterion references");
-  const ids = raw.criteria.map(v => Number(v));
-  if (!ids.length || ids.some(n => !Number.isSafeInteger(n) || n < 1 || n > plannerCount))
-    throw new Error("planner frontend references invalid or unsupported requirement ids");
-  return { ...raw, criteria: ids.map(n => n + operatorCount) };
-}
