@@ -3,7 +3,7 @@
  * repair state, or initiate a model call. The engine remains the sole executor.
  */
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { RunState } from "@fusion/engine";
 
 export interface RunSummary {
