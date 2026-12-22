@@ -85,7 +85,7 @@ export function behavioralContract(scope: SourceScope): BehaviorCheck[] {
   if (!Array.isArray(checks) || !checks.length || checks.length > 32 ||
       new Set(checks.map(c => c.criterion)).size !== checks.length) throw new Error("missing or ambiguous behavioral criteria");
   for (const check of checks) {
-    if (typeof check.criterion !== "string" || !check.criterion.trim() || !scope.baseFiles.includes(check.entry)
+    if (typeof check.criterion !== "string" || !check.criterion.trim() || !(scope.baseFiles.includes(check.entry) || (check.probe && scope.changes[check.entry] === "A"))
         || !Array.isArray(check.cases) || check.cases.length < 2 || check.cases.length > 16) {
       throw new Error("unsupported or underspecified behavioral procedure");
     }
