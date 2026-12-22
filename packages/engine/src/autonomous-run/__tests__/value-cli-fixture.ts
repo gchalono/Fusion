@@ -7,9 +7,9 @@
  * Suites assert the phases they reached (`state.completedPhases`) so a fixture that stops early fails loudly instead of passing a refusal test by accident.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SourceScope } from "../source-scope.js";
 
 export const VALUE_TASK = "Make value.txt contain 42.";
@@ -35,7 +35,10 @@ export function valueFixture(options: { task?: string; criteria?: string[]; extr
   const seed = mkdtempSync(join(tmpdir(), "fusion-value-seed-"));
   git(seed, "init", "-q", "-b", "main");
   const files: Record<string, string> = { "app.py": VALUE_APP, "value.txt": "1\n", ...options.extraFiles };
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(seed, name), content);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, name)), { recursive: true });
+    writeFileSync(join(seed, name), content);
+  }
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
   const baseCommit = git(seed, "rev-parse", "HEAD");
