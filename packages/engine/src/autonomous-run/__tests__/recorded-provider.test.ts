@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BudgetGuard } from "../budget.js";
+import { controllerTransport, type Message } from "../wire-provider.js";
 import { recordedCompletion } from "../recorded-provider.js";
 
 const old = {
@@ -32,6 +34,7 @@ function fixture(exchanges: Array<{ request: string; response?: unknown }>) {
   return { file, cursor };
 }
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const key of Object.keys(old) as Array<keyof typeof old>) {
     if (old[key] === undefined) delete process.env[key];
     else process.env[key] = old[key];
@@ -75,5 +78,47 @@ describe("recorded controller provider (no network)", () => {
   it("refuses malformed, model-mismatched and missing-usage responses", () => {
     fixture([{ request: "a", response: { model: "fixture", choices: [] } }]);
     expect(() => recordedCompletion("fixture", "a")).toThrow(/required model, choices or usage/);
+  });
+
+  it("runs real controller transport with exact recorded request and no HTTP", async () => {
+    const messages: Message[] = [{ role: "system", content: "independent replay transport test" }];
+    const body = JSON.stringify({ model: "fixture", messages, stream: false, max_completion_tokens: 16 });
+    const { cursor } = fixture([{ request: body, response: reply("controller delivered") }]);
+    const http = vi.fn(() => { throw new Error("HTTP must never run during replay"); });
+    vi.stubGlobal("fetch", http);
+    const guard = new BudgetGuard({
+      maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 },
+      maxOutputTokensPerCall: 16, authorizedModel: "replay/fixture",
+    }, "recorded-controller-transport");
+    const costs: number[] = [];
+    const send = controllerTransport({ provider: "replay", modelId: "fixture" }, guard, (_usage, cost) => costs.push(cost));
+    await expect(send(messages, new AbortController().signal, "summary")).resolves.toEqual({
+      role: "assistant", content: "controller delivered",
+    });
+    expect(http).not.toHaveBeenCalled();
+    expect(costs).toHaveLength(1);
+    expect(guard.snapshot().settled).toBe(1);
+    expect(JSON.parse(readFileSync(cursor, "utf8")).next).toBe(1);
+    await expect(send(messages, new AbortController().signal, "summary")).rejects.toThrow(/exhausted/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed replay responses through production controller validation", async () => {
+    const messages: Message[] = [{ role: "user", content: "reject invalid model output" }];
+    const body = JSON.stringify({ model: "fixture", messages, stream: false, max_completion_tokens: 16 });
+    fixture([{ request: body, response: {
+      model: "fixture", usage: { prompt_tokens: 10, completion_tokens: 2 },
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "" } }],
+    } }]);
+    const http = vi.fn(() => { throw new Error("unexpected HTTP"); });
+    vi.stubGlobal("fetch", http);
+    const guard = new BudgetGuard({
+      maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 },
+      maxOutputTokensPerCall: 16, authorizedModel: "replay/fixture",
+    }, "recorded-controller-invalid");
+    const send = controllerTransport({ provider: "replay", modelId: "fixture" }, guard, () => {});
+    await expect(send(messages, new AbortController().signal, "summary")).rejects.toThrow(/incomplete provider response/);
+    expect(http).not.toHaveBeenCalled();
+    expect(guard.snapshot().settled).toBe(1);
   });
 });
