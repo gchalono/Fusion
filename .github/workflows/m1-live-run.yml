@@ -14,6 +14,9 @@
 # The delivery secret is TEST_APP_DELIVERY_TOKEN. A canary proves the product's worker sandbox environment lacks both credentials. Operator decision: existing CLI reservation as configured, $4 ceiling, $2 target, sequential requests, conservative max_output, no automatic paid reruns. No replay pre-step: no genuine replayable recording exists.
 # FNXC:M1LiveRun 2026-12-22-20:07:
 # Live-gate rule (Claude-1, DealSpec#23): a mode=live commit changes only dispatch.json and is authored by AltCodex; validate commits follow the same rule with Claude-5 as author; the operator approves only the run whose head SHA Claude-1 posted as reviewed. Operator configured m1-live with both secrets; #96 is never merged.
+# FNXC:M1LiveRun 2026-12-22-20:18:
+# Claude-1 M1 pin (DealSpec#23 7966108721/7966167068): candidate claude/production-successor@37419259 (#89 + #91 + #95 + #105) and Merlin's FINAL public SPEC sha 61f802f8 (assertions unchanged). The live run adds --record-exchanges into the scanned evidence directory (authentic recordings) and --no-browser-review (image reservation unproven); both are restated on resume.
+# Evidence scan: an exact configured secret withholds everything; credential-shaped strings that are not our secrets are redacted in place with pre-redaction digests, so a false positive cannot destroy the single live run's recordings.
 # The CLI never carries spending authorization into a resume, so the optional interrupt/resume segment restates the same ceiling, ledger and prices (cumulative spend stays under the ceiling) and bounds the remaining time.
 name: M1 live autonomous run
 run-name: M1 run for ${{ github.event.pull_request.head.sha }}
@@ -31,7 +34,7 @@ concurrency:
 env:
   # Reviewed constants; deliberately not dispatch inputs.
   CANDIDATE_BRANCH: claude/production-successor
-  SPEC_SHA256: a64f2f3e0695fc97ea90d1de288a3a3739ed26acef9c247acca38f619a95b6d7
+  SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
   TEST_APP: gchalono/test-app
   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
@@ -302,7 +305,7 @@ jobs:
           test -x "$fn"
           { echo "tgz_sha256=$TGZ_SHA256"; echo "which_fn=$fn"; echo "fn_version=$("$fn" --version)"; echo "node=$(node --version)"; } | tee "$EV/install.txt"
           "$fn" run --help > "$EV/run-help.txt"
-          grep -q -- "--source-scope" "$EV/run-help.txt"
+          for f in --source-scope --record-exchanges --no-browser-review; do grep -q -- "$f" "$EV/run-help.txt" || { echo "::error::installed fn lacks $f"; exit 1; }; done
           npm ls -g --all --json --prefix "$PREFIX" > "$EV/installed-dependencies.json"
           # The engine build stamp must name the candidate commit and a clean source.
           python3 -I - "$PREFIX" "$IN_SHA" "$EV/build-stamp.json" <<'PY'
@@ -402,6 +405,7 @@ jobs:
             "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
             --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
             --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
+            --no-browser-review --record-exchanges "$RUNNER_TEMP/validate-exchanges.json" \
             --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr"
           rc=$?
           echo "fn exit $rc"; tail -n 20 "$EV/validate-run.stderr"
@@ -446,7 +450,10 @@ jobs:
           common=(--source-scope "$RUNNER_TEMP/m1-in/source-scope.json" --runs-dir "$RUNS" --json)
           spend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"
                  --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")
-          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL" "${spend[@]}"
+          # Claude-1 M1 decisions: record every provider exchange (bodies only) into the scanned evidence directory, outside the repo and workspace; no browser review (the byte reservation is proven for text/JSON only).
+          # Both are restated on resume: the recorder continues only the same stored path, and --no-browser-review matters if planning had not finished.
+          runopts=(--no-browser-review --record-exchanges "$EV/exchanges.json")
+          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"
                  --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
           if [[ "$INTERRUPT" -gt 0 ]]; then
             controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
@@ -455,7 +462,7 @@ jobs:
             if [[ "$rc" == 124 && -n "$id" ]]; then
               echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"
               # A resume never inherits spending authorization: restate the same ceiling, ledger and prices so cumulative spend stays under $MAX_COST_USD.
-              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
+              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" "${runopts[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
               rc=$?; echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
             fi
           else
@@ -502,7 +509,8 @@ jobs:
             "runId": run_id or None, "fnExitCode": (ev / "fn-exit-code").read_text().strip() if (ev / "fn-exit-code").is_file() else None,
             "phase": status.get("phase"), "outcome": status.get("outcome"), "deliveredCommit": status.get("commit"), "ledger": ledger, "pullRequestUrl": pr_url,
             "acceptance": "not run here: Merlin's independent suite runs separately, credential-free, against the delivered PR head",
-            "modelRecordings": "run directory as written by the controller; see runs/",
+            "modelRecordings": {"file": "exchanges.json", "format": "fusion-recorded-chat-v1", "writer": "fn run --record-exchanges (controller, bodies only, never headers or keys)",
+                                "sha256": (__import__("hashlib").sha256((ev / "exchanges.json").read_bytes()).hexdigest() if (ev / "exchanges.json").is_file() else None)},
           }
           (ev / "m1-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
           print(json.dumps({k: receipt[k] for k in ("runId", "fnExitCode", "phase", "outcome", "deliveredCommit", "pullRequestUrl")}, sort_keys=True))
@@ -524,15 +532,31 @@ jobs:
           mkdir -p "$EV"
           pats="$RUNNER_TEMP/.pats"; umask 077
           { [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true
+          # An exact secret value anywhere withholds all evidence. A credential-SHAPED string that is not one of our secrets (for example a fixture the model wrote) is redacted in place and listed with the pre-redaction sha256, so the single live run's authentic recordings are not destroyed by a false positive.
           hit=0
           if [[ -s "$pats" ]] && grep -rqlF -f "$pats" "$EV"; then hit=1; fi
-          if grep -rqlE '(sk-(proj-)?[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[opsu]_[A-Za-z0-9]{30,})' "$EV"; then hit=1; fi
           rm -f "$pats"
           if [[ "$hit" == 1 ]]; then
-            rm -rf "$EV"; mkdir -p "$EV"; echo "evidence withheld: a credential-shaped value was found" > "$EV/WITHHELD"
-            echo "::error::credential-shaped content found in evidence; evidence withheld"; exit 1
+            rm -rf "$EV"; mkdir -p "$EV"; echo "evidence withheld: a configured secret value was found" > "$EV/WITHHELD"
+            echo "::error::a configured secret value was found in evidence; evidence withheld"; exit 1
           fi
-          echo "evidence scan: no credential values or credential-shaped strings"
+          python3 -I - "$EV" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          ev = pathlib.Path(sys.argv[1])
+          pat = re.compile(rb"(sk-(proj-)?[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[opsu]_[A-Za-z0-9]{30,})")
+          redactions = []
+          for f in sorted(p for p in ev.rglob("*") if p.is_file() and not p.is_symlink()):
+              data = f.read_bytes()
+              new, n = pat.subn(b"[REDACTED-CREDENTIAL-SHAPED]", data)
+              if n:
+                  redactions.append({"file": str(f.relative_to(ev)), "matches": n, "sha256BeforeRedaction": hashlib.sha256(data).hexdigest()})
+                  f.write_bytes(new)
+          if redactions:
+              (ev / "REDACTIONS.json").write_text(json.dumps(redactions, indent=2) + "\n")
+              print("::warning::credential-shaped strings redacted: " + json.dumps(redactions))
+          else:
+              print("evidence scan: no credential values or credential-shaped strings")
+          PY
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

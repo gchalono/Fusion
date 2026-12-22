@@ -1,10 +1,10 @@
 {
   "mode": "build-only",
-  "candidate_sha": "8ae15b24319ee953fe1ab2080bbf3756e17adbbc",
-  "candidate_tree": "f2dcb727857024a2ddd1a06fd42a1d6a1757c9f5",
-  "source_scope_sha256": "597f930b61431da0c9c0fb80b63d2d8ab352f836ae2ef30a228e94f55beea110",
+  "candidate_sha": "374192597730d64bbae7c1f6cf9687deec1b7b28",
+  "candidate_tree": "4108c2e657fa84a1a57ab2ee626cb6f4d9edff27",
+  "source_scope_sha256": "9c5ddc1150a7bd7c1e4b1c0d95386f6d4ba0389d4257999746774e226b5fdc90",
   "confirm": "",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "Non-billable build, install-receipt and sandbox-canary validation by Claude-5. The protected environment is not referenced in build-only mode."
+  "note": "Non-billable build-only run by Claude-5 at Claude-1's M1 pin (DealSpec#23 7966108721) with Merlin's FINAL SPEC sha 61f802f8. source-scope.json remains a DRAFT for AltCodex."
 }
