@@ -4,7 +4,7 @@
  * Operator requirement: approved Node, npm, npx and package-manager runtimes are available inside the sandboxes without exposing unnecessary host resources.
  * These tests pin the contract: the runtime works inside the sandbox, only the Node binary and each package manager's own package directory are bound (read-only), siblings stay invisible, a venv keeps the runtime on PATH, and `localhost` resolves to loopback (P-09/FA-4).
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,6 +36,40 @@ describe("prepareNodeRuntime (no sandbox needed)", () => {
     for (const name of Object.keys(runtime!.tools)) expect(existsSync(join(runtime!.bin, name))).toBe(true);
     // Only package directories of the tools themselves, never the prefix or a shared node_modules root.
     for (const dir of runtime!.dirs.filter((d) => d !== runtime!.bin)) expect(["npm", "pnpm", "yarn"]).toContain(basename(dir));
+  });
+
+  it("resolves an adjacent vetted pnpm package rather than executing a PATH shell shim", async () => {
+    const root = scratch();
+    const bin = join(root, "node_modules", ".bin");
+    const pkg = join(root, "node_modules", "pnpm");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    const shim = join(bin, "pnpm");
+    writeFileSync(shim, "#!/bin/sh\necho SHIM_SHOULD_NOT_EXECUTE\nexit 99\n");
+    chmodSync(shim, 0o755);
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "pnpm", version: "10.33.0" }));
+    writeFileSync(join(pkg, "bin", "pnpm.cjs"), "console.log('10.33.0')\n");
+    const { runtime, problems } = await prepareNodeRuntime({
+      dir: scratch(), env: { ...process.env, PATH: bin + ":" + (process.env.PATH ?? "") },
+    });
+    expect(problems.some((p) => p.startsWith("pnpm:"))).toBe(false);
+    expect(runtime?.tools.pnpm).toBe("10.33.0");
+    expect(runtime?.dirs).toContain(realpathSync(pkg));
+    expect(readFileSync(join(runtime!.bin, "pnpm"), "utf8")).not.toContain("SHIM_SHOULD_NOT_EXECUTE");
+  });
+
+  it("refuses a PATH package-manager shim without an independently verified package", async () => {
+    const root = scratch();
+    const bin = join(root, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    const shim = join(bin, "pnpm");
+    writeFileSync(shim, "#!/bin/sh\necho UNTRUSTED_SHIM\n");
+    chmodSync(shim, 0o755);
+    const { runtime, problems } = await prepareNodeRuntime({
+      dir: scratch(), env: { ...process.env, PATH: bin + ":" + (process.env.PATH ?? "") },
+    });
+    expect(runtime?.tools.pnpm).toBeUndefined();
+    expect(problems.some((p) => p.startsWith("pnpm:"))).toBe(true);
   });
 
   it("reports an unusable Node instead of guessing", async () => {
