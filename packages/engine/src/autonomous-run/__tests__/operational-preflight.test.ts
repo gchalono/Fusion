@@ -18,6 +18,7 @@ describe("pre-provider operational safety checks", () => {
     "ssh://alice:password@github.com/owner/repo.git",
     "https://github.com/owner/repo.git?access_token=secret",
     "https://github.com/owner/repo.git?x-amz-signature=secret",
+    "https://github.com/owner/repo.git#access_token=secret",
     "https://github.com/owner/repo.git\nAuthorization: Bearer xxx",
     "",
   ])("refuses embedded credentials or invalid selection %s before model work", (repo) => {
