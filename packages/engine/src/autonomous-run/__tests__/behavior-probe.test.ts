@@ -4,14 +4,14 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { behaviorProbeCommand, probeFilename, validateOperatorProbe } from "../behavior-runtime.js";
-import { behavioralContract } from "../behavior-evidence.js";
+import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
 const source = `import { spawnSync } from "node:child_process";
 const run = spawnSync(process.execPath, [process.cwd() + "/src/calc.mjs", process.argv[2]], { encoding: "utf8", timeout: 1000, env: { PATH: "/usr/bin:/bin" } });
 if (run.status !== 0) process.exit(2);
 process.stdout.write(run.stdout);`;
-const property = { reference: "import sys\nprint(2 * int(sys.argv[1]))\n", args: [{ int: [-1000, 1000] }], count: 8 };
+const property: BehaviorProperty = { reference: "import sys\nprint(2 * int(sys.argv[1]))\n", args: [{ int: [-1000, 1000] }], count: 8 };
 const base = ["README.md", "src/calc.mjs"];
 
 describe("controller-private executable operator probes", () => {

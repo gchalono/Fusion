@@ -64,8 +64,11 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.crashed.cursor.attempts).toHaveLength(1);
     expect(r.state.outcome).toBe("stalled");
     expect(r.state.stagnation).toMatchObject({ kind: "unchanged_patch", phase: "repair" });
-    // One repair before the crash and one after: the same count as an uninterrupted run (stall after two repairs).
-    expect(roles(r.resumed)).toEqual(["coder"]);
+    // S-01: the existing redundant-repair guard detects an unchanged patch
+    // immediately from the persisted first attempt. On resume, doing another
+    // coder turn would waste budget and is *not* required to detect the stall.
+    // Claude-2 independently reproduced this behavior on PR #59 before P-05.
+    expect(roles(r.resumed)).toEqual([]);
     expectSpendingIntact(r, 0);
   });
 

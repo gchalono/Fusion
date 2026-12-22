@@ -4,12 +4,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { behaviorCommand, nodeRuntimeMounts, validateBehaviorEntry } from "../behavior-runtime.js";
-import { behavioralContract } from "../behavior-evidence.js";
+import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
 const approved = ["control.py", "check.mjs", "api.cjs", "frontend.js", "typecheck.ts"];
 const changes: SourceScope["changes"] = { "src/implementation.js": "M" };
-const property = {
+const property: BehaviorProperty = {
   reference: "import sys\nprint(2 * int(sys.argv[1]))\n",
   args: [{ int: [-1000, 1000] }], count: 8,
 };

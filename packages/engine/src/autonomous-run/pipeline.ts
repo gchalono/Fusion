@@ -1310,12 +1310,12 @@ class AutonomousRun {
       }
       this.state.plan = proposed;
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
-      const planner = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
-      if (!planner.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
-      this.state.requirements = createRequirements(operator, planner);
+      const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
+      if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
+      this.state.requirements = createRequirements(operator, plannerObligations);
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
-      this.state.plan.acceptanceCriteria = [...operator, ...planner, ...STANDARD_CRITERIA];
+      this.state.plan.acceptanceCriteria = [...operator, ...plannerObligations, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
         : this.state.plan.verifyCommand !== undefined ? "planner"
