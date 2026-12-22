@@ -135,6 +135,31 @@ const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => 
 });
 
 const scenarios: Record<string, Scenario> = {
+  // Post-release quality controls. These are real controller runs using a
+  // scripted provider and local bare Git, not stubbed phase transitions.
+  "quality-plan-corrects": {
+    seed: SEED, task: TASK,
+    scripts: {
+      planner: [say("```json\n{}\n```"), plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true, reviewMode: "static" },
+  },
+  "quality-plan-refuses": {
+    seed: SEED, task: TASK,
+    scripts: { planner: [say("```json\n{}\n```"), say("```json\n{}\n```")], coder: [], reviewer: [] },
+    options: { push: true, reviewMode: "static" },
+  },
+  "quality-no-test-evidence": {
+    seed: SEED, task: TASK,
+    scripts: {
+      planner: [plan("echo all good")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE"), say("STATUS: BLOCKED: unable to provide independent test proof")],
+      reviewer: [],
+    },
+    options: { push: true, maxRepairIterations: 1, reviewMode: "static" },
+  },
   // Truncation continuation, failing verification -> repair, reviewer REVISE -> fix -> APPROVE, push.
   happy: {
     seed: SEED,
