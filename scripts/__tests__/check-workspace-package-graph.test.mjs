@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   matchesWorkspaceGlob,
@@ -95,6 +98,31 @@ describe("check-workspace-package-graph", () => {
     assert.equal(violations.length, 1);
     assert.match(violations[0], /plugins\/unlisted\/package\.json/);
     assert.match(violations[0], /not covered/);
+  });
+
+  /*
+  FNXC:ReleaseInstall 2026-12-22-04:33:
+  The parked WhatsApp Chat directory is the single sanctioned exclusion (DealSpec#23 comment 7936845161); the regression covers both directions against real files and the real glob scan.
+  */
+  it("excludes only the parked WhatsApp Chat plugin directory from package coverage", () => {
+    const root = mkdtempSync(join(tmpdir(), "fusion-workspace-graph-"));
+    try {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "fusion-workspace" }));
+      writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - \"plugins/fusion-plugin-claude-runtime\"\n");
+      for (const dir of ["fusion-plugin-claude-runtime", "fusion-plugin-whatsapp-chat"]) {
+        mkdirSync(join(root, "plugins", dir), { recursive: true });
+        writeFileSync(join(root, "plugins", dir, "package.json"), JSON.stringify({ name: `@fusion-plugin-examples/${dir}` }));
+      }
+      assert.deepEqual(scanWorkspacePackageGraph({ root }), []);
+
+      mkdirSync(join(root, "plugins", "fusion-plugin-other"), { recursive: true });
+      writeFileSync(join(root, "plugins", "fusion-plugin-other", "package.json"), JSON.stringify({ name: "@fusion-plugin-examples/other" }));
+      assert.deepEqual(scanWorkspacePackageGraph({ root }), [
+        "plugins/fusion-plugin-other/package.json: package directory is not covered by any pnpm-workspace.yaml packages glob",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("is included in the blocking static gate inventory", () => {

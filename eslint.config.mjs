@@ -443,6 +443,9 @@ export default tseslint.config(
         Buffer: "readonly",
         AbortController: "readonly",
         fetch: "readonly",
+        // FNXC:ReleaseInstall 2026-12-22-04:35: Node's WHATWG URL and fetch Response globals are used by the scripts/fn-*.mjs autonomous-run tooling; without them `pnpm lint` reported 37 no-undef errors (lead-authorized, DealSpec#23 comment 7936845161).
+        URL: "readonly",
+        Response: "readonly",
       },
     },
     rules: {
