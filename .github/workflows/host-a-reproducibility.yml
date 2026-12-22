@@ -94,6 +94,9 @@ jobs:
           grep " $f\$" SHASUMS256.txt | sha256sum -c -
           sudo mkdir -p /opt/fusion-node && sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$f"
           cp SHASUMS256.txt "$OUT/node-SHASUMS256.txt"; sha256sum "$f" > "$OUT/node-tarball.sha256"
+          # Host B is an independent machine and must not fetch its Node
+          # toolchain online. Carry exactly the Host A sha256-verified tarball.
+          cp "$f" "$OUT/$f"
           test "$(/opt/fusion-node/bin/node --version)" = "$NODE_VERSION"
           test "$(PATH=/opt/fusion-node/bin:/usr/bin:/bin corepack --version)" = "$COREPACK_VERSION"
           echo "NODE_BIN=/opt/fusion-node/bin" >> "$GITHUB_ENV"
