@@ -35,6 +35,21 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(result.costPerReviewApprovedAssignmentUsd).toBeCloseTo(0.012);
   });
 
+  it("measures actual tool wall time when available and never fabricates it for old runs", () => {
+    const used = { ...blank(), toolCalls: 2, toolExecutionMs: 700 };
+    const legacy = blank();
+    const original = { outcome: "success", usage: { planner: used, coder: blank(), reviewer: blank() },
+      turns: [{ ...used, role: "planner", stage: "planning", wallMs: 1500, error: false }],
+      verifications: [{ passed: true, durationMs: 300 }], reviews: [{ verdict: "approve" }] };
+    const measured = executionMetrics(original);
+    expect(measured.time.toolExecutionMs).toBe(700);
+    expect(measured.time.modelTurnWallMs).toBe(1500);
+    expect(measured.time.pureModelLatencyMs).toBeNull();
+    expect(measured.perStageAndRole[0].toolExecutionMs).toBe(700);
+    const missing = executionMetrics({ ...original, usage: { planner: legacy, coder: blank(), reviewer: blank() }, turns: [] });
+    expect(missing.time.toolExecutionMs).toBeNull();
+  });
+
   it("abstention, old states, and failed outcomes cannot claim accepted cost or time", () => {
     const result = executionMetrics({ outcome: "unapproved", usage: { planner: blank(), coder: blank(), reviewer: blank() }, verifications: [], reviews: [] });
     expect(result.perStageAndRole).toEqual([]);
