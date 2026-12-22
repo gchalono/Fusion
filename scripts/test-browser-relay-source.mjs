@@ -119,6 +119,34 @@ with tempfile.TemporaryDirectory() as root:
     other.close()
     good.close()
     print("PASS idle cleanup")
+    # An HTTP-like half-close of the request must preserve the full reply.
+    IDLE_S = 3
+    left, client = socket.socketpair()
+    right, upstream_peer = socket.socketpair()
+    client.settimeout(3)
+    upstream_peer.settimeout(3)
+    active = 1
+    worker = threading.Thread(target=bridge_pipe, args=(left, right))
+    worker.start()
+    client.sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")
+    client.shutdown(socket.SHUT_WR)
+    received = upstream_peer.recv(128)
+    assert received == b"GET / HTTP/1.0\\r\\n\\r\\n", received
+    upstream_peer.sendall(b"HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nOK")
+    upstream_peer.shutdown(socket.SHUT_WR)
+    response = b""
+    while True:
+        chunk = client.recv(128)
+        if not chunk:
+            break
+        response += chunk
+    worker.join(timeout=3)
+    assert not worker.is_alive()
+    assert response.endswith(b"\\r\\n\\r\\nOK"), response
+    assert active == 0, active
+    client.close()
+    upstream_peer.close()
+    print("PASS half-closed request retains full HTTP response")
 `;
 const run = spawnSync("python3", ["-c", test], { input: match[1], encoding: "utf8", timeout: 20_000 });
 process.stdout.write(run.stdout || "");
