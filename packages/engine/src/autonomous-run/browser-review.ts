@@ -17,8 +17,11 @@ Independent review fixes:
 - every resource (broker, both browser sessions, app server, socket directory) is released by stop(), which pipeline calls in a finally block that also covers reviewer start-up failures.
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
-import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFile, lstat, mkdir, readdir, readlink, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { basename, join } from "node:path";
 import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, nativeAgentBrowser, parseFrontendSpec, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, type BrowserBroker, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke, type FrontendSpec } from "./browser.js";
 import type { SandboxCapability } from "./sandbox.js";
@@ -41,6 +44,8 @@ export interface BrowserReviewRecord {
   /** Reviewer browser commands executed by the broker, and how many succeeded. */
   commands: number;
   succeeded: number;
+  /** Sum of relay-side fault counters at final health (zero required for approval). */
+  bridgeFaults?: Record<string, number>;
   /** Criteria the reviewer was asked to back with evidence before the verdict was enforced. */
   evidenceRequested?: number[];
   /** Criteria the controller turned unmet, and why. */
@@ -142,7 +147,7 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
     evidence.downgraded.forEach((id) => downgraded.add(id));
     issues.push(...evidence.issues);
     const std = frontend.standardCriterion;
-    const problems = input.smoke ? smokeProblems(input.smoke) : [];
+    const problems = input.smoke ? smokeProblems(input.smoke) : ["controller smoke evidence missing"];
     if (std && problems.length) {
       downgraded.add(std);
       issues.push(`The controller's browser smoke check found ${problems.join("; ")} (criterion ${std}).`);
@@ -157,6 +162,11 @@ FNXC:AutonomousRunBrowser 2026-12-22-03:44:
 Restored with the app server, the agent-browser daemon and Chromium inside one sandboxed session (browser.ts startBrowserSandbox); nothing of it runs on the host.
 Layout under the review root: work/ (the review copy, read-only to the app; its .fusion-browser/ is the reviewer's request inbox), bin/ (wrapper, app-url and replies; read-only to the reviewer), screenshots/ (written by the browser, read-only to the reviewer), smoke/ (the controller's smoke screenshots, copied as regular files into the run record).
 The run directory is hidden from the session, so the app cannot write the evidence; stop() ends the session and rejects unless its processes and cgroup are confirmed gone.
+
+FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+Evidence-integrity remediation (F1-F3): the app now runs in its own sandbox from app-run/ (a snapshot of the review copy without the inbox), separate from the browser sandbox that holds agent-browser, Chromium, screenshots/ and smoke/.
+The two share only the controller's one-way app forward, so candidate processes cannot reach the browser's CDP port, daemon sockets, reviewer requests or evidence directories.
+This protects the evidence channel only: the app still controls what it renders, so frontend correctness rests on the operator's behavioral checks, not on browser observations.
 */
 export async function runBrowserReview(options: {
   frontend: FrontendState; probeRoot: string; probeDir: string; runDir: string; runId: string; round: number;
@@ -177,6 +187,7 @@ export async function runBrowserReview(options: {
   // A resumed run can repeat a round number: never mix in an earlier attempt's evidence.
   await rm(evidenceDir, { recursive: true, force: true });
   for (const dir of [evidenceDir, screenshotDir, smokeDir, outbox, inbox]) await mkdir(dir, { recursive: true });
+  const appRun = join(probeRoot, "app-run");
   const ab = options.agentBrowser ?? resolveAgentBrowser();
   let session: BrowserSandbox | undefined;
   let broker: BrowserBroker | undefined;
@@ -186,11 +197,15 @@ export async function runBrowserReview(options: {
   let smoke: BrowserSmoke | undefined;
   let stopping: Promise<void> | undefined;
   const stop = () => stopping ??= (async () => {
-    await broker?.close();
-    await session?.stop();
+    // Even if the broker fails to close, always tear down both PID namespaces.
+    const completed = await Promise.allSettled([broker?.close(), session?.stop()]);
+    const failures = completed.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failures.length) throw new AggregateError(failures.map((r) => r.reason), "browser review cleanup was not confirmed");
   })();
   try {
-    session = await startBrowserSandbox({ spec: frontend.spec, appDir: probeDir, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
+    await snapshotForApp(probeDir, appRun);
+    if (!(await snapshotMatches(probeDir, appRun))) throw new Error("the application snapshot does not match the review copy");
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
     await writeFile(join(binDir, "app-url"), `${url}\n`);
@@ -209,9 +224,12 @@ export async function runBrowserReview(options: {
   const smokeText = error ? `The controller could not exercise the app: ${error.slice(0, 1500)}\nEvery frontend criterion is unmet until the app starts and loads.` : formatSmoke(smoke!);
   let evidenceRequested: number[] | undefined;
 
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+  F3 (planted screenshot): only files named by a successful command in the controller's broker log are evidence; the screenshot directory is no longer swept.
+  */
   const collectScreenshots = async (log: readonly BrowserLogEntry[]): Promise<string[]> => {
     const sources = new Set<string>(log.filter((e) => e.exit === 0 && e.file && !e.file.startsWith(`${evidenceDir}/`)).map((e) => e.file!));
-    for (const name of await readdir(screenshotDir).catch(() => [] as string[])) if (/\.(png|jpe?g)$/i.test(name)) sources.add(join(screenshotDir, name));
     let n = 0;
     return [...(smoke?.screenshots ?? []), ...await keepRegularFiles([...sources], evidenceDir, (name) => `reviewer-${++n}-${name}`)];
   };
@@ -232,10 +250,20 @@ export async function runBrowserReview(options: {
     },
     async finish(verdict) {
       const log = [...(broker?.log ?? [])];
-      const enforced = enforceBrowserEvidence(verdict, frontend, { error, url, smoke, log });
+      // Approval requires fresh app + forwarder liveness, an uncached end-to-end
+      // request through the bridge, and zero fault counters on both relays.
+      const health = url && session ? await session.health(url) : { ok: false, faults: {}, error: "no running browser session" };
+      const unchanged = await snapshotMatches(probeDir, appRun);
+      /*
+      FNXC:AutonomousRunBrowser 2026-12-22-09:17:
+      An earlier start-up or smoke error must not hide a failed final health check: the record names every failed condition, so a refused or lost bridge endpoint stays visible even when the smoke pass already failed.
+      */
+      const healthError = !health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}` : undefined;
+      const finalError = [error, healthError].filter(Boolean).join("; ") || (!unchanged ? "the application snapshot differs from the reviewed files" : undefined);
+      const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
-        round, url, ...(error ? { error: error.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
-        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length,
+        round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
+        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length, bridgeFaults: health.faults,
         ...(evidenceRequested ? { evidenceRequested } : {}),
         downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
       };
@@ -243,6 +271,52 @@ export async function runBrowserReview(options: {
     },
     stop,
   };
+}
+
+/**
+ * FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+ * The app runs from an independent snapshot of the review copy taken at round start (never hard links), without the reviewer's .fusion-browser inbox.
+ * The reviewer keeps working in its own copy; the app sandbox never mounts it, so the inbox and reviewer requests are not visible to candidate processes.
+ */
+async function snapshotForApp(source: string, target: string): Promise<void> {
+  await rm(target, { recursive: true, force: true });
+  const run = promisify(execFile);
+  // Never hardlink: the reviewer must not be able to mutate bytes served by A.
+  await run("cp", ["-a", "--reflink=auto", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
+  await rm(join(target, ".fusion-browser"), { recursive: true, force: true });
+}
+
+/** Compare a file's bytes without reading an unbounded review snapshot into memory. */
+async function fileSha256(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  return digest.digest("hex");
+}
+
+/** The reviewer tree must still match the independently served app snapshot.
+ * diff -rq is insufficient: it returns success for chmod/permission changes.
+ * Compare file type, mode, symlink target, names and regular-file contents.
+ */
+async function snapshotMatches(source: string, target: string): Promise<boolean> {
+  const visit = async (left: string, right: string, root = false): Promise<boolean> => {
+    const [a, b] = await Promise.all([lstat(left), lstat(right)]);
+    if ((a.mode & 0o7777) !== (b.mode & 0o7777)) return false;
+    if (a.isSymbolicLink()) return b.isSymbolicLink() && (await readlink(left)) === (await readlink(right));
+    if (a.isFile()) return b.isFile() && a.size === b.size && (await fileSha256(left)) === (await fileSha256(right));
+    if (!a.isDirectory() || !b.isDirectory()) return false;
+    const names = (dir: string) => readdir(dir).then((entries) => entries.filter((name) => !(root && name === ".fusion-browser")).sort());
+    const [from, to] = await Promise.all([names(left), names(right)]);
+    if (from.length !== to.length || from.some((name, index) => name !== to[index])) return false;
+    for (const name of from) {
+      if (!await visit(join(left, name), join(right, name))) return false;
+    }
+    return true;
+  };
+  try {
+    return await visit(source, target, true);
+  } catch {
+    return false;
+  }
 }
 
 /** Copy regular files (never a planted symlink or device) into `dir` under `rename(basename)`; returns the copies. */

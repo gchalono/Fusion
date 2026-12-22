@@ -197,6 +197,13 @@ describe("browser evidence enforcement", () => {
     expect(result.verdict.verdict).toBe("approve");
   });
 
+  it("cannot approve the standard frontend criterion without controller smoke evidence", () => {
+    const result = enforceBrowserEvidence(approve(), frontend, { url: URL_, log: goodLog });
+    expect(result.downgraded).toEqual([3]);
+    expect(result.verdict.verdict).toBe("revise");
+    expect(result.issues.join(" ")).toMatch(/controller smoke evidence missing/);
+  });
+
   it("turns every frontend criterion unmet when the app could not be exercised, and approval into revision", () => {
     const result = enforceBrowserEvidence(approve(), frontend, { error: "the app did not answer", log: goodLog });
     expect(result.downgraded).toEqual([1, 3]);
@@ -223,6 +230,8 @@ describe("browser broker", () => {
     const calls: string[][] = [];
     const session: BrowserSandbox = {
       async startApp() { return { url: URL_, port: 4555, output: "" }; },
+      async appOutput() { return ""; },
+      async health(url) { const faults: Record<string, number> = url === URL_ ? {} : { resolution: 1 }; return { ok: url === URL_, faults, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; },
       async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
       async stop() {},
     };
@@ -296,7 +305,7 @@ describe("browser broker", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const calls: string[][] = [];
-    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
+    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async appOutput() { return ""; }, async health(url) { const faults: Record<string, number> = url === URL_ ? {} : { resolution: 1 }; return { ok: url === URL_, faults, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
     const inbox = join(dir, "inbox");
     const outbox = join(dir, "outbox");
     const broker = await startBrowserBroker({ ...base, sandbox: session, inboxDir: inbox, outboxDir: outbox });
@@ -322,8 +331,12 @@ describe("browser broker", () => {
       const frontend: FrontendState = { spec: { start: "python3 -m http.server {port}", url: "http://127.0.0.1:{port}/", criteria: [1] }, criteria: [1, 2], standardCriterion: 2 };
       const probeRoot = join(dir, "review");
       mkdirSync(join(probeRoot, "work"), { recursive: true });
+      writeFileSync(join(probeRoot, "work", "shared.txt"), "original");
       const events: string[] = [];
       const review = await runBrowserReview({ frontend, probeRoot, probeDir: join(probeRoot, "work"), runDir: join(dir, "run"), runId: "r", round: 1, capability: { kind: "none", reason: "synthetic" }, emit: async (type) => { events.push(type); } });
+      // A true snapshot cannot share writable hardlink inodes with the reviewer.
+      writeFileSync(join(probeRoot, "work", "shared.txt"), "changed");
+      expect(readFileSync(join(probeRoot, "app-run", "shared.txt"), "utf8")).toBe("original");
       expect(events).toEqual(["browser-review-error"]);
       expect(review.wrapper).toBeUndefined();
       const approved: ReviewVerdict = { verdict: "approve", summary: "", criteria: [{ id: 1, met: true, evidence: "" }, { id: 2, met: true, evidence: "" }], issues: [] } as unknown as ReviewVerdict;
@@ -364,24 +377,51 @@ describe("browser broker", () => {
     }
   });
 
-  it("records unparseable smoke checks as incomplete and treats network idle as best-effort", async () => {
+  it("fails closed on unreadable document identity and unparseable smoke checks", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-"));
     const calls: string[][] = [];
     try {
       const smoke = await browserSmoke(async (...args) => {
         calls.push(args);
-        if (args[0] === "screenshot") writeFileSync(args[1], "synthetic image");
+        if (args[0] === "screenshot") writeFileSync(args[1]!, "synthetic image");
         return { exit: args[0] === "wait" ? 1 : 0, output: "not JSON" };
       }, URL_, dir);
       expect(smoke.ok).toBe(true);
-      expect(smoke.mobileOverflow).toBeUndefined();
-      expect(smoke.incomplete).toEqual(["375px overflow check", "console error check", "page error check"]);
-      expect(calls.filter(args => args[0] === "eval")).toHaveLength(2);
-      expect(calls.filter(args => args[0] === "console")).toHaveLength(2);
-      expect(calls.filter(args => args[0] === "errors")).toHaveLength(2);
-      expect(smoke.screenshots).toHaveLength(2);
+      expect(smoke.incomplete).toContain("authorized initial URL, redirect or document identity");
+      expect(smoke.incomplete).toContain("375px overflow check");
+      expect(smoke.incomplete).toContain("console error check");
+      expect(smoke.incomplete).toContain("page error check");
+      expect(smoke.incomplete).toContain("final document identity");
       expect(calls.at(-1)).toEqual(["close"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("pins every smoke observation to the authorized document, catching redirects, replacement and pushState", async () => {
+    for (const attack of ["none", "redirect", "replace", "pushState"] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "fn-browser-navigation-"));
+      let reads = 0;
+      const doc = (url: string, origin: number, history: number, redirect = 0) =>
+        JSON.stringify({ success: true, data: { result: JSON.stringify({ url, origin, history, navigation: [{ name: url, start: 0, redirect, type: "navigate" }] }) } });
+      try {
+        const smoke = await browserSmoke(async (...args) => {
+          if (args[0] === "screenshot") writeFileSync(args[1]!, "synthetic");
+          if (args[0] === "eval" && args[1]?.startsWith("JSON.stringify(")) {
+            reads += 1;
+            if (attack === "redirect") return { exit: 0, output: doc(URL_, 100, 1, 1) };
+            if (attack === "replace" && reads > 2) return { exit: 0, output: doc(URL_, 200, 1) };
+            if (attack === "pushState" && reads > 2) return { exit: 0, output: doc(URL_, 100, 2) };
+            return { exit: 0, output: doc(URL_, 100, 1) };
+          }
+          if (args[0] === "eval") return { exit: 0, output: JSON.stringify({ success: true, data: { result: false } }) };
+          if (args[0] === "console") return { exit: 0, output: JSON.stringify({ success: true, data: { messages: [] } }) };
+          if (args[0] === "errors") return { exit: 0, output: JSON.stringify({ success: true, data: { errors: [] } }) };
+          return { exit: 0, output: "" };
+        }, URL_, dir);
+        expect(smoke.ok).toBe(true);
+        if (attack === "none") expect(smoke.incomplete).toEqual([]);
+        else expect(smoke.incomplete.length).toBeGreaterThan(0);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
   });
   it("reports a failed smoke open and still closes the helper session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-fail-"));

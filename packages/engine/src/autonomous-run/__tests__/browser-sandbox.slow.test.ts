@@ -1,10 +1,12 @@
 /**
  * FNXC:AutonomousRunBrowser 2026-12-22-03:56:
- * D-G acceptance in the real OS sandbox: the planner's app server and the review browser run inside one sandboxed session.
+ * D-G acceptance in the real OS sandbox: the planner's app server and the review browser run sandboxed, never on the host.
  * - the server cannot read a host marker outside its mounts and cannot write to the review copy or the run directory;
  * - the browser cannot reach an HTTP server the test starts on the host's loopback, but reaches the app inside the session;
  * - after a round, and after an early failure, no process of the session and no cgroup it created remain;
  * - without a verified sandbox, or without Chromium, the session is refused before anything starts.
+ * FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+ * Since the evidence-integrity remediation the app and the browser run in two sandboxes joined by the controller's forward; the cleanup checks cover both.
  * Skipped where the host has no verified sandbox with a cgroup delegation, no Chromium or no agent-browser binary.
  */
 import { createServer, type Server } from "node:http";
@@ -53,6 +55,27 @@ function identity(output: string): { group: string; ns: string } {
   return { group: group!, ns: ns! };
 }
 const groupsNamed = (group: string) => workerGroups().filter((dir) => dir.endsWith(`/${group}`));
+
+/** Relay config (from the host command line) of a relay process. */
+function relayConfig(pid: number): Record<string, unknown> | undefined {
+  try {
+    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+    return argv.some((a) => a.endsWith("/relay.py")) ? JSON.parse(readFileSync(argv[argv.length - 1]!, "utf8")) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The browser sandbox joined to the app sandbox in PID namespace `ns` (by their shared forward socket): its PID namespace and per-command cgroup. */
+function browserPeer(ns: string): { group: string; ns: string } {
+  const bridge = processesIn(ns).map(relayConfig).find(Boolean)?.bridge;
+  expect(bridge).toBeDefined();
+  const pid = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map(Number).find((p) => { const c = relayConfig(p); return Boolean(c?.agentBrowser) && c?.bridge === bridge; });
+  expect(pid).toBeDefined();
+  const group = /\b(w-\d+-[0-9a-f]{12})\b/.exec(readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1];
+  expect(group).toBeDefined();
+  return { group: group!, ns: readlinkSync(`/proc/${pid}/ns/pid`) };
+}
 
 describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${host.limits ? `, cgroup v${host.limits.version}` : ""})`, () => {
   const session = async (start: string, extra: { appDir?: string; runDir?: string } = {}): Promise<{ box: BrowserSandbox; appDir: string; runDir: string }> => {
@@ -108,11 +131,17 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     const started = await box.startApp(30_000);
     expect((await box.agentBrowser(["--session", "t", "open", started.url])).exit).toBe(0);
     const { group, ns } = identity(started.output);
+    const browser = browserPeer(ns);
+    expect(browser.ns).not.toBe(ns);
     expect(groupsNamed(group).length).toBeGreaterThan(0);
+    expect(groupsNamed(browser.group).length).toBeGreaterThan(0);
     expect(processesIn(ns).length).toBeGreaterThan(2);
+    expect(processesIn(browser.ns).length).toBeGreaterThan(2);
     await box.stop();
     expect(processesIn(ns)).toEqual([]);
     expect(groupsNamed(group)).toEqual([]);
+    expect(processesIn(browser.ns)).toEqual([]);
+    expect(groupsNamed(browser.group)).toEqual([]);
   });
 
   it("leaves no process and no cgroup behind after an early failure", async () => {
@@ -120,9 +149,12 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     const failure = await box.startApp(30_000).then(() => "", (error: Error) => error.message);
     expect(failure).toMatch(/the start command exited[\s\S]*STARTING/);
     const { group, ns } = identity(failure);
+    const browser = browserPeer(ns);
     await box.stop();
     expect(processesIn(ns)).toEqual([]);
     expect(groupsNamed(group)).toEqual([]);
+    expect(processesIn(browser.ns)).toEqual([]);
+    expect(groupsNamed(browser.group)).toEqual([]);
   });
 
   it("refuses without a verified sandbox and without Chromium before starting anything", async () => {

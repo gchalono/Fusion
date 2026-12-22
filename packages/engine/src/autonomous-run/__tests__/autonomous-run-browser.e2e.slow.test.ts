@@ -43,4 +43,77 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
     expect(r.report).toContain("## Browser review");
   }, BROWSER_SCENARIO_BUDGET_MS);
 
+  it.skipIf(!findChromium())("positive control: genuine browser and operator evidence authorizes a local test branch", () => {
+    const r = runScenario("browser-trust-positive", BROWSER_SCENARIO_BUDGET_MS);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.reviews.map((rev: { verdict: string }) => rev.verdict)).toEqual(["approve"]);
+    expect(r.state.browserReviews).toHaveLength(1);
+    expect(r.state.browserReviews[0].downgraded).toEqual([]);
+    expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
+    expect(r.state.approval?.tree).toBeTruthy();
+    expect(r.state.behaviorEvidence?.observations?.length).toBeGreaterThan(0);
+    expect(r.state.commit).toBeTruthy();
+    expect(r.state.pushed).toBe(true);
+    expect(r.remoteBranches).toContain("main");
+    expect(r.remoteBranches).toContain(r.state.workspace.branch);
+    expect(r.branchCommitsOnRemote).toBeGreaterThan(0);
+  }, BROWSER_SCENARIO_BUDGET_MS);
+
+  for (const [scenario, label] of [
+    ["browser-trust-missing", "missing operator observation"],
+    ["browser-trust-failed", "failed operator observation"],
+    ["browser-trust-inconclusive", "contradictory browser approval and inconclusive observation"],
+  ] as const) {
+    it.skipIf(!findChromium())(`does not deliver after ${label}`, () => {
+      const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
+      // An approving reviewer is never sufficient to authorize a commit,
+      // and even a local candidate commit is not a delivered branch.
+      expect(r.state.reviews.some((review: { verdict: string }) => review.verdict === "approve")).toBe(true);
+      expect(r.state.browserReviews).toHaveLength(1);
+      expect(r.state.browserReviews[0].downgraded).toEqual([]);
+      expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
+      if (scenario === "browser-trust-missing") {
+        expect(r.operatorEvidenceRemoved).toBe(true);
+        /*
+        FNXC:AutonomousRunVerification 2026-12-22-09:25:
+        With every operator check removed, observeBehavior refuses at the scope contract ("missing or ambiguous behavioral criteria") before the criterion mapping is compared, so this is the exact abstention reason (observed 5/5 on a qualified host at 023a71e).
+        The "unmapped or changed behavioral criterion" refusal for checks that still exist but no longer map is covered in behavior-property.test.ts.
+        */
+        expect(r.state.failureReason).toBe("abstaining from approval: missing or ambiguous behavioral criteria");
+      } else if (scenario === "browser-trust-failed") {
+        expect(r.operatorEvidenceRemoved).toBe(false);
+        expect(r.state.failureReason).toMatch(/candidate failed operator behavior/);
+      } else {
+        expect(r.operatorEvidenceRemoved).toBe(false);
+        expect(r.state.failureReason).toMatch(/inconclusive behavioral observation/);
+      }
+      expect(r.state.outcome).toBe("unapproved");
+      expect(r.state.approval).toBeUndefined();
+      expect(r.state.commit).toBeUndefined();
+      expect(r.state.pushed).not.toBe(true);
+      expect(r.state.behaviorEvidence).toBeUndefined();
+      expect(r.remoteBranches).toEqual(["main"]);
+      expect(r.branchCommitsOnRemote).toBeNull();
+    }, BROWSER_SCENARIO_BUDGET_MS);
+  }
+
+  for (const scenario of ["browser-health-app-died", "browser-health-forward-died"] as const) {
+    it.skipIf(!findChromium())(`refuses cached browser approval after ${scenario}`, () => {
+      const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
+      expect(r.faultInjection).toEqual({ expected: scenario === "browser-health-app-died" ? "app" : "forward", actual: scenario === "browser-health-app-died" ? "app" : "forward", observationsConfirmed: true });
+      expect(r.state.reviews.some((rev: { verdict: string }) => rev.verdict === "approve")).toBe(false);
+      expect(r.state.browserReviews).toHaveLength(1);
+      expect(r.state.browserReviews[0].succeeded).toBeGreaterThanOrEqual(9);
+      expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
+      expect(r.state.browserReviews[0].error).toMatch(/final health/);
+      expect(r.state.browserReviews[0].downgraded).toEqual(r.state.frontend.criteria);
+      expect(r.state.outcome).toBe("unapproved");
+      expect(r.state.approval).toBeUndefined();
+      expect(r.state.commit).toBeUndefined();
+      expect(r.state.pushed).not.toBe(true);
+      expect(r.state.behaviorEvidence).toBeUndefined();
+      expect(r.remoteBranches).toEqual(["main"]);
+    }, BROWSER_SCENARIO_BUDGET_MS);
+  }
+
 });
