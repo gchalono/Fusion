@@ -92,3 +92,50 @@ const SOME_TESTS = /collected [1-9]\d* items?|\bRan [1-9]\d* tests?\b|running [1
 export function ranNoTests(output: string): boolean {
   return ZERO_TESTS.test(output) && !SOME_TESTS.test(output);
 }
+
+/**
+ * Classify what a successful verifier actually demonstrates.
+ * An operator-authorized custom command remains valid without a test count.
+ * A compiler/linter is useful evidence, but it is never described as tests.
+ * Unknown planner-generated commands do not become an independent pass just
+ * because they exited zero.
+ */
+/** Explicit operator authorization survives resume; unknown legacy origin is
+ * never guessed from a planner command. */
+export function operatorVerifierAuthorized(
+  persisted: "operator" | "planner" | "detected" | undefined,
+  explicitCurrent: boolean,
+): boolean {
+  return persisted === "operator" || (persisted === undefined && explicitCurrent);
+}
+
+export type VerifyEvidenceKind = "tests" | "static" | "operator_custom" | "unsubstantiated";
+export interface VerifyEvidence {
+  kind: VerifyEvidenceKind;
+  passed: boolean;
+  testCountProven: boolean;
+  reason?: string;
+}
+const TEST_COMMAND = /\b(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|ctest|nox|tox|pnpm(?:\s+(?:-r|--recursive|--filter\s+\S+))*\s+test|npm\s+(?:run\s+)?test|yarn\s+test|cargo\s+test|go\s+test|node\s+--test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i;
+const STATIC_COMMAND = /\b(?:tsc|eslint|ruff|mypy|pyright|pylint|cargo\s+check|go\s+vet|pnpm\s+(?:run\s+)?(?:lint|typecheck|build)|npm\s+(?:run\s+)?(?:lint|typecheck|build)|yarn\s+(?:run\s+)?(?:lint|typecheck|build)|dotnet\s+build|mvn\s+compile|gradle\s+compile\w*|python\s+-m\s+compileall)\b/i;
+const GO_TEST = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/m;
+const NODE_TEST = /^# tests\s+[1-9]\d*\s*$/m;
+const PYTEST_SUMMARY = /\b[1-9]\d* passed\b/i;
+const OTHER_TEST_SUMMARY = /\bTests run:\s*[1-9]\d*\b|\bOK \([1-9]\d* tests?,|\b[1-9]\d* tests? completed,/i;
+
+export function classifyVerification(
+  command: string, output: string, exitCode: number | null, timedOut: boolean, operatorAuthorized = false,
+): VerifyEvidence {
+  const successful = exitCode === 0 && !timedOut;
+  if (!successful) return { kind: TEST_COMMAND.test(command) ? "tests" : STATIC_COMMAND.test(command) ? "static" : operatorAuthorized ? "operator_custom" : "unsubstantiated", passed: false, testCountProven: false };
+  if (isTrivialCommand(command)) return { kind: "unsubstantiated", passed: false, testCountProven: false, reason: "the verifier only sets an exit status" };
+  if (TEST_COMMAND.test(command)) {
+    if (ranNoTests(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the test runner reports zero tests" };
+    const observed = SOME_TESTS.test(output) || GO_TEST.test(output) || NODE_TEST.test(output) || PYTEST_SUMMARY.test(output) || OTHER_TEST_SUMMARY.test(output);
+    if (!observed) return { kind: "tests", passed: false, testCountProven: false, reason: "test runner exited zero but did not report executed tests" };
+    return { kind: "tests", passed: true, testCountProven: true };
+  }
+  if (STATIC_COMMAND.test(command)) return { kind: "static", passed: true, testCountProven: false, reason: "successful compilation/static analysis; not evidence of executed tests" };
+  if (operatorAuthorized) return { kind: "operator_custom", passed: true, testCountProven: false, reason: "operator-authorized custom verifier exited successfully; test execution not established" };
+  return { kind: "unsubstantiated", passed: false, testCountProven: false, reason: "planner-selected verifier exited zero without independently recognizable evidence" };
+}
