@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planCorrectionPrompt, planDiagnostics } from "../plan-quality.js";
+import { planCorrectionPrompt } from "../plan-quality.js";
 import { frontendCriteriaGuide, setupFrontend } from "../browser-review.js";
 import { parsePlan, STANDARD_CRITERIA } from "../prompts.js";
 
@@ -19,7 +19,7 @@ describe("P-10: corrected plans preserve reviewed frontend identity", () => {
     expect(prompt).not.toContain("operator criterion");
   });
   it("valid frontend IDs still require browser review with extra F2 obligations", () => {
-    const plan = parsePlan(" "+ "```json\n" + JSON.stringify({
+    const plan = parsePlan("```json\n" + JSON.stringify({
       title: "Frontend", summary: "form", steps: ["Implement"], files: ["form.js"],
       acceptanceCriteria: ["frontend tests"], frontend: {
         start: "python3 -m http.server {port} --bind 127.0.0.1",
@@ -32,7 +32,7 @@ describe("P-10: corrected plans preserve reviewed frontend identity", () => {
     expect(frontend.criteriaFallback).toBeUndefined();
   });
   it("malformed frontend IDs fail closed to all operator requirements", () => {
-    const plan = parsePlan(" "+ "```json\n" + JSON.stringify({
+    const plan = parsePlan("```json\n" + JSON.stringify({
       title: "Frontend", steps: ["Implement"], files: ["form.js"],
       acceptanceCriteria: ["frontend tests"], frontend: {
         start: "python3 -m http.server {port} --bind 127.0.0.1",
