@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, mkdir, open, opendir, readFile, readlink, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createPythonEnv } from "./python-env.js";
 import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
 import { snapshotBase, treeMatchesBase } from "./workspace.js";
@@ -30,6 +30,8 @@ export interface OperatorEnvRecord {
 export interface OperatorEnv {
   /** The venv directory; launches run `<venv>/bin/python` with it mounted read-only. */
   venv: string;
+  /** Separate revision checkout with dependencies, never exposed to coder or reviewer. */
+  checkout: string;
   /** Every directory an observation must mount read-only (the venv and the build checkout, which an editable install points at). */
   mounts: string[];
   record: OperatorEnvRecord;
@@ -102,7 +104,7 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       const venv = join(dir, "venv");
       const checkout = join(dir, "checkout");
       const recordPath = join(dir, "record.json");
-      const env: OperatorEnv = { venv, mounts: [venv, checkout], record: { installDigest, manifestDigest: "" } };
+      const env: OperatorEnv = { venv, checkout, mounts: [venv, checkout], record: { installDigest, manifestDigest: "" } };
 
       const recorded = await readFile(recordPath, "utf8").then((t) => JSON.parse(t) as Partial<OperatorEnvRecord>, () => undefined);
       if (recorded?.installDigest === installDigest && typeof recorded.manifestDigest === "string") {
@@ -122,8 +124,13 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       }
       const sandbox = options.sandbox ?? await commandSandbox();
       if (sandbox.kind === "none") throw new OperatorEnvError("dependency environment needs the verified OS sandbox");
-      const result = await runSandboxed(sandbox, options.installCommand,
-        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide },
+      const nodeBinDir = dirname(process.execPath);
+      // Node projects use the same controller-pinned interpreter inside the
+      // isolated build, even if Node is installed outside /usr/bin. Only the
+      // executable directory is mounted; no credential or package cache is
+      // implicitly exposed. Install still obeys sandbox and egress policy.
+      const result = await runSandboxed(sandbox, `PATH=${JSON.stringify(nodeBinDir + ":/usr/bin:/bin")} ${options.installCommand}`,
+        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, readOnly: [nodeBinDir] },
         { timeoutMs: options.timeoutMs(), maxOutputChars: 4000, env: sandboxEnv({ ...options.env, VIRTUAL_ENV: venv }, "/tmp") });
       if (result.timedOut) throw new OperatorEnvError(`dependency environment install timed out: ${options.installCommand}`);
       if (result.exitCode !== 0) throw new OperatorEnvError(`dependency environment install exited ${result.exitCode ?? "abnormally"}: ${result.output.slice(-400)}`);
