@@ -324,8 +324,12 @@ describe("browser broker", () => {
       const frontend: FrontendState = { spec: { start: "python3 -m http.server {port}", url: "http://127.0.0.1:{port}/", criteria: [1] }, criteria: [1, 2], standardCriterion: 2 };
       const probeRoot = join(dir, "review");
       mkdirSync(join(probeRoot, "work"), { recursive: true });
+      writeFileSync(join(probeRoot, "work", "shared.txt"), "original");
       const events: string[] = [];
       const review = await runBrowserReview({ frontend, probeRoot, probeDir: join(probeRoot, "work"), runDir: join(dir, "run"), runId: "r", round: 1, capability: { kind: "none", reason: "synthetic" }, emit: async (type) => { events.push(type); } });
+      // A true snapshot cannot share writable hardlink inodes with the reviewer.
+      writeFileSync(join(probeRoot, "work", "shared.txt"), "changed");
+      expect(readFileSync(join(probeRoot, "app-run", "shared.txt"), "utf8")).toBe("original");
       expect(events).toEqual(["browser-review-error"]);
       expect(review.wrapper).toBeUndefined();
       const approved: ReviewVerdict = { verdict: "approve", summary: "", criteria: [{ id: 1, met: true, evidence: "" }, { id: 2, met: true, evidence: "" }], issues: [] } as unknown as ReviewVerdict;
