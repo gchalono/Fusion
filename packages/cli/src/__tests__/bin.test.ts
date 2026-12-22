@@ -418,8 +418,23 @@ describe("bin command routing and fallbacks", () => {
     expect(process.env.PI_PACKAGE_DIR).toBe("already-configured");
   });
 
-  it("shows help with --help and exits 0", async () => {
-    await expect(runBin(["--help"])).rejects.toThrow("process.exit:0");
+  /*
+   * FNXC:CliVersion 2026-12-21-18:55:
+   * Independent review of the skills-get quarantine rescue: the built-CLI `--version` checks were removed on the claim that cli-version.test.ts covered them, but that file only unit-tests the resolver, so `fn --version` booting the dashboard went undetected.
+   * main() itself must print the installed package version and exit 0 for `--version`/`-v`, including when they follow a subcommand such as `skills get`.
+   */
+  it.each([[["--version"]], [["-v"]], [["skills", "get", "computer-use", "--version"]], [["-P", "one", "task", "list", "-v"]]])("prints the installed version and exits 0 for %j", async (args) => {
+    const pkgVersion = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { version: string }).version;
+    await expect(runBin(args)).rejects.toThrow("process.exit:0");
+    expect(logSpy.mock.calls.map((call) => call.join(" "))).toEqual([pkgVersion]);
+  });
+
+  /*
+   * FNXC:CliVersion 2026-12-21-19:24:
+   * Re-check of the skills-get rescue: the removed built-CLI test also covered `skills get computer-use --help`; main() must still show the top-level help for it rather than routing into `skills get`.
+   */
+  it.each([[["--help"]], [["skills", "get", "computer-use", "--help"]]])("shows help and exits 0 for %j", async (args) => {
+    await expect(runBin(args)).rejects.toThrow("process.exit:0");
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("fn — AI-orchestrated task board"));
   });
 
