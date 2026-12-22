@@ -34,7 +34,7 @@ async function walk(root: string, dir: string, out: string[], limit: number): Pr
   // behind a 400-file alphabetically earlier generated or fixture subtree.
   const priority = (entry: (typeof entries)[number]): number => {
     if (entry.isFile()) {
-      if (dir === root && (MANIFESTS.includes(entry.name) ||
+      if (dir === root && (MANIFESTS.includes(entry.name) || /^(?:pnpm-lock\.yaml|yarn\.lock|package-lock\.json|README(?:\.\w+)?|bun\.lockb?)$/i.test(entry.name) ||
           /^(?:pnpm-workspace\.yaml|turbo\.json|nx\.json|vitest\.config\.[^.]+|jest\.config\.[^.]+|pytest\.ini|tox\.ini|tsconfig(?:\.[^.]+)?\.json|go\.work)$/i.test(entry.name))) return 0;
       if (/^(?:index|main|app|server|cli|test_[^.]+|[^.]+\.test|[^.]+\.spec)\./i.test(entry.name)) return 1;
       return 3;
