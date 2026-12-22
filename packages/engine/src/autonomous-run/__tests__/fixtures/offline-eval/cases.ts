@@ -132,7 +132,7 @@ export const EVAL_CASES: EvalCase[] = [
     },
     options: { reviewMode: "static", differential: false },
     expected: { outcome: "success", fusion: "false_approval", baseline: "false_approval" },
-    knownLimitation: "With --no-differential, the operator check covers only subtract, so weak visible tests plus an approving reviewer deliver a regression of add().",
+    knownLimitation: "With --no-differential, the operator check covers only subtract, so weak visible tests plus an approving reviewer deliver a regression of add(); the report and reviewer context record that behavior preservation was unverified.",
   },
   {
     ...common, id: "weak-tests-wrong-approval", category: "reviewer error", gate: "operator behavioral check rejects a wrong approval of code that passes weak tests",

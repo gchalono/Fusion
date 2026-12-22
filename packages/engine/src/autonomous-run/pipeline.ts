@@ -1469,6 +1469,18 @@ class AutonomousRun {
   private async setupDifferential(ws: Workspace, planner: RoleAgent): Promise<void> {
     const operator = this.options.differentialSpec !== undefined;
     let raw = operator ? this.options.differentialSpec : this.options.differential === false ? undefined : this.state.plan?.differential;
+    /*
+    FNXC:AutonomousRunDifferential 2026-12-22-03:41:
+    --no-differential is an operator opt-out of the behavior-preservation gate, and it stays an opt-out: the run is not refused.
+    When the planner had declared a differential, discarding it silently hid from the reviewer and the report that behavior preservation was never checked (the offline-eval regression-without-differential false approval delivered with no trace of the skipped gate).
+    The declined spec is recorded as disabled, so the event, the reviewer context and report.md all say so.
+    */
+    if (!operator && this.options.differential === false && this.state.plan?.differential != null) {
+      const reason = "the operator disabled differential checking (--no-differential); behavior preservation of existing code is unverified";
+      this.state.differential = { source: "planner", disabledReason: reason };
+      await this.emit("differential-disabled", reason);
+      return;
+    }
     if (raw === undefined || raw === null) return;
     const source = operator ? "operator" : "planner";
     await this.prepareBaseSnapshot(ws);

@@ -213,11 +213,18 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.files["calc.py"]).not.toContain("a - b if");
   });
 
-  it("ignores planner specs with differential disabled (baseline comparison)", () => {
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-03:41:
+  --no-differential still skips the planner's spec (baseline comparison), but no longer silently: the skipped gate is recorded, shown to the reviewer and written to report.md.
+  Formerly this test asserted state.differential was undefined, which was the silent discard.
+  */
+  it("skips planner specs with differential disabled (baseline comparison) and records the unverified gate", () => {
     const r = runScenario("differential-off");
     expect(r.state.outcome).toBe("success");
-    expect(r.state.differential).toBeUndefined();
+    expect(r.state.differential).toEqual({ source: "planner", disabledReason: "the operator disabled differential checking (--no-differential); behavior preservation of existing code is unverified" });
     expect(r.state.differentials ?? []).toEqual([]);
+    expect(r.events.some((e: string) => e.startsWith("differential-disabled:") && e.includes("--no-differential"))).toBe(true);
+    expect(r.report).toContain("Disabled: the operator disabled differential checking (--no-differential)");
   });
 
   it("asks for the other findings to be fixed before a confirmed conflict pauses the run", () => {
