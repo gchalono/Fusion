@@ -65,6 +65,19 @@ function identity(output: string): { group?: string; ns: string } {
 }
 const groupsNamed = (group: string) => workerGroups().filter((dir) => dir.endsWith(`/${group}`));
 
+/** A sandboxed PID 1 has exited, but Chrome children may briefly remain
+ * visible as host zombies while the kernel's ancestor reaps them. Require
+ * every namespace PID to disappear within a strict bounded teardown window;
+ * do not classify zombies as a passing exception or suppress cgroup checks.
+ */
+async function requireNamespaceReaped(ns: string): Promise<void> {
+  const deadline = Date.now() + 3000;
+  while (processesIn(ns).length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  expect(processesIn(ns)).toEqual([]);
+}
+
 describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${host.limits ? `, cgroup v${host.limits.version}` : ""})`, () => {
   const session = async (start: string, extra: { appDir?: string; runDir?: string } = {}): Promise<{ box: BrowserSandbox; appDir: string; runDir: string }> => {
     const appDir = extra.appDir ?? scratch("fn-bsb-app-");
@@ -123,7 +136,7 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     expect(groupsNamed(group!).length).toBeGreaterThan(0);
     expect(processesIn(ns).length).toBeGreaterThan(2);
     await box.stop();
-    expect(processesIn(ns)).toEqual([]);
+    await requireNamespaceReaped(ns);
     expect(groupsNamed(group!)).toEqual([]);
   });
 
@@ -133,7 +146,7 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     expect(failure).toMatch(/the start command exited[\s\S]*STARTING/);
     const { ns } = identity(failure);
     await box.stop();
-    expect(processesIn(ns)).toEqual([]);
+    await requireNamespaceReaped(ns);
     // The early-exiting sandbox may already have removed its cgroup before
     // its error is observed. Demand no orphaned worker group on the host.
     expect(workerGroups().filter(dir => /\/w-\d+-[0-9a-f]{12}$/.test(dir))).toEqual([]);
