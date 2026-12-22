@@ -1,6 +1,11 @@
 /**
  * FNXC:AutonomousRunStagnation 2026-12-21-09:33:
  * Real pipeline runs with scripted sessions: a repair or review loop that stops making progress ends as "stalled" with a diagnostic instead of using every remaining repair and review round.
+
+ *
+ * FNXC:AutonomousRunStagnation 2026-12-22-00:26:
+ * Runs use the shared value-CLI fixture with an operator source scope; without it every run stopped in `preparing` and no stagnation path was reached.
+ * Scripts end on values the operator behavior accepts (42), and every scripted finding reproduces against a repository file, so a re-check turn cannot shift the scripted reviews onto later rounds.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,18 +16,9 @@ import { emptyUsage, type RoleAgent } from "../agents.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
-
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fusion-stagnation-repo-"));
-  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  run("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "value.txt"), "1\n");
-  run("add", "-A");
-  run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const plan = (verifyCommand: string | null, criteria = ["value.txt contains exactly 42"]) => json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: criteria, verifyCommand, installCommand: null, differential: null });
@@ -40,9 +36,11 @@ async function run(script: { values: string[]; reviews: string[]; verify?: strin
   const reviewerPrompts: string[] = [];
   const workspaceDuringCoding: string[] = [];
   const events: string[] = [];
+  const fx = valueFixture({ criteria: script.criteria ?? ["value.txt contains exactly 42"], bare: false });
   const result = await runAutonomousTask({
-    repo: scratchRepo(),
-    task: "Make value.txt contain 42.",
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
     runsRoot: mkdtempSync(join(tmpdir(), "fusion-stagnation-runs-")),
     isolatePython: false,
     repoMap: false,
@@ -112,7 +110,7 @@ describe("repair-loop stagnation with a measured objective (Codex acceptance)", 
   const LATENCY = "v=$(head -n1 value.txt); echo \"expected latency 100 ms, actual latency $v ms\"; echo \"Duration $(date +%N) ms at $(date -u +%Y-%m-%dT%H:%M:%SZ)\"; test \"$v\" -le 100";
 
   it("lets repairs that keep improving the measured value continue to success", async () => {
-    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["500", "200", "150", "100"], reviews: [verdict("approve", [])] });
+    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["500", "200", "150", "42"], reviews: [verdict("approve", [])] });
     expect(state.stagnation).toBeUndefined();
     expect(state.outcome).toBe("success");
     expect(coderPrompts).toHaveLength(4);
@@ -157,7 +155,7 @@ describe("review-loop stagnation", () => {
     const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
     const all = (unmet: number[]) => Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
     // Round 1 has two grounds and round 2 one, so no redesign is due: only the claim rule keeps round 2 from being a stall.
-    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding(), finding({ id: "F2", summary: "no changelog", file: "CHANGELOG.md", reproduction: "test -f CHANGELOG.md" })] });
+    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding(), finding({ id: "F2", summary: "app.py prints no usage line", file: "app.py", expected: "a usage line", actual: "none", reproduction: "grep -q usage app.py", acceptance: "app.py prints a usage line" })] });
     const refuted = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding()], conflictGenuine: false, conflictAssessment: "Criterion 2 is about the original file; both hold." });
     const approve = json({ verdict: "approve", summary: "Correct.", criteria: all([]), issues: [], findings: [] });
     const { state, coderPrompts } = await run({ values: ["40", "40", "42"], criteria, coderTexts: ["Done.\nSTATUS: DONE", claim], reviews: [revise, refuted, approve] });
