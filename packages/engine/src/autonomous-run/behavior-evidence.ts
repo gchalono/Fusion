@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
+import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
+import type { OperatorEnv, OperatorEnvironments, OperatorEnvRecord } from "./operator-env.js";
 
 /**
  * FNXC:AutonomousRunVerification 2026-12-21-23:41:
@@ -62,6 +64,12 @@ export interface BehaviorEvidence {
   /** sha256 of the challenge secret and the replayed-input count: binds the evidence to the challenge without disclosing it. */
   challenge: { secretDigest: string; replayed: number };
   observations: { criterion: string; procedure: string; input: string; base: string; actual: string; expected: string }[];
+  /**
+   * FNXC:AutonomousRunVerification 2026-12-22-03:36:
+   * Present only when the run has an install command: the dependency environment each revision was observed with (operator-env.ts), as non-secret digests.
+   * Absent otherwise, so a run without an install command produces exactly the evidence it did before dependency environments existed.
+   */
+  environments?: { base: OperatorEnvRecord; candidate: OperatorEnvRecord };
 }
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -165,8 +173,15 @@ export async function settleBounded<T>(tasks: (() => Promise<T>)[], limit: numbe
   return results;
 }
 
+/**
+ * FNXC:AutonomousRunVerification 2026-12-22-03:36:
+ * With `environments` (the run has an install command), base and candidate launches run `<env>/bin/python -I -B ./<entry>` from that revision's dependency environment, mounted read-only.
+ * `-S` is dropped only for these launches so the venv's site-packages load; `-I` stays so PYTHONPATH and the user site are still ignored.
+ * The operator reference keeps `/usr/bin/python3 -I -S -B` with no candidate-built environment mounted: it is trusted operator code that candidate-installed packages must not influence.
+ * A build failure propagates as OperatorEnvError (abstain), never as BehaviorFailure.
+ */
 export async function observeBehavior(ws: Workspace, tree: string, scope: SourceScope, policyDigest: string,
-  criteria: string[], timeout: () => number, challenge: BehaviorChallenge): Promise<BehaviorEvidence> {
+  criteria: string[], timeout: () => number, challenge: BehaviorChallenge, environments?: OperatorEnvironments): Promise<BehaviorEvidence> {
   const checks = behavioralContract(scope);
   if (checks.length !== criteria.length || checks.some((c,i) => c.criterion !== criteria[i])) {
     throw new Error("unmapped or changed behavioral criterion");
@@ -186,8 +201,8 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       return cwd;
     };
     // Any failure to observe (exit status, timeout, oversized output) is inconclusive: the run abstains, and it never counts as a kill.
-    const observeIn = async (cwd: string, command: string) => {
-      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true },
+    const observeIn = async (cwd: string, command: string, env?: OperatorEnv) => {
+      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, ...(env ? { readOnly: env.mounts, venv: env.venv } : {}) },
         { maxOutputChars: 8192, timeoutMs: timeout() });
       if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
         throw new Error("inconclusive behavioral observation");
@@ -211,6 +226,9 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
     };
     const base = await prepare(ws.baseCommit, "base");
     const candidate = await prepare(tree, "candidate");
+    const baseEnv = environments ? await environments.prepare(objectsDirOf(ws), ws.baseCommit) : undefined;
+    const candidateEnv = environments ? await environments.prepare(objectsDirOf(ws), tree) : undefined;
+    if (baseEnv && candidateEnv) evidence.environments = { base: baseEnv.record, candidate: candidateEnv.record };
     for (const [k, check] of checks.entries()) {
       const property = check.property!;
       const oracle = join(root, `reference-${evidence.observations.length}`);
@@ -220,12 +238,13 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       const fresh = propertyInputs(property, policyDigest, tree, check.criterion, challenge.secret);
       const replayKeys = new Set(replays[k]!.map((a) => JSON.stringify(a)));
       const generated = [...replays[k]!, ...fresh.filter((a) => !replayKeys.has(JSON.stringify(a)))];
-      const run = (argv: string[]) => ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...argv.map(quote)].join(" ");
+      const interpreter = (env?: OperatorEnv) => (env ? `exec ${quote(join(env.venv, "bin", "python"))} -I -B` : "exec /usr/bin/python3 -I -S -B");
+      const run = (argv: string[], env?: OperatorEnv) => [interpreter(env), quote("./" + check.entry), ...argv.map(quote)].join(" ");
       // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
       const settled = await settleBounded<string | string[]>([
-        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv)), () => observeIn(candidate, run(test.argv))]),
+        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv, baseEnv), baseEnv), () => observeIn(candidate, run(test.argv, candidateEnv), candidateEnv)]),
         () => referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]),
-        ...generated.map((argv) => () => observeIn(candidate, run(argv))),
+        ...generated.map((argv) => () => observeIn(candidate, run(argv, candidateEnv), candidateEnv)),
       ], OBSERVATION_CONCURRENCY);
       const value = <T>(i: number): T => {
         const result = settled[i]!;
@@ -259,5 +278,23 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
     return evidence;
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+}
+
+/**
+ * FNXC:AutonomousRunVerification 2026-12-22-03:36:
+ * The challenge lifecycle around one observation, shared by approval, commit and delivery: the challenge is drawn only after the tree is frozen, and only a candidate result (BehaviorFailure) settles it as failed.
+ * An inconclusive observation, invalid operator material or a dependency environment that could not be built leaves the challenge pending for replay.
+ */
+export async function judgeBehavior(runsRoot: string, policyDigest: string, tree: string, runId: string,
+  observe: (challenge: BehaviorChallenge) => Promise<BehaviorEvidence>): Promise<BehaviorEvidence> {
+  const challenge = await issueChallenge(runsRoot, policyDigest, tree, runId);
+  try {
+    const evidence = await observe(challenge);
+    await settleChallenge(runsRoot, policyDigest, tree, "pass");
+    return evidence;
+  } catch (error) {
+    if (error instanceof BehaviorFailure) await settleChallenge(runsRoot, policyDigest, tree, "fail", error.counterexample);
+    throw error;
   }
 }

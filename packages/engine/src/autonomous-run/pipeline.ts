@@ -42,8 +42,8 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { BehaviorFailure, behavioralContract, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
-import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
+import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
+import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
@@ -1922,19 +1922,30 @@ class AutonomousRun {
     const runsRoot = dirname(this.runDir);
     const policy = this.state.scopeDigest!;
     try {
-      const challenge = await issueChallenge(runsRoot, policy, tree, this.state.runId);
-      try {
-        const evidence = await observeBehavior(ws, tree, this.options.sourceScope!, policy, criteria.slice(0,end), () => this.clampToDeadline(15_000), challenge);
-        await settleChallenge(runsRoot, policy, tree, "pass");
-        return evidence;
-      } catch (error) {
-        // Only a candidate result is a verdict; an inconclusive observation or invalid operator material leaves the tree's challenge pending for replay.
-        if (error instanceof BehaviorFailure) await settleChallenge(runsRoot, policy, tree, "fail", error.counterexample);
-        throw error;
-      }
+      // Only a candidate result is a verdict; an inconclusive observation, invalid operator material or an unbuildable dependency environment leaves the tree's challenge pending for replay.
+      return await judgeBehavior(runsRoot, policy, tree, this.state.runId, (challenge) =>
+        observeBehavior(ws, tree, this.options.sourceScope!, policy, criteria.slice(0,end), () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments()));
     } catch (error) {
       throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
     }
+  }
+
+  /**
+   * FNXC:AutonomousRunVerification 2026-12-22-03:36:
+   * Delegated D-E: with an install command, the operator check observes each revision in its own controller-owned dependency environment under `<runDir>/operator-env` (operator-env.ts).
+   * The install runs with the same untrusted child environment and egress filter as the workspace install, the run directory hidden, and never the coder's run venv.
+   * Without an install command nothing is built and the check is byte-identical to before.
+   */
+  private operatorEnvironments(): OperatorEnvironments | undefined {
+    const installCommand = this.state.installCommand;
+    if (!installCommand) return undefined;
+    return operatorEnvironments({
+      root: join(this.runDir, "operator-env"), installCommand,
+      env: untrustedChildEnv({ filter: this.egress, home: this.childHome }),
+      hide: [this.runDir], sandbox: this.sandbox,
+      timeoutMs: () => this.clampToDeadline(15 * 60_000),
+      onBuild: (revision, record) => this.emit("operator-env", `dependency environment for ${revision.slice(0, 12)} built with the install command (manifest ${record.manifestDigest.slice(0, 12)})`),
+    });
   }
 
   private async validateDeliveryTree(ws: Workspace, commit: string): Promise<void> {
