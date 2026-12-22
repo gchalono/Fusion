@@ -19,4 +19,6 @@ jobs:
       - name: Verify dashboard TypeScript
         run: pnpm --filter @fusion/dashboard exec tsc --noEmit
       - name: Exercise local redirect and URL negative controls
+        env:
+          FUSION_DASHBOARD_DEEP: "1"
         run: pnpm --filter @fusion/dashboard exec vitest run --project dashboard-api src/__tests__/remote-directory-proxy.test.ts
