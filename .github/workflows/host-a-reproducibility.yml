@@ -9,6 +9,10 @@
 # scripts only through env); public logs and artifacts hold no credentials, private dependencies or acceptance
 # material (no secrets are referenced; the lockfile resolves only public registry packages); short retention;
 # dry-run evidence is never release evidence (purpose is part of every artifact name and of the receipt).
+#
+# FNXC:ReleaseReproducibility 2026-12-22-10:46:
+# Release-lead review (Fusion#71): official artifacts are retained 30 days so the independent acceptor can download them;
+# the Host A build runs under `unshare -n` so it is a second offline proof next to Host B's install.
 # This workflow never builds from, writes to or modifies the candidate branch: it checks out the given commit read-only.
 name: Host A reproducibility
 
@@ -62,7 +66,8 @@ jobs:
           case "$IN_PURPOSE" in dry-run|official) ;; *) echo "::error::bad purpose"; exit 1;; esac
           if [ "$IN_PURPOSE" = official ] && [ -z "$IN_TREE" ]; then echo "::error::official runs must pin the tree"; exit 1; fi
           [ "$(uname -m)" = x86_64 ]
-          if [ "$IN_PURPOSE" = official ]; then RET=7; else RET=2; fi
+          # Official artifacts stay 30 days so the independent acceptor (unavailable about 5 days) can fetch them; dry runs 2 days.
+          if [ "$IN_PURPOSE" = official ]; then RET=30; else RET=2; fi
           {
             echo "SHA=$IN_SHA"; echo "TREE=$IN_TREE"; echo "PURPOSE=$IN_PURPOSE"; echo "RETENTION=$RET"
             echo "CACHE=/srv/fusion-cache-$IN_SHA"; echo "FETCH_CO=/srv/fusion-fetch-$IN_SHA"
@@ -142,7 +147,8 @@ jobs:
           cp -a "$CACHE" "$W"; mkdir -p "$W/home/tmp"
           git clone --quiet "$FETCH_CO" "$P"; git -C "$P" checkout --quiet --detach "$SHA"
           cd "$P"
-          env -i HOME="$W/home" TMPDIR="$W/home/tmp" PATH="$W/bin:$NODE_BIN:/usr/bin:/bin" \
+          # Offline by network namespace, not only by configuration: no interfaces at all during install, build and pack.
+          sudo unshare -n runuser -u "$(id -un)" -- env -i HOME="$W/home" TMPDIR="$W/home/tmp" PATH="$W/bin:$NODE_BIN:/usr/bin:/bin" \
             COREPACK_HOME="$W/corepack" COREPACK_ENABLE_NETWORK=0 COREPACK_DEFAULT_TO_LATEST=0 CI=true \
             FUSION_CLI_FULL_PACKAGE=1 LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
             npm_config_userconfig=/dev/null npm_config_offline=true ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_OFFLINE=1 \
