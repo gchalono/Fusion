@@ -26,9 +26,6 @@ run static-comments node scripts/check-no-comment-assertions-in-tests.mjs
 run static-quarantine node scripts/check-quarantine-ledger.mjs --strict
 run lint corepack pnpm lint
 run typecheck corepack pnpm typecheck
-(
-  cd packages/engine || exit 2
-  run browser-unit node_modules/.bin/vitest run src/autonomous-run/__tests__/browser.test.ts --maxWorkers=1
-)
+run browser-unit bash -lc 'cd packages/engine && node_modules/.bin/vitest run src/autonomous-run/__tests__/browser.test.ts --maxWorkers=1'
 printf 'Evidence directory: %s\n' "$OUT"
 exit "$fail"
