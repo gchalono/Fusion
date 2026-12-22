@@ -1,0 +1,48 @@
+/**
+ * Operator-owned executable behavior entry points. No arbitrary shell command,
+ * candidate-defined expected output, host execution or credential inheritance.
+ * The entry is an immutable regular file from the approved base tree.
+ *
+ * Node entries may exercise a JS/TS CLI, an HTTP server on loopback, or a UI
+ * through locally installed browser tooling. Browser acceptance additionally
+ * requires Claude-3's independent frontend evidence gate: this adapter does
+ * not replace setupFrontend, start browsers, or relax sandbox restrictions.
+ */
+export type BehaviorRuntime = "python" | "node" | "node-typescript";
+
+const SUFFIX: Record<BehaviorRuntime, RegExp> = {
+  python: /\.py$/,
+  node: /\.(?:js|mjs|cjs)$/,
+  "node-typescript": /\.(?:ts|mts|cts)$/,
+};
+const SAFE_ENTRY = /^[A-Za-z0-9._@+/-]+$/;
+export function validateBehaviorEntry(
+  runtime: BehaviorRuntime | undefined,
+  entry: string,
+  baseFiles: readonly string[],
+  changes: Readonly<Record<string, "A" | "M">>,
+): BehaviorRuntime {
+  const selected = runtime ?? "python"; // Legacy policies keep their digest.
+  if (!Object.hasOwn(SUFFIX, selected) || typeof entry !== "string" ||
+      !SAFE_ENTRY.test(entry) || entry.startsWith("/") ||
+      entry.split("/").some(p => !p || p === "." || p === ".." || p.toLowerCase() === ".git") ||
+      !SUFFIX[selected]?.test(entry) || !baseFiles.includes(entry) ||
+      Object.hasOwn(changes, entry)) {
+    throw new Error("behavioral entry must be an immutable approved-base file with a supported runtime");
+  }
+  return selected;
+}
+function quote(arg: string): string {
+  return "'" + arg.replaceAll("'", "'\\''") + "'";
+}
+/** Render a fixed interpreter argv; the operator can supply inputs, never a shell. */
+export function behaviorCommand(runtime: BehaviorRuntime, entry: string, argv: readonly string[], pythonVenv?: string): string {
+  const launcher = runtime === "python"
+    ? pythonVenv
+      ? `exec ${quote(pythonVenv + "/bin/python")} -I -B`
+      : "exec /usr/bin/python3 -I -S -B"
+    : runtime === "node"
+      ? "exec /usr/bin/node --no-warnings"
+      : "exec /usr/bin/node --no-warnings --experimental-strip-types";
+  return [launcher, quote("./" + entry), ...argv.map(quote)].join(" ");
+}
