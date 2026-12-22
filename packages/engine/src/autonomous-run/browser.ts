@@ -321,6 +321,7 @@ FNXC:AutonomousRunBrowser 2026-12-22-03:44:
 The reviewer's shell runs in its own sandbox without sockets, so it cannot reach a broker socket.
 Its wrapper drops one request file per command into an inbox inside the reviewer's writable review copy; the broker reads them (regular files only, size-capped, never through a symlink), executes them in the browser sandbox and records them in memory, which stays the only evidence source.
 Replies go to a controller-owned directory that is mounted read-only into the reviewer's sandbox: the controller never writes into a path the reviewer controls, and the app under test (which sees the review copy read-only) cannot submit commands.
+FNXC:AutonomousRunBrowser 2026-12-22-06:11: the app now runs from a snapshot of the review copy without the inbox, in a sandbox apart from the browser, so it cannot read pending requests either (F1).
 */
 /** Start the broker: one request file {args, cwd} per command in `inboxDir`, one reply file {exit, output} in `outboxDir`. Requests run one at a time. */
 export async function startBrowserBroker(config: BrowserBrokerConfig & { inboxDir: string; outboxDir: string }): Promise<BrowserBroker> {
@@ -463,8 +464,16 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
     await ab("set", "viewport", "1280", "800");
     const open = await ab("open", url);
     if (open.exit !== 0) throw new Error(`could not open ${url}: ${tailText(open.output, 500)}`);
+    /*
+    FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+    F2 (smoke laundering): the app could navigate itself to a clean page after load, so the checks below observed a page other than the one opened.
+    The page URL is read after open, after the load wait and after the last check; any change (or an unreadable URL) marks the smoke incomplete rather than clean.
+    */
+    const pageUrl = async () => { const r = await ab("get", "url"); return r.exit === 0 ? r.output.trim().split("\n").pop()?.trim() || undefined : undefined; };
+    const seen = [await pageUrl()];
     // Best-effort: long-polling or streaming pages never reach network idle.
     await ab("wait", "--load", "networkidle");
+    seen.push(await pageUrl());
     const desktop = join(evidenceDir, "smoke-desktop.png");
     if ((await ab("screenshot", desktop)).exit === 0 && existsSync(desktop)) smoke.screenshots.push(desktop);
     else smoke.incomplete.push("desktop screenshot");
@@ -488,6 +497,9 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
     const errors = (await query("errors", "--json"))?.errors;
     if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\n")[0]!.slice(0, 300)).slice(0, 20);
     else smoke.incomplete.push("page error check");
+    seen.push(await pageUrl());
+    if (seen.some((u) => !u)) smoke.incomplete.push("navigation check");
+    else if (new Set(seen).size > 1) smoke.incomplete.push(`page navigated away during the smoke check (${[...new Set(seen)].join(" -> ").slice(0, 300)})`);
     smoke.ok = true;
   } catch (error) {
     smoke.error = error instanceof Error ? error.message : String(error);
@@ -574,18 +586,25 @@ export function checkBrowserEvidence(
 /*
 FNXC:AutonomousRunBrowser 2026-12-22-03:44:
 Release requirement (D-G): every candidate-controlled or page-controlled process of browser review runs inside the verified OS sandbox (sandbox.ts), never on the host.
-One `runSandboxed` launch per review round holds the planner's app server, the agent-browser daemon and Chromium, in one private network namespace whose only interface is its own loopback (`network: "loopback"`): the browser reaches the app on 127.0.0.1 and nothing else, host loopback included.
-The same launch gets the sandbox's per-command cgroup, a hidden run directory and a read-only review copy; only the screenshot directories it is given are writable.
-PID 1 inside is RELAY_SOURCE, a fixed controller script: it accepts exactly one control connection on a unix socket in a controller-owned, bind-mounted directory, then removes the socket path, so nothing started later can take over the channel.
-Through that connection the controller starts the app and runs each agent-browser command; when the connection closes or the relay exits, the PID namespace ends and the kernel kills the server, the daemon, Chromium and every descendant, after which runSandboxed removes the cgroup.
+PID 1 of each sandbox session is RELAY_SOURCE, a fixed controller script: it accepts exactly one control connection on a unix socket in a controller-owned, bind-mounted directory, then removes the socket path, so nothing started later can take over the channel.
+When the connection closes or the relay exits, the PID namespace ends and the kernel kills every descendant, after which runSandboxed removes the cgroup.
 Chromium runs with --no-sandbox because its own sandbox cannot nest inside the worker policy; neither that flag, the launch arguments nor the disposable profile are a security boundary — the OS sandbox (namespaces, mounts, seccomp, cgroup) is.
 There is no fallback: no verified sandbox, no agent-browser binary or no Chromium refuses the session.
+
+FNXC:AutonomousRunBrowser 2026-12-22-06:08:
+Release blocker (RC3 adversarial assessment F1-F3): the candidate app shared the browser session (PID namespace, /tmp, loopback), so it could read the relay config, drive agent-browser's daemon or Chromium's DevTools port (--remote-debugging-port=0 listens on loopback) and forge what the reviewer observed; a false approval was demonstrated.
+Each round therefore runs two sandbox sessions, both started by runSandboxed with the existing network: "loopback" option:
+- the app session (role "app") holds only the planner's start command, in its own PID, mount and network namespaces and its own cgroup, with a snapshot of the review copy read-only and only a socket directory and the bridge directory writable;
+- the browser session (role "browser") holds the agent-browser daemon and Chromium, with the controller's config, the screenshot directories and nothing of the app.
+The only connectivity is a single-purpose forward: the browser relay listens on one 127.0.0.1 port in the browser namespace and pipes each accepted connection to a filesystem unix socket in the bridge directory (mounted read-only there), where the app relay connects it to the same port on its own loopback.
+Connections are only ever initiated from the browser side; the app side can reach nothing but its own namespace through the socket, and loopback ports and abstract sockets do not cross namespaces.
+Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
 const RELAY_SOURCE = String.raw`
-import json, os, socket, struct, subprocess, sys, time, urllib.error, urllib.request
+import json, os, socket, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
-    # PID 1 reaps orphans (the agent-browser daemon, a backgrounded server) and ends the namespace when the relay ends.
+    # PID 1 reaps orphans and ends the namespace when the relay ends.
     worker = os.fork()
     if worker:
         while True:
@@ -611,38 +630,88 @@ if struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, st
     sys.exit(4)
 conn.settimeout(None)
 stream = conn.makefile("rwb")
-for d in ("/tmp/fusion-home", "/tmp/fusion-ab", "/tmp/fusion-ab-cwd"):
+for d in ("/tmp/fusion-home", "/tmp/fusion-ab", "/tmp/fusion-ab-cwd") if cfg.get("agentBrowser") else ("/tmp/fusion-home",):
     os.makedirs(d, exist_ok=True)
 app = None
 log_path = "/tmp/fusion-app.log"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def tail(limit=4000):
     try:
         with open(log_path, "rb") as f:
             return f.read()[-limit:].decode("utf-8", "replace")
     except OSError:
         return ""
-def start(timeout_s):
+def pipe(a, b):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+def serve(server, connect):
+    # One thread per direction; the listening side is fixed by the role, so connections are only ever initiated from the browser side.
+    def loop():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            try:
+                upstream = connect()
+            except OSError:
+                client.close()
+                continue
+            threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
+            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+def answers(url):
+    try:
+        opener.open(url, timeout=2).close()
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+def start(port, timeout_s):
+    # App role: the planner's start command on the port the browser side chose, plus the bridge socket that connects to it.
     global app
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
     url = cfg["url"].replace("{port}", str(port))
     env = dict(cfg["appEnv"], PORT=str(port), BROWSER="none")
     app = subprocess.Popen(["/bin/sh", "-c", cfg["start"].replace("{port}", str(port))], cwd=cfg["appDir"], env=env, stdin=subprocess.DEVNULL, stdout=open(log_path, "wb"), stderr=subprocess.STDOUT, start_new_session=True)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    if cfg.get("bridge"):
+        bridge = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bridge.bind(cfg["bridge"])
+        bridge.listen(64)
+        serve(bridge, lambda: socket.create_connection(("127.0.0.1", port), timeout=10))
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if answers(url):
+            return {"ok": True, "url": url, "port": port, "output": tail()}
         if app.poll() is not None:
             return {"ok": False, "url": url, "port": port, "exited": True, "output": tail()}
-        try:
-            opener.open(url, timeout=2).close()
-            return {"ok": True, "url": url, "port": port, "output": tail()}
-        except urllib.error.HTTPError:
-            return {"ok": True, "url": url, "port": port, "output": tail()}
-        except Exception:
-            time.sleep(0.3)
+        time.sleep(0.3)
     return {"ok": False, "url": url, "port": port, "exited": False, "output": tail()}
+def forward():
+    # Browser role: one loopback port in this namespace, piped to the app's bridge socket.
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(64)
+    def connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(10)
+        s.connect(cfg["bridge"])
+        s.settimeout(None)
+        return s
+    serve(server, connect)
+    return {"port": server.getsockname()[1]}
 def agent_browser(args, timeout_s):
     try:
         r = subprocess.run([cfg["agentBrowser"], *args], cwd="/tmp/fusion-ab-cwd", env=cfg["abEnv"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s)
@@ -651,6 +720,7 @@ def agent_browser(args, timeout_s):
         return {"exit": None, "output": (e.output or b"")[-8000:].decode("utf-8", "replace") + "\n(timed out)"}
     except OSError as e:
         return {"exit": 127, "output": "cannot run agent-browser: %s" % e}
+forwarded = False
 while True:
     line = stream.readline(1 << 20)
     if not line:
@@ -658,11 +728,16 @@ while True:
     try:
         req = json.loads(line)
         op = req.get("op")
-        if op == "start" and app is None and cfg.get("start"):
-            reply = start(float(req.get("timeoutS", 90)))
+        if op == "start" and app is None and cfg.get("start") and isinstance(req.get("port"), int):
+            reply = start(req["port"], float(req.get("timeoutS", 90)))
+        elif op == "forward" and not forwarded and cfg.get("bridge") and cfg.get("agentBrowser"):
+            forwarded = True
+            reply = forward()
+        elif op == "probe" and cfg.get("agentBrowser") and isinstance(req.get("url"), str):
+            reply = {"ok": answers(req["url"])}
         elif op == "ab" and cfg.get("agentBrowser") and isinstance(req.get("args"), list):
             reply = agent_browser([str(a) for a in req["args"]], float(req.get("timeoutS", 120)))
-        elif op == "output":
+        elif op == "output" and cfg.get("start"):
             reply = {"output": tail()}
         elif op == "stop":
             break
@@ -720,39 +795,44 @@ export function chromiumMount(chromium: string): string | undefined {
 export interface BrowserSandboxOptions {
   /** Planner frontend; without it the session can only run agent-browser commands. */
   spec?: FrontendSpec;
-  /** Review copy the app starts in; mounted read-only. */
+  /** Directory the app starts in (a snapshot of the review copy); mounted read-only into the app sandbox only. */
   appDir?: string;
   /** How agent-browser is invoked on the host; only its native executable is mounted. Omitted with `withoutBrowser`. */
   agentBrowser?: { command: string; args: string[] };
   withoutBrowser?: boolean;
   /** Chromium to use (default findChromium()); null stands for a host without Chromium (test seam). */
   chromium?: string | null;
-  /** Directories the browser may write (screenshots). Nothing else is writable. */
+  /** Directories the browser may write (screenshots); mounted into the browser sandbox only. Nothing else is writable. */
   writable?: string[];
-  /** Directories replaced by an empty tmpfs (the controller's run directory). */
+  /** Directories replaced by an empty tmpfs in both sandboxes (the controller's run directory). */
   hide?: string[];
   /** Test seam: the verified sandbox (default commandSandbox()). */
   capability?: SandboxCapability;
-  /** Hard lifetime of the whole session (default 60 minutes). */
+  /** Hard lifetime of each sandbox session (default 60 minutes). */
   maxLifetimeMs?: number;
+  /** Test seam: the controller directory holding the app forward socket (default: a fresh private directory, removed on stop). */
+  bridgeDir?: string;
 }
 
 export interface BrowserSandbox {
-  /** Start the planner's app inside the sandbox and wait until it answers HTTP (any status). Rejects with the app's output on failure. */
+  /** Start the planner's app in its own sandbox, open the forward from the browser sandbox and wait until the app answers HTTP (any status) through it. Rejects with the app's output on failure. */
   startApp(timeoutMs?: number): Promise<{ url: string; port: number; output: string }>;
-  /** Run one agent-browser command (arguments after the program) inside the sandbox. */
+  /** The app's combined output so far (candidate-controlled text). */
+  appOutput(): Promise<string>;
+  /** Run one agent-browser command (arguments after the program) inside the browser sandbox. */
   agentBrowser(args: string[], timeoutMs?: number): Promise<{ exit: number | null; output: string }>;
-  /** End the session and confirm that its processes and cgroup are gone; rejects when that cannot be confirmed. */
+  /** End both sessions and confirm that their processes and cgroups are gone; rejects when that cannot be confirmed. */
   stop(): Promise<void>;
 }
 
-/** Start one sandboxed browser-review session (see the FNXC block above RELAY_SOURCE). */
-export async function startBrowserSandbox(options: BrowserSandboxOptions): Promise<BrowserSandbox> {
-  const capability = options.capability ?? await commandSandbox();
-  if (capability.kind === "none") throw new Error(`browser review refused: no verified OS sandbox (${capability.reason ?? "unavailable"}); browser review never runs on the host`);
-  const binary = options.withoutBrowser ? undefined : nativeAgentBrowser(options.agentBrowser ?? resolveAgentBrowser());
-  const chromium = options.withoutBrowser ? undefined : options.chromium === null ? undefined : options.chromium ?? findChromium();
-  if (!options.withoutBrowser && !chromium) throw new Error("browser review refused: no Chromium found (set AGENT_BROWSER_EXECUTABLE_PATH or install Playwright's Chromium)");
+interface RelaySession {
+  request(body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>>;
+  stop(): Promise<void>;
+}
+
+/** One runSandboxed launch whose PID 1 is RELAY_SOURCE, connected over a single-accept unix socket (see the FNXC block above RELAY_SOURCE). */
+async function startRelaySession(capability: SandboxCapability, configure: (ro: string) => Promise<Record<string, unknown>>,
+  mounts: { writable: string[]; readOnly: string[]; hide: string[] }, maxLifetimeMs: number): Promise<RelaySession> {
   const control = await shortSocketDir();
   const ro = join(control, "ro");
   const sock = join(control, "sock");
@@ -775,37 +855,13 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
     await mkdir(ro);
     await mkdir(sock);
     const socketPath = join(sock, "relay.sock");
-    const readOnly = new Set<string>([ro]);
-    const writable = [...new Set((options.writable ?? []).map((p) => realpathSync(p)))];
-    const appDir = options.appDir ? realpathSync(options.appDir) : undefined;
-    if (appDir) readOnly.add(appDir);
-    const config: Record<string, unknown> = {
-      socket: socketPath, acceptTimeoutS: 30,
-      start: options.spec?.start, url: options.spec?.url, appDir: appDir ?? sock,
-      appEnv: { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" },
-    };
-    if (binary && chromium) {
-      if (!SYSTEM_VISIBLE.test(dirname(binary))) readOnly.add(dirname(binary));
-      const mount = chromiumMount(chromium);
-      if (mount) readOnly.add(mount);
-      await writeFile(join(ro, "agent-browser.config.json"), "{}\n");
-      await writeFile(join(ro, "fonts.conf"), `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/fusion-home/.cache/fontconfig</cachedir></fontconfig>\n`);
-      const env = agentBrowserEnv({ socketDir: "/tmp/fusion-ab", executablePath: await writeChromiumLauncher(ro, chromium) });
-      config.agentBrowser = binary;
-      config.abEnv = {
-        ...config.appEnv as Record<string, string>,
-        ...env, AGENT_BROWSER_CONFIG: join(ro, "agent-browser.config.json"), FONTCONFIG_FILE: join(ro, "fonts.conf"),
-        // Chromium's own sandbox cannot start inside the worker policy (no new namespaces); the OS sandbox around it is the boundary.
-        AGENT_BROWSER_ARGS: `--no-sandbox,${env.AGENT_BROWSER_ARGS}`,
-        XDG_CONFIG_HOME: "/tmp/fusion-home/.config", XDG_CACHE_HOME: "/tmp/fusion-home/.cache",
-      };
-    }
+    const config = { ...await configure(ro), socket: socketPath, acceptTimeoutS: 30 };
     const configPath = join(ro, "relay.json");
     await writeFile(configPath, `${JSON.stringify(config)}\n`);
     await writeFile(join(ro, "relay.py"), RELAY_SOURCE);
     exited = runSandboxed(capability, `exec /usr/bin/python3 -I -S ${shellQuote(join(ro, "relay.py"))} ${shellQuote(configPath)}`, {
-      cwd: sock, writable: [sock, ...writable], readOnly: [...readOnly], hide: (options.hide ?? []).filter((p) => existsSync(p)).map((p) => realpathSync(p)), network: "loopback",
-    }, { timeoutMs: options.maxLifetimeMs ?? 60 * 60_000, maxOutputChars: 8000 });
+      cwd: sock, writable: [sock, ...mounts.writable], readOnly: [ro, ...mounts.readOnly], hide: mounts.hide, network: "loopback",
+    }, { timeoutMs: maxLifetimeMs, maxOutputChars: 8000 });
     void exited.then((result) => { settled = { result }; }, (error: unknown) => { settled = { error }; });
     const deadline = Date.now() + 30_000;
     while (!existsSync(socketPath)) {
@@ -843,30 +899,101 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
   });
   socket.on("close", fail);
   socket.on("error", fail);
-  const request = (body: Record<string, unknown>, timeoutMs: number) => new Promise<Record<string, unknown>>((resolve) => {
-    const id = ++nextId;
-    const timer = setTimeout(() => { waiting.delete(id); resolve({ error: `no reply from the browser sandbox within ${Math.round(timeoutMs / 1000)}s` }); }, timeoutMs);
-    waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
-    if (socket.destroyed) return waiting.get(id)!({ error: "the browser sandbox is not running" });
-    socket.write(`${JSON.stringify({ ...body, id })}\n`);
-  });
   let stopping: Promise<void> | undefined;
   return {
+    request: (body, timeoutMs) => new Promise<Record<string, unknown>>((resolve) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => { waiting.delete(id); resolve({ error: `no reply from the browser sandbox within ${Math.round(timeoutMs / 1000)}s` }); }, timeoutMs);
+      waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
+      if (socket.destroyed) return waiting.get(id)!({ error: "the browser sandbox is not running" });
+      socket.write(`${JSON.stringify({ ...body, id })}\n`);
+    }),
+    stop: () => stopping ??= cleanup(),
+  };
+}
+
+/** Start one browser-review round: an app sandbox and a browser sandbox joined only by the app forward (see the FNXC block above RELAY_SOURCE). */
+export async function startBrowserSandbox(options: BrowserSandboxOptions): Promise<BrowserSandbox> {
+  const capability = options.capability ?? await commandSandbox();
+  if (capability.kind === "none") throw new Error(`browser review refused: no verified OS sandbox (${capability.reason ?? "unavailable"}); browser review never runs on the host`);
+  const binary = options.withoutBrowser ? undefined : nativeAgentBrowser(options.agentBrowser ?? resolveAgentBrowser());
+  const chromium = options.withoutBrowser ? undefined : options.chromium === null ? undefined : options.chromium ?? findChromium();
+  if (!options.withoutBrowser && !chromium) throw new Error("browser review refused: no Chromium found (set AGENT_BROWSER_EXECUTABLE_PATH or install Playwright's Chromium)");
+  const lifetime = options.maxLifetimeMs ?? 60 * 60_000;
+  const hide = (options.hide ?? []).filter((p) => existsSync(p)).map((p) => realpathSync(p));
+  const appDir = options.appDir ? realpathSync(options.appDir) : undefined;
+  const appEnv = { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" };
+  // The bridge directory holds only the app side's socket: writable in the app sandbox, read-only in the browser sandbox.
+  const bridge = options.spec && binary ? (options.bridgeDir ? realpathSync(options.bridgeDir) : await shortSocketDir()) : undefined;
+  const bridgeSocket = bridge ? join(bridge, "app.sock") : undefined;
+  const starts: Array<Promise<RelaySession> | undefined> = [
+    options.spec ? startRelaySession(capability, async () => ({ start: options.spec!.start, url: options.spec!.url, appDir: appDir ?? "/tmp", appEnv, bridge: bridgeSocket }),
+      { writable: bridge ? [bridge] : [], readOnly: appDir ? [appDir] : [], hide }, lifetime) : undefined,
+    binary && chromium ? startRelaySession(capability, async (ro) => {
+      await writeFile(join(ro, "agent-browser.config.json"), "{}\n");
+      await writeFile(join(ro, "fonts.conf"), `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/fusion-home/.cache/fontconfig</cachedir></fontconfig>\n`);
+      const env = agentBrowserEnv({ socketDir: "/tmp/fusion-ab", executablePath: await writeChromiumLauncher(ro, chromium) });
+      return {
+        agentBrowser: binary, bridge: bridgeSocket,
+        abEnv: {
+          ...appEnv, ...env, AGENT_BROWSER_CONFIG: join(ro, "agent-browser.config.json"), FONTCONFIG_FILE: join(ro, "fonts.conf"),
+          // Chromium's own sandbox cannot start inside the worker policy (no new namespaces); the OS sandbox around it is the boundary.
+          AGENT_BROWSER_ARGS: `--no-sandbox,${env.AGENT_BROWSER_ARGS}`,
+          XDG_CONFIG_HOME: "/tmp/fusion-home/.config", XDG_CACHE_HOME: "/tmp/fusion-home/.cache",
+        },
+      };
+    }, {
+      writable: [...new Set((options.writable ?? []).map((p) => realpathSync(p)))],
+      readOnly: [...(SYSTEM_VISIBLE.test(dirname(binary)) ? [] : [dirname(binary)]), ...[chromiumMount(chromium)].filter((m): m is string => !!m), ...(bridge ? [bridge] : [])],
+      hide,
+    }, lifetime) : undefined,
+  ];
+  const results = await Promise.allSettled(starts.map((s) => s ?? Promise.resolve(undefined)));
+  const sessions = results.flatMap((r) => r.status === "fulfilled" && r.value ? [r.value] : []);
+  let stopping: Promise<void> | undefined;
+  const stop = () => stopping ??= (async () => {
+    const outcomes = await Promise.allSettled(sessions.map((s) => s.stop()));
+    if (bridge && !options.bridgeDir) await rm(bridge, { recursive: true, force: true }).catch(() => {});
+    const failed = outcomes.find((o): o is PromiseRejectedResult => o.status === "rejected");
+    if (failed) throw failed.reason;
+  })();
+  const refused = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (refused) {
+    await stop().catch(() => {});
+    throw refused.reason;
+  }
+  const app = results[0]!.status === "fulfilled" ? results[0].value : undefined;
+  const browser = results[1]!.status === "fulfilled" ? results[1].value : undefined;
+  return {
     async startApp(timeoutMs = 90_000) {
-      if (!options.spec) throw new Error("no frontend to start");
-      const reply = await request({ op: "start", timeoutS: timeoutMs / 1000 }, timeoutMs + 10_000);
+      if (!options.spec || !app) throw new Error("no frontend to start");
+      let port: number;
+      if (browser) {
+        const opened = await browser.request({ op: "forward" }, 10_000);
+        if (opened.error || typeof opened.port !== "number") throw new Error(`the browser sandbox could not open the app forward: ${String(opened.error ?? "no port")}`);
+        port = opened.port;
+      } else port = await freePort();
+      const reply = await app.request({ op: "start", port, timeoutS: timeoutMs / 1000 }, timeoutMs + 10_000);
       if (reply.error) throw new Error(String(reply.error));
       if (!reply.ok) throw new Error(`the app did not answer at ${String(reply.url)} within ${Math.round(timeoutMs / 1000)}s${reply.exited ? " (the start command exited)" : ""}:\n${tailText(String(reply.output ?? ""), 2000)}`);
-      return { url: String(reply.url), port: Number(reply.port), output: String(reply.output ?? "") };
+      const url = String(reply.url);
+      if (browser) {
+        const probe = await browser.request({ op: "probe", url }, 15_000);
+        if (!probe.ok) throw new Error(`the app answered inside its sandbox but not through the forward to the browser sandbox (${url}): ${String(probe.error ?? "no answer")}`);
+      }
+      return { url, port, output: String(reply.output ?? "") };
+    },
+    async appOutput() {
+      if (!app) return "";
+      const reply = await app.request({ op: "output" }, 10_000);
+      return String(reply.output ?? reply.error ?? "");
     },
     async agentBrowser(args, timeoutMs = 120_000) {
-      const reply = await request({ op: "ab", args, timeoutS: timeoutMs / 1000 }, timeoutMs + 10_000);
+      if (!browser) return { exit: 1, output: "fn run: this session has no browser" };
+      const reply = await browser.request({ op: "ab", args, timeoutS: timeoutMs / 1000 }, timeoutMs + 10_000);
       if (reply.error) return { exit: 1, output: `fn run: ${String(reply.error)}` };
       return { exit: reply.exit === null || reply.exit === undefined ? null : Number(reply.exit), output: String(reply.output ?? "") };
     },
-    stop() {
-      stopping ??= cleanup();
-      return stopping;
-    },
+    stop,
   };
 }

@@ -18,7 +18,9 @@ Independent review fixes:
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
 import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { basename, join } from "node:path";
 import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, nativeAgentBrowser, parseFrontendSpec, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, type BrowserBroker, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke, type FrontendSpec } from "./browser.js";
 import type { SandboxCapability } from "./sandbox.js";
@@ -157,6 +159,11 @@ FNXC:AutonomousRunBrowser 2026-12-22-03:44:
 Restored with the app server, the agent-browser daemon and Chromium inside one sandboxed session (browser.ts startBrowserSandbox); nothing of it runs on the host.
 Layout under the review root: work/ (the review copy, read-only to the app; its .fusion-browser/ is the reviewer's request inbox), bin/ (wrapper, app-url and replies; read-only to the reviewer), screenshots/ (written by the browser, read-only to the reviewer), smoke/ (the controller's smoke screenshots, copied as regular files into the run record).
 The run directory is hidden from the session, so the app cannot write the evidence; stop() ends the session and rejects unless its processes and cgroup are confirmed gone.
+
+FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+Evidence-integrity remediation (F1-F3): the app now runs in its own sandbox from app-run/ (a snapshot of the review copy without the inbox), separate from the browser sandbox that holds agent-browser, Chromium, screenshots/ and smoke/.
+The two share only the controller's one-way app forward, so candidate processes cannot reach the browser's CDP port, daemon sockets, reviewer requests or evidence directories.
+This protects the evidence channel only: the app still controls what it renders, so frontend correctness rests on the operator's behavioral checks, not on browser observations.
 */
 export async function runBrowserReview(options: {
   frontend: FrontendState; probeRoot: string; probeDir: string; runDir: string; runId: string; round: number;
@@ -177,6 +184,7 @@ export async function runBrowserReview(options: {
   // A resumed run can repeat a round number: never mix in an earlier attempt's evidence.
   await rm(evidenceDir, { recursive: true, force: true });
   for (const dir of [evidenceDir, screenshotDir, smokeDir, outbox, inbox]) await mkdir(dir, { recursive: true });
+  const appRun = join(probeRoot, "app-run");
   const ab = options.agentBrowser ?? resolveAgentBrowser();
   let session: BrowserSandbox | undefined;
   let broker: BrowserBroker | undefined;
@@ -190,7 +198,8 @@ export async function runBrowserReview(options: {
     await session?.stop();
   })();
   try {
-    session = await startBrowserSandbox({ spec: frontend.spec, appDir: probeDir, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
+    await snapshotForApp(probeDir, appRun);
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
     await writeFile(join(binDir, "app-url"), `${url}\n`);
@@ -209,9 +218,12 @@ export async function runBrowserReview(options: {
   const smokeText = error ? `The controller could not exercise the app: ${error.slice(0, 1500)}\nEvery frontend criterion is unmet until the app starts and loads.` : formatSmoke(smoke!);
   let evidenceRequested: number[] | undefined;
 
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+  F3 (planted screenshot): only files named by a successful command in the controller's broker log are evidence; the screenshot directory is no longer swept.
+  */
   const collectScreenshots = async (log: readonly BrowserLogEntry[]): Promise<string[]> => {
     const sources = new Set<string>(log.filter((e) => e.exit === 0 && e.file && !e.file.startsWith(`${evidenceDir}/`)).map((e) => e.file!));
-    for (const name of await readdir(screenshotDir).catch(() => [] as string[])) if (/\.(png|jpe?g)$/i.test(name)) sources.add(join(screenshotDir, name));
     let n = 0;
     return [...(smoke?.screenshots ?? []), ...await keepRegularFiles([...sources], evidenceDir, (name) => `reviewer-${++n}-${name}`)];
   };
@@ -243,6 +255,23 @@ export async function runBrowserReview(options: {
     },
     stop,
   };
+}
+
+/**
+ * FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+ * The app runs from a snapshot of the review copy taken at round start (hard links where the filesystem allows, else a copy), without the reviewer's .fusion-browser inbox.
+ * The reviewer keeps working in its own copy; the app sandbox never mounts it, so the inbox and reviewer requests are not visible to candidate processes.
+ */
+async function snapshotForApp(source: string, target: string): Promise<void> {
+  await rm(target, { recursive: true, force: true });
+  const run = promisify(execFile);
+  try {
+    await run("cp", ["-al", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
+  } catch {
+    await rm(target, { recursive: true, force: true });
+    await run("cp", ["-a", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
+  }
+  await rm(join(target, ".fusion-browser"), { recursive: true, force: true });
 }
 
 /** Copy regular files (never a planted symlink or device) into `dir` under `rename(basename)`; returns the copies. */

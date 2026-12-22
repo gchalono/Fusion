@@ -223,6 +223,7 @@ describe("browser broker", () => {
     const calls: string[][] = [];
     const session: BrowserSandbox = {
       async startApp() { return { url: URL_, port: 4555, output: "" }; },
+      async appOutput() { return ""; },
       async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
       async stop() {},
     };
@@ -296,7 +297,7 @@ describe("browser broker", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const calls: string[][] = [];
-    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
+    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async appOutput() { return ""; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
     const inbox = join(dir, "inbox");
     const outbox = join(dir, "outbox");
     const broker = await startBrowserBroker({ ...base, sandbox: session, inboxDir: inbox, outboxDir: outbox });
