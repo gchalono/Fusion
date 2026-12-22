@@ -31,15 +31,17 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(result.time.pureModelLatencyMs).toBeNull();
     expect(result.verification.repairsAttempted).toBe(1);
     expect(result.review.revisions).toBe(1);
-    expect(result.costPerAcceptedAssignmentUsd).toBeCloseTo(0.012);
+    expect(result.costPerCompletedAssignmentUsd).toBeCloseTo(0.012);
+    expect(result.costPerReviewApprovedAssignmentUsd).toBeCloseTo(0.012);
   });
 
   it("abstention, old states, and failed outcomes cannot claim accepted cost or time", () => {
     const result = executionMetrics({ outcome: "unapproved", usage: { planner: blank(), coder: blank(), reviewer: blank() }, verifications: [], reviews: [] });
     expect(result.perStageAndRole).toEqual([]);
     expect(result.cost).toBeNull();
-    expect(result.costPerAcceptedAssignmentUsd).toBeNull();
-    expect(result.timePerAcceptedAssignmentMs).toBeNull();
+    expect(result.costPerCompletedAssignmentUsd).toBeNull();
+    expect(result.timePerCompletedAssignmentMs).toBeNull();
+    expect(result.costPerReviewApprovedAssignmentUsd).toBeNull();
   });
 
   it("distinguishes reported charges from accounted charges, and retains unknown cost as null", () => {
