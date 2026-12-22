@@ -32,6 +32,7 @@ run static-quarantine node scripts/check-quarantine-ledger.mjs --strict
 run lint corepack pnpm lint
 run typecheck corepack pnpm typecheck
 run browser-unit bash -c 'cd packages/engine && node_modules/.bin/vitest run src/autonomous-run/__tests__/browser.test.ts --maxWorkers=1 --reporter=verbose'
+run review-unit bash -c 'cd packages/engine && node_modules/.bin/vitest run src/autonomous-run/__tests__/review-diff.test.ts src/autonomous-run/__tests__/review-findings.test.ts src/autonomous-run/__tests__/review-malformed.test.ts src/autonomous-run/__tests__/review-snapshot.test.ts src/autonomous-run/__tests__/behavior-challenge.test.ts --maxWorkers=2 --reporter=verbose'
 printf 'Evidence directory: %s\n' "$OUT"
 for file in "$OUT"/*.log; do
   echo "== $(basename "$file") result summary =="
