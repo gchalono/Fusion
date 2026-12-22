@@ -8,11 +8,12 @@
  * pure enforcement (start failure, smoke problems, incomplete checks, console errors, approve -> revise), the controller broker
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
+import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeChromiumLauncher, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, mergeEvidenceRetry, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, type ReviewVerdict } from "../prompts.js";
@@ -170,7 +171,7 @@ describe("browser evidence enforcement", () => {
   const frontend: FrontendState = { criteria: [1, 3], standardCriterion: 3 };
   const smoke = (over: Partial<BrowserSmoke> = {}): BrowserSmoke => ({ url: URL_, ok: true, consoleErrors: [], pageErrors: [], incomplete: [], mobileOverflow: false, screenshots: [], ...over });
   const approve = () => parseReview("```json\n" + JSON.stringify({ verdict: "approve", criteria: [
-    { id: 1, met: true, evidence: "", browser: ["click @e3", "screenshot s.png"] }, { id: 2, met: true, evidence: "" }, { id: 3, met: true, evidence: "", browser: ["set viewport 375 812", "screenshot s.png"] },
+    { id: 1, met: true, evidence: "Observed the required browser interaction and screenshot.", browser: ["click @e3", "screenshot s.png"] }, { id: 2, met: true, evidence: "Verified the unrelated criterion." }, { id: 3, met: true, evidence: "Observed the required browser interaction and screenshot.", browser: ["set viewport 375 812", "screenshot s.png"] },
   ] }) + "\n```", ["a", "b", "c"]);
   const goodLog = [entry(["open", URL_]), entry(["click", "@e3"]), entry(["set", "viewport", "375", "812"]), entry(["screenshot", "s.png"])];
 
@@ -197,49 +198,38 @@ describe("browser evidence enforcement", () => {
 });
 
 describe("browser broker", () => {
-  // A fake agent-browser: records argv, cwd and pinned env; fails "fail"; writes the screenshot path it is given; sleeps on "wait".
-  const fake = () => {
-    const dir = mkdtempSync(join(tmpdir(), "fn-ab-"));
-    const sock = join(dir, "sock");
-    const shots = join(dir, "work", "screenshots");
-    mkdirSync(sock);
-    mkdirSync(shots, { recursive: true });
-    const script = join(dir, "fake-ab.cjs");
-    writeFileSync(script, `const fs = require("fs"); const a = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ a, cwd: process.cwd(), allowed: process.env.AGENT_BROWSER_ALLOWED_DOMAINS, sock: process.env.AGENT_BROWSER_SOCKET_DIR, config: process.env.AGENT_BROWSER_CONFIG, proxy: process.env.HTTPS_PROXY, key: process.env.FN_AB_TEST_API_KEY, home: process.env.HOME }) + "\\n");
-if (a.includes("fail")) process.exit(3);
-if (a[2] === "wait") { setTimeout(() => console.log("waited"), 1500); return; }
-if (a[2] === "screenshot") fs.writeFileSync(a[a.length - 1], "png");
-if (a.includes("--json")) console.log(process.env.FAKE_JSON || "not json");
-console.log("ok " + a.join(" "));`);
-    const calls = () => (existsSync(join(dir, "calls.jsonl")) ? readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { a: string[]; cwd: string; allowed: string; sock: string; config: string; proxy?: string; key?: string; home?: string }) : []);
-    return { dir, shots, config: { command: process.execPath, args: [script], session: "review", socketDir: sock, writableRoots: [shots], recordPath: join(dir, "record.jsonl") }, calls };
+  // FNXC:AutonomousRunBrowserReview 2026-12-22-02:04: the isolated-worker
+  // remediation 08bb74016bde02623f93be4f6281539f6ff22370 disables both brokers. Replace their former
+  // subprocess/socket success tests with refusal assertions. Helper behavior stays covered.
+  const fixture = () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-browser-disabled-"));
+    return { dir, config: {
+      command: process.execPath,
+      args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(join(dir, "executed"))},"bad")`],
+      session: "review", socketDir: join(dir, "socket"), writableRoots: [dir], recordPath: join(dir, "log"),
+    } };
   };
-
-  it("executes and records each command itself from a controller-owned directory with a pinned empty config", async () => {
-    const { dir, config, calls } = fake();
-    // A planted project config in the caller's directory must not be read.
-    writeFileSync(join(dir, "work", "agent-browser.json"), JSON.stringify({ cdp: "9222", provider: "browserbase" }));
+  it("refuses commands and screenshot paths before running a process or writing evidence", async () => {
+    const { dir, config } = fixture();
     const log: BrowserLogEntry[] = [];
-    expect((await brokerRun(config, log, ["click", "@e1"], join(dir, "work"))).exit).toBe(0);
-    expect((await brokerRun(config, log, ["click", "fail"], dir)).exit).toBe(3);
-    const call = calls()[0]!;
-    expect(call).toMatchObject({ a: ["--session", "review", "click", "@e1"], cwd: realpathSync(config.socketDir), allowed: "localhost,127.0.0.1", sock: config.socketDir });
-    expect(JSON.parse(readFileSync(call.config, "utf8"))).toEqual({});
-    expect(log.map((e) => [e.args, e.exit])).toEqual([[["click", "@e1"], 0], [["click", "fail"], 3]]);
-  });
-
-  // FNXC:AutonomousRunIsolation 2026-12-21-12:26: independent review (R4): agent-browser (and the Chromium it starts) runs with the run's restricted child environment underneath its own pinned settings.
-  it("runs agent-browser with the restricted child environment, keeping its own pinned settings on top", async () => {
-    const { dir, config, calls } = fake();
-    process.env.FN_AB_TEST_API_KEY = "sk-test-do-not-record";
     try {
-      const env = { HTTPS_PROXY: "http://127.0.0.1:9", FN_AB_TEST_API_KEY: "", HOME: join(dir, "child-home"), AGENT_BROWSER_ALLOWED_DOMAINS: "*" };
-      expect((await brokerRun({ ...config, env }, [], ["click", "@e1"], dir)).exit).toBe(0);
-    } finally {
-      delete process.env.FN_AB_TEST_API_KEY;
-    }
-    expect(calls()[0]).toMatchObject({ proxy: "http://127.0.0.1:9", key: "", home: join(dir, "child-home"), allowed: "localhost,127.0.0.1" });
+      for (const args of [["click", "@e1"], ["screenshot", "a.png"], ["screenshot", "/synthetic/outside.png"], ["install"]]) {
+        await assert.rejects(brokerRun(config, log, args, dir), /^Error: brokerRun disabled pending isolated worker support$/);
+      }
+      expect(log).toEqual([]);
+      expect(existsSync(join(dir, "executed"))).toBe(false);
+      expect(existsSync(config.recordPath)).toBe(false);
+      expect(existsSync(config.socketDir)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("refuses broker startup before exposing a socket or launching a browser", async () => {
+    const { dir, config } = fixture();
+    try {
+      await assert.rejects(startBrowserBroker(config), /^Error: startBrowserBroker disabled pending isolated worker support$/);
+      expect(existsSync(join(dir, "executed"))).toBe(false);
+      expect(existsSync(config.recordPath)).toBe(false);
+      expect(existsSync(config.socketDir)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("allows only documented commands and flags", () => {
@@ -252,67 +242,38 @@ console.log("ok " + a.join(" "));`);
     }
   });
 
-  it("confines screenshots to the screenshots directory: no other paths, no symlink escapes, no non-image paths", async () => {
-    const { dir, shots, config, calls } = fake();
-    const log: BrowserLogEntry[] = [];
-    symlinkSync(dir, join(shots, "escape"));
-    for (const path of ["/etc/x.png", join(dir, "evidence", "smoke-375px.png"), "escape/x.png", "a.webp"]) expect((await brokerRun(config, log, ["screenshot", path], shots)).exit).toBe(2);
-    expect((await brokerRun(config, log, ["screenshot"], shots)).exit).toBe(2);
-    expect(calls()).toEqual([]);
-    const ok = await brokerRun(config, log, ["screenshot", "--full", "#main", "../screenshots/a.png"], join(dir, "work", "sub"));
-    expect(ok.exit).toBe(0);
-    expect(log.at(-1)?.file).toBe(join(realpathSync(shots), "a.png"));
-  });
-
-  it("serves the reviewer's wrapper over its socket; lines forged into the record file never reach the log", async () => {
-    const { dir, config } = fake();
-    const broker = await startBrowserBroker(config);
+  it("records unparseable smoke checks as incomplete and treats network idle as best-effort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-"));
+    const calls: string[][] = [];
     try {
-      const wrapper = await writeBrowserWrapper(join(dir, "bin"), broker.socketPath);
-      const result = await runProcess(wrapper, ["get", "text", "@e2"], { cwd: dir, timeoutMs: 20_000 });
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toContain("ok --session review get text @e2");
-      expect((await runProcess(wrapper, ["click", "fail"], { cwd: dir, timeoutMs: 20_000 })).exitCode).toBe(3);
-      appendFileSync(config.recordPath, `${JSON.stringify({ at: "t", args: ["open", URL_], exit: 0, output: "" })}\n`);
-      expect(broker.log.map((e) => e.args.join(" "))).toEqual(["get text @e2", "click fail"]);
-    } finally {
-      await broker.close();
-    }
+      const smoke = await browserSmoke(async (...args) => {
+        calls.push(args);
+        if (args[0] === "screenshot") writeFileSync(args[1], "synthetic image");
+        return { exit: args[0] === "wait" ? 1 : 0, output: "not JSON" };
+      }, URL_, dir);
+      expect(smoke.ok).toBe(true);
+      expect(smoke.mobileOverflow).toBeUndefined();
+      expect(smoke.incomplete).toEqual(["375px overflow check", "console error check", "page error check"]);
+      expect(calls.filter(args => args[0] === "eval")).toHaveLength(2);
+      expect(calls.filter(args => args[0] === "console")).toHaveLength(2);
+      expect(calls.filter(args => args[0] === "errors")).toHaveLength(2);
+      expect(smoke.screenshots).toHaveLength(2);
+      expect(calls.at(-1)).toEqual(["close"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-
-  it("does not run queued commands after close, and refuses floods", async () => {
-    const { dir, config, calls } = fake();
-    const broker = await startBrowserBroker(config);
-    const wrapper = await writeBrowserWrapper(join(dir, "bin"), broker.socketPath);
-    const runs = Array.from({ length: 12 }, () => runProcess(wrapper, ["wait", "--load", "networkidle"], { cwd: dir, timeoutMs: 20_000 }));
-    await new Promise((r) => setTimeout(r, 400));
-    const started = Date.now();
-    await broker.close();
-    expect(Date.now() - started).toBeLessThan(1000);
-    const results = await Promise.all(runs);
-    expect(results.filter((r) => r.exitCode === 0).length).toBeLessThanOrEqual(1);
-    expect(results.some((r) => /too many browser commands|has ended|controller unavailable/.test(r.output))).toBe(true);
-    await new Promise((r) => setTimeout(r, 1700));
-    expect(calls().length).toBeLessThanOrEqual(1);
-  });
-
-  it("smoke pass records unparseable checks as incomplete (after a retry) and treats network idle as best-effort", async () => {
-    const { dir, config } = fake();
-    const log: BrowserLogEntry[] = [];
-    const smoke = await browserSmoke((...args) => brokerRun({ ...config, session: "smoke", writableRoots: [join(dir, "ev")] }, log, args, dir), URL_, join(dir, "ev"));
-    expect(smoke.ok).toBe(true);
-    expect(smoke.mobileOverflow).toBeUndefined();
-    expect(smoke.incomplete).toEqual(["375px overflow check", "console error check", "page error check"]);
-    expect(log.filter((e) => e.args[0] === "eval")).toHaveLength(2);
-    expect(log.at(-1)?.args).toEqual(["close"]);
-  });
-
-  it("reports a failed open as a smoke error", async () => {
-    const { dir, config } = fake();
-    const log: BrowserLogEntry[] = [];
-    const smoke = await browserSmoke((...args) => brokerRun({ ...config, session: "smoke", writableRoots: [dir] }, log, args.map((a) => (a === URL_ ? "fail" : a)), dir), URL_, join(dir, "ev"));
-    expect(smoke.ok).toBe(false);
-    expect(smoke.error).toMatch(/could not open/);
+  it("reports a failed smoke open and still closes the helper session", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-browser-smoke-fail-"));
+    const calls: string[][] = [];
+    try {
+      const smoke = await browserSmoke(async (...args) => {
+        calls.push(args);
+        return { exit: args[0] === "open" ? 3 : 0, output: "synthetic failure" };
+      }, URL_, dir);
+      expect(smoke.ok).toBe(false);
+      expect(smoke.error).toMatch(/could not open/);
+      expect(calls.at(-1)).toEqual(["close"]);
+      expect(smoke.screenshots).toHaveLength(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

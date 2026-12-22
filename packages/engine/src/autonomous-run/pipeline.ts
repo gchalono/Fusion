@@ -23,7 +23,7 @@ import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
-import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, admitRun, bindRunGroup, withRunScope, type RunGroup, type WorkerLimits } from "./worker-limits.js";
+import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, admitRun, bindRunGroup, retireRunGroup, withRunScope, type RunGroup, type WorkerLimits } from "./worker-limits.js";
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -900,6 +900,17 @@ class AutonomousRun {
 
   private runGroup?: RunGroup;
 
+  // FNXC:AutonomousRunSandbox 2026-12-22-01:42: no push, PR or local success before verified worker cleanup.
+  private async releaseWorkers(): Promise<void> {
+    if (!this.runGroup) return;
+    try {
+      await retireRunGroup(this.runGroup);
+      this.runGroup = undefined;
+    } catch (error) {
+      throw new RunFailure(`worker group cleanup failed: ${String(error)}`, "failed", false);
+    }
+  }
+
   private async executeInRunScope(): Promise<AutonomousRunResult> {
     try {
       if (this.resumed) {
@@ -928,6 +939,7 @@ class AutonomousRun {
       await this.commit(ws);
       await this.updateProvenance({ candidateCommit: this.state.commit });
       await this.deliver(ws);
+      await this.releaseWorkers();
       this.state.outcome ??= "success";
       await this.enter("done");
     } catch (error) {
@@ -944,6 +956,16 @@ class AutonomousRun {
         if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
       }
     } finally {
+      // On failure also attempt cleanup before disposing other resources. Retain the original failure.
+      try {
+        await this.releaseWorkers();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.state.outcome = "failed";
+        this.state.failureRecoverable = false;
+        if (!this.state.failureReason?.includes(message)) this.state.failureReason = [this.state.failureReason, message].filter(Boolean).join(" / ");
+        await this.emit("run-group", message).catch(() => {});
+      }
       await this.coder?.dispose();
       // Release the run id's spending lease so a later resume (in this process or another) can take it; recorded spend stays.
       try {
@@ -955,10 +977,6 @@ class AutonomousRun {
         await this.emit("egress-refused", `${this.egress.refusedTotal() - this.egress.refusals.length} further refused request(s) were counted but not recorded individually`).catch(() => {});
       }
       await this.egress?.close().catch(() => {});
-      if (this.runGroup) {
-        await this.runGroup.dispose().catch((error) => this.emit("run-group", `could not remove the run's worker group: ${error instanceof Error ? error.message : String(error)}`).catch(() => {}));
-        this.runGroup = undefined;
-      }
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
     }
@@ -1941,6 +1959,7 @@ class AutonomousRun {
       throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
     await this.validateDeliveryTree(ws, this.state.commit);
+    await this.releaseWorkers();
     if (!this.state.pushed) {
       await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
