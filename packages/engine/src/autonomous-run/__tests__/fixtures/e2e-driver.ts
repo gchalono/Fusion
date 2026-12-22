@@ -321,6 +321,19 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: pageScope,
     options: { maxReviewRounds: 3 },
   },
+  // Positive control: the identical frontend and controller checks must approve,
+  // commit and deliver to the fixture's local bare remote.
+  "browser-trust-positive": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    options: { maxReviewRounds: 1, push: true },
+  },
   // Trusted evidence must be replayed after a scripted browser approval.
   // A second planner criterion without a corresponding operator check cannot
   // be authorized by an otherwise clean browser screenshot.
@@ -644,6 +657,8 @@ const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner
 const seen: Role[] = [];
 let scopeDropped = false;
 let reviewerRequests = 0;
+let faultInjected: "app" | "forward" | undefined;
+let observationsConfirmed = false;
 const server = await startFakeOpenAIServer((request) => {
   const role = roleOf(request);
   seen.push(role);
@@ -654,8 +669,16 @@ const server = await startFakeOpenAIServer((request) => {
     (sourceScope as { checks: unknown[] }).checks.splice(0);
   }
   if (role === "reviewer" && selected.breakBrowserAfterObservation && ++reviewerRequests === 2) {
-    // The second reviewer request is after browse()'s tool results. Identify
-    // only this scenario's A relay from its controller-written config.
+    // Require a successful real broker tool result before breaking the transport:
+    // a crash before observation must never satisfy a post-observation test.
+    const toolReplies = (request.messages as Array<{ role: string; content?: string }>).filter((m) => m.role === "tool");
+    observationsConfirmed = toolReplies.some((message) => {
+      try {
+        const reply = JSON.parse(message.content ?? "{}") as { exit?: number };
+        return reply.exit === 0;
+      } catch { return false; }
+    });
+    if (!observationsConfirmed) throw new Error("post-observation fixture received no successful reviewer browser command");
     const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
       try {
         const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
@@ -671,6 +694,7 @@ const server = await startFakeOpenAIServer((request) => {
       if (!target.bridge) throw new Error("adversarial fixture found no bridge path");
       unlinkSync(target.bridge);
     }
+    faultInjected = selected.breakBrowserAfterObservation;
   }
   return queues[role].shift();
 });
@@ -738,6 +762,8 @@ const read = (file: string) => (ws && existsSync(join(ws, file)) ? readFileSync(
 const result = {
   state,
   events,
+  faultInjection: { expected: selected.breakBrowserAfterObservation ?? null, actual: faultInjected ?? null, observationsConfirmed },
+  operatorEvidenceRemoved: scopeDropped,
   report: readFileSync(reportPath, "utf8"),
   remoteBranches,
   remoteBranchFiles: state.pushed && state.workspace ? sh(remote, "ls-tree", "--name-only", state.workspace.branch).split("\n") : [],
