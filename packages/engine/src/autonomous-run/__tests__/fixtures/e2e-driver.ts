@@ -121,10 +121,11 @@ const browse = (): FakeTurn => worker([
   `${AB} set viewport 375 812`, `${AB} screenshot ../screenshots/phone.png`, `${AB} errors`,
 ].join(" && "));
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
-const webVerdict = (cite: boolean): FakeTurn => ({
+/** Approving review of the web plan; `count` is how many plan criteria it answers (the trailing frontend criterion exists only with browser review). */
+const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
-    criteria: Array.from({ length: WEB_FRONTEND_CRITERION }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
+    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
     issues: [],
   }) + "\n```",
 });
@@ -320,7 +321,7 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
-      reviewer: [webVerdict(false)],
+      reviewer: [webVerdict(false, WEB_FRONTEND_CRITERION - 1)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },

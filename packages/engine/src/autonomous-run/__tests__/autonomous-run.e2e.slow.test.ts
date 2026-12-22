@@ -285,19 +285,16 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   });
 
   /**
-   * FNXC:AutonomousRunIsolation 2026-12-22-01:41:
-   * Browser review is disabled until it has an isolated worker, and a plan with a frontend is refused at planning even under --no-browser-review, so the no-browser baseline (a broken page accepted) no longer exists.
-   * The run fails closed before any coder turn or push.
-   *
-   * FNXC:AutonomousRunIsolation 2026-12-22-02:44:
-   * autonomous-run-browser.e2e.slow.test.ts asserted the browser-review delivery (smoke check, evidence requests, downgrades, screenshots) and was deleted with that feature's suspension (08bb74016); restore it together with a sandboxed browser worker.
+   * FNXC:AutonomousRunBrowser 2026-12-22-04:02:
+   * Browser review runs again, inside the OS sandbox (autonomous-run-browser.e2e.slow.test.ts covers it), so --no-browser-review is again the code-reading baseline the feature is measured against.
+   * Without a browser the broken page is accepted.
    */
-  it("refuses a frontend plan while browser review has no isolated worker, even with --no-browser-review", () => {
+  it("keeps the no-browser baseline available (--no-browser-review)", () => {
     const r = runScenario("browser-review-off");
-    expect(r.state.outcome).toBe("failed");
-    expect(r.state.failureReason).toBe("browser review disabled pending isolated worker support");
-    expect(r.leftover.coder).toBe(2);
-    expect(r.remoteBranches).toEqual(["main"]);
+    expect(r.state.frontend.disabledReason).toBe("--no-browser-review");
+    expect(r.state.plan.acceptanceCriteria.some((c: string) => c.startsWith("Frontend behavior"))).toBe(false);
+    expect(r.state.browserReviews).toBeUndefined();
+    expect(r.state.outcome).toBe("success");
   });
 
   it("treats a CONFLICT status without a well-formed claim as done", () => {
