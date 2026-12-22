@@ -18,7 +18,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
-import { isTrivialCommand, ranNoTests } from "./probes.js";
+import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -146,6 +146,10 @@ export interface VerificationRecord {
   outputTail: string;
   /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
   noTests?: boolean;
+  /** Controller classification; optional for legacy checkpoints. */
+  evidenceKind?: "tests" | "static" | "operator_custom" | "unsubstantiated";
+  testCountProven?: boolean;
+  evidenceNote?: string;
 }
 
 export interface ReviewRecord {
@@ -191,6 +195,8 @@ export interface RunState {
   inspection?: Pick<RepoInspection, "fileCount" | "isEmpty" | "detectedVerifyCommand" | "detectedInstallCommand" | "languages">;
   plan?: Plan;
   verifyCommand?: string;
+  /** Persisted origin prevents an operator's custom command losing authorization on resume. */
+  verifySource?: "operator" | "planner" | "detected";
   installCommand?: string;
   coderStatus?: { status: string; reason?: string };
   verifications: VerificationRecord[];
@@ -1278,6 +1284,9 @@ class AutonomousRun {
       const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
+      this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
+        : this.state.plan.verifyCommand !== undefined ? "planner"
+        : inspection.detectedVerifyCommand !== undefined ? "detected" : undefined;
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
@@ -1453,11 +1462,14 @@ class AutonomousRun {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
     });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, operatorVerifierAuthorized(this.state.verifySource, this.options.verifyCommand !== undefined));
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
-      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      passed: evidence.passed, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${evidence.reason ? "\n[fn run] " + evidence.reason : ""}`,
+      evidenceKind: evidence.kind, testCountProven: evidence.testCountProven,
+      ...(evidence.reason ? { evidenceNote: evidence.reason } : {}),
       ...(noTests ? { noTests: true } : {}),
     };
     return { record, result };
@@ -1471,6 +1483,7 @@ class AutonomousRun {
       this.state.installCommand ??= inspection.detectedInstallCommand;
       await this.rejectTrivialVerifyCommand();
       if (!this.state.verifyCommand) return undefined;
+      this.state.verifySource ??= "detected";
       await this.emit("verify-detected", this.state.verifyCommand);
     }
     await this.maybeInstall(ws);
@@ -1871,7 +1884,7 @@ class AutonomousRun {
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
     const testsText = verification
-      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
+      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
     const lastDifferential = this.state.differentials?.at(-1);
     const differentialText = this.state.differential?.disabledReason
