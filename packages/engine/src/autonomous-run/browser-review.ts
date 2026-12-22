@@ -244,9 +244,13 @@ export async function runBrowserReview(options: {
     },
     async finish(verdict) {
       const log = [...(broker?.log ?? [])];
-      const enforced = enforceBrowserEvidence(verdict, frontend, { error, url, smoke, log });
+      // Approval requires fresh app + forwarder liveness, an uncached end-to-end
+      // request through the bridge, and zero fault counters on both relays.
+      const health = url && session ? await session.health(url) : { ok: false, faults: {}, error: "no running browser session" };
+      const finalError = health.ok ? error : `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}`;
+      const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
-        round, url, ...(error ? { error: error.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
+        round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
         commands: log.length, succeeded: log.filter((e) => e.exit === 0).length,
         ...(evidenceRequested ? { evidenceRequested } : {}),
         downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
@@ -259,18 +263,14 @@ export async function runBrowserReview(options: {
 
 /**
  * FNXC:AutonomousRunBrowser 2026-12-22-06:11:
- * The app runs from a snapshot of the review copy taken at round start (hard links where the filesystem allows, else a copy), without the reviewer's .fusion-browser inbox.
+ * The app runs from an independent snapshot of the review copy taken at round start (never hard links), without the reviewer's .fusion-browser inbox.
  * The reviewer keeps working in its own copy; the app sandbox never mounts it, so the inbox and reviewer requests are not visible to candidate processes.
  */
 async function snapshotForApp(source: string, target: string): Promise<void> {
   await rm(target, { recursive: true, force: true });
   const run = promisify(execFile);
-  try {
-    await run("cp", ["-al", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
-  } catch {
-    await rm(target, { recursive: true, force: true });
-    await run("cp", ["-a", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
-  }
+  // Never hardlink: the reviewer must not be able to mutate bytes served by A.
+  await run("cp", ["-a", "--reflink=auto", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
   await rm(join(target, ".fusion-browser"), { recursive: true, force: true });
 }
 
