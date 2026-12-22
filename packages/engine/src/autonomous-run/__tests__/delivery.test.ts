@@ -218,9 +218,12 @@ function fakeGitHub(drift: Record<string, unknown> = {}): { remote: string; rest
   mkdirSync(bin);
   writeFileSync(join(root, "drift.json"), JSON.stringify(drift));
   writeFileSync(join(bin, "gh"), `#!/bin/bash
-head=""; draft=false
-for a in "$@"; do case "$a" in head=*) head="\${a#head=}";; draft=true) draft=true;; esac; done
-echo "$2 head=$head draft=$draft" >> "${root}/calls"
+# FNXC:AutonomousRunDelivery 2026-12-22-19:10: createPullRequest sends the request (head, draft, title, body) as JSON on stdin via \`gh api --input -\`, never in argv (PR privacy, b9f66f1e7); the fake reads it there.
+path=""; for a in "$@"; do case "$a" in repos/*) path="$a";; esac; done
+input=""; case " $* " in *" --input - "*) input=$(cat);; esac
+head=$(node -e 'try { process.stdout.write(String(JSON.parse(process.argv[1]).head ?? "")) } catch {}' "$input")
+draft=$(node -e 'try { process.stdout.write(String(JSON.parse(process.argv[1]).draft === true)) } catch { process.stdout.write("false") }' "$input")
+echo "$path head=$head draft=$draft" >> "${root}/calls"
 sha=$(git --git-dir="${remote}" rev-parse "refs/heads/$head")
 node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const pr={url:"https://github.com/acme/app/pull/7",headSha:process.argv[2],headRepo:"acme/app",baseRepo:"acme/app",state:"open",merged:false,headRef:process.argv[3],baseRef:"main",draft:process.argv[4]==="true",...d}; console.log(JSON.stringify(pr))' "${root}/drift.json" "$sha" "$head" "$draft"
 `);

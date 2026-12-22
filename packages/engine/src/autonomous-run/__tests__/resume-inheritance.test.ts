@@ -35,6 +35,8 @@ function bareRemote(): string {
 async function attempt(base: Partial<AutonomousRunOptions> & { repo: string; runsRoot: string }, plannerFails: boolean, seen: Array<[string, ModelRef | undefined]>) {
   const result = await runAutonomousTask({
     task: VALUE_TASK, sourceScope: scopes.get(base.repo), isolatePython: false, repoMap: false, browserReview: false, differential: false,
+    // FNXC:AutonomousRunVerification 2026-12-22-19:12: the scripted verifier is the operator's --verify-command; a planner-selected custom verifier that exits 0 without recognizable test evidence is unsubstantiated by design (classifyVerification).
+    verifyCommand: "grep -qx 42 value.txt",
     ...base,
     agentFactory: async (options: CreateRoleAgentOptions) => {
       seen.push([options.role, options.model]);

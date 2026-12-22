@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertRequirementMapping, createRequirements, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
+import { assertRequirementMapping, createRequirements, plannerOnlyObligations, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
 
 describe("stable operator and planner requirement identity", () => {
   const operator = ["API returns correct value", "CLI returns appropriate error"];
@@ -39,4 +39,18 @@ describe("stable operator and planner requirement identity", () => {
     expect(() => createRequirements(operator, Array.from({ length: 25 }, (_, i) => `criterion ${i}`))).toThrow(/24-item/);
   });
 
+
+  it("drops a planner obligation that only restates an operator criterion, keeping every distinct one in order", () => {
+    const planned = ["API returns correct value", "  cli   RETURNS appropriate error ", "Document the migration", "API returns correct value, documented"];
+    expect(plannerOnlyObligations(operator, planned)).toEqual(["Document the migration", "API returns correct value, documented"]);
+    const rows = createRequirements(operator, plannerOnlyObligations(operator, planned));
+    expect(rows.map(r => [r.id, r.source, r.reviewIndex])).toEqual([
+      ["OP-001", "operator", 1], ["OP-002", "operator", 2], ["REQ-001", "planner", 3], ["REQ-002", "planner", 4],
+    ]);
+  });
+  it("keeps only the operator rows when every planner obligation restates an operator criterion", () => {
+    const rows = createRequirements(operator, plannerOnlyObligations(operator, [...operator]));
+    expect(rows.map(r => r.id)).toEqual(["OP-001", "OP-002"]);
+    expect(() => assertRequirementMapping([...operator], rows, operator)).not.toThrow();
+  });
 });
