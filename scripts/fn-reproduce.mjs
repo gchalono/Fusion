@@ -17,7 +17,8 @@ const manager = JSON.parse(readFileSync("package.json")).packageManager;
 assert.equal(manager, "pnpm@10.33.0", "review the acquisition procedure before changing pnpm");
 const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const lock = digest("pnpm-lock.yaml");
-assert.equal(lock, "73ec522d2921a18a7280ef74ccf21c186d1809de83b19f11abd1f01357b29263", "unexpected lockfile");
+// FNXC:ReleaseInstall 2026-12-22-03:49: lockfile pin updated after the WhatsApp Chat plugin left the workspace (DealSpec#23); every remaining resolution carries an integrity hash and none is a codeload.github.com tarball.
+assert.equal(lock, "b935023ee408d059c9304ab2ded54f1ab19720255498fdd73fe28cefe7c1d431", "unexpected lockfile");
 mkdirSync(folder, { recursive: true, mode: 0o700 });
 const cache = realpathSync(folder);
 assert(cache !== repo && !cache.startsWith(repo + sep), "cache must be outside checkout");

@@ -279,10 +279,10 @@ describe("PluginManager", () => {
     expect(screen.getByText("Droid Runtime")).toBeTruthy();
     expect(screen.getByText("Dependency Graph")).toBeTruthy();
     expect(screen.getByText("Reports")).toBeTruthy();
-    expect(screen.getByText("WhatsApp Chat")).toBeTruthy();
+    // FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat is removed from the built-in catalog (DealSpec#23).
+    expect(screen.queryByText("WhatsApp Chat")).toBeNull();
     expect(screen.getByText("CLI Printing Press")).toBeTruthy();
     expect(screen.getByText("Linear Import")).toBeTruthy();
-    expect(screen.getByText(/Pairs to WhatsApp Web \(multi-device\) with QR or pairing code/i)).toBeTruthy();
   });
 
   it("keeps Linear Import in the bundled plugin catalog", () => {

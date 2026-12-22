@@ -32,7 +32,7 @@ export const CLAUDE_RUNTIME_PLUGIN_ID = "fusion-plugin-claude-runtime";
 export const BUNDLED_PLUGIN_IDS = [
   "fusion-plugin-dependency-graph",
   "fusion-plugin-reports",
-  "fusion-plugin-whatsapp-chat",
+  // FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat is removed from the restricted distribution (lead decision, DealSpec#23): Baileys pulled integrity-less codeload.github.com tarballs and the locked 6.17.16 is deprecated for GHSA-qvv5-jq5g-4cgg. The plugin source stays in plugins/ for a later return on a registry-resolvable patched Baileys.
   "fusion-plugin-roadmap",
   "fusion-plugin-todos",
   "fusion-plugin-hermes-runtime",
