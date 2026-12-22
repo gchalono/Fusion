@@ -7,7 +7,7 @@ import {mkdtempSync,mkdirSync,rmSync,readdirSync,writeFileSync,utimesSync} from 
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-const {admitRun,withAdmissionLock,RUN_LIMITS}=await import(new URL("worker-limits.ts",src));
+const {admitRun,withAdmissionLock,RUN_LIMITS,withRunScope,bindRunGroup,createWorkerGroup,retireRunGroup}=await import(new URL("worker-limits.ts",src));
 const [mode,root]=process.argv.slice(2);
 if(mode){
   const start=once(process,"message");
@@ -40,6 +40,19 @@ if(mode){
     writeFileSync(join(dir,"cpu.stat"),"usage_usec 123\nnr_throttled 9007199254740993\nthrottled_usec 20\n");
     assert.equal(await readThrottleCount(dir),9007199254740993n);
     console.log("PASS CPU counter rejects missing, ambiguous and invalid values and preserves large counts");
+    await withRunScope(async()=>{
+      let attempts=0;
+      const run={delegation,dirs:[],async dispose(){if(++attempts===1) throw Error("cannot remove group");}};
+      bindRunGroup(run);
+      assert.throws(()=>bindRunGroup(run),/already admitted/);
+      await assert.rejects(retireRunGroup({...run,delegation:{...delegation}}),/wrong run/);
+      await assert.rejects(retireRunGroup(run),/cannot remove/);
+      await assert.rejects(createWorkerGroup(delegation),/no longer accepts/);
+      await retireRunGroup(run);
+      await assert.rejects(createWorkerGroup(delegation),/no longer accepts/);
+      assert.equal(attempts,2);
+    });
+    console.log("PASS cleanup failure propagates, remains retryable and seals scope against late commands");
     const gone=spawnSync("/bin/true").pid;
     const orphan="r-"+gone+"-aaaaaaaaaaaa";
     const roots={};

@@ -131,7 +131,9 @@ async function disposeGroups(dirs: string[], version: 1 | 2): Promise<void> {
 
 /** Creates one limited group for one command, inside the current run's group when the caller runs within one (see admitRun). */
 export async function createWorkerGroup(delegation: CgroupDelegation, limits: WorkerLimits = WORKER_LIMITS): Promise<WorkerGroup> {
-  return createGroup(runScope.getStore()?.delegation ?? delegation, `w-${process.pid}-${randomBytes(6).toString("hex")}`, limits);
+  const scope = runScope.getStore();
+  if (scope?.closed) throw new AdmissionError("run no longer accepts commands");
+  return createGroup(scope?.delegation ?? delegation, `w-${process.pid}-${randomBytes(6).toString("hex")}`, limits);
 }
 
 async function createGroup(delegation: CgroupDelegation, name: string, limits: WorkerLimits, nested = false): Promise<WorkerGroup> {
@@ -194,7 +196,7 @@ export const MAX_CONCURRENT_RUNS = 4;
 export const ADMISSION_WAIT_MS = 10 * 60_000;
 
 
-const runScope = new AsyncLocalStorage<{ delegation?: CgroupDelegation }>();
+const runScope = new AsyncLocalStorage<{ delegation?: CgroupDelegation; closed?: boolean }>();
 
 /** Runs `fn` in a scope whose sandboxed commands nest inside the run group bound later with bindRunGroup. */
 export function withRunScope<T>(fn: () => Promise<T>): Promise<T> {
@@ -205,7 +207,17 @@ export function withRunScope<T>(fn: () => Promise<T>): Promise<T> {
 export function bindRunGroup(run: RunGroup): void {
   const scope = runScope.getStore();
   if (!scope) throw new Error("bindRunGroup called outside a run scope");
+  if (scope.closed || scope.delegation) throw new AdmissionError("run already admitted");
   scope.delegation = run.delegation;
+}
+
+// FNXC:AutonomousRunSandbox 2026-12-22-01:42: seal the scope before asynchronous cleanup.
+// Late callbacks must never fall back to placing a command directly under the host delegation.
+export async function retireRunGroup(run: RunGroup): Promise<void> {
+  const scope = runScope.getStore();
+  if (!scope || scope.delegation !== run.delegation) throw new AdmissionError("wrong run group");
+  scope.closed = true;
+  await run.dispose();
 }
 
 export interface RunGroup {
