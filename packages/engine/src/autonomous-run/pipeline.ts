@@ -469,8 +469,8 @@ export async function loadRunState(runDir: string): Promise<RunState> {
     if (!record || typeof record !== "object" || typeof record.runId !== "string" || typeof record.phase !== "string" ||
         !Array.isArray(record.completedPhases)) throw new Error("invalid checkpoint schema");
     return record;
-  } catch (error) {
-    throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (cause: ${error instanceof Error ? error.message : String(error)})`);
+  } catch {
+    throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (the raw parse/error detail is intentionally withheld)`);
   }
 }
 
