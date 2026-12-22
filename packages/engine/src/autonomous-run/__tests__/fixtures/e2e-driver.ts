@@ -679,12 +679,27 @@ const server = await startFakeOpenAIServer((request) => {
       } catch { return false; }
     });
     if (!observationsConfirmed) throw new Error("post-observation fixture received no successful reviewer browser command");
+    /*
+    FNXC:AutonomousRunBrowser 2026-12-22-09:47:
+    Qualified-host validation of PR #45: the app relay was matched by appDir under this scenario's scratch directory, but the review copy lives under os.tmpdir()/fusion-review-*, so both post-observation fault scenarios always failed with "did not find its app relay" before injecting anything.
+    The app relay is identified as a host process descended from this driver (runSandboxed keeps the parent chain) whose config is the app role (appDir, no agentBrowser).
+    */
+    const parentOf = (pid: number): number => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      } catch { return 0; }
+    };
+    const descendsFromDriver = (pid: number): boolean => {
+      for (let p = parentOf(pid), hops = 0; p > 1 && hops < 64; p = parentOf(p), hops++) if (p === process.pid) return true;
+      return false;
+    };
     const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
       try {
         const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
         if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
-        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string };
-        return config.appDir?.startsWith(scratch) ? [{ pid: Number(name), bridge: config.bridge }] : [];
+        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string; agentBrowser?: string };
+        return config.appDir && !config.agentBrowser && descendsFromDriver(Number(name)) ? [{ pid: Number(name), bridge: config.bridge }] : [];
       } catch { return []; }
     });
     if (!appRelays.length) throw new Error("adversarial fixture did not find its app relay");
