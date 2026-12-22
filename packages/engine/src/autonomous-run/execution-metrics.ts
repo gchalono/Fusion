@@ -73,10 +73,12 @@ export function executionMetrics(state: MetricsState) {
     providerReportedVersusCommittedUsd: providerReportedCostUsd === null ? null : providerReportedCostUsd - state.budget.committedUsd,
   } : null;
   const success = state.outcome === "success";
+  const reviewApproved = success && state.reviews.some((r) => r.verdict === "approve");
   return {
     schemaVersion: 1,
     outcome: state.outcome ?? "in_progress",
-    completedAndAccepted: success,
+    completed: success,
+    reviewApproved,
     wallMs: state.durationMs ?? null,
     perRole: roleUsage,
     perStageAndRole: [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage) || a.role.localeCompare(b.role)),
@@ -99,8 +101,9 @@ export function executionMetrics(state: MetricsState) {
     },
     compactions: Object.fromEntries(roles.map((r) => [r, { completed: state.compactions?.[r] ?? 0, failed: state.compactionFailures?.[r] ?? 0 }])),
     cost,
-    costPerAcceptedAssignmentUsd: success ? accountedCost : null,
-    timePerAcceptedAssignmentMs: success ? state.durationMs ?? null : null,
+    costPerCompletedAssignmentUsd: success ? accountedCost : null,
+    timePerCompletedAssignmentMs: success ? state.durationMs ?? null : null,
+    costPerReviewApprovedAssignmentUsd: reviewApproved ? accountedCost : null,
     limitations: [
       "Cost is guard-accounted or provider/registry-reported, not independently invoiced.",
       "Turn wall time includes tool execution; pure provider latency is unavailable.",
