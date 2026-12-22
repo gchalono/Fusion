@@ -118,7 +118,23 @@ export async function prepareNodeRuntime(options: { dir: string; node?: string; 
   else problems.push("npm: not bundled with the approved Node and not on PATH");
   for (const name of ["pnpm", "yarn"] as const) {
     const found = await onPath(name, env);
-    if (found) await addJsTool(name, found, name);
+    if (!found) continue;
+    let entry = realpathSync.native(found);
+    // Package-manager setup actions sometimes install a /node_modules/.bin
+    // shell shim rather than a symlink to a Node entry. Never run the shim:
+    // resolve only an adjacent, named package with a matching package.json
+    // and a known CLI entry. The package manifest is still verified by
+    // addJsTool before exposing any read-only mounts.
+    if (!await packageRoot(entry, name) &&
+        dirname(entry).endsWith("/node_modules/.bin")) {
+      const packageDir = join(dirname(dirname(entry)), name);
+      const candidates = name === "pnpm"
+        ? [join(packageDir, "bin", "pnpm.cjs"), join(packageDir, "bin", "pnpm.js")]
+        : [join(packageDir, "bin", "yarn.js"), join(packageDir, "bin", "yarn.cjs")];
+      const resolved = candidates.find((candidate) => existsSync(candidate));
+      if (resolved && await packageRoot(realpathSync.native(resolved), name)) entry = resolved;
+    }
+    await addJsTool(name, entry, name);
   }
 
   await mkdir(join(options.dir, "bin"), { recursive: true });
