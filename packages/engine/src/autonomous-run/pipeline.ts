@@ -2059,7 +2059,7 @@ class AutonomousRun {
     // including on the unapproved local-commit path. Preserve candidate.patch,
     // but do not mint a Git commit for an unapproved browser-reviewed tree.
     if (this.state.frontend?.spec && !this.state.frontend.disabledReason && !this.state.approval) {
-      throw new RunFailure("refusing to commit: browser review did not authorize this candidate", "unapproved", false);
+      throw new RunFailure("refusing to commit: browser review did not authorize this candidate", this.state.outcome ?? "unapproved", false);
     }
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
     await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
