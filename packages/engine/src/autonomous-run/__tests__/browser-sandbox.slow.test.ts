@@ -10,7 +10,7 @@
  * Skipped where the host has no verified sandbox with a cgroup delegation, no Chromium or no agent-browser binary.
  */
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -167,6 +167,48 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     expect(groupsNamed(group!)).toEqual([]);
     await requireNamespaceReaped(browser.ns);
     expect(groupsNamed(browser.group)).toEqual([]);
+  });
+
+  /*
+  FNXC:AutonomousRunBrowserReview 2026-12-22-19:28:
+  P-09 (FA-4): an app whose declared entry URL answers with a same-origin redirect (/ -> /app/, /login) used to time out as "did not answer".
+  Startup follows at most 5 same-origin redirects and reviews the final URL, which the browser relay re-probes directly; a cross-origin target or a loop fails at once and names the target.
+  */
+  const redirectServer = (location: string): string => [
+    "import http.server, sys",
+    "class H(http.server.SimpleHTTPRequestHandler):",
+    "    def do_GET(self):",
+    "        if self.path == '/index.html':",
+    `            self.send_response(302); self.send_header('Location', ${JSON.stringify(location)}); self.end_headers(); return`,
+    "        return super().do_GET()",
+    "http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()",
+  ].join("\n");
+
+  it("adopts a same-origin startup redirect and the browser opens the final page", async () => {
+    const appDir = scratch("fn-bsb-app-");
+    mkdirSync(join(appDir, "app"));
+    writeFileSync(join(appDir, "app", "index.html"), "<!doctype html><title>app</title><p id=t>REDIRECTED_APP</p>");
+    writeFileSync(join(appDir, "redirect.py"), redirectServer("/app/index.html"));
+    const { box } = await session("exec python3 redirect.py {port}", { appDir });
+    const { url } = await box.startApp(30_000);
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/app\/index\.html$/);
+    expect((await box.agentBrowser(["--session", "t", "open", url])).exit).toBe(0);
+    expect((await box.agentBrowser(["--session", "t", "get", "text", "#t"])).output).toContain("REDIRECTED_APP");
+  });
+
+  it("fails fast, naming the target, when startup redirects outside the app's origin or loops", async () => {
+    const away = scratch("fn-bsb-app-");
+    writeFileSync(join(away, "redirect.py"), redirectServer("http://example.com/login"));
+    const { box } = await session("exec python3 redirect.py {port}", { appDir: away });
+    const started = Date.now();
+    const failure = await box.startApp(30_000).then(() => "", (error: Error) => error.message);
+    expect(failure).toMatch(/redirected http:\/\/127\.0\.0\.1:\d+\/index\.html to http:\/\/example\.com\/login, outside its own origin/);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    const loop = scratch("fn-bsb-app-");
+    writeFileSync(join(loop, "redirect.py"), redirectServer("/index.html"));
+    const second = await session("exec python3 redirect.py {port}", { appDir: loop });
+    const loopFailure = await second.box.startApp(30_000).then(() => "", (error: Error) => error.message);
+    expect(loopFailure).toMatch(/redirected more than 5 times or in a loop/);
   });
 
   it("leaves no process and no cgroup behind after an early failure", async () => {
