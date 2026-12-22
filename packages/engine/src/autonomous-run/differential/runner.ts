@@ -202,10 +202,17 @@ export async function ensureDriverPython(spec: DifferentialSpec, _workDir: strin
   throw new Error(`generated differential inputs need ${HYPOTHESIS_REQUIREMENT}, which the isolated driver cannot install (no network); use explicit examples only`);
 }
 
-/** Directory of an absolute interpreter outside the system prefixes that must be mounted for it to start (its virtual environment or installation root). */
+/**
+ * FNXC:AutonomousRunDifferential 2026-12-22-03:04:
+ * A system interpreter needs no mount; any other interpreter must live in a virtual environment (`<venv>/bin/python`, with `<venv>/pyvenv.cfg`), and only that venv is mounted read-only.
+ * Mounting an arbitrary parent directory would expose unrelated host files (an interpreter placed directly under /tmp would otherwise mount all of /tmp).
+ */
 function interpreterMount(python: string): string | undefined {
-  if (!isAbsolute(python) || /^\/(usr|bin)\//.test(python)) return undefined;
-  return realpathSync(dirname(dirname(python)));
+  if (!isAbsolute(python) && !python.includes("/")) return undefined;
+  if (/^\/(usr|bin)\//.test(python)) return undefined;
+  const venv = resolve(dirname(dirname(python)));
+  if (!isAbsolute(python) || !existsSync(join(venv, "pyvenv.cfg"))) throw new Error(`differential interpreter ${python} is neither a system interpreter nor inside a virtual environment`);
+  return realpathSync(venv);
 }
 
 /** Run base vs candidate inside the OS sandbox. Never throws for behavioral failures; infrastructure errors come back as report.error. */
