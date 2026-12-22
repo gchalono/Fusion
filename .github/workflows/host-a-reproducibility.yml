@@ -159,6 +159,13 @@ jobs:
           W="/srv/work-$SHA"; P="/srv/fusion-pack-$SHA"
           cp -a "$CACHE" "$W"; mkdir -p "$W/home/tmp"
           git clone --quiet "$FETCH_CO" "$P"; git -C "$P" checkout --quiet --detach "$SHA"
+          # FNXC:ReleaseReproducibility 2026-12-22-19:40:
+          # The engine build stamp attests dirtiness with Git's global/system config scrubbed. Without the LFS
+          # clean filter pinned locally, smudged LFS binaries in this pack checkout read as modified, so run
+          # 51144530046 stamped engineDirty=true on Host A only (Host B false); the stamp was the sole byte
+          # difference. Pin LFS exactly as for the fetch checkout and Host B, and prove the scrubbed tree clean.
+          git -C "$P" lfs install --local
+          test -z "$(cd "$P" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=normal)"
           cd "$P"
           # Pin the stamp's builtAt to the exact source commit in UTC.
           # The current wall clock belongs in the external workflow receipt,

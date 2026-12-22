@@ -91,8 +91,13 @@ offline() {
    GIT_TERMINAL_PROMPT=0 npm_config_userconfig=/dev/null npm_config_offline=true \
    ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_OFFLINE=1 NODE_OPTIONS=--max-old-space-size=8192 \
    FUSION_CLI_FULL_PACKAGE=1 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
-   strace -ff -e trace=network -o "$OUT/strace-$label" "$@"
+   strace -ff -e trace=network,execve -o "$OUT/strace-$label" "$@"
 }
+# FNXC:ReleaseReproducibility 2026-12-22-18:57:
+# Claude sessions cannot download Actions artifacts (blob storage is refused by the session proxy), so every
+# failure diagnostic needed to find a root cause must also reach the job log: differing archive members, the
+# embedded engine build stamp, and which stage/program attempted which network destination. execve is traced
+# only to attribute a connect() to a program; the fail-closed attempt count is unchanged.
 cd "$SOURCE"
 offline install "$NODE_BIN/node" scripts/fn-reproduce.mjs offline "$CACHE" 2>&1 | tee "$OUT/offline.log"
 grep -qx "PASS offline $IN_SHA" "$OUT/offline.log"
@@ -149,10 +154,51 @@ if host_a:
 out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
 print("Host B tarball SHA256:",result["host_b_sha256"])
 print("Package diagnostic saved; byte identical:",result["byte_identical"])
-if result["host_b_sha256"]!=expected:raise SystemExit("Host B package differs from Host A")
+import re
+def stamps(path):
+ found={}
+ with tarfile.open(path,"r:gz") as archive:
+  for name in ("package/dist/bin.js","package/dist/extension.js"):
+   try: text=archive.extractfile(name).read().decode("utf-8")
+   except KeyError: continue
+   # Escape-aware literal match: esbuild may emit the stamp in ', " or ` quotes.
+   m=re.search(r"ENGINE_BUILD_STAMP_TEXT = (['\"`])((?:\\.|(?!\1).)*)\1",text)
+   try:
+    raw=m.group(2)
+    found[name]=json.loads(json.loads('"'+raw+'"') if m.group(1)=='"' else raw)
+   except Exception as error:
+    # Unparseable or absent stamp: recorded as None, which the dirty gate treats as not clean.
+    found[name]=None; print("stamp unreadable in",name,type(error).__name__)
+ return found
+result["host_b_engine_build_stamps"]=stamps(host_b)
+if host_a: result["host_a_engine_build_stamps"]=stamps(host_a)
+out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+print("Host B engine build stamps:",json.dumps(result["host_b_engine_build_stamps"],sort_keys=True))
+if result["host_b_sha256"]!=expected:
+ print("::group::Host A/B package difference (diagnostic only)")
+ print("Host A engine build stamps:",json.dumps(result.get("host_a_engine_build_stamps"),sort_keys=True))
+ print("gzip headers:",result.get("gzip_headers"),"same member order:",result.get("same_member_order"))
+ print("changed member count:",result.get("changed_member_count"))
+ for c in result.get("changed_members",[])[:200]: print("changed:",c["name"],",".join(c["fields"]))
+ print("::endgroup::")
+ raise SystemExit("Host B package differs from Host A")
 print("PASS Host A and B byte-identical CLI packages")
 PY
-offline npm "$NODE_BIN/npm" install --offline -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
+# M3 acceptance also requires a clean-source attestation in the reproduced bytes. Checked after the
+# installed-CLI and network stages so one run reports every failure; enforced before the receipt.
+engine_dirty="$(python3 - "$OUT/package-comparison.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1]))["host_b_engine_build_stamps"]
+vals={k:(v or {}).get("engineDirty") for k,v in s.items()}
+print("false" if vals and all(v is False for v in vals.values()) else "not-false:"+json.dumps(vals,sort_keys=True))
+PY
+)"
+# FNXC:ReleaseReproducibility 2026-12-22-19:20:
+# Optional native dependencies run node-gyp during the global install. Without local headers node-gyp fetches them
+# from nodejs.org: 8 refused DNS attempts in run 51071019863, and the failed builds left 390 packages against
+# Host A's 393. Headers come from the sha256-verified Node tarball already extracted here, never from the network.
+test -f /opt/fusion-node/include/node/node.h
+offline npm "$NODE_BIN/npm" install --offline --nodedir=/opt/fusion-node -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
 offline help "$OUT/install/bin/fn" run --help > "$OUT/fn-help.txt" 2>&1
 grep -qi resume "$OUT/fn-help.txt"
 sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
@@ -174,15 +220,22 @@ attempts=0
 for raw in sys.argv[1:]:
     trace=pathlib.Path(raw)
     if not trace.is_file() or trace.is_symlink(): raise SystemExit("unsafe or missing network trace")
+    program="(inherited)"
     for line in trace.read_text(encoding="utf-8").splitlines():
+        exe=re.match(r'execve\("([^"]*)"', line)
+        if exe and not line.rstrip().endswith("ENOENT (No such file or directory)"): program=exe.group(1)
         if not re.search(r"\bconnect\(", line) or not re.search(r"\bAF_INET(?:6)?\b", line): continue
         if 'sin_addr=inet_addr("127.0.0.1")' in line or 'sin6_addr=inet_pton(AF_INET6, "::1")' in line: continue
         attempts+=1
+        # Diagnostic attribution goes to stderr; stdout remains exactly the count.
+        dest=re.search(r"\{sa_family=[^}]*\}", line)
+        print("network attempt:", trace.name, program, dest.group(0) if dest else line[:200], line.rsplit("=",1)[-1].strip(), file=sys.stderr)
 print(attempts)
 PY
 )"
 test "$attempts" -eq 0 || { echo "::error::offline command attempted $attempts non-loopback network connections"; exit 1; }
 printf 'outbound_network_connect_attempts=%s\n' "$attempts" > "$OUT/network-audit.txt"
+test "$engine_dirty" = false || { echo "::error::reproduced package does not attest a clean source: $engine_dirty"; exit 1; }
 python3 - "$OUT" <<'PY'
 import datetime,json,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])

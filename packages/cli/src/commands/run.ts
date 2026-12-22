@@ -63,6 +63,9 @@ Options:
   --max-output-tokens <n>   Output-token cap written into every request (default 16000 with a guard)
   --budget-ledger <file>    Cumulative spend ledger shared by runs under one authorization
   --budget-ceiling <usd>    Total USD authorized across the ledger (default: --max-cost-usd)
+  --record-exchanges <file> Record every provider request and response body (never headers or keys) to <file>, mode 0600,
+                            as a fusion-recorded-chat-v1 recording the replay transport can consume. Written by the controller
+                            outside every sandbox; a new file per run, and --resume continues the same file
   --max-duration-minutes <n> Wall-clock limit for the whole run
   --dependency-cache <dir>  Prepared offline JavaScript dependency cache, bound read-only into sandboxes (default $FUSION_DEPENDENCY_CACHE);
                             prepare it on a trusted host with scripts/fusion-prepare-dependency-cache.mjs
@@ -81,7 +84,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id", "--dependency-cache"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id", "--dependency-cache", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -227,6 +230,8 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       dependencyCache: values.has("--dependency-cache") ? resolve(values.get("--dependency-cache")!) : undefined,
       parentRunId: values.get("--parent-run-id"),
       budget,
+      // FNXC:AutonomousRunProvider 2026-12-22-20:10: M1 authentic recordings; resolved here, vetted and stored by the engine.
+      recordExchanges: values.has("--record-exchanges") ? resolve(values.get("--record-exchanges")!) : undefined,
       maxDurationMs: maxMinutes !== undefined ? Math.round(maxMinutes * 60_000) : undefined,
     };
     return { options, resume, json, quiet };

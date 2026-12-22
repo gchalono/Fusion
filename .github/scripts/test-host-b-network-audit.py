@@ -41,6 +41,13 @@ class HostBAuditControls(unittest.TestCase):
         p = self.run_audit('connect(3, {sa_family=AF_INET, sin_addr=inet_addr("127.0.0.1")}, 16) = 0\nconnect(4, {sa_family=AF_INET6, sin6_addr=inet_pton(AF_INET6, "::1")}, 28) = 0\n')
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "0"))
 
+    def test_attempt_is_attributed_on_stderr_without_changing_count(self):
+        p = self.run_audit('execve("/opt/fusion-node/bin/node", ["node"], 0x1 /* 9 vars */) = 0\n'
+                           'connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = -1 ENETUNREACH\n')
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "1"))
+        self.assertIn("/opt/fusion-node/bin/node", p.stderr)
+        self.assertIn('sin_addr=inet_addr("127.0.0.53")', p.stderr)
+
     def test_missing_and_symlink_trace_fail_closed(self):
         self.assertNotEqual(self.run_audit(None).returncode, 0)
         self.assertNotEqual(self.run_audit(None, symlink=True).returncode, 0)
@@ -54,6 +61,8 @@ class HostBAuditControls(unittest.TestCase):
         self.assertNotIn("grep -hE 'connect\\\\('", source)
         self.assertIn("for stage in install build pack npm help; do", source)
         self.assertIn("Missing $stage network trace", source)
+        # Native optional dependencies must find Node headers locally, not on nodejs.org.
+        self.assertIn('install --offline --nodedir=/opt/fusion-node -g', source)
 
 
 if __name__ == "__main__":

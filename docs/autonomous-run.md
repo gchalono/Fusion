@@ -70,6 +70,7 @@ Reliability built into every agent turn: automatic continuation when output is t
 --no-differential         Ignore planner-authored differential specs (baseline for comparisons)
 --no-browser-review       No browser for the reviewer on frontend changes (baseline for comparisons)
 --host-python             Do not create a per-run Python virtual environment
+--record-exchanges <file> Record provider request/response bodies for replay (see Recording provider exchanges)
 ```
 
 Exit code: `0` success, `1` failed / blocked / unapproved, `2` usage error (including an invalid `--decision`), `3` paused for an operator decision (`tradeoff_required`).
@@ -486,6 +487,15 @@ fn run --repo o/r --task "..." --model openai/gpt-6-luna \
 ## Network proxies
 
 When `HTTPS_PROXY` or `HTTP_PROXY` is set, provider traffic is routed through it. Fusion re-installs a proxy-aware HTTP dispatcher before each agent session, because the runtime's bundled undici otherwise replaces Node's. With a credential-injecting egress proxy, set the provider's key variable to a placeholder such as `OPENAI_API_KEY=proxy-injected`; the real key then never enters the process. Commands the run executes never see that proxy directly: they get a local filter that refuses model-provider hosts (see [Safety](#safety)). Set `PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0` to stop the runtime's version and telemetry calls, and `PI_OFFLINE=1` to stop the per-session remote model-catalog refresh (the bundled catalog and custom providers still work).
+
+## Recording provider exchanges
+
+`--record-exchanges <file>` writes every controller provider request body and response body to `<file>` as a `fusion-recorded-chat-v1` recording, so a live run can later be replayed with `FUSION_ENABLE_REPLAY=1 FUSION_REPLAY_FILE=<file>` and no network or spend.
+
+- **Bodies only.** Headers, the `Authorization` value and the API key are never written. Before every write the controller scans the serialized file for the key; if it appears (for example echoed in a response), the write is refused and that model call fails rather than record it. Provider error responses are kept as status, byte count and SHA-256 digest only.
+- **Controller-side.** The file is written by the controller process, never inside a sandbox, with mode `0600`, atomically (temp file and rename). The path must be absolute after resolution, its directory must exist, it must not be a symbolic link, and it must lie outside the repository, the run workspace and every sandbox scratch directory.
+- **One run, one model, one file.** A fresh run refuses an existing file. `--resume` continues the same file (it is stored in the run state, so it does not need repeating) and refuses a file from another run or model, a different path, or starting a recording after model calls were already made. All roles must use one model.
+- Each exchange records `requestSha256`, the exact request body, the HTTP status, `responseSha256`, the exact response body, and the parsed `response` the replay uses.
 
 ## Live validation
 
