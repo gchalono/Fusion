@@ -6,12 +6,12 @@ const base = "a".repeat(40);
 const suite = {
   version: 1, tasks: [
     { id: "parser", repo: "https://github.com/example/public-parser.git", baseCommit: base,
-      verifyCommand: "python3 -m unittest discover -v",
+      verifyCommand: "python3 -m unittest discover -v", task: "Fix parser empty input and preserve valid records",
       criteria: [{ id: "c1", description: "Handles empty input" }, { id: "c2", description: "Preserves valid records" }] },
   ],
 };
 const make = (tool, overrides = {}) => ({
-  taskId: "parser", tool, attempt: 1, repo: suite.tasks[0].repo, baseCommit: base,
+  taskId: "parser", tool, attempt: 1, repo: suite.tasks[0].repo, baseCommit: base, task: suite.tasks[0].task,
   verifyCommand: suite.tasks[0].verifyCommand,
   evaluator: "independent", evidenceLog: `logs/parser-${tool}.txt`, verified: true,
   criteria: [{ id: "c1", passed: true, exitCode: 0 }, { id: "c2", passed: true, exitCode: 0 }],
@@ -36,6 +36,7 @@ test("incomplete comparison is not silently ranked", () => {
 test("rejects changed starting base, verification command, duplicates and missing independent checks", () => {
   assert.throws(() => compareSuite(suite, [make("fusion", { baseCommit: "b".repeat(40) })]), /starting repository/);
   assert.throws(() => compareSuite(suite, [make("fusion", { verifyCommand: "true" })]), /verification command/);
+  assert.throws(() => compareSuite(suite, [make("fusion", { task: "different task" })]), /assignment text/);
   assert.throws(() => compareSuite(suite, [make("fusion"), make("fusion")]), /duplicate receipt/);
   assert.throws(() => compareSuite(suite, [make("fusion", { criteria: [{ id: "c1", passed: true, exitCode: 0 }] })]), /missing\/duplicate criteria/);
   assert.throws(() => compareSuite(suite, [make("fusion", { evaluator: "self" })]), /independent evaluator/);
