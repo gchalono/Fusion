@@ -40,13 +40,13 @@ jobs:
           set -euo pipefail
           pnpm build
           pnpm --filter @runfusion/fusion pack
-          find packages/cli -maxdepth 1 -name '*.tgz' -type f -print
-          test "$(find packages/cli -maxdepth 1 -name '*.tgz' -type f | wc -l)" -eq 1
+          find . -maxdepth 1 -name 'runfusion-fusion-*.tgz' -type f -print
+          test "$(find . -maxdepth 1 -name 'runfusion-fusion-*.tgz' -type f | wc -l)" -eq 1
       - name: Install tarball into disposable standalone prefix
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/fusion-installed" "$RUNNER_TEMP/npm-cache" "$RUNNER_TEMP/dev-evidence"
-          tgz="$(find packages/cli -maxdepth 1 -name '*.tgz' -type f)"
+          tgz="$(find . -maxdepth 1 -name 'runfusion-fusion-*.tgz' -type f)"
           sha256sum "$tgz" | tee "$RUNNER_TEMP/dev-evidence/package.sha256"
           npm install --global --prefix "$RUNNER_TEMP/fusion-installed" --cache "$RUNNER_TEMP/npm-cache" "$tgz"
           test -x "$RUNNER_TEMP/fusion-installed/bin/fn"
