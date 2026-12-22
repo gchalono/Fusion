@@ -39,7 +39,7 @@ describe("durable run state replacement", () => {
   it("never returns a truncated checkpoint when an error follows rename", async () => {
     const { path, prior } = fixture();
     await expect(replaceCheckpoint(path, { ...prior, phase: "delivering" }, {
-      afterStage: () => { throw new Error("injected crash after rename"); },
+      afterStage: (stage) => { if (stage === "renamed") throw new Error("injected crash after rename"); },
     })).rejects.toThrow(/after rename/);
     expect(JSON.parse(readFileSync(path, "utf8")).phase).toBe("delivering");
   });
