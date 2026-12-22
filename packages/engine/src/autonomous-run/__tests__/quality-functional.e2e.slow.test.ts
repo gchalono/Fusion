@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { scenarioRunner } from "./fixtures/run-scenario.js";
 
 const { runScenario } = scenarioRunner();
+const { runPhases } = scenarioRunner("recovery-driver.ts");
 describe("quality integration: controller-level acceptance and refusal", () => {
   it("corrects one malformed plan and delivers through real verification and review", () => {
     const r = runScenario("quality-plan-corrects");
@@ -46,7 +47,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   it("preserves stable requirement identity and verification origin across real process interruption", () => {
-    const r = runScenario("verification", { driver: "recovery" });
+    const { exits, result: r } = runPhases("verification", ["first", "resume"]);
+    expect(exits[0]).toEqual({ status: null, signal: "SIGKILL" });
     expect(r.crashed?.requirements?.map((x: {id:string}) => x.id)).toEqual(["OP-001", "REQ-001"]);
     expect(r.state.requirements?.map((x: {id:string}) => x.id)).toEqual(["OP-001", "REQ-001"]);
     expect(r.crashed.verifySource).toBe("planner");
