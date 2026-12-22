@@ -224,7 +224,7 @@ describe("browser broker", () => {
     const session: BrowserSandbox = {
       async startApp() { return { url: URL_, port: 4555, output: "" }; },
       async appOutput() { return ""; },
-      async health() { return { ok: true, faults: {} }; },
+      async health(url) { return { ok: url === URL_, faults: url === URL_ ? {} : { resolution: 1 }, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; },
       async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
       async stop() {},
     };
