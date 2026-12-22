@@ -42,6 +42,21 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(result.timePerAcceptedAssignmentMs).toBeNull();
   });
 
+  it("distinguishes reported charges from accounted charges, and retains unknown cost as null", () => {
+    const reported = { ...blank(), modelCalls: 1, costUsd: 0.015, providerReportedCostUsd: 0.011 };
+    const unknown = { ...blank(), modelCalls: 1, costUsd: 0.015 };
+    const base = {
+      outcome: "success", durationMs: 1000, verifications: [{ passed: true, durationMs: 200 }], reviews: [{ verdict: "approve" }],
+      budget: { committedUsd: 0.017, pendingUsd: 0.002, reservations: 2, settled: 1, refused: 0 },
+    };
+    const value = executionMetrics({ ...base, usage: { planner: reported, coder: blank(), reviewer: blank() } });
+    expect(value.totals.providerReportedCostUsd).toBeCloseTo(0.011);
+    expect(value.cost?.providerReportedVersusCommittedUsd).toBeCloseTo(-0.006);
+    const missing = executionMetrics({ ...base, usage: { planner: unknown, coder: blank(), reviewer: blank() } });
+    expect(missing.totals.providerReportedCostUsd).toBeNull();
+    expect(missing.cost?.providerReportedVersusCommittedUsd).toBeNull();
+  });
+
   it("does not serialize task text, evidence, provider prompts or tool output", () => {
     const state = { outcome: "failed", usage: { planner: blank(), coder: blank(), reviewer: blank() },
       verifications: [], reviews: [], task: "PROTECTED TASK TEXT", hiddenFixture: { key: "SECRET" } };
