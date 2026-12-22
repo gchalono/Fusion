@@ -810,7 +810,7 @@ class AutonomousRun {
 
 
 
-  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly"): Promise<RoleAgent> {
+  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly", readOnly?: () => readonly string[]): Promise<RoleAgent> {
     const coding = role === "coder";
     const level = this.levelFor(role);
     const created = await this.factory({
@@ -824,6 +824,7 @@ class AutonomousRun {
       budget: this.budget,
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
+      readOnly,
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -1445,7 +1446,7 @@ class AutonomousRun {
   private async implementVerifyReview(ws: Workspace): Promise<void> {
     if (this.done("reviewing")) return;
     await this.prepareBaseSnapshot(ws);
-    this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir);
+    this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
     this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
     const interrupted = this.state.cursor;
     if (interrupted) {
@@ -1684,7 +1685,7 @@ class AutonomousRun {
     const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
     let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
     try {
-      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined);
+      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => probeBase ? [probeBase] : []);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}`);

@@ -102,6 +102,12 @@ export interface CreateRoleAgentOptions {
   toolsAllowlist?: string[];
   /** FNXC:AutonomousRunIsolation 2026-12-21-11:26: overrides merged into every shell the agent spawns (credential scrub, scratch HOME, egress filter; child-network.ts). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-22-01:36:
+   * Extra read-only mounts for every worker command, read when the command runs (the base snapshot can appear after the session starts).
+   * Prompts name the unmodified base checkout; without this mount the worker could not read it and every base comparison silently failed.
+   */
+  readOnly?: () => readonly string[];
 }
 
 /** The subset of Pi session events this wrapper consumes. */
@@ -510,7 +516,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
             options.onEvent?.({ role, type: "tool", detail: "worker" });
             const result = await runSandboxed(sandbox, input.command, {
               cwd, writable: [cwd], readOnlyWorkspace: !writable,
-              readOnly: venv ? [venv] : [], venv,
+              readOnly: [...(venv ? [venv] : []), ...(options.readOnly?.() ?? [])], venv,
             }, { timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())) });
             history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
               exit: result.exitCode, timedOut: result.timedOut, output: result.output,
