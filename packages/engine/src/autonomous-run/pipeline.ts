@@ -35,7 +35,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
-import { executionMetrics, usageDelta, type TurnMetric } from "./execution-metrics.js";
+import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -874,19 +874,17 @@ class AutonomousRun {
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
     this.clampToDeadline(1);
     const before = agent.usage();
-    const startedAt = Date.now();
-    let result!: AgentTurnResult;
-    try {
-      result = await agent.prompt(prompt);
-    } finally {
-      // Rejected provider promises can still have committed inference charges.
-      // Recording the delta must not depend on obtaining a valid model answer.
-      this.addUsage(agent, before);
-      (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
-        wallMs: Math.max(0, Date.now() - startedAt), error: !result || Boolean(result.error),
-        ...usageDelta(before, agent.usage()), });
-      await this.save();
-    }
+    const result = await observeTurn(
+      () => agent.prompt(prompt),
+      async (observed, rejected, wallMs) => {
+        // A rejected provider promise may still have committed inference charges.
+        this.addUsage(agent, before);
+        (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
+          wallMs, error: rejected || Boolean(observed?.error),
+          ...usageDelta(before, agent.usage()), });
+        await this.save();
+      },
+    );
     // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
     // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
     const failure = result.failure ?? (result.error && result.stopReason === "error" ? { failureClass: classifyProviderError(result.error), basis: "message_text" as const } : undefined);
