@@ -49,7 +49,8 @@ test("unknown cost is not free, failed criteria and regressions cannot count as 
   ]);
   assert.equal(r.complete, true);
   assert.equal(r.stats[0].measuredCostUsd, null);
-  assert.deepEqual(r.stats.map((x) => x.correct), [0, 0, 0]);
+  // Correctness and price documentation are independent measurements.
+  assert.deepEqual(r.stats.map((x) => x.correct), [1, 0, 0]);
 });
 test("rejects invalid costs, zero-exit contradictory claims and invalid human touch counts", () => {
   assert.throws(() => compareSuite(suite, [make("fusion", { costUsd: -0.1 })]), /nonnegative/);
