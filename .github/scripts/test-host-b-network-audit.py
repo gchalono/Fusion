@@ -52,6 +52,8 @@ class HostBAuditControls(unittest.TestCase):
         self.assertNotIn('test -z "$(GIT_CONFIG_NOSYSTEM=1', source)
         self.assertIn("printf 'outbound_network_connect_attempts=%s\\n'", source)
         self.assertNotIn("grep -hE 'connect\\\\('", source)
+        self.assertIn("for stage in install build pack npm help; do", source)
+        self.assertIn("Missing $stage network trace", source)
 
 
 if __name__ == "__main__":
