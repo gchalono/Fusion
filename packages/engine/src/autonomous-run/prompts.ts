@@ -87,7 +87,7 @@ Make generators exercise the code the fix touches with small alphabets and short
 FNXC:AutonomousRunBrowserReview 2026-12-21-02:12:
 The planner declares whether the change touches a web frontend and how to start it, so the controller can give the reviewer a real browser and know which acceptance criteria need behavioral browser evidence.
 */
-export const FRONTEND_PLANNER_GUIDE = `If the assignment changes a web frontend (pages, forms, client-side behavior), also add "frontend": {"start": "<shell command run from the repo root that serves the app on port {port} (also exported as $PORT), e.g. python3 -m http.server {port} --bind 127.0.0.1>", "url": "http://127.0.0.1:{port}/<page to open>", "criteria": [<ids of the acceptance criteria that are frontend behavior>]}. The app must serve on 127.0.0.1 or localhost. Otherwise use "frontend": null.`;
+export const FRONTEND_PLANNER_GUIDE = `If the assignment changes a web frontend (pages, forms, client-side behavior), also add "frontend": {"start": "<shell command run from the repo root that serves the app on port {port} (also exported as $PORT), e.g. python3 -m http.server {port} --bind 127.0.0.1>", "url": "http://127.0.0.1:{port}/<page to open>", "criteria": [<ids of the acceptance criteria that are frontend behavior>]}. The app must serve on 127.0.0.1 or localhost. If the app redirects its entry URL or a client-side router rewrites it on load, declare the route it settles on as "url". Otherwise use "frontend": null.`;
 
 export const PLANNER_SYSTEM_PROMPT = `You are the planning agent of Fusion, an autonomous software engineering system.
 You have read-only tools. Inspect the repository as needed, then produce an implementation plan for the coding agent.

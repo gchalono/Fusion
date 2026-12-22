@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
+import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, identityDiagnosis, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, frontendCriteriaGuide, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, STANDARD_CRITERIA, type ReviewVerdict } from "../prompts.js";
@@ -39,6 +39,31 @@ describe("frontend declaration", () => {
     // Without {port} the app would start on $PORT while the controller polls port 80.
     expect(parseFrontendSpec({ start: "x", url: "http://localhost/" }, 3)).toBeUndefined();
     expect(parseFrontendSpec({ start: "x", url: "http://127.0.0.1/x" }, 3)).toBeUndefined();
+  });
+
+  // FNXC:AutonomousRunBrowserReview 2026-12-22-19:28: P-09 (FA-5) browsers report an origin-only URL with a trailing "/", so the declaration is normalized to that form.
+  it("normalizes an origin-only URL to the form the browser reports and leaves paths alone", () => {
+    expect(parseFrontendSpec({ start: "x", url: "http://127.0.0.1:{port}" }, 3)?.url).toBe("http://127.0.0.1:{port}/");
+    expect(parseFrontendSpec({ start: "x", url: "http://localhost:{port}" }, 3)?.url).toBe("http://localhost:{port}/");
+    expect(parseFrontendSpec({ start: "x", url: "http://127.0.0.1:{port}/" }, 3)?.url).toBe("http://127.0.0.1:{port}/");
+    expect(parseFrontendSpec({ start: "x", url: "http://127.0.0.1:{port}/app" }, 3)?.url).toBe("http://127.0.0.1:{port}/app");
+    expect(parseFrontendSpec({ start: "x", url: "http://127.0.0.1:{port}", criteria: [9] }, 3)).toEqual({ start: "x", url: "http://127.0.0.1:{port}/", criteria: [], criteriaRejected: true });
+  });
+
+  // FNXC:AutonomousRunBrowserReview 2026-12-22-19:28: P-09 (FA-6) the identity check stays exact; a failure is only diagnosed with the remedy.
+  it("diagnoses a client-side route change, a redirect and a replaced document without accepting any of them", () => {
+    const url = "http://127.0.0.1:4100/";
+    expect(identityDiagnosis(url, { url: "http://127.0.0.1:4100/dashboard?tab=1", navigation: [{ name: url, redirect: 0 }] }))
+      .toBe('the app changed its own URL to http://127.0.0.1:4100/dashboard?tab=1 after loading (client-side routing); declare "url": "http://127.0.0.1:{port}/dashboard?tab=1" in the plan\'s frontend so the review opens that route directly');
+    expect(identityDiagnosis(url, { url: "http://127.0.0.1:4100/login", navigation: [{ name: "http://127.0.0.1:4100/login", redirect: 1 }] })).toMatch(/redirected before the page loaded/);
+    expect(identityDiagnosis(url, { url: "http://127.0.0.1:4100/other", navigation: [{ name: "http://127.0.0.1:4100/other", redirect: 0 }] })).toMatch(/replaced by a navigation to http:\/\/127\.0\.0\.1:4100\/other/);
+    // A cross-origin href is never presented as a client-side route to declare.
+    expect(identityDiagnosis(url, { url: "http://127.0.0.1:4101/", navigation: [{ name: url, redirect: 0 }] })).toBeUndefined();
+    expect(identityDiagnosis(url, { url, navigation: [{ name: url, redirect: 0 }] })).toBeUndefined();
+    const smoke: BrowserSmoke = { url, ok: true, consoleErrors: [], pageErrors: [], incomplete: ["authorized initial URL, redirect or document identity"], screenshots: [], identityNote: "the app changed its own URL" };
+    expect(formatSmoke(smoke)).toContain("- document identity: the app changed its own URL");
+    expect(formatSmoke({ ...smoke, ok: false, error: "timeout" })).toContain("- document identity: the app changed its own URL");
+    expect(formatSmoke({ ...smoke, identityNote: undefined })).not.toContain("document identity:");
   });
 
   it("adds the frontend criterion only when a browser review will actually run", () => {
