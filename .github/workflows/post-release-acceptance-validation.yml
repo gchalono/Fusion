@@ -37,3 +37,15 @@ jobs:
           pnpm --filter @fusion/engine exec vitest run \
             src/autonomous-run/__tests__/recovery.test.ts \
             src/autonomous-run/__tests__/checkpoint-store.test.ts
+
+  b10-public-controls:
+    name: Original B10 pinned public known-control execution
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout evaluator-independent public smoke source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact B10 candidate commits with real Python executions
+        run: python3 scripts/public-b10-control-smoke.py
