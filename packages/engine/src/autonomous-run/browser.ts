@@ -725,7 +725,8 @@ export interface BrowserSandboxOptions {
   /** How agent-browser is invoked on the host; only its native executable is mounted. Omitted with `withoutBrowser`. */
   agentBrowser?: { command: string; args: string[] };
   withoutBrowser?: boolean;
-  chromium?: string;
+  /** Chromium to use (default findChromium()); null stands for a host without Chromium (test seam). */
+  chromium?: string | null;
   /** Directories the browser may write (screenshots). Nothing else is writable. */
   writable?: string[];
   /** Directories replaced by an empty tmpfs (the controller's run directory). */
@@ -750,7 +751,7 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
   const capability = options.capability ?? await commandSandbox();
   if (capability.kind === "none") throw new Error(`browser review refused: no verified OS sandbox (${capability.reason ?? "unavailable"}); browser review never runs on the host`);
   const binary = options.withoutBrowser ? undefined : nativeAgentBrowser(options.agentBrowser ?? resolveAgentBrowser());
-  const chromium = options.withoutBrowser ? undefined : options.chromium ?? findChromium();
+  const chromium = options.withoutBrowser ? undefined : options.chromium === null ? undefined : options.chromium ?? findChromium();
   if (!options.withoutBrowser && !chromium) throw new Error("browser review refused: no Chromium found (set AGENT_BROWSER_EXECUTABLE_PATH or install Playwright's Chromium)");
   const control = await shortSocketDir();
   const ro = join(control, "ro");

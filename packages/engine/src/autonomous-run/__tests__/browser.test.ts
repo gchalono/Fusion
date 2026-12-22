@@ -9,12 +9,12 @@
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, writeChromiumLauncher, type BrowserLogEntry, type BrowserSmoke } from "../browser.js";
-import { browserToolingProblem, enforceBrowserEvidence, mergeEvidenceRetry, setupFrontend, type FrontendState } from "../browser-review.js";
+import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
+import { browserToolingProblem, enforceBrowserEvidence, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, type ReviewVerdict } from "../prompts.js";
 
@@ -53,9 +53,25 @@ describe("frontend declaration", () => {
     const invalid = parsePlan("```json\n" + JSON.stringify({ title: "t", frontend: { start: "x", url: "https://example.com" } }) + "\n```", "task");
     expect(setupFrontend(invalid, {})?.disabledReason).toMatch(/invalid/);
     expect(setupFrontend(parsePlan("```json\n{\"title\":\"t\",\"frontend\":null}\n```", "task"), {})).toBeUndefined();
-    const noTools = plan();
-    expect(setupFrontend(noTools, { toolingProblem: () => "no Chromium found" })?.disabledReason).toBe("no Chromium found");
-    expect(noTools.acceptanceCriteria).not.toContain(FRONTEND_CRITERION);
+  });
+
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-03:55:
+  Missing tooling no longer disables browser review (that reviewed frontend criteria on code reading); a frontend browser review would judge refuses the run, while --no-browser-review, static review and an invalid declaration stay the no-browser baseline.
+  */
+  it("fails closed for a reviewed frontend without the sandbox, agent-browser or Chromium, and never for the baseline", () => {
+    const plan = () => parsePlan("```json\n" + JSON.stringify({ title: "t", acceptanceCriteria: ["form works"], frontend: { start: "serve {port}", url: "http://127.0.0.1:{port}/", criteria: [1] } }) + "\n```", "task");
+    const active = setupFrontend(plan(), {});
+    for (const problem of ["no verified OS sandbox (unshare: self-test failed)", "no Chromium found", "agent-browser is not available (x)"]) {
+      expect(frontendRefusal(active, () => problem)).toMatch(new RegExp(`^frontend declared but browser review cannot run: ${problem.replace(/[()]/g, "\\$&")}\\..*never on the host.*--no-browser-review`));
+    }
+    expect(frontendRefusal(active, () => undefined)).toBeUndefined();
+    let asked = 0;
+    for (const options of [{ browserReview: false }, { reviewMode: "static" as const }, { skipReview: true }]) {
+      expect(frontendRefusal(setupFrontend(plan(), options), () => { asked += 1; return "no Chromium found"; })).toBeUndefined();
+    }
+    expect(frontendRefusal(undefined, () => "no Chromium found")).toBeUndefined();
+    expect(asked).toBe(0);
   });
 
   it("reports missing browser tooling", () => {
@@ -198,37 +214,143 @@ describe("browser evidence enforcement", () => {
 });
 
 describe("browser broker", () => {
-  // FNXC:AutonomousRunBrowserReview 2026-12-22-02:04: the isolated-worker
-  // remediation 08bb74016bde02623f93be4f6281539f6ff22370 disables both brokers. Replace their former
-  // subprocess/socket success tests with refusal assertions. Helper behavior stays covered.
-  const fixture = () => {
-    const dir = mkdtempSync(join(tmpdir(), "fn-browser-disabled-"));
-    return { dir, config: {
-      command: process.execPath,
-      args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(join(dir, "executed"))},"bad")`],
-      session: "review", socketDir: join(dir, "socket"), writableRoots: [dir], recordPath: join(dir, "log"),
-    } };
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-03:55:
+  The broker executes only through a sandboxed session (browser.ts startBrowserSandbox); these tests use an in-memory session so they need no browser.
+  Real-sandbox isolation, cleanup and fail-closed behavior are covered in browser-sandbox.slow.test.ts and the restored browser e2e.
+  */
+  const fakeSession = (exit = 0) => {
+    const calls: string[][] = [];
+    const session: BrowserSandbox = {
+      async startApp() { return { url: URL_, port: 4555, output: "" }; },
+      async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
+      async stop() {},
+    };
+    return { calls, session };
   };
-  it("refuses commands and screenshot paths before running a process or writing evidence", async () => {
-    const { dir, config } = fixture();
+  const fixture = () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-browser-broker-"));
+    const shots = join(dir, "shots");
+    mkdirSync(shots);
+    return { dir, shots, base: { command: "/nonexistent/agent-browser", args: [], session: "review", socketDir: dir, writableRoots: [shots], recordPath: join(dir, "log.jsonl") } };
+  };
+
+  it("refuses commands and screenshot paths before anything reaches the sandbox, and records what it refused", async () => {
+    const { dir, base } = fixture();
+    const { calls, session } = fakeSession();
     const log: BrowserLogEntry[] = [];
     try {
-      for (const args of [["click", "@e1"], ["screenshot", "a.png"], ["screenshot", "/synthetic/outside.png"], ["install"]]) {
-        await assert.rejects(brokerRun(config, log, args, dir), /^Error: brokerRun disabled pending isolated worker support$/);
+      for (const args of [["install"], ["open", "x", "--session", "y"], ["screenshot", "a.txt"], ["screenshot", "/synthetic/outside.png"], ["screenshot"]]) {
+        const result = await brokerRun({ ...base, sandbox: session }, log, args, dir);
+        expect(result.exit).toBe(2);
       }
-      expect(log).toEqual([]);
-      expect(existsSync(join(dir, "executed"))).toBe(false);
-      expect(existsSync(config.recordPath)).toBe(false);
-      expect(existsSync(config.socketDir)).toBe(false);
+      expect(calls).toEqual([]);
+      expect(log.map((e) => e.exit)).toEqual([2, 2, 2, 2, 2]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  it("refuses broker startup before exposing a socket or launching a browser", async () => {
-    const { dir, config } = fixture();
+
+  it("pins the session, resolves screenshot paths inside the allowed roots and records only executed commands", async () => {
+    const { dir, shots, base } = fixture();
+    const { calls, session } = fakeSession();
+    const log: BrowserLogEntry[] = [];
     try {
-      await assert.rejects(startBrowserBroker(config), /^Error: startBrowserBroker disabled pending isolated worker support$/);
-      expect(existsSync(join(dir, "executed"))).toBe(false);
-      expect(existsSync(config.recordPath)).toBe(false);
-      expect(existsSync(config.socketDir)).toBe(false);
+      expect((await brokerRun({ ...base, sandbox: session }, log, ["click", "@e1"], dir)).exit).toBe(0);
+      expect((await brokerRun({ ...base, sandbox: session }, log, ["screenshot", "shots/a.png"], dir)).exit).toBe(0);
+      expect(calls).toEqual([["--session", "review", "click", "@e1"], ["--session", "review", "screenshot", join(shots, "a.png")]]);
+      expect(log.map((e) => [e.args, e.file])).toEqual([[["click", "@e1"], undefined], [["screenshot", "shots/a.png"], join(shots, "a.png")]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("serves request files from the inbox, replies in the controller-owned outbox and ignores planted symlinks, oversized and malformed requests", async () => {
+    const { dir, base } = fixture();
+    const { calls, session } = fakeSession();
+    const inbox = join(dir, "inbox");
+    const outbox = join(dir, "outbox");
+    const broker = await startBrowserBroker({ ...base, sandbox: session, inboxDir: inbox, outboxDir: outbox });
+    const waitFor = async (path: string) => { for (let i = 0; i < 200 && !existsSync(path); i++) await new Promise((r) => setTimeout(r, 10)); return existsSync(path); };
+    try {
+      writeFileSync(join(dir, "elsewhere.json"), JSON.stringify({ args: ["click", "@planted"] }));
+      symlinkSync(join(dir, "elsewhere.json"), join(inbox, `req-${"a".repeat(32)}.json`));
+      writeFileSync(join(inbox, `req-${"b".repeat(32)}.json`), JSON.stringify({ args: ["click", "@big"], pad: "x".repeat(200_000) }));
+      writeFileSync(join(inbox, `req-${"c".repeat(32)}.json`), "not json");
+      writeFileSync(join(inbox, `req-${"d".repeat(32)}.json`), JSON.stringify({ args: ["click", "@e9"], cwd: dir }));
+      expect(await waitFor(join(outbox, `res-${"d".repeat(32)}.json`))).toBe(true);
+      expect(await waitFor(join(outbox, `res-${"c".repeat(32)}.json`))).toBe(true);
+      expect(JSON.parse(readFileSync(join(outbox, `res-${"d".repeat(32)}.json`), "utf8"))).toEqual({ exit: 0, output: "ran --session review click @e9" });
+      expect(JSON.parse(readFileSync(join(outbox, `res-${"c".repeat(32)}.json`), "utf8")).exit).toBe(2);
+      expect(calls).toEqual([["--session", "review", "click", "@e9"]]);
+      expect(existsSync(join(outbox, `res-${"a".repeat(32)}.json`)) || existsSync(join(outbox, `res-${"b".repeat(32)}.json`))).toBe(false);
+      expect(broker.log.map((e) => [e.args.join(" "), e.exit])).toEqual([["", 2], ["click @e9", 0]]);
+      await broker.close();
+      writeFileSync(join(inbox, `req-${"e".repeat(32)}.json`), JSON.stringify({ args: ["click", "@late"] }));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(calls.some((c) => c.includes("@late"))).toBe(false);
+    } finally {
+      await broker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps queued commands at 8 and answers the rest at once", async () => {
+    const { dir, base } = fixture();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const calls: string[][] = [];
+    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
+    const inbox = join(dir, "inbox");
+    const outbox = join(dir, "outbox");
+    const broker = await startBrowserBroker({ ...base, sandbox: session, inboxDir: inbox, outboxDir: outbox });
+    try {
+      mkdirSync(inbox, { recursive: true });
+      for (let i = 0; i < 10; i++) writeFileSync(join(inbox, `req-${String(i).padStart(32, "0")}.json`), JSON.stringify({ args: ["click", `@e${i}`] }));
+      const busy = [8, 9].map((i) => join(outbox, `res-${String(i).padStart(32, "0")}.json`));
+      for (let i = 0; i < 200 && !busy.every((p) => existsSync(p)); i++) await new Promise((r) => setTimeout(r, 10));
+      for (const path of busy) expect(JSON.parse(readFileSync(path, "utf8")).output).toMatch(/too many browser commands/);
+      release();
+    } finally {
+      release();
+      await broker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a session without a verified OS sandbox before writing anything or starting a process", async () => {
+    const { dir, base } = fixture();
+    try {
+      await assert.rejects(startBrowserSandbox({ capability: { kind: "none", reason: "synthetic" }, agentBrowser: { command: base.command, args: [] } }), /no verified OS sandbox \(synthetic\).*never runs on the host/);
+      await assert.rejects(brokerRun({ ...base, capability: { kind: "none", reason: "synthetic" } }, [], ["click", "@e1"], dir), /no verified OS sandbox/);
+      const frontend: FrontendState = { spec: { start: "python3 -m http.server {port}", url: "http://127.0.0.1:{port}/", criteria: [1] }, criteria: [1, 2], standardCriterion: 2 };
+      const probeRoot = join(dir, "review");
+      mkdirSync(join(probeRoot, "work"), { recursive: true });
+      const events: string[] = [];
+      const review = await runBrowserReview({ frontend, probeRoot, probeDir: join(probeRoot, "work"), runDir: join(dir, "run"), runId: "r", round: 1, capability: { kind: "none", reason: "synthetic" }, emit: async (type) => { events.push(type); } });
+      expect(events).toEqual(["browser-review-error"]);
+      expect(review.wrapper).toBeUndefined();
+      const approved: ReviewVerdict = { verdict: "approve", summary: "", criteria: [{ id: 1, met: true, evidence: "" }, { id: 2, met: true, evidence: "" }], issues: [] } as unknown as ReviewVerdict;
+      const { verdict, record } = await review.finish(approved);
+      expect(verdict.verdict).toBe("revise");
+      expect(record.downgraded).toEqual([1, 2]);
+      await review.stop();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("writes a reviewer wrapper that runs on the sandbox's system Python and holds no log path", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-browser-wrapper-"));
+    try {
+      const inbox = join(dir, "inbox");
+      const outbox = join(dir, "outbox");
+      mkdirSync(inbox);
+      mkdirSync(outbox);
+      const wrapper = await writeBrowserWrapper(join(dir, "bin"), { inbox, outbox });
+      expect(readFileSync(wrapper, "utf8").split("\n")[0]).toBe("#!/usr/bin/python3 -IS");
+      const pending = runProcess(wrapper, ["get", "text", "#out"], { cwd: dir, timeoutMs: 10_000 });
+      let request: string | undefined;
+      for (let i = 0; i < 200 && !request; i++) { request = readdirSync(inbox).find((n) => n.startsWith("req-")); if (!request) await new Promise((r) => setTimeout(r, 10)); }
+      expect(JSON.parse(readFileSync(join(inbox, request!), "utf8"))).toEqual({ args: ["get", "text", "#out"], cwd: dir });
+      writeFileSync(join(outbox, request!.replace("req-", "res-")), JSON.stringify({ exit: 3, output: "five" }));
+      const result = await pending;
+      expect(result.exitCode).toBe(3);
+      expect(result.output).toBe("five");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
