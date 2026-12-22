@@ -36,6 +36,9 @@ export async function acquireRunLease(runDir: string): Promise<RunLease> {
   });
   let released = false, acquired = false, exited = false, settled = false;
   let output = "", errors = "";
+  // A BUSY keeper exits before the parent writes/ends stdin. EPIPE is expected
+  // during that refusal and must never crash the controller process.
+  child.stdin.on("error", () => {});
   child.stderr.on("data", (chunk: Buffer) => { errors = (errors + String(chunk)).slice(-240); });
   child.once("exit", () => { exited = true; });
   const stop = () => {
