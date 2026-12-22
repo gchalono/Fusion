@@ -52,7 +52,7 @@ import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type 
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
 import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
-import { requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
+import { behaviorRuntimePreflight } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
@@ -1115,8 +1115,9 @@ class AutonomousRun {
         ? `approved runtime in sandboxes: ${Object.entries(this.runtime.tools).map(([name, version]) => `${name} ${version}`).join(", ")}${prepared.problems.length ? `; unavailable: ${prepared.problems.join("; ")}` : ""}`
         : `no approved Node runtime: ${prepared.problems.join("; ")}; Node workloads will fail closed`);
     }
-    if (requiresBehaviorNodeRuntime(this.options.sourceScope?.checks) && !this.runtime) {
-      throw new RunFailure("mandatory Node/TypeScript behavioral acceptance requires an approved sandbox runtime; configure a qualified Node toolchain before launching model requests", "failed", true);
+    const runtimeProblem = behaviorRuntimePreflight(this.options.sourceScope?.checks, this.runtime);
+    if (runtimeProblem) {
+      throw new RunFailure(`${runtimeProblem}; configure a qualified Node toolchain before launching model requests`, "failed", true);
     }
     await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs) inside this run's group (${RUN_LIMITS.memoryBytes / 1024 / 1024} MiB, ${RUN_LIMITS.pids} processes, ${RUN_LIMITS.cpuQuotaUs / RUN_LIMITS.cpuPeriodUs} CPUs in total; at most ${MAX_CONCURRENT_RUNS} runs per host)`);
   }
