@@ -26,6 +26,8 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   } as Task;
 }
 
+const MERGE_BASE = "0123456789abcdef0123456789abcdef01234567";
+
 describe("captureBaseCommitSha", () => {
   beforeEach(() => {
     resetExecutorMocks();
@@ -52,7 +54,7 @@ describe("captureBaseCommitSha", () => {
 
     await captureBaseCommitSha(
       store,
-      makeTask({ baseCommitSha: "old123" }),
+      makeTask({ baseCommitSha: MERGE_BASE }),
       "/tmp/test/.worktrees/fn-4383",
       audit,
       { isResume: true },
@@ -114,7 +116,7 @@ describe("captureBaseCommitSha", () => {
 
     await captureBaseCommitSha(
       store,
-      makeTask({ baseCommitSha: "merge_base_sha" }),
+      makeTask({ baseCommitSha: MERGE_BASE }),
       "/tmp/test/.worktrees/fn-4383",
       audit,
       { isResume: true },
@@ -122,6 +124,40 @@ describe("captureBaseCommitSha", () => {
 
     expect(store.updateTask).not.toHaveBeenCalled();
     expect(audit.git).toHaveBeenCalledWith(expect.objectContaining({ metadata: { purpose: "base", preserved: true } }));
+  });
+
+  // FNXC:SecurityDisposition 2026-12-22-20:05: SEC-GIT-REF-01 a stored baseCommitSha reaches the shell only as a canonical object id.
+  it.each([
+    "abc123; touch /tmp/pwned",
+    "$(id)",
+    "HEAD",
+    "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+    `${"a".repeat(40)}\n`,
+  ])("never passes a non-canonical stored baseCommitSha (%j) to a shell and recaptures instead", async (stored) => {
+    mockedExecSync.mockReturnValue("");
+    mockedExec.mockImplementation(((cmd: any, _opts: any, cb: any) => {
+      cb(null, cmd.includes("merge-base") ? "fresh789\n" : "");
+      return {} as any;
+    }) as any);
+    const store = createMockStore();
+    const audit = { git: vi.fn().mockResolvedValue(undefined) };
+
+    await captureBaseCommitSha(store, makeTask({ baseCommitSha: stored }), "/tmp/test/.worktrees/fn-4383", audit, { isResume: true });
+
+    expect(mockedExecSync.mock.calls.some(([cmd]) => String(cmd).includes(stored))).toBe(false);
+    expect(store.updateTask).toHaveBeenCalledWith("FN-4383", { baseCommitSha: "fresh789" });
+  });
+
+  it("checks a canonical SHA-256 stored base on resume", async () => {
+    mockedExecSync.mockReturnValue("");
+    const store = createMockStore();
+    const audit = { git: vi.fn().mockResolvedValue(undefined) };
+    const sha256 = "b".repeat(64);
+
+    await captureBaseCommitSha(store, makeTask({ baseCommitSha: sha256 }), "/tmp/test/.worktrees/fn-4383", audit, { isResume: true });
+
+    expect(mockedExecSync).toHaveBeenCalledWith(`git merge-base --is-ancestor ${sha256} HEAD`, expect.anything());
+    expect(store.updateTask).not.toHaveBeenCalled();
   });
 
   it("falls back to HEAD when merge-base fails", async () => {
