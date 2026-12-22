@@ -3,7 +3,12 @@
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 OUT="${1:-/tmp/fusion-browser-release-$(git rev-parse --short=12 HEAD)}"
-mkdir -p "$OUT" || exit 2
+mkdir -p "$OUT/bin" || exit 2
+# Workspace lifecycle scripts spawn "pnpm" directly. Provide a temporary shim
+# in PATH instead of requiring corepack enable to modify the host.
+printf '#!/bin/sh\nexec corepack pnpm "$@"\n' > "$OUT/bin/pnpm"
+chmod 755 "$OUT/bin/pnpm"
+export PATH="$OUT/bin:$PWD/node_modules/.bin:$PATH"
 export CI=1 PI_OFFLINE=1 NODE_OPTIONS=--max-old-space-size=8192
 unset OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY
 printf 'head=%s\ntree=%s\nnode=%s\npython=%s\npnpm=%s\n' \
@@ -26,6 +31,10 @@ run static-comments node scripts/check-no-comment-assertions-in-tests.mjs
 run static-quarantine node scripts/check-quarantine-ledger.mjs --strict
 run lint corepack pnpm lint
 run typecheck corepack pnpm typecheck
-run browser-unit bash -lc 'cd packages/engine && node_modules/.bin/vitest run src/autonomous-run/__tests__/browser.test.ts --maxWorkers=1'
+run browser-unit bash -c 'cd packages/engine && node_modules/.bin/vitest run src/autonomous-run/__tests__/browser.test.ts --maxWorkers=1 --reporter=verbose'
 printf 'Evidence directory: %s\n' "$OUT"
+for file in "$OUT"/*.log; do
+  echo "== $(basename "$file") result summary =="
+  grep -E "Test Files|Tests |Skipped|Skipped Tests|passed|failed" "$file" | tail -n 8 || true
+done > "$OUT/test-summary.txt"
 exit "$fail"
