@@ -300,7 +300,7 @@ export interface LoopCursor {
   step: "code" | "verify" | "review";
   /** Step `code`: the coder instruction being executed. */
   prompt?: string;
-  kind?: "initial" | "decision" | "revision" | "redesign";
+  kind?: "initial" | "decision" | "revision" | "redesign" | "repair";
   /** Repair turns used by the current verification step. */
   repairs?: number;
   /** Step `verify`: patch hash and failure signature after each verification so far, so stagnation detection survives a resume. */
@@ -1383,7 +1383,14 @@ class AutonomousRun {
     this.state.coderStatus = status;
     this.conflictClaim = undefined;
     if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
+    // P-05: cursor progression and completed status are one durable checkpoint.
+    // An uncertain request still retains a replayable code instruction.
+    const current = this.state.cursor;
+    if (current?.step === "code") {
+      this.state.cursor = { step: "verify", ...(current.repairs !== undefined ? { repairs: current.repairs } : {}), ...(current.attempts ? { attempts: current.attempts } : {}) };
+    }
     await this.save();
+    await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
@@ -1524,9 +1531,9 @@ class AutonomousRun {
     const maxRepairs = this.options.maxRepairIterations ?? 3;
     const outcomes: Array<"tests" | "differential" | "pass"> = [];
     // FNXC:AutonomousRunStagnation 2026-12-21-09:33: patch hash and failure signature after each verification of this loop; a stall stops the loop before the next repair turn is spent.
-    const attempts: RepairAttempt[] = this.state.cursor?.step === "verify" ? [...(this.state.cursor.attempts ?? [])] : [];
+    const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
     // Repair turns already used by this verification step before an interruption still count toward the limit.
-    for (let iteration = this.state.cursor?.step === "verify" ? this.state.cursor.repairs ?? 0 : 0; ; iteration++) {
+    for (let iteration = this.state.cursor?.repairs ?? 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
@@ -1557,13 +1564,14 @@ class AutonomousRun {
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
-      this.state.cursor = { step: "verify", repairs: iteration + 1, attempts };
+      const repairInstruction = record && !record.passed
+        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
+        : differentialRepairPrompt(differential!.coderText);
+      this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
       await this.enter("coding");
       if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
-      await this.coderTurn(record && !record.passed
-        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
-        : differentialRepairPrompt(differential!.coderText));
+      await this.coderTurn(repairInstruction);
       await this.enter("verifying");
     }
   }
@@ -1724,8 +1732,7 @@ class AutonomousRun {
         await this.enter("coding");
         const instruction = cursor.prompt ?? "";
         await this.coderTurn(replay ? recoveryPrompt(this.state.task, this.state.plan!.acceptanceCriteria, instruction) : instruction);
-        this.state.cursor = { step: "verify" };
-        await this.save();
+        // Completion checkpoint and cursor advancement happen together in coderTurn.
       }
       replay = false;
       // A resumed review step verifies again first: the workspace may have changed while the run was down.
