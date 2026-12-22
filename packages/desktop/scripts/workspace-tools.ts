@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -243,13 +243,36 @@ export async function verifyEmbeddedPostgresPayloads(
   }
 }
 
+/**
+ * FNXC:DesktopPackaging 2026-12-22-06:19:
+ * RC3 remediation (DealSpec#23): `pnpm deploy --legacy` re-resolved the desktop closure from registry metadata instead of the workspace lockfile.
+ * Full CLI packaging (CI=true, prepack, FUSION_CLI_FULL_PACKAGE=1) runs this stage, so an offline release build failed with ERR_PNPM_NO_OFFLINE_META and an online one could ship versions the workspace never tested.
+ * The stage now uses pnpm's lockfile-based deploy: `--frozen-lockfile` with injected workspace packages, scoped to this one command so the workspace install layout and lockfile are unchanged.
+ * Packages come from the store that materialized the frozen workspace install (pnpm records it as `storeDir` in node_modules/.modules.yaml), so integrity is checked against the same verified store and no registry metadata is consulted.
+ */
+export function workspaceInstallStoreDir(root = workspaceRoot): string | undefined {
+  const modulesYaml = resolve(root, "node_modules", ".modules.yaml");
+  if (!existsSync(modulesYaml)) return undefined;
+  const match = /^\s*"?storeDir"?\s*:\s*"?([^"\n]+?)"?,?\s*$/m.exec(readFileSync(modulesYaml, "utf8"));
+  // pnpm records the versioned layout directory (<store>/v10); --store-dir takes the store root.
+  return match ? match[1].replace(/[\\/]v\d+$/, "") : undefined;
+}
+
+export function desktopDeployArgs(deployDir: string, storeDir: string | undefined): string[] {
+  return [
+    "--filter", "@fusion/desktop", "deploy", "--prod", "--frozen-lockfile",
+    "--config.inject-workspace-packages=true", "--config.node-linker=hoisted",
+    ...(storeDir ? ["--store-dir", storeDir] : []),
+    deployDir,
+  ];
+}
+
 export async function stageDesktopDeploy(): Promise<void> {
-  console.log("[desktop:build] Staging complete production closure via pnpm deploy...");
+  console.log("[desktop:build] Staging complete production closure via lockfile-frozen pnpm deploy...");
   await rm(desktopDeployDir, { recursive: true, force: true });
-  await runPnpm(
-    ["--filter", "@fusion/desktop", "deploy", "--prod", "--legacy", "--config.node-linker=hoisted", desktopDeployDir],
-    workspaceRoot,
-  );
+  await runPnpm(desktopDeployArgs(desktopDeployDir, workspaceInstallStoreDir()), workspaceRoot);
+  // FNXC:DesktopPackaging 2026-12-22-06:19: Lockfile-based deploy writes a pnpm-lock.yaml into the stage. electron-builder must keep treating the stage as a plain flat project (its pnpm collector drops deduped subtrees), so remove it; the pinned workspace lockfile remains the provenance record.
+  await rm(resolve(desktopDeployDir, "pnpm-lock.yaml"), { force: true });
 
   // electron-builder needs electron's version; --prod pruned the devDependency.
   const electronPkg = resolve(packageRoot, "node_modules", "electron", "package.json");
