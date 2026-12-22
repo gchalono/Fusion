@@ -108,7 +108,8 @@ const pageScope = (baseCommit: string, baseFiles: string[], task: string) => ({
   checks: [{
     criterion: "index.html has a Subtract form", entry: "page_check.py",
     cases: [{ argv: ["<form"], before: "no\n", expected: "yes\n" }, { argv: [">Subtract</button>"], before: "no\n", expected: "yes\n" }, { argv: ["NOT_ON_THE_PAGE"], before: "no\n", expected: "no\n" }],
-    property: { reference: "print('no')\n", args: [{ oneOf: Array.from({ length: 64 }, (_, i) => `absent-token-${i}`) }], count: 8 },
+    // The reference must agree with the cases (behavior-evidence.ts validates operator material first); generated tokens are never on the page.
+    property: { reference: "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>') else 'no')\n", args: [{ oneOf: Array.from({ length: 64 }, (_, i) => `absent-token-${i}`) }], count: 8 },
   }],
 });
 // Broken: throws at load and is 900px wide, so it scrolls sideways on phones.
@@ -116,14 +117,15 @@ const PAGE_BROKEN = PAGE(`<div style="width:900px">banner</div><script>setTimeou
 const PAGE_FIXED = PAGE("");
 const AB = "../bin/agent-browser";
 const browse = (): FakeTurn => worker([
-  `${AB} open "$(cat ../app-url)"`, `${AB} snapshot -i`, `${AB} fill "#a" 5`, `${AB} fill "#b" 3`, `${AB} click "button"`, `${AB} get text "#out"`,
+  `${AB} open "$(cat ../bin/app-url)"`, `${AB} snapshot -i`, `${AB} fill "#a" 5`, `${AB} fill "#b" 3`, `${AB} click "button"`, `${AB} get text "#out"`,
   `${AB} set viewport 375 812`, `${AB} screenshot ../screenshots/phone.png`, `${AB} errors`,
 ].join(" && "));
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
-const webVerdict = (cite: boolean): FakeTurn => ({
+/** Approving review of the web plan; `count` is how many plan criteria it answers (the trailing frontend criterion exists only with browser review). */
+const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
-    criteria: Array.from({ length: WEB_FRONTEND_CRITERION }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
+    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
     issues: [],
   }) + "\n```",
 });
@@ -236,7 +238,8 @@ const scenarios: Record<string, Scenario> = {
       coder: [writeFile("calc.py", CALC_FIXED), say("STATUS: DONE")],
       reviewer: [],
     },
-    priorSpendUsd: 0.0104,
+    // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
+    priorSpendUsd: 0.0103,
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
@@ -249,7 +252,8 @@ const scenarios: Record<string, Scenario> = {
       coder: [],
       reviewer: [],
     },
-    priorSpendUsd: 0.0489,
+    // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
+    priorSpendUsd: 0.0488,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // A context compaction whose summary the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
@@ -302,13 +306,14 @@ const scenarios: Record<string, Scenario> = {
   // round 2 the page is fixed but the approval cites no browser commands, and the reviewer still cites none when asked again (rejected);
   // round 3 the reviewer again approves without citations, is asked once in the same session, drives the browser and approves within that round.
   "browser-review": {
-    seed: { "README.md": "# Site\n" },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE"), writeFile("index.html", PAGE_FIXED), say("Fixed the error and the layout.\nSTATUS: DONE"), say("Verified.\nSTATUS: DONE")],
       reviewer: [browse(), webVerdict(true), webVerdict(false), webVerdict(false), webVerdict(false), browse(), webVerdict(true)],
     },
+    scopeFor: pageScope,
     options: { maxReviewRounds: 3 },
   },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
@@ -318,7 +323,7 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
-      reviewer: [webVerdict(false)],
+      reviewer: [webVerdict(false, WEB_FRONTEND_CRITERION - 1)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },

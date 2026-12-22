@@ -18,8 +18,10 @@ Independent review fixes:
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { checkBrowserEvidence, findChromium, parseFrontendSpec, resolveAgentBrowser, type BrowserLogEntry, type BrowserSmoke, type FrontendSpec } from "./browser.js";
+import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, nativeAgentBrowser, parseFrontendSpec, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, type BrowserBroker, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke, type FrontendSpec } from "./browser.js";
+import type { SandboxCapability } from "./sandbox.js";
 import { browserReviewAddendum, FRONTEND_CRITERION, type Plan, type ReviewVerdict } from "./prompts.js";
 
 export interface FrontendState {
@@ -53,28 +55,50 @@ export function browserToolingProblem(agentBrowser: { command: string; args: str
   const ab = agentBrowser ?? resolveAgentBrowser(env);
   const launcher = ab.args[0] ?? ab.command;
   if (launcher.includes("/") ? !existsSync(launcher) : !(env.PATH ?? "").split(":").some((dir) => dir && existsSync(join(dir, launcher)))) return `agent-browser is not available (${launcher})`;
+  // FNXC:AutonomousRunBrowser 2026-12-22-03:44: the sandbox runs agent-browser's native executable, so it must exist next to the launcher.
+  try {
+    nativeAgentBrowser(ab);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
   if (!chromium(env)) return "no Chromium found (set AGENT_BROWSER_EXECUTABLE_PATH or install Playwright's Chromium)";
   return undefined;
 }
 
-/** Validate the planner's frontend declaration and add the standard frontend criterion when browser review will run. */
-export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean; toolingProblem?: () => string | undefined }): FrontendState | undefined {
+/**
+ * Validate the planner's frontend declaration and add the standard frontend criterion when browser review will run.
+ * FNXC:AutonomousRunBrowser 2026-12-22-03:44: missing tooling no longer disables browser review here (that silently fell back to code reading); the caller refuses the run with frontendRefusal.
+ */
+export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }): FrontendState | undefined {
   if (!plan.frontend) return undefined;
   const spec = parseFrontendSpec(plan.frontend, plan.acceptanceCriteria.length);
   if (!spec) return { criteria: [], disabledReason: "the planner's frontend declaration is invalid (needs a start command and an http://127.0.0.1:{port}/ or http://localhost:{port}/ URL)" };
   const disabledReason = options.browserReview === false ? "--no-browser-review"
     : options.skipReview ? "review is disabled"
     : options.reviewMode === "static" ? "static review has no shell to drive a browser"
-    : options.toolingProblem?.();
+    : undefined;
   if (disabledReason) return { spec, criteria: [], disabledReason };
   plan.acceptanceCriteria.push(FRONTEND_CRITERION);
   const standardCriterion = plan.acceptanceCriteria.length;
   return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion };
 }
 
+/**
+ * FNXC:AutonomousRunBrowser 2026-12-22-03:44:
+ * Fail closed: a frontend that browser review will judge, on a host without the verified OS sandbox, agent-browser or Chromium, refuses the run with this message.
+ * Browser review never falls back to host execution or to code reading; `--no-browser-review` is the explicit baseline.
+ */
+export function frontendRefusal(frontend: FrontendState | undefined, problem: () => string | undefined): string | undefined {
+  if (!frontend?.spec || frontend.disabledReason) return undefined;
+  const reason = problem();
+  return reason ? `frontend declared but browser review cannot run: ${reason}. Browser review runs only inside the OS sandbox and never on the host; rerun with --no-browser-review to review without a browser.` : undefined;
+}
+
 export interface BrowserReviewSession {
   url?: string;
   wrapper?: string;
+  /** Directories the reviewer's sandbox needs read-only: the wrapper with its reply directory, and the screenshot directory. */
+  reviewerMounts: string[];
   screenshotDir: string;
   smokeText: string;
   /** Frontend criteria judged met without verified evidence, with the reasons; used to ask the reviewer once before enforcement. */
@@ -128,14 +152,110 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
   return { verdict: downgrade(verdict, ids, issues), downgraded: ids, issues };
 }
 
-// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
+/*
+FNXC:AutonomousRunBrowser 2026-12-22-03:44:
+Restored with the app server, the agent-browser daemon and Chromium inside one sandboxed session (browser.ts startBrowserSandbox); nothing of it runs on the host.
+Layout under the review root: work/ (the review copy, read-only to the app; its .fusion-browser/ is the reviewer's request inbox), bin/ (wrapper, app-url and replies; read-only to the reviewer), screenshots/ (written by the browser, read-only to the reviewer), smoke/ (the controller's smoke screenshots, copied as regular files into the run record).
+The run directory is hidden from the session, so the app cannot write the evidence; stop() ends the session and rejects unless its processes and cgroup are confirmed gone.
+*/
 export async function runBrowserReview(options: {
   frontend: FrontendState; probeRoot: string; probeDir: string; runDir: string; runId: string; round: number;
   agentBrowser?: { command: string; args: string[] }; emit: (type: string, message: string) => Promise<void>;
-  /** Untrusted-child overrides for the candidate's app server (child-network.ts). */
+  /** Kept for callers; the sandboxed session never inherits the controller environment. */
   serverEnv?: NodeJS.ProcessEnv;
+  /** Test seam: the verified sandbox (default commandSandbox()). */
+  capability?: SandboxCapability;
 }): Promise<BrowserReviewSession> {
-  throw new Error("runBrowserReview disabled pending isolated worker support");
+  const { frontend, probeRoot, probeDir, round } = options;
+  if (!frontend?.spec) throw new Error("browser review needs the planner's frontend declaration");
+  const evidenceDir = join(options.runDir, `review-${round}`, "browser");
+  const screenshotDir = join(probeRoot, "screenshots");
+  const smokeDir = join(probeRoot, "smoke");
+  const binDir = join(probeRoot, "bin");
+  const outbox = join(binDir, "replies");
+  const inbox = join(probeDir, ".fusion-browser");
+  // A resumed run can repeat a round number: never mix in an earlier attempt's evidence.
+  await rm(evidenceDir, { recursive: true, force: true });
+  for (const dir of [evidenceDir, screenshotDir, smokeDir, outbox, inbox]) await mkdir(dir, { recursive: true });
+  const ab = options.agentBrowser ?? resolveAgentBrowser();
+  let session: BrowserSandbox | undefined;
+  let broker: BrowserBroker | undefined;
+  let wrapper: string | undefined;
+  let url: string | undefined;
+  let error: string | undefined;
+  let smoke: BrowserSmoke | undefined;
+  let stopping: Promise<void> | undefined;
+  const stop = () => stopping ??= (async () => {
+    await broker?.close();
+    await session?.stop();
+  })();
+  try {
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: probeDir, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
+    url = (await session.startApp(90_000)).url;
+    // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
+    await writeFile(join(binDir, "app-url"), `${url}\n`);
+    const smokeConfig = { ...ab, session: "smoke", socketDir: smokeDir, sandbox: session, writableRoots: [smokeDir], recordPath: join(evidenceDir, "smoke-log.jsonl") };
+    const smokeLog: BrowserLogEntry[] = [];
+    smoke = await browserSmoke((...args) => brokerRun(smokeConfig, smokeLog, args, probeRoot), url, smokeDir);
+    smoke.screenshots = await keepRegularFiles(smoke.screenshots, evidenceDir, (name) => name);
+    if (!smoke.ok) error = smoke.error;
+    broker = await startBrowserBroker({ ...ab, session: "review", socketDir: smokeDir, sandbox: session, writableRoots: [screenshotDir], recordPath: join(evidenceDir, "browser-log.jsonl"), inboxDir: inbox, outboxDir: outbox });
+    wrapper = await writeBrowserWrapper(binDir, { inbox, outbox });
+    await options.emit("browser-smoke", formatSmoke(smoke).split("\n").slice(1).join("; ") || formatSmoke(smoke));
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : String(caught);
+    await options.emit("browser-review-error", error.slice(0, 500)).catch(() => {});
+  }
+  const smokeText = error ? `The controller could not exercise the app: ${error.slice(0, 1500)}\nEvery frontend criterion is unmet until the app starts and loads.` : formatSmoke(smoke!);
+  let evidenceRequested: number[] | undefined;
+
+  const collectScreenshots = async (log: readonly BrowserLogEntry[]): Promise<string[]> => {
+    const sources = new Set<string>(log.filter((e) => e.exit === 0 && e.file && !e.file.startsWith(`${evidenceDir}/`)).map((e) => e.file!));
+    for (const name of await readdir(screenshotDir).catch(() => [] as string[])) if (/\.(png|jpe?g)$/i.test(name)) sources.add(join(screenshotDir, name));
+    let n = 0;
+    return [...(smoke?.screenshots ?? []), ...await keepRegularFiles([...sources], evidenceDir, (name) => `reviewer-${++n}-${name}`)];
+  };
+
+  return {
+    url,
+    wrapper,
+    reviewerMounts: [binDir, screenshotDir],
+    screenshotDir,
+    smokeText,
+    missingEvidence(verdict) {
+      if (error || !url) return { ids: [], issues: [] };
+      const evidence = checkBrowserEvidence(frontend.criteria, verdict.criteria, broker?.log ?? [], url, frontend.standardCriterion);
+      return { ids: evidence.downgraded, issues: evidence.issues };
+    },
+    noteEvidenceRequest(ids) {
+      evidenceRequested = ids;
+    },
+    async finish(verdict) {
+      const log = [...(broker?.log ?? [])];
+      const enforced = enforceBrowserEvidence(verdict, frontend, { error, url, smoke, log });
+      const record: BrowserReviewRecord = {
+        round, url, ...(error ? { error: error.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
+        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length,
+        ...(evidenceRequested ? { evidenceRequested } : {}),
+        downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
+      };
+      return { verdict: enforced.verdict, record };
+    },
+    stop,
+  };
+}
+
+/** Copy regular files (never a planted symlink or device) into `dir` under `rename(basename)`; returns the copies. */
+async function keepRegularFiles(sources: readonly string[], dir: string, rename: (name: string) => string): Promise<string[]> {
+  const kept: string[] = [];
+  for (const source of sources) {
+    const info = await lstat(source).catch(() => undefined);
+    if (!info?.isFile() || info.size > 20 * 1024 * 1024) continue;
+    const target = join(dir, rename(basename(source)));
+    await copyFile(source, target).catch(() => {});
+    if (existsSync(target)) kept.push(target);
+  }
+  return kept;
 }
 
 export function browserReviewAddendumFor(session: BrowserReviewSession, frontend: FrontendState): string {

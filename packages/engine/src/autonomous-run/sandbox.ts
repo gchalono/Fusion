@@ -42,6 +42,14 @@ export interface SandboxSpec {
   /** Activated only after the trusted worker bootstrap. */
   venv?: string;
   readOnlyWorkspace?: boolean;
+  /**
+   * FNXC:AutonomousRunBrowser 2026-12-22-03:53:
+   * Browser review (D-G, lead-approved on DealSpec#23) needs its app server and browser to talk over loopback inside one launch; only the browser-review session passes "loopback".
+   * The boundary is the private network namespace (no interface but its own loopback) plus the mounts, seccomp and cgroup; the unshare backend raises lo with a fixed ioctl before capabilities are dropped, bwrap raises it itself.
+   * "loopback": the private network namespace keeps an up loopback interface and the worker policy allows socket syscalls, so processes inside can serve and reach 127.0.0.1 among themselves; nothing outside the namespace is reachable (no other interface exists).
+   * Default "none": socket creation is denied.
+   */
+  network?: "none" | "loopback";
 }
 
 /** Files a command may write inside the sandbox are capped (bytes); tmpfs mounts are capped too. */
@@ -142,7 +150,7 @@ mount -t tmpfs -o mode=0755,size=1m fusion-sandbox "$R"
 mkdir "$N"
 mount -t tmpfs -o size=4m,nosuid,nodev fusion-root "$N"
 mkdir -p "$N/proc" "$N/dev" "$N/tmp" "$N/var/tmp" "$N/run"
-for d in /bin /lib /lib64 /usr/bin /usr/lib /usr/lib64 /usr/share/nodejs /usr/share/python-wheels; do
+for d in /bin /lib /lib64 /usr/bin /usr/lib /usr/lib64 /usr/share/nodejs /usr/share/python-wheels /usr/share/fonts; do
   if [ -d "$d" ]; then
     mkdir -p "$N$d"
     mount --bind "$d" "$N$d"
@@ -174,7 +182,7 @@ ln -s /proc/self/fd "$N/dev/fd"; ln -s /proc/self/fd/0 "$N/dev/stdin"; ln -s /pr
 mount -o remount,ro,bind "$N/dev"
 mount -t proc -o nosuid,nodev,noexec proc "$N/proc"
 mount -o remount,bind,ro,nosuid,nodev "$N"
-mkdir "$N/tmp/.fusion-oldroot"
+@LOOPBACK@mkdir "$N/tmp/.fusion-oldroot"
 cd "$N"
 pivot_root . tmp/.fusion-oldroot
 umount -l /tmp/.fusion-oldroot
@@ -183,10 +191,18 @@ cd /
 unset OLDPWD
 PATH="$P0"
 ulimit -f @FILE_BLOCKS@
-exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- /usr/bin/python3 -I -S -c "$2" "$CWD" "$1" "$3"
+exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- /usr/bin/python3 -I -S -c "$2" "$CWD" "$1" "$3"@LOOPBACK_ARG@
 `
   // "$<" stands for the shell's "${" (a template literal cannot hold it).
   .replaceAll("$<", "${").replaceAll("@TMPFS_SIZE@", SANDBOX_TMPFS_SIZE).replaceAll("@DEVICES@", DEVICES.join(" ")).replaceAll("@FILE_BLOCKS@", String(SANDBOX_MAX_FILE_BYTES / 512));
+
+/** The loopback variant raises lo (a fixed ioctl, while the namespace root still holds CAP_NET_ADMIN in its own netns) and passes "loopback" to the worker policy; the default script is unchanged. */
+const UNSHARE_LOOPBACK = `/usr/bin/python3 -I -S -c 'import fcntl,socket,struct
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+f=struct.unpack("16sH",fcntl.ioctl(s,0x8913,struct.pack("16sH",b"lo",0)))[1]
+fcntl.ioctl(s,0x8914,struct.pack("16sH",b"lo",f|1))' || exit 125
+`;
+const unshareScript = (loopback: boolean) => UNSHARE_SCRIPT.replace("@LOOPBACK@", loopback ? UNSHARE_LOOPBACK : "").replace("@LOOPBACK_ARG@", loopback ? ' "$4"' : "");
 
 /** Argv that runs `command` with /bin/sh inside the sandbox. */
 export function sandboxInvocation(capability: SandboxCapability, command: string, spec: SandboxSpec, stageDir: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
@@ -199,11 +215,11 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
     return {
       file: capability.executable,
       // FNXC:AutonomousRunSandbox 2026-12-21-23:32: master mandate priority 4 requires private IPC and UTS namespaces as well (bwrap's --unshare-all already has them); the strict isolation preflight rejects a worker that shares either.
-      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--ipc", "--uts", "--fork", "--kill-child", "--", "/bin/sh", "-c", UNSHARE_SCRIPT, "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), ...(entry ? [`g:${metadata}`] : []), "--", command, WORKER_POLICY, spec.venv ?? ""],
+      args: ["--user", "--map-root-user", "--mount", "--net", "--pid", "--ipc", "--uts", "--fork", "--kill-child", "--", "/bin/sh", "-c", unshareScript(spec.network === "loopback"), "fusion-sandbox", stageDir, real(spec.cwd), ...ops.map(([op, p]) => `${op}:${p}`), ...(entry ? [`g:${metadata}`] : []), "--", command, WORKER_POLICY, spec.venv ?? "", ...(spec.network === "loopback" ? ["loopback"] : [])],
     };
   }
   const args = ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc"];
-  for (const path of ["/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/nodejs", "/usr/share/python-wheels"]) {
+  for (const path of ["/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/nodejs", "/usr/share/python-wheels", "/usr/share/fonts"]) {
     if (existsSync(path)) args.push("--ro-bind", path, path);
   }
   const remount: string[] = [];
@@ -231,7 +247,7 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
   }
   if (entry) args.push("--tmpfs", metadata, "--remount-ro", metadata);
   for (const p of remount) args.push("--remount-ro", p);
-  args.push("--remount-ro", "/", "--chdir", "/", "--", "/bin/sh", "-c", `ulimit -f ${SANDBOX_MAX_FILE_BYTES / 512} || exit 125; exec /usr/bin/python3 -I -S -c "$1" "$2" "$3" "$4"`, "fusion-sandbox", WORKER_POLICY, real(spec.cwd), command, spec.venv ?? "");
+  args.push("--remount-ro", "/", "--chdir", "/", "--", "/bin/sh", "-c", `ulimit -f ${SANDBOX_MAX_FILE_BYTES / 512} || exit 125; exec /usr/bin/python3 -I -S -c "$1" "$2" "$3" "$4"${spec.network === "loopback" ? ' "$5"' : ""}`, "fusion-sandbox", WORKER_POLICY, real(spec.cwd), command, spec.venv ?? "", ...(spec.network === "loopback" ? ["loopback"] : []));
   return { file: capability.executable, args };
 }
 
