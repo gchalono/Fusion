@@ -30,6 +30,17 @@ const env = {
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", npm_config_userconfig: "/dev/null",
   npm_config_offline: mode === "fetch" ? "false" : "true",
 };
+/*
+FNXC:AutonomousRunSandbox 2026-12-22-03:41:
+Clean-host D-H: `fetch` failed on a host whose only egress is a TLS-re-terminating proxy, because the scrubbed environment dropped the operator's CA bundle (corepack: "Error when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-10.33.0.tgz").
+Only `fetch` may reach the network, so only `fetch` inherits this fixed allowlist of proxy and CA trust variables; `offline` and `verify` keep the fully scrubbed environment.
+None of these values enters the cache receipt, so cache identity is unchanged.
+*/
+const NETWORK_TRUST_VARS = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy",
+  "npm_config_https_proxy", "npm_config_noproxy", "npm_config_cafile"];
+if (mode === "fetch") {
+  for (const name of NETWORK_TRUST_VARS) if (process.env[name]) env[name] = process.env[name];
+}
 for (const p of [bin, env.HOME, env.TMPDIR]) mkdirSync(p, { recursive: true, mode: 0o700 });
 function run(command, args, capture = false) {
   console.log("+", command, ...args);
