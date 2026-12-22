@@ -781,7 +781,7 @@ def answers(url):
         with opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2) as response:
             return response.geturl() == url
     except urllib.error.HTTPError as error:
-        return error.geturl() == url
+        return error.geturl() == url and not (300 <= error.code < 400)
     except Exception:
         return False
 def start(port, timeout_s):
