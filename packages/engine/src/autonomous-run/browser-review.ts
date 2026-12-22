@@ -208,7 +208,14 @@ export async function runBrowserReview(options: {
   // A resumed run can repeat a round number: never mix in an earlier attempt's evidence.
   await rm(evidenceDir, { recursive: true, force: true });
   for (const dir of [evidenceDir, screenshotDir, smokeDir, outbox, inbox]) await mkdir(dir, { recursive: true });
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-19:45:
+  P-09 (FA-3): app-run is the verified reference snapshot of the review copy and is never mounted anywhere, so the post-round "snapshot differs from the reviewed files" check still proves the reviewer did not change what was served.
+  The app starts from app-exec, a disposable copy of app-run made after that verification and mounted writable in the app sandbox only, because dev servers write caches into their own project (Vite, Next, SvelteKit).
+  The app could already produce any response dynamically, so writing to its own throwaway copy grants no new influence over the review; the review copy, the run directory and the browser sandbox stay out of its reach.
+  */
   const appRun = join(probeRoot, "app-run");
+  const appExec = join(probeRoot, "app-exec");
   const ab = options.agentBrowser ?? resolveAgentBrowser();
   let session: BrowserSandbox | undefined;
   let broker: BrowserBroker | undefined;
@@ -220,13 +227,15 @@ export async function runBrowserReview(options: {
   const stop = () => stopping ??= (async () => {
     // Even if the broker fails to close, always tear down both PID namespaces.
     const completed = await Promise.allSettled([broker?.close(), session?.stop()]);
+    await rm(appExec, { recursive: true, force: true }).catch(() => {});
     const failures = completed.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map((r) => r.reason), "browser review cleanup was not confirmed");
   })();
   try {
     await snapshotForApp(probeDir, appRun);
     if (!(await snapshotMatches(probeDir, appRun))) throw new Error("the application snapshot does not match the review copy");
-    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability, ...(options.runtime ? { runtime: options.runtime } : {}) });
+    await snapshotForApp(appRun, appExec);
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appExec, appWritable: true, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability, ...(options.runtime ? { runtime: options.runtime } : {}) });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
     await writeFile(join(binDir, "app-url"), `${url}\n`);
