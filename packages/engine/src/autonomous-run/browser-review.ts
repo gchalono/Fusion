@@ -17,8 +17,9 @@ Independent review fixes:
 - every resource (broker, both browser sessions, app server, socket directory) is released by stop(), which pipeline calls in a finally block that also covers reviewer start-up failures.
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
-import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFile, lstat, mkdir, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename, join } from "node:path";
@@ -281,15 +282,34 @@ async function snapshotForApp(source: string, target: string): Promise<void> {
   await rm(join(target, ".fusion-browser"), { recursive: true, force: true });
 }
 
-/** Fail closed if the reviewer modified the material after the app snapshot.
- * Compare file contents recursively without following the hidden request inbox.
- * A missing or unreadable path is a mismatch, never an affirmative result.
+/** Compare a file's bytes without reading an unbounded review snapshot into memory. */
+async function fileSha256(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  return digest.digest("hex");
+}
+
+/** The reviewer tree must still match the independently served app snapshot.
+ * diff -rq is insufficient: it returns success for chmod/permission changes.
+ * Compare file type, mode, symlink target, names and regular-file contents.
  */
 async function snapshotMatches(source: string, target: string): Promise<boolean> {
-  try {
-    const run = promisify(execFile);
-    await run("diff", ["-rq", "--exclude=.fusion-browser", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
+  const visit = async (left: string, right: string, root = false): Promise<boolean> => {
+    const [a, b] = await Promise.all([lstat(left), lstat(right)]);
+    if ((a.mode & 0o7777) !== (b.mode & 0o7777)) return false;
+    if (a.isSymbolicLink()) return b.isSymbolicLink() && (await readlink(left)) === (await readlink(right));
+    if (a.isFile()) return b.isFile() && a.size === b.size && (await fileSha256(left)) === (await fileSha256(right));
+    if (!a.isDirectory() || !b.isDirectory()) return false;
+    const names = (dir: string) => readdir(dir).then((entries) => entries.filter((name) => !(root && name === ".fusion-browser")).sort());
+    const [from, to] = await Promise.all([names(left), names(right)]);
+    if (from.length !== to.length || from.some((name, index) => name !== to[index])) return false;
+    for (const name of from) {
+      if (!await visit(join(left, name), join(right, name))) return false;
+    }
     return true;
+  };
+  try {
+    return await visit(source, target, true);
   } catch {
     return false;
   }
