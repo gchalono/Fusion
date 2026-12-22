@@ -44,13 +44,13 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   lines.push("## Verification (run by the controller, not the coding agent)", "");
   if (state.verifications.length === 0) lines.push("No automated verification command was available.");
   for (const v of state.verifications) {
-    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s`);
+    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}${v.evidenceNote ? ` (${v.evidenceNote})` : ""}`);
   }
   // FNXC:AutonomousRunDelivery 2026-12-21-19:12: the gating re-run on a clean checkout of the delivery commit, and the ignored inputs it excluded (Codex acceptance F2).
   const clean = state.cleanVerification;
   if (clean) {
     const v = clean.record;
-    lines.push(`- clean checkout of commit \`${clean.commit.slice(0, 12)}\` (base + approved patch, no ignored or untracked files${clean.install ? `; install re-run: \`${clean.install.command}\` → exit ${clean.install.timedOut ? "timeout" : clean.install.exitCode}` : ""}): \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s`);
+    lines.push(`- clean checkout of commit \`${clean.commit.slice(0, 12)}\` (base + approved patch, no ignored or untracked files${clean.install ? `; install re-run: \`${clean.install.command}\` → exit ${clean.install.timedOut ? "timeout" : clean.install.exitCode}` : ""}): \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}`);
     const more = clean.excluded.truncated ? " (list truncated)" : "";
     if (clean.excluded.other.length) lines.push(`- excluded inputs: ignored files present in the workspace, not delivered and absent from the clean checkout${more}: ${clean.excluded.other.map((p) => `\`${p}\``).join(", ")}`);
     if (clean.excluded.generated.length) lines.push(`- excluded generated artifacts (not delivered; ${clean.install ? "rebuilt by the install command in the clean checkout" : "not rebuilt: no install command"})${more}: ${clean.excluded.generated.map((p) => `\`${p}\``).join(", ")}`);
