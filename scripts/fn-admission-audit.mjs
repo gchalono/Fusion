@@ -7,7 +7,7 @@ import {mkdtempSync,mkdirSync,rmSync,readdirSync,writeFileSync,utimesSync} from 
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-const {admitRun,withAdmissionLock}=await import(new URL("worker-limits.ts",src));
+const {admitRun,withAdmissionLock,RUN_LIMITS}=await import(new URL("worker-limits.ts",src));
 const [mode,root]=process.argv.slice(2);
 if(mode){
   const start=once(process,"message");
@@ -23,6 +23,14 @@ if(mode){
 }else{
   const dir=mkdtempSync(join(tmpdir(),"admission-"));
   try {
+    const delegation={version:2,roots:{unified:dir}};
+    for(const change of [{pids:513},{memoryBytes:3*2**30+1},{cpuPeriodUs:99999},{cpuQuotaUs:400001},
+      {cpuQuotaUs:Infinity},{pids:NaN},{memoryBytes:0}]){
+      await assert.rejects(admitRun(delegation,{limits:{...RUN_LIMITS,...change}}),/invalid aggregate/);
+    }
+    await assert.rejects(admitRun(delegation,{maxRuns:5}),/invalid run capacity/);
+    assert.deepEqual(readdirSync(dir),[]);
+    console.log("PASS run ceiling enforced before any group writes including quota/period and invalid numbers");
     const gone=spawnSync("/bin/true").pid;
     const orphan="r-"+gone+"-aaaaaaaaaaaa";
     const roots={};

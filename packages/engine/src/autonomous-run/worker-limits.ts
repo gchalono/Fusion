@@ -10,7 +10,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, mkdir, open, readdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, readFile, rmdir, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 
@@ -25,7 +25,7 @@ export interface WorkerLimits {
 }
 
 /** Defaults for one sandboxed command: 2 GiB, 256 processes, 2 CPUs. */
-export const WORKER_LIMITS: WorkerLimits = { memoryBytes: 2 * 1024 * 1024 * 1024, pids: 256, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 };
+export const WORKER_LIMITS: WorkerLimits = Object.freeze({ memoryBytes: 2 * 1024 * 1024 * 1024, pids: 256, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 });
 
 export interface CgroupDelegation {
   version: 1 | 2;
@@ -58,8 +58,21 @@ export async function findDelegation(cgroupRoot = "/sys/fs/cgroup"): Promise<Cgr
   return { version: 1, roots };
 }
 
-async function writeChecked(file: string, value: string, expected = value): Promise<void> {
-  await writeFile(file, value);
+// FNXC:AutonomousRunSandbox 2026-12-22-01:41: never synthesize a missing kernel interface.
+// cgroup.kill is write-only. Opening it O_RDWR fails for a delegated unprivileged controller.
+async function writeControl(file: string, value: string): Promise<void> {
+  const fd = await open(file, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const { bytesWritten } = await fd.write(value);
+    if (bytesWritten !== Buffer.byteLength(value)) throw new AdmissionError("short cgroup write to " + file);
+  } finally {
+    await fd.close();
+  }
+}
+
+async function writeChecked(file: string, value: string): Promise<void> {
+  await writeControl(file, value);
+  const expected = value;
   const actual = (await readFile(file, "utf8")).trim();
   if (actual !== expected) throw new Error(`worker cgroup limit not applied: ${file} reads ${actual}, expected ${expected}`);
 }
@@ -94,7 +107,7 @@ async function removeGroup(dir: string, version: 1 | 2): Promise<void> {
     }
     if (version === 2) {
       // Kill the group in-kernel, avoiding per-PID races. Refuse reuse on unsupported kernels.
-      await writeFile(join(dir, "cgroup.kill"), "1", { flag: "r+" });
+      await writeControl(join(dir, "cgroup.kill"), "1");
     } else {
       for (const pid of pids) {
         if (!(await members(dir)).includes(pid)) continue;
@@ -130,11 +143,16 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
       await mkdir(dir);
       dirs.push(dir);
       await writeChecked(join(dir, "memory.max"), String(limits.memoryBytes));
-      await writeFile(join(dir, "memory.swap.max"), "0").catch(() => {});
+      await writeChecked(join(dir, "memory.swap.max"), "0");
       await writeChecked(join(dir, "pids.max"), String(limits.pids));
       await writeChecked(join(dir, "cpu.max"), `${limits.cpuQuotaUs} ${limits.cpuPeriodUs}`);
       // A run group hands memory, pids and cpu down to its per-command groups.
-      if (nested) await writeChecked(join(dir, "cgroup.subtree_control"), "+memory +pids +cpu", "cpu memory pids");
+      if (nested) {
+        const control = join(dir, "cgroup.subtree_control");
+        await writeControl(control, "+memory +pids +cpu");
+        const enabled = (await readFile(control, "utf8")).trim().split(/\s+/);
+        if (!["memory", "pids", "cpu"].every(c => enabled.includes(c))) throw new AdmissionError("missing nested cgroup controller");
+      }
     } else {
       const { memory, pids, cpu } = delegation.roots;
       for (const root of [memory, pids, cpu]) {
@@ -144,7 +162,7 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
       }
       const [m, p, c] = dirs as [string, string, string];
       // v1 memory limits bind children only in hierarchical mode (always on since Linux 5.x; refuse if a kernel reports otherwise).
-      if (nested && (await readFile(join(m, "memory.use_hierarchy"), "utf8").catch(() => "1")).trim() !== "1") throw new Error("cgroup v1 memory controller is not hierarchical; a run limit would not bind its commands");
+      if (nested && (await readFile(join(m, "memory.use_hierarchy"), "utf8")).trim() !== "1") throw new Error("cgroup v1 memory controller is not hierarchical; a run limit would not bind its commands");
       await writeChecked(join(m, "memory.limit_in_bytes"), String(limits.memoryBytes));
       // With swap accounting, memory+swap gets the same bound so swapping cannot extend it.
       if (await stat(join(m, "memory.memsw.limit_in_bytes")).catch(() => undefined)) await writeChecked(join(m, "memory.memsw.limit_in_bytes"), String(limits.memoryBytes));
@@ -171,7 +189,7 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
  * Admission is host-wide: at most MAX_CONCURRENT_RUNS run groups exist at once, counted under an exclusive lock; a run group whose controller process is gone is reclaimed (members killed, groups removed) before counting.
  * A run waits for a slot up to ADMISSION_WAIT_MS and then fails closed. The run group is emptied and removed when the run ends.
  */
-export const RUN_LIMITS: WorkerLimits = { memoryBytes: 3 * 1024 * 1024 * 1024, pids: 512, cpuQuotaUs: 400_000, cpuPeriodUs: 100_000 };
+export const RUN_LIMITS: WorkerLimits = Object.freeze({ memoryBytes: 3 * 1024 * 1024 * 1024, pids: 512, cpuQuotaUs: 400_000, cpuPeriodUs: 100_000 });
 export const MAX_CONCURRENT_RUNS = 4;
 export const ADMISSION_WAIT_MS = 10 * 60_000;
 
@@ -234,7 +252,13 @@ export async function withAdmissionLock<T>(root: string, fn: () => Promise<T>): 
  * `onWait` is called once if the run has to wait.
  */
 export async function admitRun(delegation: CgroupDelegation, options: { limits?: WorkerLimits; maxRuns?: number; waitMs?: number; lockDir?: string; onWait?: (live: number) => void } = {}): Promise<RunGroup> {
-  const limits = options.limits ?? RUN_LIMITS;
+  // Snapshot before waiting. Overrides are for smaller tests and cannot expand the host envelope.
+  const limits = { ...(options.limits ?? RUN_LIMITS) };
+  if (![limits.memoryBytes, limits.pids, limits.cpuQuotaUs, limits.cpuPeriodUs].every(n => Number.isSafeInteger(n) && n > 0)
+    || limits.pids > RUN_LIMITS.pids || limits.memoryBytes > RUN_LIMITS.memoryBytes
+    || BigInt(limits.cpuQuotaUs) * BigInt(RUN_LIMITS.cpuPeriodUs) > BigInt(RUN_LIMITS.cpuQuotaUs) * BigInt(limits.cpuPeriodUs)) {
+    throw new AdmissionError("invalid aggregate worker limits");
+  }
   const maxRuns = options.maxRuns ?? MAX_CONCURRENT_RUNS;
   if (!Number.isSafeInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_CONCURRENT_RUNS) throw new AdmissionError("invalid run capacity");
   const deadline = Date.now() + (options.waitMs ?? ADMISSION_WAIT_MS);
