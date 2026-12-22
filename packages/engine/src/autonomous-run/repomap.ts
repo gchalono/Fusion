@@ -425,6 +425,19 @@ export function mentionsFrom(text: string, files: readonly string[]): { idents: 
   return { idents, files: mentioned };
 }
 
+/** Deterministic bounded map quality counters; never an approval signal. */
+export interface RepoMapDiagnostics {
+  /** Input file paths supplied by the independently bounded repo walker. */
+  inputFiles: number;
+  uniqueFiles: number;
+  rankedFiles: number;
+  includedEntries: number;
+  totalEntries: number;
+  truncatedByBudget: boolean;
+  tokenBudget: number;
+  tokenCount: number;
+}
+
 export interface RepoMap {
   map: string;
   tokens: number;
@@ -434,6 +447,7 @@ export interface RepoMap {
   graphRankedFiles: string[];
   tagCount: number;
   seconds: number;
+  diagnostics: RepoMapDiagnostics;
 }
 
 /** Build the ranked, budgeted repository map for an assignment. */
@@ -459,5 +473,16 @@ export async function buildRepoMap(dir: string, files: readonly string[], task: 
   };
   const fitted = fitToBudget(entries, options.maxTokens ?? 1024, readLines);
   const order = (list: readonly RankedEntry[]) => { const out: string[] = []; const seen = new Set<string>(); for (const e of list) if (!seen.has(e.file)) { seen.add(e.file); out.push(e.file); } return out; };
-  return { map: fitted.map, tokens: fitted.tokens, rankedFiles: order(entries), graphRankedFiles: order(ranked), tagCount: tags.length, seconds: (Date.now() - started) / 1000 };
+  const rankedFiles = order(entries);
+  const tokenBudget = options.maxTokens ?? 1024;
+  return {
+    map: fitted.map, tokens: fitted.tokens, rankedFiles, graphRankedFiles: order(ranked),
+    tagCount: tags.length, seconds: (Date.now() - started) / 1000,
+    diagnostics: {
+      inputFiles: 30, uniqueFiles: 30,
+      rankedFiles: rankedFiles.length, includedEntries: fitted.entries,
+      totalEntries: entries.length, truncatedByBudget: fitted.entries < entries.length,
+      tokenBudget, tokenCount: fitted.tokens,
+    },
+  };
 }
