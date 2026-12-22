@@ -186,9 +186,13 @@ export async function checkStaleBuild(checkoutRoot: string, stamp: EngineBuildSt
     }
     return stale.length ? [`the CLI bundle was built from different ${stale.join(", ")} sources than this checkout's HEAD (build commit ${stamp.engineCommit ?? "unknown"}); rebuild the CLI (pnpm build) before running`] : [];
   }
-  if (!stamp.engineCommit) return [];
-  const head = await git(checkoutRoot, ["rev-parse", "HEAD"], 15_000).catch(() => undefined);
-  if (head?.exitCode !== 0 || head.output.trim() === stamp.engineCommit) return [];
+  // FNXC:AutonomousRunProvenance 2026-12-22-01:36: A missing Git result must not certify the stamped CLI.
+  if (!stamp.engineCommit) return ["missing build commit for Fusion source checkout, rebuild the CLI with Git available"];
+  const head = await git(checkoutRoot, ["rev-parse", "--verify", "HEAD^{commit}"], 15_000).catch(() => undefined);
+  if (head?.exitCode !== 0 || !/^[0-9a-f]{40}$/.test(head.output.trim())) {
+    return ["cannot verify Fusion checkout HEAD, check Git availability, ownership and worktree metadata"];
+  }
+  if (head.output.trim() === stamp.engineCommit) return [];
   return [`the CLI bundle was built from engine commit ${stamp.engineCommit} but this checkout is at ${head.output.trim()}; rebuild the CLI (pnpm build) before running`];
 }
 
@@ -298,13 +302,13 @@ export interface ProvenanceInput {
 const PI_PACKAGES = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"];
 
 async function checkoutState(identity: CheckoutIdentity): Promise<CheckoutState> {
-  const head = await git(identity.root, ["rev-parse", "HEAD"], 15_000).catch(() => undefined);
+  const head = await git(identity.root, ["rev-parse", "--verify", "HEAD^{commit}"], 15_000).catch(() => undefined);
   const branch = await git(identity.root, ["rev-parse", "--abbrev-ref", "HEAD"], 15_000).catch(() => undefined);
   const status = await git(identity.root, ["status", "--porcelain", "--untracked-files=normal"], 30_000).catch(() => undefined);
   const entries = status?.exitCode === 0 ? status.output.split("\n").filter((l) => l.trim()).length : undefined;
   return {
     ...identity,
-    ...(head?.exitCode === 0 ? { head: head.output.trim() } : {}),
+    ...(head?.exitCode === 0 && /^[0-9a-f]{40}$/.test(head.output.trim()) ? { head: head.output.trim() } : {}),
     ...(branch?.exitCode === 0 ? { branch: branch.output.trim() } : {}),
     ...(entries !== undefined ? { dirty: entries > 0, dirtyEntries: entries } : {}),
   };
