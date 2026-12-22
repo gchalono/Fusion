@@ -25,11 +25,12 @@ export function planDiagnostics(plan: PlanShape, jsonPresent: boolean, standardC
   return issues;
 }
 /** Explicit, once-only correction. Invalid input is never accepted by guessing. */
-export function planCorrectionPrompt(issues: readonly string[], assignment: string): string {
+export function planCorrectionPrompt(issues: readonly string[], assignment: string, frontendGuide?: string): string {
   return [
     "The previous plan cannot be used. Fix only the following structural problems:",
     ...issues.map((x,i) => `${i+1}. ${x}`),
-    "Return exactly one fenced json plan object with title, summary, steps, files, acceptanceCriteria, verifyCommand and installCommand.",
+    "Return exactly one fenced json plan object with title, summary, steps, files, acceptanceCriteria, verifyCommand and installCommand" + (frontendGuide ? ", and frontend." : "."),
+    ...(frontendGuide ? ["A frontend task MUST retain its frontend declaration with start, url and criteria; a non-frontend task uses frontend: null. Do not omit it merely because the plan needs a correction.", frontendGuide] : []),
     "Keep all of the operator's requirements; include tests and interfaces affected by the change.",
     "Do not run code or make unrelated changes. Assignment (authoritative):",
     assignment,
