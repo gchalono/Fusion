@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkArchiveEntries, extractBuildStamps, stampProblems } from "../verify-installed-cli.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkArchiveEntries, extractBuildStamps, npmCacheDigest, stampProblems } from "../verify-installed-cli.mjs";
 
 /*
 FNXC:ReleaseInstall 2026-12-22-09:10:
@@ -36,4 +39,23 @@ test("rejects missing, conflicting, dirty and wrong-commit stamps", () => {
   assert.match(stampProblems([{ ...clean, engineDirty: true }], HEAD)[0], /engineDirty is true/);
   assert.match(stampProblems([{ ...clean, engineCommit: "b".repeat(40) }], HEAD)[0], /is not the expected/);
   assert.match(stampProblems([{ ...clean, engineDirty: undefined }], HEAD)[0], /engineDirty is undefined/);
+});
+
+test("npm cache content digest is stable across npm's index rewrites and log files, and tracks content", () => {
+  const cache = mkdtempSync(join(tmpdir(), "verify-npm-cache-"));
+  mkdirSync(join(cache, "_cacache", "content-v2"), { recursive: true });
+  writeFileSync(join(cache, "_cacache", "content-v2", "a"), "dep");
+  const first = npmCacheDigest(cache);
+  mkdirSync(join(cache, "_logs"));
+  writeFileSync(join(cache, "_logs", "debug.log"), "noise");
+  writeFileSync(join(cache, "_update-notifier-last-checked"), "");
+  assert.deepEqual(npmCacheDigest(cache), first);
+  mkdirSync(join(cache, "_cacache", "index-v5"));
+  writeFileSync(join(cache, "_cacache", "index-v5", "bucket"), "rewritten by npm");
+  const reindexed = npmCacheDigest(cache);
+  assert.notEqual(reindexed.sha256, first.sha256);
+  assert.equal(reindexed.contentSha256, first.contentSha256);
+  writeFileSync(join(cache, "_cacache", "content-v2", "a"), "changed");
+  assert.notEqual(npmCacheDigest(cache).contentSha256, first.contentSha256);
+  assert.equal(first.contentFiles, 1);
 });

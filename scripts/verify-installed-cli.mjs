@@ -61,6 +61,36 @@ export function stampProblems(stamps, expectedHead) {
   return problems;
 }
 
+/*
+FNXC:ReleaseInstall 2026-12-22-10:26:
+R-08 (register decision): the Host B offline install reads an npm cache that Host A built outside the workspace lockfile, so the receipt identifies that cache and the dependency tree npm actually installed.
+The digest covers cacache content and index files (sorted relative path and sha256 of each) and excludes npm's own `_logs` and update-notifier stamp, which change on every run.
+
+FNXC:ReleaseInstall 2026-12-22-10:29:
+Measured: an offline `npm install` rewrites cacache `index-v5` buckets (473 files) and never `content-v2`, so the full digest differs before and after an install.
+`contentSha256` covers only the content-addressed `_cacache/content-v2` tree and is the stable identity of the cache; Host B extracts the authenticated archive fresh for every install.
+*/
+const NPM_CACHE_VOLATILE = new Set(["_logs", "_update-notifier-last-checked"]);
+
+/** Order-independent digests of an npm cache directory (whole tree, and content-addressed store only): sha256 over sorted "path\0sha256\n" lines. */
+export function npmCacheDigest(root) {
+  const lines = [];
+  const walk = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!rel && NPM_CACHE_VOLATILE.has(entry.name)) continue;
+      const path = join(dir, entry.name);
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path, relPath);
+      else if (entry.isFile()) lines.push(`${relPath}\0${createHash("sha256").update(readFileSync(path)).digest("hex")}\n`);
+    }
+  };
+  if (existsSync(root)) walk(root, "");
+  lines.sort();
+  const content = lines.filter((line) => line.startsWith("_cacache/content-v2/"));
+  const digest = (list) => createHash("sha256").update(list.join("")).digest("hex");
+  return { files: lines.length, sha256: digest(lines), contentFiles: content.length, contentSha256: digest(content) };
+}
+
 /** Synthetic repository and complete operator scope for the credential check (same shape as the engine's offline calculator scenario). */
 const CALC = "def add(a, b):\n    return a + b\n";
 const CALC_TEST = "import unittest\nfrom calc import add\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n";
@@ -125,8 +155,13 @@ function main() {
   if (!args.flags.has("--offline")) {
     for (const name of ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "npm_config_cafile"]) if (process.env[name]) npmEnv[name] = process.env[name];
   }
-  receipt.install = { prefix, offline: args.flags.has("--offline"), npmCache: npmEnv.npm_config_cache };
+  receipt.install = { prefix, offline: args.flags.has("--offline"), npmCache: { path: npmEnv.npm_config_cache, before: npmCacheDigest(npmEnv.npm_config_cache) } };
   step("npm-install-global", npmCli, ["install", "-g", "--prefix", prefix, args.tarball], npmEnv, (r) => (r.status === 0 ? undefined : "npm install failed"));
+  receipt.install.npmCache.after = npmCacheDigest(npmEnv.npm_config_cache);
+  // The installed tree is the provenance of the CLI's runtime dependencies (npm resolved them at Host A time, outside pnpm-lock.yaml).
+  const tree = step("npm-ls-installed", npmCli, ["ls", "-g", "--all", "--json", "--prefix", prefix], npmEnv, (r) => (r.status === 0 ? undefined : "npm ls reported a missing or invalid dependency"));
+  writeFileSync(join(out, "npm-ls-installed.json"), tree.result.stdout ?? "");
+  receipt.install.dependencyTree = { file: "npm-ls-installed.json", sha256: createHash("sha256").update(tree.result.stdout ?? "").digest("hex") };
   const pkgDir = join(prefix, "lib", "node_modules", "@runfusion", "fusion");
   const fn = join(prefix, "bin", "fn");
   if (!existsSync(fn)) {
