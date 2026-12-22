@@ -14,6 +14,11 @@ describe("planner completeness and correction", () => {
     expect(problems.join(" ")).toMatch(/review obligation/);
     expect(planCorrectionPrompt(problems, "Keep API compatible")).toContain("Keep API compatible");
   });
+  it("requests bounded correction instead of consuming an unbounded review prompt", () => {
+    const many = Array.from({ length: 25 }, (_, i) => `criterion ${i}`);
+    expect(planDiagnostics({ ...plan, acceptanceCriteria: [...many, "standard 1", "standard 2"] }, true, 2).join(" ")).toMatch(/24 distinct/);
+  });
+
   it("rejects duplicate review obligations instead of inflating review counts", () => {
     expect(planDiagnostics({ ...plan, acceptanceCriteria: ["Validate error", " validate ERROR ", "standard 1", "standard 2"] }, true, 2)).toContain("review obligations must be distinct, not duplicates");
   });
