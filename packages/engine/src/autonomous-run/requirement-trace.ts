@@ -15,9 +15,28 @@ export interface RequirementRecord {
 export type RequirementAssessment = { id: number; met: boolean; evidence: string };
 const id = (prefix: string, number: number) => `${prefix}-${String(number).padStart(3, "0")}`;
 
+const normalized = (criterion: string) => criterion.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * FNXC:AutonomousRunRequirements 2026-12-22-18:56:
+ * The planner may only ADD review obligations. A planner criterion that merely restates an operator criterion (identical after trimming, collapsing whitespace and ignoring case) is not a new obligation.
+ * The operator row already covers it with controller-observed proof, which is strictly stronger than a reviewer assessment.
+ * Keeping the restatement would make the reviewer judge one requirement twice under two identities and grow the verdict contract beyond the requirements actually in force.
+ * Every other planner criterion is kept verbatim and in order, so planner-added obligations are never silently discarded (P-04).
+ */
+export function plannerOnlyObligations(operator: readonly string[], planner: readonly string[]): string[] {
+  const operatorKeys = new Set(operator.map(normalized));
+  return planner.filter(criterion => !operatorKeys.has(normalized(criterion)));
+}
+
+/**
+ * FNXC:AutonomousRunRequirements 2026-12-22-18:56:
+ * An empty planner list is valid here: it means every planner criterion restated an operator criterion (see plannerOnlyObligations).
+ * The structural plan gate (plan-quality.ts) still requires the planner to enumerate at least one obligation before this point.
+ */
 export function createRequirements(operator: readonly string[], planner: readonly string[]): RequirementRecord[] {
   if (!operator.length || operator.some(x => !x.trim())) throw new Error("operator behavioral criteria missing");
-  if (!planner.length || planner.some(x => !x.trim())) throw new Error("planner review obligations missing");
+  if (planner.some(x => !x.trim())) throw new Error("planner review obligations missing");
   if (planner.length > 24) throw new Error("planner review obligations exceed the 24-item bounded review contract");
   return [
     ...operator.map((criterion, i) => ({ id: id("OP", i + 1), source: "operator" as const, criterion, reviewIndex: i + 1 })),

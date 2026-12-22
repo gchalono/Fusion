@@ -39,7 +39,7 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planDiagnostics, planCorrectionPrompt } from "./plan-quality.js";
-import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
+import { createRequirements, plannerOnlyObligations, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
@@ -1336,10 +1336,12 @@ class AutonomousRun {
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
-      this.state.requirements = createRequirements(operator, plannerObligations);
+      // FNXC:AutonomousRunRequirements 2026-12-22-18:56: a planner restatement of an operator criterion is not a second obligation; the operator row covers it with controller proof (plannerOnlyObligations).
+      const addedObligations = plannerOnlyObligations(operator, plannerObligations);
+      this.state.requirements = createRequirements(operator, addedObligations);
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
-      this.state.plan.acceptanceCriteria = [...operator, ...plannerObligations, ...STANDARD_CRITERIA];
+      this.state.plan.acceptanceCriteria = [...operator, ...addedObligations, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
         : this.state.plan.verifyCommand !== undefined ? "planner"

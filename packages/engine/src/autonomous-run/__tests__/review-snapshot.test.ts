@@ -42,6 +42,8 @@ async function run(armed: boolean) {
     return { reviewerPrompts, ...(await runAutonomousTask({
       repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-rsnap-runs-")),
       isolatePython: false, repoMap: false, browserReview: false, differential: false,
+      // FNXC:AutonomousRunVerification 2026-12-22-19:05: the scripted verifier is passed as the operator's --verify-command. A planner-selected custom verifier that exits 0 without recognizable test evidence is unsubstantiated by design (classifyVerification), and this fixture tests the reviewer's probe copy, not verifier provenance.
+      verifyCommand: "grep -qx 42 value.txt",
       agentFactory: async (options) => ({
         role: options.role,
         prompt: async (text: string) => {

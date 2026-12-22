@@ -35,6 +35,8 @@ export async function deliver(sabotage: (ws: string) => void, remote = bareRemot
   let workspaceDir = "";
   const result = await runAutonomousTask({
     repo: remote, task: VALUE_TASK, sourceScope: { ...scopes.get(remote)!, changes: { ...scopes.get(remote)!.changes, ...extra.changes } }, runsRoot: extra.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-delivery-runs-")), runId: extra.runId,
+    // FNXC:AutonomousRunVerification 2026-12-22-19:05: the scripted verifier is passed as the operator's --verify-command. A planner-selected custom verifier that exits 0 without recognizable test evidence is unsubstantiated by design (classifyVerification), and this fixture tests delivery, not verifier provenance.
+    verifyCommand: "grep -qx 42 value.txt",
     isolatePython: false, repoMap: false, browserReview: false, differential: false, push: extra.push ?? true, pr: extra.pr, draftPr: extra.draftPr,
     agentFactory: async (options) => ({
       role: options.role,
