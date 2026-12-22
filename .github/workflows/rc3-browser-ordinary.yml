@@ -79,7 +79,7 @@ jobs:
             cat "${RUNNER_TEMP}/fusion-ordinary/test-summary.txt" 2>/dev/null || echo "NO TEST COUNTS (FAIL)"
             echo '~~~'
             echo ""
-            echo "Sandbox containment: NOT QUALIFIED by ordinary runner."
+            echo "Sandbox containment: NOT QUALIFIED by ordinary runner. Full review/findings/snapshot pipeline tests require qualified namespace and cgroup host; their omission is not an acceptance pass."
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload exact-head ordinary logs
