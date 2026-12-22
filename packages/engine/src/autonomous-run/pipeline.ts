@@ -661,8 +661,12 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (decision?.choice !== "reject") {
     assertSpendingPolicy(options);
     if (!options.agentFactory && (!options.budget || [options.models?.planner, options.models?.coder, options.models?.reviewer]
-      .some(m => !m || m.provider !== "openai" || !m.modelId.trim() || m.modelId !== options.models?.planner?.modelId))) {
-      throw new SpendingPolicyError("fn run requires one priced OpenAI chat model for every role. Other transports require an offline test factory.");
+      .some(m => !m || !["openai", "replay"].includes(m.provider) || !m.modelId.trim() ||
+        m.modelId !== options.models?.planner?.modelId || m.provider !== options.models?.planner?.provider) ||
+      (options.models?.planner?.provider === "replay" &&
+        (process.env.FUSION_ENABLE_REPLAY !== "1" || !process.env.FUSION_REPLAY_FILE ||
+         !process.env.FUSION_REPLAY_CURSOR_FILE)))) {
+      throw new SpendingPolicyError("fn run requires one explicitly priced model for every role; replay additionally requires FUSION_ENABLE_REPLAY=1, FUSION_REPLAY_FILE and FUSION_REPLAY_CURSOR_FILE. No implicit provider fallback.");
     }
   }
   await mkdir(runDir, { recursive: true });
