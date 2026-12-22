@@ -69,6 +69,7 @@ git -C "$SOURCE" checkout --quiet --detach "$IN_SHA"
 git -C "$SOURCE" lfs install --local
 test "$(git -C "$SOURCE" rev-parse HEAD)" = "$IN_SHA"
 TREE="$(git -C "$SOURCE" rev-parse 'HEAD^{tree}')"
+export TREE
 test -z "$IN_TREE" || test "$TREE" = "$IN_TREE"
 test -z "$(cd "$SOURCE" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain)"
 # Host B's package managers and installed CLI are run ONLY under unshare -n.
