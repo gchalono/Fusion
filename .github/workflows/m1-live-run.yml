@@ -12,6 +12,9 @@
 # Claude-1/operator amendment: avoid Fusion main (merging needs separate authorization), so the run is driven by a committed dispatch file on the dedicated draft PR instead of workflow_dispatch.
 # AltCodex (Workstream C) is the sole M1 execution owner and performs the single paid dispatch by committing mode=live; Claude-5 owns this file and the non-billable validation; Claude-1 reviews before any paid dispatch.
 # The delivery secret is TEST_APP_DELIVERY_TOKEN. A canary proves the product's worker sandbox environment lacks both credentials. Operator decision: existing CLI reservation as configured, $4 ceiling, $2 target, sequential requests, conservative max_output, no automatic paid reruns. No replay pre-step: no genuine replayable recording exists.
+# FNXC:M1LiveRun 2026-12-22-20:07:
+# Live-gate rule (Claude-1, DealSpec#23): a mode=live commit changes only dispatch.json and is authored by AltCodex; validate commits follow the same rule with Claude-5 as author; the operator approves only the run whose head SHA Claude-1 posted as reviewed. Operator configured m1-live with both secrets; #96 is never merged.
+# The CLI never carries spending authorization into a resume, so the optional interrupt/resume segment restates the same ceiling, ledger and prices (cumulative spend stays under the ceiling) and bounds the remaining time.
 name: M1 live autonomous run
 run-name: M1 run for ${{ github.event.pull_request.head.sha }}
 on:
@@ -258,7 +261,7 @@ jobs:
     timeout-minutes: 110
     # build-only never references the protected environment, so GitHub cannot auto-create it unprotected before the operator configures it.
     if: ${{ needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live' }}
-    # Secrets exist only here. The environment must require the operator's approval and allow only the main branch.
+    # Secrets exist only here. The environment must require the operator's approval and allow only the ci/m1-live-run branch.
     environment: m1-live
     permissions:
       contents: read
@@ -395,8 +398,8 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           mkdir -p "$RUNNER_TEMP/validate-runs"
           # A deliberately invalid key and a cap below one request's reservation: the guard must refuse before any request.
-          env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=sk-m1-validation-not-a-key \
-            "$PREFIX/bin/fn" run --repo "$TEST_APP" --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
+          env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=m1-dummy \
+            "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
             --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
             --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
             --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr"
@@ -429,27 +432,30 @@ jobs:
           git config --global --add credential.https://github.com.helper '!gh auth git-credential'
           mkdir -p "$RUNS"
           # Controller environment: an allowlist built by unsetting, so no secret ever appears in argv or /proc/*/cmdline.
+          # Values are captured before the unset loop: PREFIX and RUNS are themselves unset by it.
+          ctl_path="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin"; ctl_runs="$RUNS"
           controller() {
             (
               for v in $(compgen -e); do
                 case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN|FUSION_RUNS_DIR) ;; *) unset "$v" 2>/dev/null ;; esac
               done
-              export PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" LANG=C.UTF-8 FUSION_RUNS_DIR="$RUNS"
+              export PATH="$ctl_path" LANG=C.UTF-8 FUSION_RUNS_DIR="$ctl_runs"
               exec "$@"
             )
           }
           common=(--source-scope "$RUNNER_TEMP/m1-in/source-scope.json" --runs-dir "$RUNS" --json)
-          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL"
-                 --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"
-                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT"
-                 --max-output-tokens "$MAX_OUTPUT_TOKENS" --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
+          spend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"
+                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")
+          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL" "${spend[@]}"
+                 --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
           if [[ "$INTERRUPT" -gt 0 ]]; then
             controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
             rc=$?; echo "first segment exit $rc" | tee "$EV/run-segments.txt"
             id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
             if [[ "$rc" == 124 && -n "$id" ]]; then
               echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"
-              controller "$PREFIX/bin/fn" run --resume "$id" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
+              # A resume never inherits spending authorization: restate the same ceiling, ledger and prices so cumulative spend stays under $MAX_COST_USD.
+              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
               rc=$?; echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
             fi
           else
