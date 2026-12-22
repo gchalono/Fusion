@@ -39,7 +39,7 @@ describe("execution metrics (numeric-only, offline)", () => {
     const used = { ...blank(), toolCalls: 2, toolExecutionMs: 700 };
     const legacy = blank();
     const original = { outcome: "success", usage: { planner: used, coder: blank(), reviewer: blank() },
-      turns: [{ ...used, role: "planner", stage: "planning", wallMs: 1500, error: false }],
+      turns: [{ ...used, role: "planner" as const, stage: "planning", wallMs: 1500, error: false }],
       verifications: [{ passed: true, durationMs: 300 }], reviews: [{ verdict: "approve" }] };
     const measured = executionMetrics(original);
     expect(measured.time.toolExecutionMs).toBe(700);
