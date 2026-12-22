@@ -203,6 +203,7 @@ export async function runBrowserReview(options: {
   })();
   try {
     await snapshotForApp(probeDir, appRun);
+    if (!(await snapshotMatches(probeDir, appRun))) throw new Error("the application snapshot does not match the review copy");
     session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
@@ -251,7 +252,9 @@ export async function runBrowserReview(options: {
       // Approval requires fresh app + forwarder liveness, an uncached end-to-end
       // request through the bridge, and zero fault counters on both relays.
       const health = url && session ? await session.health(url) : { ok: false, faults: {}, error: "no running browser session" };
-      const finalError = health.ok ? error : `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}`;
+      const unchanged = await snapshotMatches(probeDir, appRun);
+      const finalError = error ?? (!health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}`
+        : !unchanged ? "the application snapshot differs from the reviewed files" : undefined);
       const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
         round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
@@ -276,6 +279,20 @@ async function snapshotForApp(source: string, target: string): Promise<void> {
   // Never hardlink: the reviewer must not be able to mutate bytes served by A.
   await run("cp", ["-a", "--reflink=auto", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
   await rm(join(target, ".fusion-browser"), { recursive: true, force: true });
+}
+
+/** Fail closed if the reviewer modified the material after the app snapshot.
+ * Compare file contents recursively without following the hidden request inbox.
+ * A missing or unreadable path is a mismatch, never an affirmative result.
+ */
+async function snapshotMatches(source: string, target: string): Promise<boolean> {
+  try {
+    const run = promisify(execFile);
+    await run("diff", ["-rq", "--exclude=.fusion-browser", "--", source, target], { timeout: 120_000, maxBuffer: 1 << 20 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Copy regular files (never a planted symlink or device) into `dir` under `rename(basename)`; returns the copies. */
