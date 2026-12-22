@@ -146,7 +146,7 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
     evidence.downgraded.forEach((id) => downgraded.add(id));
     issues.push(...evidence.issues);
     const std = frontend.standardCriterion;
-    const problems = input.smoke ? smokeProblems(input.smoke) : [];
+    const problems = input.smoke ? smokeProblems(input.smoke) : ["controller smoke evidence missing"];
     if (std && problems.length) {
       downgraded.add(std);
       issues.push(`The controller's browser smoke check found ${problems.join("; ")} (criterion ${std}).`);
@@ -196,8 +196,10 @@ export async function runBrowserReview(options: {
   let smoke: BrowserSmoke | undefined;
   let stopping: Promise<void> | undefined;
   const stop = () => stopping ??= (async () => {
-    await broker?.close();
-    await session?.stop();
+    // Even if the broker fails to close, always tear down both PID namespaces.
+    const completed = await Promise.allSettled([broker?.close(), session?.stop()]);
+    const failures = completed.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failures.length) throw new AggregateError(failures.map((r) => r.reason), "browser review cleanup was not confirmed");
   })();
   try {
     await snapshotForApp(probeDir, appRun);
