@@ -227,7 +227,7 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
     expect(correct.verdict.verdict).toBe("approve");
     expect(correct.record.screenshots.some((f) => f.endsWith("planted.png"))).toBe(false);
     const navigating = await reviewRound({ op: "-", page: "navigate.html" });
-    expect(navigating.record.smoke?.incomplete.some((i) => /navigated away/.test(i))).toBe(true);
+    expect(navigating.record.smoke?.incomplete.some((i) => /authorized initial URL|navigation or document changed|final document identity/.test(i))).toBe(true);
     expect(navigating.verdict.verdict).not.toBe("approve");
   });
 
