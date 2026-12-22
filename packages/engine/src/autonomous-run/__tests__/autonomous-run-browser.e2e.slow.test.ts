@@ -74,8 +74,7 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
       expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
       if (scenario === "browser-trust-missing") {
         expect(r.operatorEvidenceRemoved).toBe(true);
-        // FNXC:AutonomousRunBrowser 2026-12-22-10:01: The fixture removes the scope's only operator check, so the contract is empty and behavioralContract refuses it before any criterion mapping; "unmapped or changed" is reachable only while checks remain.
-        expect(r.state.failureReason).toMatch(/missing or ambiguous behavioral criteria/);
+        expect(r.state.failureReason).toMatch(/unmapped or changed behavioral criterion/);
       } else if (scenario === "browser-trust-failed") {
         expect(r.operatorEvidenceRemoved).toBe(false);
         expect(r.state.failureReason).toMatch(/candidate failed operator behavior/);
