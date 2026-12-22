@@ -1,7 +1,7 @@
 /*
 FNXC:AutonomousRunBrowserReview 2026-12-21-02:26:
 Review-round orchestration for frontend changes (building blocks in browser.ts).
-A planner-declared frontend adds the standard frontend criterion; the planner's frontend criteria plus that one need browser evidence.
+A planner-declared frontend adds the standard frontend criterion; the planner's frontend criteria (operator criterion ids, see setupFrontend) plus that one need browser evidence.
 Each probe review round starts the app in the reviewer's disposable copy, runs the controller smoke pass, gives the reviewer a logged agent-browser wrapper, and afterwards enforces evidence:
 - the app failing to start, or the smoke pass failing to load it, makes every frontend criterion unmet;
 - uncaught page errors or horizontal overflow at 375px seen by the smoke pass make the standard frontend criterion unmet (controller evidence is authoritative, like the behavioral differential);
@@ -34,6 +34,8 @@ export interface FrontendState {
   /** Id of the standard frontend criterion. */
   standardCriterion?: number;
   disabledReason?: string;
+  /** Why the planner's frontend ids were replaced by every operator criterion (fail closed, R-06). */
+  criteriaFallback?: string;
 }
 
 export interface BrowserReviewRecord {
@@ -74,9 +76,21 @@ export function browserToolingProblem(agentBrowser: { command: string; args: str
  * Validate the planner's frontend declaration and add the standard frontend criterion when browser review will run.
  * FNXC:AutonomousRunBrowser 2026-12-22-03:44: missing tooling no longer disables browser review here (that silently fell back to code reading); the caller refuses the run with frontendRefusal.
  */
-export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }): FrontendState | undefined {
+/*
+FNXC:AutonomousRunBrowser 2026-12-22-10:01:
+R-06 (release blocker, DealSpec #23 register): pipeline.plan() replaces the planner's acceptance criteria with the operator's behavioral criteria followed by STANDARD_CRITERIA, so the planner's frontend ids no longer named the criteria it meant; out-of-range ids were dropped and in-range ids were misattached (e.g. to a standard criterion).
+Frontend ids now refer only to the operator criteria, which occupy ids 1..operatorCriteria and are shown to the planner numbered (frontendCriteriaGuide); ids are never retargeted by number from another list.
+Fail closed: a missing, empty, out-of-range or malformed id list makes every operator criterion a frontend criterion (more browser evidence, never less) and is reported in `criteriaFallback`.
+*/
+export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }, operatorCriteria: number): FrontendState | undefined {
   if (!plan.frontend) return undefined;
-  const spec = parseFrontendSpec(plan.frontend, plan.acceptanceCriteria.length);
+  const parsed = parseFrontendSpec(plan.frontend, operatorCriteria);
+  const criteriaFallback = parsed?.criteriaRejected
+    ? `the planner's frontend criteria ids are not all valid operator criteria (1-${operatorCriteria}); every operator criterion needs browser evidence`
+    : undefined;
+  const spec = parsed && (parsed.criteriaRejected
+    ? { start: parsed.start, url: parsed.url, criteria: Array.from({ length: operatorCriteria }, (_, i) => i + 1) }
+    : parsed);
   if (!spec) return { criteria: [], disabledReason: "the planner's frontend declaration is invalid (needs a start command and an http://127.0.0.1:{port}/ or http://localhost:{port}/ URL)" };
   const disabledReason = options.browserReview === false ? "--no-browser-review"
     : options.skipReview ? "review is disabled"
@@ -85,7 +99,12 @@ export function setupFrontend(plan: Plan, options: { browserReview?: boolean; re
   if (disabledReason) return { spec, criteria: [], disabledReason };
   plan.acceptanceCriteria.push(FRONTEND_CRITERION);
   const standardCriterion = plan.acceptanceCriteria.length;
-  return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion };
+  return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion, ...(criteriaFallback ? { criteriaFallback } : {}) };
+}
+
+/** Planning-prompt addition (only when the frontend guide is given): the authoritative numbered operator criteria that "frontend".criteria ids must reference. */
+export function frontendCriteriaGuide(operatorCriteria: readonly string[]): string {
+  return `\n\nThe acceptance criteria the reviewer will judge are fixed by the operator and numbered as follows; in "frontend".criteria use ONLY these numbers (the ids of the ones that are frontend behavior), never numbers from your own acceptanceCriteria list:\n${operatorCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`;
 }
 
 /**
