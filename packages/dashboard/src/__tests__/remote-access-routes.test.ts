@@ -23,7 +23,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-import { writeFileSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { createApiRoutes } from "../routes.js";
 import {
@@ -454,7 +455,7 @@ describe("remote access provider/lifecycle contracts", () => {
         ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void
         : maybeCallback;
       if (command === "curl") {
-        writeFileSync("/tmp/cloudflared", payload);
+        writeFileSync(args[2], payload);
       }
       if (command === "mv" && args[1] === "/usr/local/bin/cloudflared") {
         callback?.(new Error("EPERM"), "", "EPERM");
@@ -477,7 +478,7 @@ describe("remote access provider/lifecycle contracts", () => {
     const payload = Buffer.from("cloudflared-darwin");
     const sha256 = createHash("sha256").update(payload).digest("hex");
     __setCloudflaredManifestForTesting(makeVerifiedManifest("cloudflared-darwin-arm64", sha256));
-    mockExecFile.mockImplementation((command: string, _args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+    mockExecFile.mockImplementation((command: string, args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
       const callback = typeof optionsOrCallback === "function"
         ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void
         : maybeCallback;
@@ -486,7 +487,7 @@ describe("remote access provider/lifecycle contracts", () => {
         return;
       }
       if (command === "curl") {
-        writeFileSync("/tmp/cloudflared", payload);
+        writeFileSync(args[2], payload);
       }
       callback?.(null, "", "");
     });
@@ -576,9 +577,9 @@ describe("remote access provider/lifecycle contracts", () => {
       const payload = Buffer.from("verified-payload");
       const sha256 = createHash("sha256").update(payload).digest("hex");
       __setCloudflaredManifestForTesting(makeVerifiedManifest("cloudflared-linux-amd64", sha256));
-      mockExecFile.mockImplementation((command: string, _args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+      mockExecFile.mockImplementation((command: string, args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
         const callback = typeof optionsOrCallback === "function" ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void : maybeCallback;
-        if (command === "curl") writeFileSync("/tmp/cloudflared", payload);
+        if (command === "curl") writeFileSync(args[2], payload);
         callback?.(null, "", "");
       });
       const { app } = createApp();
@@ -588,12 +589,62 @@ describe("remote access provider/lifecycle contracts", () => {
       expect(mockExecFile.mock.calls.some(([command]) => command === "mv")).toBe(true);
     });
 
+    it("installCloudflared downloads into a fresh private directory, never a fixed shared /tmp path", async () => {
+      setProcessRuntime("linux", "x64");
+      const payload = Buffer.from("private-dir-payload");
+      const sha256 = createHash("sha256").update(payload).digest("hex");
+      __setCloudflaredManifestForTesting(makeVerifiedManifest("cloudflared-linux-amd64", sha256));
+      const downloadDirs: Array<{ dir: string; mode: number }> = [];
+      mockExecFile.mockImplementation((command: string, args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+        const callback = typeof optionsOrCallback === "function" ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void : maybeCallback;
+        if (command === "curl") {
+          const dir = dirname(args[2]);
+          downloadDirs.push({ dir, mode: statSync(dir).mode & 0o777 });
+          writeFileSync(args[2], payload);
+        }
+        callback?.(null, "", "");
+      });
+      const { app } = createApp();
+      const first = await REQUEST(app, "POST", "/api/remote/install-cloudflared", {});
+      const second = await REQUEST(app, "POST", "/api/remote/install-cloudflared", {});
+      expect(first.body.success).toBe(true);
+      expect(second.body.success).toBe(true);
+      expect(downloadDirs).toHaveLength(2);
+      for (const { dir, mode } of downloadDirs) {
+        expect(basename(dir).startsWith("fusion-cloudflared-")).toBe(true);
+        expect(mode).toBe(0o700);
+        expect(existsSync(dir)).toBe(false);
+      }
+      expect(downloadDirs[0].dir).not.toBe(downloadDirs[1].dir);
+      const installedFrom = mockExecFile.mock.calls.filter(([command]) => command === "mv").map(([, args]) => String((args as string[])[0]));
+      expect(installedFrom.every((source) => source !== "/tmp/cloudflared" && basename(dirname(source)).startsWith("fusion-cloudflared-"))).toBe(true);
+    });
+
+    it("installCloudflared removes its private download directory when the checksum does not match", async () => {
+      setProcessRuntime("linux", "x64");
+      __setCloudflaredManifestForTesting(makeVerifiedManifest("cloudflared-linux-amd64", "a".repeat(64)));
+      let downloadDir = "";
+      mockExecFile.mockImplementation((command: string, args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+        const callback = typeof optionsOrCallback === "function" ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void : maybeCallback;
+        if (command === "curl") {
+          downloadDir = dirname(args[2]);
+          writeFileSync(args[2], Buffer.from("mismatch"));
+        }
+        callback?.(null, "", "");
+      });
+      const { app } = createApp();
+      const result = await REQUEST(app, "POST", "/api/remote/install-cloudflared", {});
+      expect(result.body.success).toBe(false);
+      expect(basename(downloadDir).startsWith("fusion-cloudflared-")).toBe(true);
+      expect(existsSync(downloadDir)).toBe(false);
+    });
+
     it("installCloudflared aborts when downloaded sha256 does not match", async () => {
       setProcessRuntime("linux", "x64");
       __setCloudflaredManifestForTesting(makeVerifiedManifest("cloudflared-linux-amd64", "a".repeat(64)));
-      mockExecFile.mockImplementation((command: string, _args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
+      mockExecFile.mockImplementation((command: string, args: string[], optionsOrCallback: unknown, maybeCallback?: (error: Error | null, stdout?: string, stderr?: string) => void) => {
         const callback = typeof optionsOrCallback === "function" ? optionsOrCallback as (error: Error | null, stdout?: string, stderr?: string) => void : maybeCallback;
-        if (command === "curl") writeFileSync("/tmp/cloudflared", Buffer.from("mismatch"));
+        if (command === "curl") writeFileSync(args[2], Buffer.from("mismatch"));
         callback?.(null, "", "");
       });
       const { app } = createApp();

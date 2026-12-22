@@ -68,8 +68,9 @@ import QRCode from "qrcode";
 import crypto from "node:crypto";
 import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
-import { homedir } from "node:os";
-import { mkdir } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { ApiError, badRequest } from "../api-error.js";
 import { resolveGithubTrackingAuth } from "../github-auth.js";
@@ -343,8 +344,13 @@ export function registerSettingsMemoryRoutes(ctx: ApiRoutesContext, deps: Settin
     const downloadBinaryName = process.platform === "darwin" || process.platform === "linux"
       ? resolveCloudflaredBinaryName()
       : "cloudflared-linux-amd64";
-    const tempPath = "/tmp/cloudflared";
 
+    /*
+    FNXC:SecurityDisposition 2026-12-22-20:19:
+    The download must never use a fixed shared path such as /tmp/cloudflared.
+    On a multi-user host another account could pre-create that path (a world-writable file or a symlink), redirect curl's write, or swap the bytes between the sha256 check and the chmod/mv, so the dashboard user would install and later execute an attacker's binary.
+    Each install downloads into a fresh mkdtemp directory (mode 0700, unpredictable name) and removes it afterwards, on success and failure alike.
+    */
     const installFromDirectDownload = async (): Promise<void> => {
       const asset = manifest.assets[downloadBinaryName];
       if (manifest.source === "upstream-pending-verification" || !asset) {
@@ -356,37 +362,43 @@ export function registerSettingsMemoryRoutes(ctx: ApiRoutesContext, deps: Settin
         throw Object.assign(error, { stage: "manifest-unverified" });
       }
 
-      attemptedCommands.push(`curl -L --output ${tempPath} ${asset.url}`);
-      await execFileAsync("curl", ["-L", "--output", tempPath, asset.url], { timeout: 120_000 });
-      attemptedCommands.push(`verify sha256 of ${tempPath} against pinned manifest`);
+      const tempDir = await mkdtemp(join(tmpdir(), "fusion-cloudflared-"));
+      const tempPath = join(tempDir, "cloudflared");
       try {
-        await verifyDownloadedBinaryChecksum(tempPath, asset.sha256);
-      } catch (error) {
-        attemptedCommands.push(`rm -f ${tempPath} (checksum mismatch cleanup)`);
-        await execFileAsync("rm", ["-f", tempPath], { timeout: 10_000 }).catch(() => {});
-        throw error;
-      }
-
-      attemptedCommands.push(`chmod +x ${tempPath}`);
-      await execFileAsync("chmod", ["+x", tempPath], { timeout: 30_000 });
-
-      const globalInstallPath = "/usr/local/bin/cloudflared";
-      attemptedCommands.push(`mv ${tempPath} ${globalInstallPath}`);
-      try {
-        await execFileAsync("mv", [tempPath, globalInstallPath], { timeout: 30_000 });
-      } catch (error) {
-        const localBinDir = `${homedir()}/.local/bin`;
-        const localInstallPath = `${localBinDir}/cloudflared`;
-        attemptedCommands.push(`mkdir(${localBinDir}, { recursive: true })`);
-        attemptedCommands.push(`mv ${tempPath} ${localInstallPath}`);
-        await mkdir(localBinDir, { recursive: true });
+        attemptedCommands.push(`curl -L --output ${tempPath} ${asset.url}`);
+        await execFileAsync("curl", ["-L", "--output", tempPath, asset.url], { timeout: 120_000 });
+        attemptedCommands.push(`verify sha256 of ${tempPath} against pinned manifest`);
         try {
-          await execFileAsync("mv", [tempPath, localInstallPath], { timeout: 30_000 });
-        } catch (fallbackError) {
-          throw new Error(
-            `Failed to install cloudflared to /usr/local/bin and ~/.local/bin (${formatExecError(error)}; fallback: ${formatExecError(fallbackError)})`,
-          );
+          await verifyDownloadedBinaryChecksum(tempPath, asset.sha256);
+        } catch (error) {
+          attemptedCommands.push(`rm -f ${tempPath} (checksum mismatch cleanup)`);
+          await execFileAsync("rm", ["-f", tempPath], { timeout: 10_000 }).catch(() => {});
+          throw error;
         }
+
+        attemptedCommands.push(`chmod +x ${tempPath}`);
+        await execFileAsync("chmod", ["+x", tempPath], { timeout: 30_000 });
+
+        const globalInstallPath = "/usr/local/bin/cloudflared";
+        attemptedCommands.push(`mv ${tempPath} ${globalInstallPath}`);
+        try {
+          await execFileAsync("mv", [tempPath, globalInstallPath], { timeout: 30_000 });
+        } catch (error) {
+          const localBinDir = `${homedir()}/.local/bin`;
+          const localInstallPath = `${localBinDir}/cloudflared`;
+          attemptedCommands.push(`mkdir(${localBinDir}, { recursive: true })`);
+          attemptedCommands.push(`mv ${tempPath} ${localInstallPath}`);
+          await mkdir(localBinDir, { recursive: true });
+          try {
+            await execFileAsync("mv", [tempPath, localInstallPath], { timeout: 30_000 });
+          } catch (fallbackError) {
+            throw new Error(
+              `Failed to install cloudflared to /usr/local/bin and ~/.local/bin (${formatExecError(error)}; fallback: ${formatExecError(fallbackError)})`,
+            );
+          }
+        }
+      } finally {
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {});
       }
     };
 
