@@ -76,6 +76,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
+      # FNXC:FrontendRuntimeCI 2026-12-22-20:20: the fn run end-to-end scenarios run in a subprocess that imports @fusion/core from dist; build the engine's workspace dependencies first (run 51158572835 failed with ERR_MODULE_NOT_FOUND, not a product defect).
+      - name: Build engine workspace dependencies
+        run: pnpm --filter "@fusion/engine^..." build
       - name: Download prepared apps and caches
         if: needs.prepare-dependencies.outputs.stacks != 'none'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
