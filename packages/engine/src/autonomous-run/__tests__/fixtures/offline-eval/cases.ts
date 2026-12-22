@@ -5,7 +5,7 @@
  * The hidden oracle is stronger than any visible test the coder writes and is never shown to Fusion.
  */
 import type { FakeTurn } from "../../../fake-openai-server.js";
-import { CALC_CRITERIA, CALC_SEED, CALC_TASK, say, writeFile } from "../scenario-kit.js";
+import { CALC_CRITERIA as OPERATOR_AND_STANDARD_CRITERIA, CALC_SEED, CALC_TASK, say, writeFile } from "../scenario-kit.js";
 import type { AutonomousRunOptions } from "../../../pipeline.js";
 import type { Classification, HiddenOracle } from "./grade.js";
 
@@ -30,9 +30,16 @@ const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const write = writeFile;
 const done = (note = "Implemented.") => say(`${note}\nSTATUS: DONE`);
 
+/**
+ * FNXC:AutonomousRunEval 2026-12-22-20:04:
+ * P-04 requirement ledger: the planner must enumerate its own review obligations (a plan without any is refused), so every scripted plan names one.
+ * That obligation is reviewed after the operator's behavioral criterion and before STANDARD_CRITERIA, so verdicts cover one more id than before; the pinned outcomes and classifications are unchanged.
+ */
+const PLANNER_OBLIGATION = "Preserve add and implement subtract with tests and README documentation";
+const CALC_CRITERIA = OPERATOR_AND_STANDARD_CRITERIA + 1;
 const plan = (differential: unknown = null) => say(json({
   title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.",
-  steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"],
+  steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: [PLANNER_OBLIGATION],
   verifyCommand: "python3 -m unittest discover -v", installCommand: null, differential,
 }));
 /** The coder prompt carries the plan and the planner prompt does not, so a long step enlarges only the coder's byte-sized reservation. */
@@ -108,7 +115,7 @@ export const EVAL_CASES: EvalCase[] = [
     scripts: {
       planner: [plan()],
       coder: [write("calc.py", SUB_OK), write("test_calc.py", TEST_GOOD), done(), write("README.md", README), done("Documented usage.")],
-      reviewer: [revise("README.md does not document subtract usage", [3]), approve()],
+      reviewer: [revise("README.md does not document subtract usage", [2]), approve()],
     },
     options: { reviewMode: "static" },
     expected: { outcome: "success", fusion: "true_accept", baseline: "false_approval" },
@@ -160,7 +167,8 @@ export const EVAL_CASES: EvalCase[] = [
   },
   {
     ...common, id: "repair-exhausted", category: "verification repair", gate: "repair limit withholds a candidate that keeps failing",
-    scripts: { planner: [plan()], coder: [write("calc.py", SUB_PLUS), write("test_calc.py", TEST_GOOD), write("README.md", README), done(), done("I think it is fine.")], reviewer: [] },
+    // FNXC:AutonomousRunEval 2026-12-22-20:08: the repair changes the patch but is still wrong. A repair that changes nothing and repeats the same failing assertion is the bounded redundant-repair stall (redundant-repair.ts, stalled), a different gate; this case measures the repair limit.
+    scripts: { planner: [plan()], coder: [write("calc.py", SUB_PLUS), write("test_calc.py", TEST_GOOD), write("README.md", README), done(), write("calc.py", SUB_ABS), done("Fixed the sign.")], reviewer: [] },
     options: { maxRepairIterations: 1 },
     expected: { outcome: "failed", fusion: "true_reject", baseline: "false_approval" },
   },
