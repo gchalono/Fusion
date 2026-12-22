@@ -96,6 +96,8 @@ describe("BubblewrapBackend", () => {
 
   it.skipIf(process.platform !== "linux" || !hasBwrap)("runs real bubblewrap hello integration", async () => {
     vi.doUnmock("../../sandbox/bubblewrap-detect.js");
+    // FNXC:SandboxBubblewrap 2026-12-22-19:24: bubblewrap-backend.js is already cached with the mocked detector from the static import; without a module reset this "real" backend still calls the reset mock (undefined), which only surfaces on hosts that have bwrap.
+    vi.resetModules();
     const { BubblewrapBackend: RealBackend } = await import("../../sandbox/bubblewrap-backend.js");
     const backend = new RealBackend();
     await backend.prepare({ allowNetwork: true });
