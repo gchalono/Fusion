@@ -11,7 +11,7 @@ export function usageProgress(state: Pick<RunState, "usage" | "budget" | "verifi
   const totalOutput = usage.reduce((value, item) => value + (item?.outputTokens ?? 0), 0);
   const calls = usage.reduce((value, item) => value + (item?.modelCalls ?? 0), 0);
   const price = state.budget
-    ? `guard settled $${state.budget.committedUsd.toFixed(4)}, pending $${state.budget.pendingUsd.toFixed(4)}, remaining run cap ${Math.max(0, state.budget.limitUsd - state.budget.committedUsd - state.budget.pendingUsd).toFixed(4)} (shared ledger may bind)`
+    ? `guard settled $${state.budget.committedUsd.toFixed(4)}, pending $${state.budget.pendingUsd.toFixed(4)}, remaining run cap $${Math.max(0, state.budget.limitUsd - state.budget.committedUsd - state.budget.pendingUsd).toFixed(4)} (shared ledger may bind)`
     : `reported cost $${usage.reduce((value, item) => value + (item?.costUsd ?? 0), 0).toFixed(4)} (no authorized guard budget)`;
   const passed = state.verifications.filter((check) => check.passed).length;
   const failed = state.verifications.length - passed;
