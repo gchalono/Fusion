@@ -1878,7 +1878,7 @@ class AutonomousRun {
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
     const testsText = verification
-      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"}.\n${verification.outputTail.slice(-3000)}`
+      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
     const lastDifferential = this.state.differentials?.at(-1);
     const differentialText = this.state.differential?.disabledReason
