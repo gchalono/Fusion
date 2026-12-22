@@ -116,7 +116,7 @@ export interface VerifyEvidence {
   testCountProven: boolean;
   reason?: string;
 }
-const TEST_COMMAND = /\b(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|ctest|nox|tox|pnpm\s+test|npm\s+(?:run\s+)?test|yarn\s+test|cargo\s+test|go\s+test|node\s+--test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i;
+const TEST_COMMAND = /\b(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|ctest|nox|tox|pnpm(?:\s+(?:-r|--recursive|--filter\s+\S+))*\s+test|npm\s+(?:run\s+)?test|yarn\s+test|cargo\s+test|go\s+test|node\s+--test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i;
 const STATIC_COMMAND = /\b(?:tsc|eslint|ruff|mypy|pyright|pylint|cargo\s+check|go\s+vet|pnpm\s+(?:run\s+)?(?:lint|typecheck|build)|npm\s+(?:run\s+)?(?:lint|typecheck|build)|yarn\s+(?:run\s+)?(?:lint|typecheck|build)|dotnet\s+build|mvn\s+compile|gradle\s+compile\w*|python\s+-m\s+compileall)\b/i;
 const GO_TEST = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/m;
 const NODE_TEST = /^# tests\s+[1-9]\d*\s*$/m;
