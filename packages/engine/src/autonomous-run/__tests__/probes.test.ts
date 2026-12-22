@@ -3,7 +3,6 @@
  * Audit finding "meaningless verification probes", reproduced against the integration stack: `false` and `exit 1` confirmed a reviewer finding, `true` refuted one, a probe that crashed on its own inline typo confirmed one, a planner `verifyCommand: "true"` passed verification, and a test run that collected no tests passed verification.
  * Each case here must stay unverified / not passed; a probe that exercises the repository must still confirm or refute.
  */
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +12,7 @@ import { parseFindings, validateFindings } from "../findings.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests } from "../probes.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 /**
  * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
@@ -48,12 +48,15 @@ describe("probe heuristics", () => {
     for (const command of ["false", "exit 1", "true", "echo broken; exit 1", "test 1 -eq 2", "[ 1 = 2 ]", "curl -fsS https://example.invalid", "python -c 'import json; assert False'"]) {
       expect(probeScopeProblem(command, dir), command).toBeDefined();
     }
-    for (const command of ["grep -qx 42 value.txt", "python -c 'import calc; assert calc.add(1, 1) == 2'", "python -c 'from money import X'", "cat ./src/money.py", "pytest -q tests", "npm test", "test -f value.txt"]) {
+    for (const command of ["grep -qx 42 value.txt", "python -c 'import calc; assert calc.add(1, 1) == 2'", "python -c 'from money import X'", "cat ./src/money.py", "pytest -q tests", "npm test"]) {
       expect(probeScopeProblem(command, dir), command).toBeUndefined();
     }
     expect(probeScopeProblem("python -m newmod", dir, ["newmod.py"])).toBeUndefined();
     // A finding about a missing file names that file; the finding's own file counts as part of the repository.
-    expect(probeScopeProblem("test -f CHANGELOG.md", dir, ["CHANGELOG.md"])).toBeUndefined();
+    expect(probeScopeProblem("grep -q Added CHANGELOG.md", dir, ["CHANGELOG.md"])).toBeUndefined();
+    // Existence alone verifies no behavior (72757261e), even for a repository file or the finding's own file.
+    expect(probeScopeProblem("test -f value.txt", dir)).toMatch(/only checks whether a path exists/);
+    expect(probeScopeProblem("test -f CHANGELOG.md", dir, ["CHANGELOG.md"])).toMatch(/only checks whether a path exists/);
   });
 
   it("blames the probe only for failures its own code causes", () => {
@@ -131,20 +134,11 @@ const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
 const approve = json({ verdict: "approve", summary: "ok", criteria: CRITERIA.map((_, i) => ({ id: i + 1, met: true, evidence: "e" })), findings: [] });
 
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fusion-probes-repo-"));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  git("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "value.txt"), "1\n");
-  git("add", "-A");
-  git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
-
 async function run(verifyCommand: string) {
   const events: string[] = [];
+  const fx = valueFixture({ criteria: [CRITERIA[0]!], bare: false });
   const result = await runAutonomousTask({
-    repo: scratchRepo(), task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-probes-runs-")),
+    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-probes-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false, maxRepairIterations: 1,
     agentFactory: async (options) => ({
       role: options.role,

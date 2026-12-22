@@ -3,8 +3,7 @@
  * Provider failures are classified, and a policy refusal ends the run as a terminal failure that `--resume` refuses (no retry, rephrasing or provider switch).
  * Messages are the ones observed in the DealSpec pilot plus common provider wordings.
  */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,6 +12,7 @@ import { BUDGET_REFUSAL } from "../budget.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { classifyProviderError, classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "../provider-errors.js";
 import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 // DealSpec DS-00 attempt ac01 (planner call 6).
 const OPENAI_POLICY = "Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting";
@@ -130,23 +130,15 @@ describe("resuming a refused run", () => {
   });
 });
 
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fusion-provider-errors-repo-"));
-  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-  run("init", "-q", "-b", "main");
-  writeFileSync(join(dir, "README.md"), "# scratch\n");
-  run("add", "-A");
-  run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  return dir;
-}
-
 /** Runs a real pipeline whose planner fails with `error`; counts planner prompts so a retry would show. */
 async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; delayMs?: number; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
   let plannerPrompts = 0;
   const events: string[] = [];
+  const fx = valueFixture({ bare: false });
   const result = await runAutonomousTask({
-    repo: scratchRepo(),
-    task: "Add a CHANGELOG.md file.",
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
     runsRoot: mkdtempSync(join(tmpdir(), "fusion-provider-errors-runs-")),
     isolatePython: false,
     repoMap: false,

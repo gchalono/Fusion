@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const swap = vi.hoisted(() => ({ armed: false, hits: 0 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -32,25 +33,14 @@ const { workTreeFingerprint, diffFingerprint } = await import("../workspace.js")
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 
-function remote(): string {
-  const seed = mkdtempSync(join(tmpdir(), "fusion-rsnap-seed-"));
-  git(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "value.txt"), "1\n");
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  const bare = mkdtempSync(join(tmpdir(), "fusion-rsnap-remote-"));
-  git(bare, "init", "-q", "--bare", "-b", "main");
-  git(seed, "push", "-q", bare, "main");
-  return bare;
-}
-
 async function run(armed: boolean) {
   swap.armed = armed;
   swap.hits = 0;
   const reviewerPrompts: string[] = [];
   try {
+    const fx = valueFixture({ criteria: ["value.txt contains 42"] });
     return { reviewerPrompts, ...(await runAutonomousTask({
-      repo: remote(), task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-rsnap-runs-")),
+      repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-rsnap-runs-")),
       isolatePython: false, repoMap: false, browserReview: false, differential: false,
       agentFactory: async (options) => ({
         role: options.role,
@@ -90,7 +80,7 @@ describe("the reviewer's probe copy holds the fingerprinted tree", () => {
 
   it("a copy's fingerprint equals the workspace's exactly when its files are the same", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fusion-rsnap-ws-"));
-    git(dir, "clone", "-q", remote(), ".");
+    git(dir, "clone", "-q", valueFixture().remote, ".");
     const ws = { dir, repo: dir, baseBranch: "main", branch: "main", remoteWasEmpty: false, baseCommit: git(dir, "rev-parse", "HEAD") };
     writeFileSync(join(dir, "value.txt"), "42\n");
     writeFileSync(join(dir, "new.txt"), "n\n");

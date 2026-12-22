@@ -12,6 +12,7 @@ import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { parseReview, STANDARD_CRITERIA } from "../prompts.js";
 import { partitionReviewDiff } from "../review-diff.js";
 import { diffAgainstBase, diffManifest, type Workspace } from "../workspace.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
@@ -73,18 +74,23 @@ describe("review diff partition", () => {
   });
 });
 
+/**
+ * The pipeline runs use the scoped value-CLI fixture with big.txt authorized: it passes the scope gate (text, under 4 MiB) but its diff exceeds the prompt limit, so the review omits it.
+ * Binary files and deletions are refused by every operator scope, so they stay in the partition tests above.
+ */
 async function run(reviews: string[]) {
   const reviewerPrompts: string[] = [];
-  const { dir } = repo();
+  const fx = valueFixture({ criteria: [CRITERIA[0]!], bare: false });
   const result = await runAutonomousTask({
-    repo: dir, task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-review-diff-runs-")),
+    repo: fx.remote, task: VALUE_TASK, sourceScope: { ...fx.scope, changes: { ...fx.scope.changes, "big.txt": "A" } }, runsRoot: mkdtempSync(join(tmpdir(), "fusion-review-diff-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false,
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
         if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
-          change(options.cwd);
+          writeFileSync(join(options.cwd, "value.txt"), "42\n");
+          writeFileSync(join(options.cwd, "big.txt"), "y\n".repeat(40_000));
           return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
         }
         const turn = reviewerPrompts.push(text) - 1;
@@ -103,12 +109,12 @@ describe("pipeline: omitted files must be attested", () => {
     expect(r.state.outcome).toBe("review_escalated");
     expect(r.state.approval).toBeUndefined();
     expect(r.reviewerPrompts[0]).toContain("NOT shown below");
-    expect(r.reviewerPrompts[0]).toContain("- logo.png");
+    expect(r.reviewerPrompts[0]).toContain("- big.txt");
     expect(r.reviewerPrompts[1]).toContain("left out of the diff");
   });
 
   it("accepts an approval that attests them", async () => {
-    const r = await run([approve({ inspected: ["big.txt", "logo.png"] })]);
+    const r = await run([approve({ inspected: ["big.txt"] })]);
     expect(r.state.outcome).toBe("success");
     expect(r.reviewerPrompts).toHaveLength(1);
   });

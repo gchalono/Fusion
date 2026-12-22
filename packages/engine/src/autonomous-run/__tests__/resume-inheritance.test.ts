@@ -12,6 +12,8 @@ import { emptyUsage, type CreateRoleAgentOptions, type ModelRef, type RoleAgent 
 import { inheritResumeOptions, ResumeRefusedError, runAutonomousTask, type AutonomousRunOptions, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { SpendingPolicyError } from "../spending-policy.js";
+import type { SourceScope } from "../source-scope.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
 const NO_KEY = "No API key found for openai.\n\nUse /login to log into a provider via OAuth or API key.";
@@ -20,22 +22,19 @@ const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const local = (role: string): ModelRef => ({ provider: "local", modelId: role });
 const STORED = { planner: local("planner"), coder: local("coder"), reviewer: local("reviewer") };
 
+/** Operator scope of each remote built here. */
+const scopes = new Map<string, SourceScope>();
+
 function bareRemote(): string {
-  const seed = mkdtempSync(join(tmpdir(), "fusion-resume-seed-"));
-  git(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "value.txt"), "1\n");
-  git(seed, "add", "-A");
-  git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-  const remote = mkdtempSync(join(tmpdir(), "fusion-resume-remote-"));
-  git(remote, "init", "-q", "--bare", "-b", "main");
-  git(seed, "push", "-q", remote, "main");
-  return remote;
+  const fx = valueFixture({ criteria: ["value.txt contains 42"] });
+  scopes.set(fx.remote, fx.scope);
+  return fx.remote;
 }
 
 /** One attempt with scripted sessions; `plannerFails` ends it with a recoverable provider error. Records the model each session was created with. */
 async function attempt(base: Partial<AutonomousRunOptions> & { repo: string; runsRoot: string }, plannerFails: boolean, seen: Array<[string, ModelRef | undefined]>) {
   const result = await runAutonomousTask({
-    task: "Make value.txt contain 42.", isolatePython: false, repoMap: false, browserReview: false, differential: false,
+    task: VALUE_TASK, sourceScope: scopes.get(base.repo), isolatePython: false, repoMap: false, browserReview: false, differential: false,
     ...base,
     agentFactory: async (options: CreateRoleAgentOptions) => {
       seen.push([options.role, options.model]);

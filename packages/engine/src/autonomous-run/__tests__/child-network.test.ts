@@ -3,7 +3,6 @@
  * Audit finding "insufficient execution isolation", reproduced: verify commands and agent shells inherited the controller's provider keys and its egress proxy, so a command could make paid model requests outside the spending ceiling.
  * Safety of these tests: provider hostnames are only ever sent to a fake upstream proxy, or as a bare CONNECT with no request after it, so even a broken filter cannot issue a real API request.
  */
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, get as httpGet } from "node:http";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
@@ -14,6 +13,7 @@ import { emptyUsage, type CreateRoleAgentOptions, type RoleAgent } from "../agen
 import { isDeniedHost, MAX_RECORDED_REFUSALS, startEgressFilter, untrustedChildEnv, type EgressFilter } from "../child-network.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -212,33 +212,32 @@ describe("pipeline: untrusted commands run restricted", () => {
   const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
   const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
   const approve = json({ verdict: "approve", summary: "ok", criteria: CRITERIA.map((_, i) => ({ id: i + 1, met: true, evidence: "e" })), findings: [] });
-  // Opens a bare CONNECT through the proxy the command was given and prints the status line; it never sends a request through the tunnel.
+  /*
+   * FNXC:AutonomousRunIsolation 2026-12-22-00:43:
+   * Since F6 the verify command runs in the OS sandbox, not on the host behind the provider-refusing proxy: it receives no credential variable at all, a per-command scratch HOME, no proxy variable, and no route out.
+   * The probe reports each of those; opening a connection must fail with EPERM because the sandbox denies socket creation, which the host (ECONNREFUSED from a real socket) does not produce.
+   */
   const PROBE = [
-    "const net = require('node:net');",
-    "console.log('key=[' + (process.env.OPENAI_API_KEY ?? 'unset') + '] home=[' + process.env.HOME + ']');",
-    "const proxy = new URL(process.env.HTTPS_PROXY);",
-    "if (!['127.0.0.1', 'localhost'].includes(proxy.hostname)) { console.log('proxy=not-filtered'); process.exit(0); }",
-    "const s = net.connect(Number(proxy.port), proxy.hostname, () => s.write('CONNECT api.openai.com:443 HTTP/1.1\\r\\nHost: api.openai.com:443\\r\\n\\r\\n'));",
-    "s.once('data', (d) => { console.log('proxy=' + d.toString().split('\\r\\n')[0]); s.destroy(); });",
-    "s.on('error', (e) => console.log('proxy-error=' + e.message));",
+    "import errno, os, socket",
+    "print('key=[%s] home=[%s] proxy=[%s]' % (os.environ.get('OPENAI_API_KEY', 'unset'), os.environ.get('HOME'), os.environ.get('HTTPS_PROXY', 'unset')))",
+    "try:",
+    "    socket.create_connection(('192.0.2.1', 443), timeout=2).close()",
+    "    print('net=reachable')",
+    "except OSError as e:",
+    "    print('net=%s' % errno.errorcode.get(e.errno, e.errno))",
   ].join("\n");
 
-  it("gives verify commands and agent shells no credentials, a scratch HOME and the provider-refusing filter", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "fusion-isolation-repo-"));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
-    git("init", "-q", "-b", "main");
-    writeFileSync(join(repo, "value.txt"), "1\n");
-    writeFileSync(join(repo, "probe.js"), `${PROBE}\n`);
-    git("add", "-A");
-    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+  it("runs verify commands in the OS sandbox with no credentials, proxy or network, and gives agent sessions a scratch HOME and the provider-refusing filter", async () => {
+    const fx = valueFixture({ criteria: [CRITERIA[0]!], extraFiles: { "probe.py": `${PROBE}\n` }, bare: false });
+    const repo = fx.remote;
     const agentEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
     const events: string[] = [];
     const saved = process.env.OPENAI_API_KEY;
     process.env.OPENAI_API_KEY = "sk-test-do-not-record";
     try {
       const result = await runAutonomousTask({
-        repo, task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-isolation-runs-")),
-        isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: "grep -q 42 value.txt && node probe.js",
+        repo, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-isolation-runs-")),
+        isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: "grep -q 42 value.txt && python3 -I probe.py",
         agentFactory: async (options: CreateRoleAgentOptions) => {
           agentEnvs.push(options.env);
           return {
@@ -259,10 +258,12 @@ describe("pipeline: untrusted commands run restricted", () => {
       });
       const state = result.state as RunState;
       const output = state.verifications[0]!.outputTail;
-      expect(output).toContain("key=[]");
-      expect(output).toContain(`home=[${join(dirname(result.reportPath), "child-home")}]`);
-      expect(output).toMatch(/proxy=HTTP\/1\.1 403/);
-      expect(events.some((e) => e.startsWith("egress-refused:") && e.includes("api.openai.com"))).toBe(true);
+      expect(output).toContain("key=[unset]");
+      expect(output).toContain("proxy=[unset]");
+      // The sandbox denies socket creation (sandbox.ts); on the host the same probe gets a socket and its connect is refused instead.
+      expect(output).toContain("net=EPERM");
+      expect(output).not.toContain(`home=[${process.env.HOME}]`);
+      expect(output).not.toContain(`home=[${join(dirname(result.reportPath), "child-home")}]`);
       expect(agentEnvs.length).toBeGreaterThanOrEqual(3);
       for (const env of agentEnvs) expect(env).toMatchObject({ OPENAI_API_KEY: "", HOME: join(dirname(result.reportPath), "child-home"), HTTPS_PROXY: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/) });
       expect(state.outcome).toBe("success");
@@ -271,48 +272,9 @@ describe("pipeline: untrusted commands run restricted", () => {
       else process.env.OPENAI_API_KEY = saved;
     }
   });
-  /**
-   * FNXC:AutonomousRunIsolation 2026-12-21-18:41:
-   * Re-review R11b: only the first MAX_RECORDED_REFUSALS refusals are recorded; the run must still close with one event that counts the rest, or the excess vanishes from the record.
+  /*
+   * FNXC:AutonomousRunIsolation 2026-12-22-00:43:
+   * The pipeline-level R11b case (a retrying verify command's refusals counted in a closing event) is deleted: since F6 a verify command runs in the OS sandbox with no network, so it never reaches the egress filter.
+   * The filter's own cap and total count stay covered by the startEgressFilter unit test above.
    */
-  it("records the first refusals of a retrying command individually and closes with one event counting the rest", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "fusion-isolation-repo-"));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
-    git("init", "-q", "-b", "main");
-    writeFileSync(join(repo, "value.txt"), "1\n");
-    // Sequential CONNECTs, each waiting for the 403, so every attempt reaches the filter.
-    writeFileSync(join(repo, "retry.js"), [
-      "const net = require('node:net');",
-      "const proxy = new URL(process.env.HTTPS_PROXY);",
-      `let left = ${MAX_RECORDED_REFUSALS + 3};`,
-      "const once = () => { if (left-- === 0) return; const s = net.connect(Number(proxy.port), proxy.hostname, () => s.write('CONNECT api.openai.com:443 HTTP/1.1\\r\\nHost: api.openai.com:443\\r\\n\\r\\n')); s.once('data', () => { s.destroy(); once(); }); s.on('error', () => once()); };",
-      "once();",
-    ].join("\n") + "\n");
-    git("add", "-A");
-    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
-    const events: string[] = [];
-    await runAutonomousTask({
-      repo, task: "Make value.txt contain 42.", runsRoot: mkdtempSync(join(tmpdir(), "fusion-isolation-runs-")),
-      isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: "node retry.js && grep -q 42 value.txt",
-      agentFactory: async (options: CreateRoleAgentOptions) => ({
-        role: options.role,
-        prompt: async () => {
-          if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
-          if (options.role === "coder") {
-            writeFileSync(join(options.cwd, "value.txt"), "42\n");
-            return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
-          }
-          return { text: approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
-        },
-        usage: () => emptyUsage(),
-        dispose: async () => {},
-      }) as unknown as RoleAgent,
-      onEvent: (e) => events.push(`${e.type}:${e.message}`),
-    });
-    const refused = events.filter((e) => e.startsWith("egress-refused:"));
-    expect(refused.filter((e) => e.includes("api.openai.com"))).toHaveLength(MAX_RECORDED_REFUSALS);
-    // The verify command runs twice, in the workspace and again on the clean checkout of the delivery commit, each run making MAX_RECORDED_REFUSALS + 3 refused requests.
-    const unrecorded = 2 * (MAX_RECORDED_REFUSALS + 3) - MAX_RECORDED_REFUSALS;
-    expect(refused.filter((e) => /further refused request/.test(e))).toEqual([expect.stringMatching(new RegExp(`^egress-refused:${unrecorded} further refused request\\(s\\)`))]);
-  });
 });
