@@ -351,10 +351,10 @@ describe("synthetic complete DX journey (mocked provider/engine, no paid calls)"
       checks: [{
         criterion: "subtraction", entry: "calc.py",
         cases: [
-          { argv: ["5", "2"], before: "7\\n", expected: "3\\n" },
-          { argv: ["8", "3"], before: "11\\n", expected: "5\\n" },
+          { argv: ["5", "2"], before: "7\n", expected: "3\n" },
+          { argv: ["8", "3"], before: "11\n", expected: "5\n" },
         ],
-        property: { reference: "import sys\\nprint(int(sys.argv[1]) - int(sys.argv[2]))\\n", args: [{ int: [-1000, 1000] }, { int: [-1000, 1000] }], count: 8 },
+        property: { reference: "import sys\nprint(int(sys.argv[1]) - int(sys.argv[2]))\n", args: [{ int: [-1000, 1000] }, { int: [-1000, 1000] }], count: 8 },
       }],
     };
     const initial = {
@@ -375,14 +375,14 @@ describe("synthetic complete DX journey (mocked provider/engine, no paid calls)"
     };
     let capturedFirst: Record<string, unknown> | undefined;
     let capturedResume: Record<string, unknown> | undefined;
-    let saved = initial;
+    let saved: Record<string, unknown> = initial;
     mkdirSync(runDir);
     writeFileSync(join(dir, "scope.json"), JSON.stringify(scope));
     writeFileSync(join(dir, "run.json"), JSON.stringify({
       version: 1, repo: "./public-synthetic-repo", task, sourceScope: "./scope.json",
       model: "mock/scripted", maxRepairs: 2,
       budget: { maxCostUsd: 0.50, pricing: { inputPer1M: 0.1, outputPer1M: 0.4 } },
-      runsDir: dir, push: false,
+      runsDir: dir, push: true, pr: true,
     }));
     try {
       engine.runAutonomousTask.mockImplementationOnce(async (options: Record<string, unknown>) => {
@@ -396,13 +396,13 @@ describe("synthetic complete DX journey (mocked provider/engine, no paid calls)"
           ["coding", "failed", "mocked interruption", undefined],
         ] as const) onEvent({ at: "2026-12-22T00:01:00Z", phase, type, message, ...(role ? { role } : {}) });
         writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
-        writeFileSync(join(runDir, "events.jsonl"), "mocked provider event receipt\\n");
+        writeFileSync(join(runDir, "events.jsonl"), "mocked provider event receipt\n");
         return { state: saved, reportPath: join(runDir, "report.md") };
       });
       expect(await runRunCommand(["--config", join(dir, "run.json")])).toBe(1);
       expect(capturedFirst?.sourceScope).toMatchObject({ baseCommit: scope.baseCommit });
       expect(capturedFirst?.budget).toMatchObject({ maxCostUsd: 0.50 });
-      expect(String(log.mock.calls.flat().join("\\n"))).toContain("repair attempt 1/2");
+      expect(String(log.mock.calls.flat().join("\n"))).toContain("repair attempt 1/2");
       log.mockClear();
       expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
       expect(String(log.mock.lastCall?.[0])).toContain("remaining run cap: $0.3750");
@@ -424,13 +424,13 @@ describe("synthetic complete DX journey (mocked provider/engine, no paid calls)"
           failureReason: undefined,
         };
         writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
-        writeFileSync(join(runDir, "report.md"), "MOCK REVIEW/DELIVERY ONLY; NO ACTUAL PUSH\\n");
+        writeFileSync(join(runDir, "report.md"), "MOCK REVIEW/DELIVERY ONLY; NO ACTUAL PUSH\n");
         return { state: saved, reportPath: join(runDir, "report.md") };
       });
       expect(await runRunCommand(["--resume", id, "--runs-dir", dir, "--source-scope", join(dir, "scope.json"),
         "--max-cost-usd", "0.5", "--price-input", "0.1", "--price-output", "0.4"])).toBe(0);
       expect(capturedResume).toMatchObject({ runId: id, runsRoot: dir, sourceScope: scope, budget: { maxCostUsd: 0.50 } });
-      expect(String(log.mock.calls.flat().join("\\n"))).toContain("Pull request: https://github.com/example/synthetic/pull/1");
+      expect(String(log.mock.calls.flat().join("\n"))).toContain("Pull request: https://github.com/example/synthetic/pull/1");
       log.mockClear();
       expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
       expect(String(log.mock.lastCall?.[0])).toContain("success");
