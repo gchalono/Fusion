@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { behaviorCommand, validateBehaviorEntry } from "../behavior-runtime.js";
+import { behaviorCommand, requiresBehaviorNodeRuntime, validateBehaviorEntry } from "../behavior-runtime.js";
 import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
@@ -42,6 +42,20 @@ describe("operator-owned executable behavioral checks", () => {
     ["node", "check.mjs;touch /tmp/pwn"],
   ])("refuses unsupported or candidate-controlled entry %s %s", (runtime, entry) => {
     expect(() => validateBehaviorEntry(runtime as any, entry, approved, changes)).toThrow();
+  });
+
+  it("preflights mandatory Node or TS checks before provider spending, including private probes", () => {
+    expect(requiresBehaviorNodeRuntime(undefined)).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "python" }])).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ probe: { runtime: "python" } }])).toBe(false);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "node" }])).toBe(true);
+    expect(requiresBehaviorNodeRuntime([{ runtime: "node-typescript" }])).toBe(true);
+    expect(requiresBehaviorNodeRuntime([
+      { runtime: "python" }, { probe: { runtime: "node-typescript" } },
+    ])).toBe(true);
+    // A private evaluator probe's runtime is authoritative over a legacy
+    // entry default, never chosen by candidate-controlled source.
+    expect(requiresBehaviorNodeRuntime([{ runtime: "python", probe: { runtime: "node" } }])).toBe(true);
   });
 
   it("refuses even an approved check when the candidate is permitted to edit it", () => {
