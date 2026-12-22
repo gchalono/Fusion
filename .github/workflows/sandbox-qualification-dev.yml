@@ -1,0 +1,77 @@
+# Development-only hosted-runner probe; not release qualification.
+name: Sandbox runtime qualification probe
+on:
+  pull_request:
+    branches: [codex/s04-s05-runtime-bridge]
+permissions:
+  contents: read
+jobs:
+  sandbox-qualification-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout pinned successor development test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned workspace
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Check sandbox and cgroup prerequisites
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/sandbox-qualification"
+          {
+            printf 'head=%s\n' "$(git rev-parse HEAD)"
+            printf 'kernel=%s\n' "$(uname -r)"
+            printf 'bwrap=%s\n' "$(command -v bwrap || echo unavailable)"
+            printf 'unshare=%s\n' "$(command -v unshare || echo unavailable)"
+            printf 'userns=%s\n' "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo unavailable)"
+            printf 'cgroup=%s\n' "$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null || echo unavailable)"
+            printf 'cgroup_write=%s\n' "$(test -w /sys/fs/cgroup/cgroup.subtree_control && echo yes || echo no)"
+          } | tee "$RUNNER_TEMP/sandbox-qualification/prerequisites.txt"
+          if unshare -Urn true 2>/dev/null; then echo 'unprivileged_user_network_namespace=available' | tee -a "$RUNNER_TEMP/sandbox-qualification/prerequisites.txt"; else echo 'unprivileged_user_network_namespace=unavailable' | tee -a "$RUNNER_TEMP/sandbox-qualification/prerequisites.txt"; fi
+          if sudo -n unshare -n true 2>/dev/null; then echo 'root_network_namespace=available' | tee -a "$RUNNER_TEMP/sandbox-qualification/prerequisites.txt"; else echo 'root_network_namespace=unavailable' | tee -a "$RUNNER_TEMP/sandbox-qualification/prerequisites.txt"; fi
+      - name: Make bubblewrap available for sandbox self-test
+        run: |
+          set -eu
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y bubblewrap
+          fi
+          bwrap --version
+      - name: Execute real sandbox runtime tests and reject skipped scenarios
+        env:
+          EVIDENCE: ${{ runner.temp }}/sandbox-qualification
+        run: |
+          set -euo pipefail
+          cd packages/engine
+          set +e
+          pnpm exec vitest run --project engine-default src/autonomous-run/__tests__/sandbox-runtime.test.ts --reporter=json --outputFile="$EVIDENCE/vitest.json" > "$EVIDENCE/vitest-stdout.txt" 2>&1
+          rc=$?
+          set -e
+          cat "$EVIDENCE/vitest-stdout.txt"
+          python3 - "$EVIDENCE" "$rc" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]);rc=int(sys.argv[2])
+          d=json.loads((p/'vitest.json').read_text()) if (p/'vitest.json').is_file() else {}
+          suites=d.get('testResults',[])
+          cases=[a for s in suites for a in s.get('assertionResults',[])]
+          passed=sum(a.get('status')=='passed' for a in cases)
+          pending=sum(a.get('status') in ('pending','skipped','todo') for a in cases)
+          failed=sum(a.get('status')=='failed' for a in cases)
+          r={'schema':'fusion-sandbox-hosted-dev-v1','sourceHead':p.joinpath('prerequisites.txt').read_text().splitlines()[0],
+             'passed':passed,'skipped':pending,'failed':failed,'vitestExit':rc,
+             'allPreviouslySkippedExecuted':pending==0 and failed==0 and passed>=13 and rc==0,
+             'officialQualification':False,'protectedAcceptance':False,'paidInferenceUsd':0}
+          (p/'receipt.json').write_text(json.dumps(r,indent=2,sort_keys=True)+'\n')
+          print(json.dumps(r,sort_keys=True))
+          if not r['allPreviouslySkippedExecuted']:sys.exit(1)
+          PY
+      - name: Archive development diagnostic
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sandbox-qualification-dev-${{ github.sha }}
+          path: ${{ runner.temp }}/sandbox-qualification/
+          retention-days: 7
+          if-no-files-found: error
