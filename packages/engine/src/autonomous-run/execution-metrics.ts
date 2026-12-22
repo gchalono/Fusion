@@ -29,7 +29,7 @@ export interface MetricsState {
   durationMs?: number;
   usage: Record<ExecutionRole, UsageCounters>;
   turns?: TurnMetric[];
-  verifications: Array<{ passed: boolean; durationMs: number }>;
+  verifications: Array<{ passed: boolean; durationMs: number; iteration?: number }>;
   reviews: Array<{ verdict: string }>;
   budget?: { committedUsd: number; pendingUsd: number; reservations: number; settled: number; refused: number; abandoned?: number; abandonedUsd?: number; overruns?: number; overrunUsd?: number };
   compactions?: Partial<Record<ExecutionRole, number>>;
@@ -123,7 +123,11 @@ export function executionMetrics(state: MetricsState) {
     verification: {
       runs: state.verifications.length,
       failed: state.verifications.filter((v) => !v.passed).length,
-      repairsAttempted: Math.max(0, state.verifications.length - 1),
+      // Iteration resets for each verify/repair cycle; a new review round's
+      // initial verification must not count as a repair. Legacy records with
+      // missing iteration are explicitly unknown rather than guessed.
+      repairsAttempted: state.verifications.every((v) => Number.isSafeInteger(v.iteration) && (v.iteration ?? -1) >= 0)
+        ? state.verifications.filter((v) => (v.iteration ?? 0) > 0).length : null,
     },
     review: {
       rounds: state.reviews.length,
