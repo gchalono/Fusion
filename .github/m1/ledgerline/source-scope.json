@@ -1,0 +1,21 @@
+{
+  "task": "# M1 application specification (proposed by Merlin R-P1, pending operator/Claude-1/C confirmation)\n\nStatus: PROPOSED in Issue #23 comment 7964508567 because `fusion/production/m1/`\ndid not exist and Workstream C owns the assignment. Tests in this directory are\nderived from this spec alone. If Claude-1/C finalize a different spec, tests must\nbe re-derived from that spec before the run; acceptance must not be weakened to\nfit a candidate.\n\n## Ledgerline expense API\n- Node >=20, standard library only, no external dependencies. Multi-file app in\n  the pinned candidate repo (proposed base: `gchalono/test-app` empty root\n  `a8257eec7`, or C's seeded base \u2014 pin exact SHA in the run receipt).\n- `npm start` serves HTTP on `PORT` (default 3000). State persists to `DATA_FILE`\n  env path (default `./data.json`), atomic writes, restart durability.\n- `GET /health` -> 200 `{status:\"ok\"}`. `GET /` -> HTML naming the app with a form.\n- `POST /api/register {email,password}` -> 201; duplicate 409; invalid email or\n  password <8 chars 400. Passwords salted-hashed, never returned.\n- `POST /api/login` -> 200 `{token}` (>=32 chars); wrong credentials 401.\n- Bearer auth on all `/api/expenses*`; missing/forged token 401.\n- Create expense `{amountCents positive integer, category 1-50 chars, date real\n  YYYY-MM-DD, note? <=500}` -> 201 with server id. Float/zero/negative/string\n  cents, impossible dates, oversized fields -> 400.\n- List own expenses only; `category`, `from`, `to`, `limit`, `offset`; sorted\n  date-desc. Get/patch/delete own by id; another user's id -> 404 for all three\n  (no existence leak). Delete -> 204, then 404.\n- `GET /api/expenses/summary?month=YYYY-MM` -> own `totalCents`, `count`,\n  `byCategory`; bad month 400.\n- Malformed JSON 400; body >64KB 413; unknown route 404; errors JSON\n  `{error:{code,message}}`.\n- Parallel creates: unique ids, no lost writes. README documents run/config.\n",
+  "baseCommit": "a8257eec7f306e452f62bc7308f5143e72ab4f46",
+  "baseFiles": [],
+  "changes": {
+    "package.json": "A",
+    "README.md": "A",
+    "server.js": "A",
+    "src/app.js": "A",
+    "src/router.js": "A",
+    "src/http.js": "A",
+    "src/store.js": "A",
+    "src/auth.js": "A",
+    "src/validation.js": "A",
+    "src/expenses.js": "A",
+    "src/summary.js": "A",
+    "public/index.html": "A",
+    "test/api.test.js": "A",
+    "test/store.test.js": "A"
+  }
+}

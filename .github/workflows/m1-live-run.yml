@@ -1,0 +1,492 @@
+# FNXC:M1LiveRun 2026-12-22-19:40:
+# Operator direction (2026-12-22): enable the M1 live autonomous coding run of the pinned Artifex production candidate on a free GitHub-hosted runner.
+# The installed CLI built from the exact candidate SHA runs the public Ledgerline specification against gchalono/test-app under the qualified bwrap sandbox, opens a verified draft PR, and records complete receipts.
+# Requirements encoded here:
+# - Manual dispatch only; no push/pull_request/schedule trigger; free ubuntu-24.04 runners only.
+# - Credentials (OPENAI_API_KEY, M1_TEST_APP_TOKEN) live only in the protected `m1-live` environment, reach only the controller step, never the build job, never the candidate sandbox (sandboxEnv allowlist, bwrap empty root, private pid/net namespaces), never argv, logs, env dumps or artifacts.
+# - Merlin's independent acceptance materials are never fetched: this workflow has no credential for private repositories, and the delivery token is checked to be unable to read them.
+# - Spending: operator-authorized internal $4 reservation ceiling. The controller reserves every request at full request bytes (tokens <= bytes) at the highest input/cached/cache-write rate plus the capped completion tokens (reasoning included), and refuses any request whose reservation would exceed the remaining budget, before sending it.
+# - No automatic paid reruns: live mode refuses a re-run attempt (run_attempt != 1) and refuses when an earlier live run reached the billable step, unless the operator names that run in supersede_run_id.
+# - Validate mode performs every non-billable check (build, install, sandbox, pins, credential presence and scope, model metadata, zero-spend controller refusal) and never sends a model request.
+name: M1 live autonomous run
+run-name: M1 ${{ inputs.mode }} ${{ inputs.candidate_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "validate (no model requests) or live (billable, at most USD 4)"
+        type: choice
+        options: [validate, live]
+        default: validate
+      candidate_sha:
+        description: "Exact Artifex candidate commit (40 hex), reachable from claude/production-successor"
+        required: true
+      candidate_tree:
+        description: "Expected tree of candidate_sha (40 hex)"
+        required: true
+      source_scope_sha256:
+        description: "sha256 of .github/m1/ledgerline/source-scope.json as approved by Workstream C"
+        required: true
+      confirm:
+        description: "live only: type SPEND-AT-MOST-4-USD-ONCE"
+        required: false
+        default: ""
+      supersede_run_id:
+        description: "live only: id of the earlier live run that reached the billable step, if the operator authorizes another"
+        required: false
+        default: ""
+      interrupt_after_minutes:
+        description: "Checkpoint demonstration: interrupt the run after N minutes (0 = never) and resume it under the same ledger"
+        required: false
+        default: "0"
+permissions: {}
+concurrency:
+  group: m1-live-run
+  cancel-in-progress: false
+env:
+  # Reviewed constants; deliberately not dispatch inputs.
+  CANDIDATE_BRANCH: claude/production-successor
+  SPEC_SHA256: a64f2f3e0695fc97ea90d1de288a3a3739ed26acef9c247acca38f619a95b6d7
+  TEST_APP: gchalono/test-app
+  TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+  ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+  MODEL: openai/gpt-5.4-mini-2026-03-17
+  # OpenAI standard list prices, USD per 1M tokens (developers.openai.com/api/docs/pricing, read 2026-12-22).
+  PRICE_INPUT: "0.75"
+  PRICE_CACHED: "0.075"
+  PRICE_OUTPUT: "4.50"
+  MAX_COST_USD: "4"
+  MAX_OUTPUT_TOKENS: "12000"
+  MAX_DURATION_MINUTES: "80"
+  NODE_VERSION: v22.24.0
+  LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+jobs:
+  preflight:
+    name: Preflight (inputs, pins, rerun guard)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Validate inputs (passed through env only)
+        env:
+          MODE: ${{ inputs.mode }}
+          IN_SHA: ${{ inputs.candidate_sha }}
+          IN_TREE: ${{ inputs.candidate_tree }}
+          IN_SCOPE: ${{ inputs.source_scope_sha256 }}
+          IN_CONFIRM: ${{ inputs.confirm }}
+          IN_SUPERSEDE: ${{ inputs.supersede_run_id }}
+          IN_INTERRUPT: ${{ inputs.interrupt_after_minutes }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF: ${{ github.ref }}
+        run: |
+          set -eu
+          [[ "$MODE" == validate || "$MODE" == live ]] || { echo "::error::mode"; exit 1; }
+          [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_sha must be 40 lowercase hex"; exit 1; }
+          [[ "$IN_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be 40 lowercase hex"; exit 1; }
+          [[ "$IN_SCOPE" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::source_scope_sha256 must be 64 lowercase hex"; exit 1; }
+          [[ -z "$IN_SUPERSEDE" || "$IN_SUPERSEDE" =~ ^[0-9]{1,20}$ ]] || { echo "::error::supersede_run_id"; exit 1; }
+          [[ "$IN_INTERRUPT" =~ ^[0-9]{1,2}$ ]] && (( IN_INTERRUPT <= 60 )) || { echo "::error::interrupt_after_minutes 0..60"; exit 1; }
+          [[ "$REF" == refs/heads/main ]] || { echo "::error::dispatch from main only (the m1-live environment is restricted to main)"; exit 1; }
+          if [[ "$MODE" == live ]]; then
+            [[ "$IN_CONFIRM" == "$LIVE_CONFIRMATION" ]] || { echo "::error::live mode requires confirm=$LIVE_CONFIRMATION"; exit 1; }
+            [[ "$RUN_ATTEMPT" == 1 ]] || { echo "::error::re-running a live run is refused; dispatch a new run with supersede_run_id"; exit 1; }
+          fi
+      - name: Refuse a second billable run without explicit supersession
+        if: ${{ inputs.mode == 'live' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          IN_SUPERSEDE: ${{ inputs.supersede_run_id }}
+        run: |
+          set -euo pipefail
+          # A run counts as billable once its "Run installed fn (billable)" step started.
+          gh api "repos/$REPO/actions/workflows/m1-live-run.yml/runs?per_page=100" --paginate \
+            --jq '.workflow_runs[] | select(.display_title | startswith("M1 live ")) | .id' > live-runs.txt
+          : > billable.txt
+          while read -r id; do
+            [[ "$id" == "$RUN_ID" ]] && continue
+            started="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=50" --jq '[.jobs[].steps[]? | select(.name == "Run installed fn (billable)") | select(.status != "queued" and .conclusion != "skipped")] | length')"
+            [[ "$started" -gt 0 ]] && echo "$id" >> billable.txt
+          done < live-runs.txt
+          echo "earlier billable live runs: $(tr '\n' ' ' < billable.txt)"
+          latest="$(sort -n billable.txt | tail -n 1)"
+          if [[ -n "$latest" && "$IN_SUPERSEDE" != "$latest" ]]; then
+            echo "::error::live run $latest already reached the billable step; only an operator-chosen supersede_run_id=$latest authorizes another"; exit 1
+          fi
+      - name: Checkout workflow inputs (spec and scope at the dispatched main commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/m1
+          path: m1-inputs
+      - name: Verify public spec and operator source scope pins
+        env:
+          IN_SCOPE: ${{ inputs.source_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          d=m1-inputs/.github/m1/ledgerline
+          echo "$SPEC_SHA256  $d/SPEC.md" | sha256sum -c -
+          test -f "$d/source-scope.json" || { echo "::error::Workstream C has not committed .github/m1/ledgerline/source-scope.json"; exit 1; }
+          echo "$IN_SCOPE  $d/source-scope.json" | sha256sum -c -
+          python3 -I - "$d" "$TEST_APP_BASE" <<'PY'
+          import json, pathlib, sys
+          d = pathlib.Path(sys.argv[1]); base = sys.argv[2]
+          spec = (d / "SPEC.md").read_text(encoding="utf-8")
+          scope = json.loads((d / "source-scope.json").read_text(encoding="utf-8"))
+          problems = []
+          if scope.get("task") != spec: problems.append("scope.task is not the exact SPEC.md text (fn run --task-file)")
+          if scope.get("baseCommit") != base: problems.append("scope.baseCommit is not the pinned test-app base")
+          if scope.get("baseFiles") != []: problems.append("the pinned base is an empty tree, so baseFiles must be []")
+          changes = scope.get("changes") or {}
+          if not changes or any(v != "A" for v in changes.values()): problems.append("changes must be a non-empty map of additions")
+          for p in problems: print("::error::" + p)
+          if problems: sys.exit(1)
+          print(f"scope ok: {len(changes)} permitted additions; checks: {len(scope.get('checks') or [])}")
+          PY
+      - name: Verify candidate identity
+        env:
+          IN_SHA: ${{ inputs.candidate_sha }}
+          IN_TREE: ${{ inputs.candidate_tree }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git init -q cand && cd cand
+          git fetch -q --filter=blob:none "https://github.com/$REPO.git" "+refs/heads/$CANDIDATE_BRANCH:refs/remotes/origin/candidate"
+          git fetch -q --filter=blob:none --depth=1 "https://github.com/$REPO.git" "$IN_SHA"
+          test "$(git rev-parse "$IN_SHA^{tree}")" = "$IN_TREE"
+          git merge-base --is-ancestor "$IN_SHA" origin/candidate || { echo "::error::candidate is not on $CANDIDATE_BRANCH"; exit 1; }
+          test "$(git ls-remote "https://github.com/$TEST_APP.git" refs/heads/main | cut -f1)" = "$TEST_APP_BASE"
+
+  build:
+    name: Build and pack candidate (no secrets)
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tgz_sha256: ${{ steps.pack.outputs.tgz_sha256 }}
+    env:
+      FUSION_CLI_FULL_PACKAGE: "1"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: true
+      - name: Exact source identity
+        env:
+          IN_SHA: ${{ inputs.candidate_sha }}
+          IN_TREE: ${{ inputs.candidate_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$IN_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$IN_TREE"
+          git lfs install --local
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build, pack, check clean build stamp
+        id: pack
+        run: |
+          set -euo pipefail
+          pnpm build
+          pnpm --filter @runfusion/fusion pack --pack-destination "$RUNNER_TEMP/pkg"
+          tgz="$(find "$RUNNER_TEMP/pkg" -maxdepth 1 -name 'runfusion-fusion-*.tgz' -type f)"
+          test "$(printf '%s\n' "$tgz" | wc -l)" -eq 1
+          mv "$tgz" "$RUNNER_TEMP/pkg/candidate.tgz"
+          test -z "$(git status --porcelain)"
+          echo "tgz_sha256=$(sha256sum "$RUNNER_TEMP/pkg/candidate.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-candidate-tgz-${{ inputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pkg/candidate.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  m1-run:
+    name: M1 ${{ inputs.mode }} (protected environment)
+    needs: [preflight, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    # Secrets exist only here. The environment must require the operator's approval and allow only the main branch.
+    environment: m1-live
+    permissions:
+      contents: read
+    env:
+      EV: ${{ runner.temp }}/m1-evidence
+      PREFIX: ${{ runner.temp }}/fusion-installed
+      RUNS: ${{ runner.temp }}/m1-runs
+    steps:
+      - name: Refuse re-run attempts of a live run
+        if: ${{ inputs.mode == 'live' && github.run_attempt != 1 }}
+        run: |
+          echo "::error::re-running a live run is refused"; exit 1
+      - name: Install Node from nodejs.org (sha256-verified)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p "$EV" "$RUNNER_TEMP/node-dl" && cd "$RUNNER_TEMP/node-dl"
+          f="node-$NODE_VERSION-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/$f"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+          grep " $f\$" SHASUMS256.txt | sha256sum -c -
+          sudo mkdir -p /opt/fusion-node && sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$f"
+          test "$(/opt/fusion-node/bin/node --version)" = "$NODE_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-candidate-tgz-${{ inputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pkg
+      - name: Install the exact candidate tarball (no secrets in this step)
+        env:
+          TGZ_SHA256: ${{ needs.build.outputs.tgz_sha256 }}
+          IN_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/pkg/candidate.tgz"
+          echo "$TGZ_SHA256  $tgz" | sha256sum -c -
+          export PATH="/opt/fusion-node/bin:$PATH"
+          npm install --global --prefix "$PREFIX" --cache "$RUNNER_TEMP/npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$tgz"
+          fn="$PREFIX/bin/fn"
+          test -x "$fn"
+          { echo "tgz_sha256=$TGZ_SHA256"; echo "which_fn=$fn"; echo "fn_version=$("$fn" --version)"; echo "node=$(node --version)"; } | tee "$EV/install.txt"
+          "$fn" run --help > "$EV/run-help.txt"
+          grep -q -- "--source-scope" "$EV/run-help.txt"
+          npm ls -g --all --json --prefix "$PREFIX" > "$EV/installed-dependencies.json"
+          # The engine build stamp must name the candidate commit and a clean source.
+          python3 -I - "$PREFIX" "$IN_SHA" "$EV/build-stamp.json" <<'PY'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1]) / "lib/node_modules/@runfusion/fusion/dist"
+          stamps = []
+          for f in sorted(root.glob("*.js")):
+              for m in re.finditer(r"ENGINE_BUILD_STAMP_TEXT = (['\"`])((?:\\.|(?!\1).)*)\1", f.read_text(encoding="utf-8", errors="replace")):
+                  raw = m.group(2)
+                  try:
+                      stamps.append(json.loads(json.loads('"' + raw + '"') if m.group(1) == '"' else raw))
+                  except ValueError:
+                      stamps.append(None)
+          pathlib.Path(sys.argv[3]).write_text(json.dumps(stamps, indent=2, sort_keys=True) + "\n")
+          ok = stamps and all(s and s.get("commit") == sys.argv[2] and s.get("engineDirty") is False for s in stamps)
+          print("build stamps:", json.dumps(stamps, sort_keys=True))
+          sys.exit(0 if ok else "engine build stamp does not attest the clean candidate commit")
+          PY
+      - name: Checkout spec and source scope (dispatched main commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/m1
+          path: m1-inputs
+      - name: Re-verify pinned inputs
+        env:
+          IN_SCOPE: ${{ inputs.source_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"
+          echo "$SPEC_SHA256  $d/SPEC.md" | sha256sum -c -
+          echo "$IN_SCOPE  $d/source-scope.json" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/m1-in"
+          cp "$d/SPEC.md" "$d/source-scope.json" "$RUNNER_TEMP/m1-in/"
+          cp "$d/SPEC.md" "$d/source-scope.json" "$EV/"
+      - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+          {
+            echo "apparmor_restrict_unprivileged_userns=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+            if unshare -Urn true 2>/dev/null; then echo raw_unprivileged_userns=allowed; else echo raw_unprivileged_userns=refused; fi
+            echo "delegated_controllers=$(cat /sys/fs/cgroup/fusion-workers/cgroup.subtree_control)"
+          } | tee "$EV/sandbox-host.txt"
+      - name: Verify credentials without exposing them
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.M1_TEST_APP_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          r="$EV/credential-checks.txt"; : > "$r"
+          [[ -n "${OPENAI_API_KEY:-}" ]] || { echo "::error::secret OPENAI_API_KEY is missing from environment m1-live"; exit 1; }
+          [[ -n "${GH_TOKEN:-}" ]] || { echo "::error::secret M1_TEST_APP_TOKEN is missing from environment m1-live"; exit 1; }
+          [[ "$GH_TOKEN" == github_pat_* ]] || { echo "::error::M1_TEST_APP_TOKEN must be a fine-grained personal access token"; exit 1; }
+          echo "secrets present: OPENAI_API_KEY, M1_TEST_APP_TOKEN (fine-grained)" >> "$r"
+          # Model metadata only: not billable. Header via curl config on stdin, never argv.
+          code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o "$RUNNER_TEMP/model.json" -w '%{http_code}' "https://api.openai.com/v1/models/${MODEL#openai/}")"
+          [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
+          python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("id")==sys.argv[2], "model id mismatch"' "$RUNNER_TEMP/model.json" "${MODEL#openai/}"
+          rm -f "$RUNNER_TEMP/model.json"
+          echo "openai: model ${MODEL#openai/} visible to the key (metadata request, not billable)" >> "$r"
+          gh_code() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+          [[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::M1_TEST_APP_TOKEN cannot read $TEST_APP"; exit 1; }
+          for repo in $ACCEPTANCE_REPOS; do
+            c="$(gh_code "repos/$repo")"
+            [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::M1_TEST_APP_TOKEN can read $repo (HTTP $c); scope it to $TEST_APP only"; exit 1; }
+          done
+          echo "github: token reads $TEST_APP and cannot read the private acceptance repositories" >> "$r"
+          # Write permission without creating anything: git push --dry-run authenticates to receive-pack.
+          git init -q "$RUNNER_TEMP/permprobe" && cd "$RUNNER_TEMP/permprobe"
+          git fetch -q --depth=1 "https://github.com/$TEST_APP.git" "$TEST_APP_BASE"
+          GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+            git -c credential.helper= -c 'credential.https://github.com.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+            push --dry-run "https://github.com/$TEST_APP.git" "$TEST_APP_BASE:refs/heads/m1-permission-probe" > /dev/null 2>&1 \
+            || { echo "::error::M1_TEST_APP_TOKEN cannot push to $TEST_APP (Contents: write required)"; exit 1; }
+          echo "github: push authorized to $TEST_APP (dry run, no ref created)" >> "$r"
+          cat "$r"
+      - name: Zero-spend controller check (validate mode, no real key)
+        if: ${{ inputs.mode == 'validate' }}
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          mkdir -p "$RUNNER_TEMP/validate-runs"
+          # A deliberately invalid key and a cap below one request's reservation: the guard must refuse before any request.
+          env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=sk-m1-validation-not-a-key \
+            "$PREFIX/bin/fn" run --repo "$TEST_APP" --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/source-scope.json" \
+            --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
+            --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
+            --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr"
+          rc=$?
+          echo "fn exit $rc"; tail -n 20 "$EV/validate-run.stderr"
+          python3 -I - "$RUNNER_TEMP/validate-ledger.json" "$rc" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1]); rc = int(sys.argv[2])
+          ledger = json.loads(p.read_text()) if p.is_file() else {}
+          text = json.dumps(ledger)
+          print("ledger:", text[:2000])
+          if rc == 0: sys.exit("controller ran to completion with a sub-request cap; the guard did not refuse")
+          PY
+          grep -qi "budget\|reservation\|spending" "$EV/validate-run.stderr" "$EV/validate-run.json" || { echo "::error::non-zero exit was not a spending refusal"; exit 1; }
+          echo "validate: controller refused before any model request" | tee "$EV/validate.txt"
+      - name: Run installed fn (billable)
+        if: ${{ inputs.mode == 'live' }}
+        timeout-minutes: 95
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.M1_TEST_APP_TOKEN }}
+          INTERRUPT: ${{ inputs.interrupt_after_minutes }}
+        run: |
+          set -uo pipefail
+          umask 077
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          # Delivery pushes use the operator's global git config; the helper reads GH_TOKEN from the controller environment, so no token is written to disk.
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          mkdir -p "$RUNS"
+          # Controller environment: an allowlist built by unsetting, so no secret ever appears in argv or /proc/*/cmdline.
+          controller() {
+            (
+              for v in $(compgen -e); do
+                case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN|FUSION_RUNS_DIR) ;; *) unset "$v" 2>/dev/null ;; esac
+              done
+              export PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" LANG=C.UTF-8 FUSION_RUNS_DIR="$RUNS"
+              exec "$@"
+            )
+          }
+          common=(--source-scope "$RUNNER_TEMP/m1-in/source-scope.json" --runs-dir "$RUNS" --json)
+          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --model "$MODEL"
+                 --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"
+                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT"
+                 --max-output-tokens "$MAX_OUTPUT_TOKENS" --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
+          if [[ "$INTERRUPT" -gt 0 ]]; then
+            controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
+            rc=$?; echo "first segment exit $rc" | tee "$EV/run-segments.txt"
+            id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
+            if [[ "$rc" == 124 && -n "$id" ]]; then
+              echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"
+              controller "$PREFIX/bin/fn" run --resume "$id" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
+              rc=$?; echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
+            fi
+          else
+            controller "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
+            rc=$?; echo "single segment exit $rc" | tee "$EV/run-segments.txt"
+          fi
+          tail -n 40 "$EV"/run-*.stderr || true
+          echo "$rc" > "$EV/fn-exit-code"
+          exit 0
+      - name: Collect receipts and verify delivery
+        if: ${{ always() && inputs.mode == 'live' }}
+        env:
+          GH_TOKEN: ${{ secrets.M1_TEST_APP_TOKEN }}
+          IN_SHA: ${{ inputs.candidate_sha }}
+          IN_TREE: ${{ inputs.candidate_tree }}
+          TGZ_SHA256: ${{ needs.build.outputs.tgz_sha256 }}
+          SCOPE_SHA256: ${{ inputs.source_scope_sha256 }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          umask 077
+          cp -R "$RUNS" "$EV/runs" 2>/dev/null || true
+          id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2)"
+          [[ -n "$id" ]] && "$PREFIX/bin/fn" run status "$id" --runs-dir "$RUNS" --json > "$EV/run-status.json" 2>&1 || true
+          python3 -I - "$EV" "$id" <<'PY'
+          import json, os, pathlib, subprocess, sys
+          ev = pathlib.Path(sys.argv[1]); run_id = sys.argv[2]
+          def load(p):
+              try: return json.loads(p.read_text())
+              except Exception: return None
+          status = load(ev / "run-status.json") or {}
+          ledger = load(ev / "runs/ledger.json")
+          pr_url = status.get("prUrl")
+          receipt = {
+            "schema": "fusion-m1-live-receipt-v1", "workflowRun": os.environ["RUN_URL"],
+            "candidate": {"sha": os.environ["IN_SHA"], "tree": os.environ["IN_TREE"], "tarballSha256": os.environ["TGZ_SHA256"]},
+            "installed": (ev / "install.txt").read_text() if (ev / "install.txt").is_file() else None,
+            "buildStamps": load(ev / "build-stamp.json"),
+            "spec": {"path": ".github/m1/ledgerline/SPEC.md", "sha256": os.environ["SPEC_SHA256"]},
+            "sourceScopeSha256": os.environ["SCOPE_SHA256"],
+            "testApp": {"repo": os.environ["TEST_APP"], "base": os.environ["TEST_APP_BASE"]},
+            "model": os.environ["MODEL"], "prices": {"input": os.environ["PRICE_INPUT"], "cached": os.environ["PRICE_CACHED"], "output": os.environ["PRICE_OUTPUT"]},
+            "ceilingUsd": os.environ["MAX_COST_USD"], "ceilingKind": "internal controller reservation ceiling (operator-authorized); not a provider-enforced limit",
+            "runId": run_id or None, "fnExitCode": (ev / "fn-exit-code").read_text().strip() if (ev / "fn-exit-code").is_file() else None,
+            "phase": status.get("phase"), "outcome": status.get("outcome"), "deliveredCommit": status.get("commit"), "ledger": ledger, "pullRequestUrl": pr_url,
+            "acceptance": "not run here: Merlin's independent suite runs separately, credential-free, against the delivered PR head",
+            "modelRecordings": "run directory as written by the controller; see runs/",
+          }
+          (ev / "m1-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          print(json.dumps({k: receipt[k] for k in ("runId", "fnExitCode", "phase", "outcome", "deliveredCommit", "pullRequestUrl")}, sort_keys=True))
+          PY
+          url="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pullRequestUrl") or "")' "$EV/m1-receipt.json")"
+          if [[ "$url" =~ ^https://github\.com/gchalono/test-app/pull/([0-9]+)$ ]]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$TEST_APP/pulls/${BASH_REMATCH[1]}" \
+              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"]},sort_keys=True))' \
+              | tee "$EV/pull-request.json"
+          fi
+      - name: Refuse to publish evidence containing a credential
+        if: always()
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.M1_TEST_APP_TOKEN }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$EV"
+          pats="$RUNNER_TEMP/.pats"; umask 077
+          { [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true
+          hit=0
+          if [[ -s "$pats" ]] && grep -rqlF -f "$pats" "$EV"; then hit=1; fi
+          if grep -rqlE '(sk-(proj-)?[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[opsu]_[A-Za-z0-9]{30,})' "$EV"; then hit=1; fi
+          rm -f "$pats"
+          if [[ "$hit" == 1 ]]; then
+            rm -rf "$EV"; mkdir -p "$EV"; echo "evidence withheld: a credential-shaped value was found" > "$EV/WITHHELD"
+            echo "::error::credential-shaped content found in evidence; evidence withheld"; exit 1
+          fi
+          echo "evidence scan: no credential values or credential-shaped strings"
+      - name: Upload M1 evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-${{ inputs.mode }}-evidence-${{ inputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-evidence/
+          retention-days: 30
+          if-no-files-found: error
