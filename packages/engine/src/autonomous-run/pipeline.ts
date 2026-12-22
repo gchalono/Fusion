@@ -550,7 +550,11 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   if (next.plan) {
     for (const id of alternative.violates) {
       const criterion = next.plan.acceptanceCriteria[id - 1];
-      if (criterion !== undefined) next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+      if (criterion !== undefined) {
+        next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+        if (next.requirements) next.requirements = next.requirements.map(r => r.reviewIndex === id
+          ? { ...r, criterion: next.plan!.acceptanceCriteria[id - 1]! } : r);
+      }
     }
   }
   next.task = `${next.task}\n\n${decisionAmendment(report, decision)}`;
@@ -2094,7 +2098,7 @@ class AutonomousRun {
     const authoritative = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
     const reviewable = criteria.slice(0, end);
     try {
-      if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative);
+      if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));
       else if (reviewable.length !== authoritative.length || authoritative.some((c,i) => reviewable[i] !== c))
         throw new Error("legacy criteria do not match operator checks");
     } catch (error) {
