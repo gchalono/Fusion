@@ -231,7 +231,7 @@ describe("browser broker", () => {
     const session: BrowserSandbox = {
       async startApp() { return { url: URL_, port: 4555, output: "" }; },
       async appOutput() { return ""; },
-      async health(url) { return { ok: url === URL_, faults: url === URL_ ? {} : { resolution: 1 }, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; },
+      async health(url) { const faults: Record<string, number> = url === URL_ ? {} : { resolution: 1 }; return { ok: url === URL_, faults, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; },
       async agentBrowser(args) { calls.push(args); return { exit, output: `ran ${args.join(" ")}` }; },
       async stop() {},
     };
@@ -305,7 +305,7 @@ describe("browser broker", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const calls: string[][] = [];
-    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async appOutput() { return ""; }, async health(url) { return { ok: url === URL_, faults: {}, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
+    const session: BrowserSandbox = { async startApp() { return { url: URL_, port: 1, output: "" }; }, async appOutput() { return ""; }, async health(url) { const faults: Record<string, number> = url === URL_ ? {} : { resolution: 1 }; return { ok: url === URL_, faults, ...(url === URL_ ? {} : { error: "unexpected URL" }) }; }, async agentBrowser(args) { calls.push(args); await gate; return { exit: 0, output: "" }; }, async stop() {} };
     const inbox = join(dir, "inbox");
     const outbox = join(dir, "outbox");
     const broker = await startBrowserBroker({ ...base, sandbox: session, inboxDir: inbox, outboxDir: outbox });
