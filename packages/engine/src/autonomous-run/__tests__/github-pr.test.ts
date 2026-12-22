@@ -58,6 +58,7 @@ describe.skipIf(!hasJq)("pull request creation and recovery report what GitHub r
     dir = mkdtempSync(join(tmpdir(), "fusion-fake-gh-"));
     writeFileSync(join(dir, "gh"), `#!/bin/bash
 printf '%s\\0' "$@" > "${dir}/args"
+cat > "${dir}/request.json"
 expr=""; prev=""
 for a in "$@"; do [ "$prev" = "--jq" ] && expr="$a"; prev="$a"; done
 [ -n "$FAKE_GH_EXIT" ] && { echo "boom" >&2; exit "$FAKE_GH_EXIT"; }
@@ -85,8 +86,21 @@ jq -c "$expr" "${dir}/response.json"
     writeFileSync(join(dir, "response.json"), JSON.stringify(pr()));
     const info = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body: "b", draft: true }, dir);
     expect(info).toEqual({ url: "https://github.com/acme/app/pull/7", headSha: COMMIT, headRepo: "acme/app", headRef: "fusion/run-1", baseRepo: "acme/app", baseRef: "main", draft: true, state: "open", merged: false });
-    expect(args()).toEqual(expect.arrayContaining(["repos/acme/app/pulls", "head=fusion/run-1", "base=main", "draft=true"]));
+    expect(args()).toEqual(expect.arrayContaining(["repos/acme/app/pulls", "--input", "-", "--method", "POST"]));
+    expect(args().some((arg) => arg.includes("body=") || arg.includes("title="))).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8"))).toEqual({ title: "t", head: "fusion/run-1", base: "main", body: "b", draft: true });
     expect(pullRequestMismatch(info, EXPECTED)).toEqual([]);
+  });
+
+  it("does not put a large or sensitive report on argv and does not hit the Linux per-argument cap", async () => {
+    writeFileSync(join(dir, "response.json"), JSON.stringify(pr()));
+    const secret = "sensitive operator assignment";
+    const body = secret + "x".repeat(260_000);
+    const result = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body, draft: true }, dir);
+    expect(result.headSha).toBe(COMMIT);
+    expect(args().join(" ")).not.toContain(secret);
+    expect(args().join(" ")).not.toContain("x".repeat(300));
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8")).body).toBe(body);
   });
 
   it("a pull request GitHub opened differently is reported as drift, not accepted by its URL", async () => {
