@@ -2146,7 +2146,7 @@ class AutonomousRun {
     if (!installCommand) return undefined;
     return operatorEnvironments({
       root: join(this.runDir, "operator-env"), installCommand,
-      nodeRuntime: this.options.sourceScope?.checks?.some(check => check.runtime === "node" || check.runtime === "node-typescript") === true,
+      nodeRuntime: this.options.sourceScope?.checks?.some(check => ["node", "node-typescript"].includes(check.probe?.runtime ?? check.runtime ?? "")) === true,
       env: untrustedChildEnv({ filter: this.egress, home: this.childHome }),
       hide: [this.runDir], sandbox: this.sandbox,
       timeoutMs: () => this.clampToDeadline(15 * 60_000),
