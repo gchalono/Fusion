@@ -588,6 +588,32 @@ export default tseslint.config(
     },
   },
 
+  // FNXC:Lint 2026-12-21-10:09:
+  // Eval harness scripts (evals, .mjs) are Node ESM programs; declare their runtime globals instead of disabling rules.
+  // Archived live-run audit scripts (docs/live-runs, .js) are CommonJS Playwright programs kept byte-identical as run evidence: Node globals plus the browser globals used inside page.evaluate callbacks.
+  // evals/planning-collector/native-runner.mts is pinned by SHA-256 in evals/controlled-coding/blocker-resolution-observations.json, so it is not edited; its two type-strictness rules are waived for that file only.
+  {
+    files: ["evals/**/*.mjs"],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      globals: { process: "readonly", console: "readonly", setTimeout: "readonly", clearTimeout: "readonly", setInterval: "readonly", clearInterval: "readonly", Buffer: "readonly", URL: "readonly", globalThis: "readonly" },
+    },
+  },
+  {
+    files: ["docs/live-runs/**/*.js"],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "commonjs",
+      globals: { require: "readonly", module: "readonly", process: "readonly", console: "readonly", document: "readonly" },
+    },
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  {
+    files: ["evals/planning-collector/native-runner.mts"],
+    rules: { "@typescript-eslint/no-explicit-any": "off", "@typescript-eslint/no-unused-vars": "off" },
+  },
+
   // ─────────────────────────────────────────────────────────────
   // DASHBOARD TEST FILES — relaxed rules for vitest test code
   //

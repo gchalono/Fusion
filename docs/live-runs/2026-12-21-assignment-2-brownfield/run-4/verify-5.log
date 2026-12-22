@@ -1,0 +1,12 @@
+$ python -m unittest discover -s tests
+..Budget set: FOOD 10.00
+Budget deleted.
+...Added expense 1: 1.25 [food] 2024-01-01
+........Added expense 1: 1.00 [other] 2026-12-21
+.......
+----------------------------------------------------------------------
+Ran 20 tests in 0.039s
+
+OK
+
+exit=0 timedOut=false

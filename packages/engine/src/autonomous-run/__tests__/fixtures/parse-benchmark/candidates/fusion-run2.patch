@@ -1,0 +1,76 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..f55ae63 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,6 +622,7 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
++        trailing_aligned_fill = None
+         for part in PARSE_RE.split(self._format):
+             if not part:
+                 continue
+@@ -632,9 +633,27 @@ class Parser(object):
+             elif part[0] == "{" and part[-1] == "}":
+                 # this will be a braces-delimited field to handle
+                 e.append(self._handle_field(part))
++                field_format = part[1:-1].partition(":")[2]
++                if field_format:
++                    alignment = extract_format(field_format, self._extra_types)
++                    if not alignment.get("type") and alignment.get("align") == "<":
++                        trailing_aligned_fill = alignment.get("fill") or " "
++                    else:
++                        trailing_aligned_fill = None
++                else:
++                    trailing_aligned_fill = None
+             else:
+-                # just some text to match
+-                e.append(REGEX_SAFETY.sub(self._regex_replace, part))
++                # A trailing aligned field consumes its fill possessively.
++                # Match an adjacent literal fill by asserting it was consumed.
++                if trailing_aligned_fill and part.startswith(trailing_aligned_fill):
++                    part = "(?<=%s)%s" % (
++                        re.escape(trailing_aligned_fill),
++                        REGEX_SAFETY.sub(self._regex_replace, part[len(trailing_aligned_fill):]),
++                    )
++                else:
++                    part = REGEX_SAFETY.sub(self._regex_replace, part)
++                e.append(part)
++                trailing_aligned_fill = None
+         return "".join(e)
+ 
+     def _to_group_name(self, field):
+@@ -845,6 +864,12 @@ class Parser(object):
+         align = format["align"]
+         fill = format["fill"]
+ 
++        if align == "<" and not type:
++            # Consume the value greedily through its last non-fill character;
++            # padding can then be consumed once instead of retried per character.
++            fill_character = re.escape(fill or " ")
++            s = r"(?:.+[^%s]|.)" % fill_character
++
+         # handle some numeric-specific things like fill and sign
+         if is_numeric:
+             # prefix with something (align "=" trumps zero)
+@@ -880,11 +905,17 @@ class Parser(object):
+ 
+         # align "=" has been handled
+         if align == "<":
+-            s = "%s%s*" % (s, fill)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            # Possessive trailing padding avoids repartitioning with the lazy value.
++            s = "%s%s" % (s, padding)
+         elif align == ">":
+-            s = "%s*%s" % (fill, s)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            # Possessive padding avoids repartitioning long fill runs against
++            # the lazy untyped value on failed matches.
++            s = "%s%s" % (padding, s)
+         elif align == "^":
+-            s = "%s*%s%s*" % (fill, s, fill)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            s = "%s%s%s*" % (padding, s, fill)
+ 
+         return s
+ 

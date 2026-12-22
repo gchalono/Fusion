@@ -108,6 +108,8 @@ export interface AgentRuntimeOptions {
   systemPromptLayers?: SystemPromptLayers;
   /** Tool set to use: "coding" for full tools, "readonly" for read-only access */
   tools?: "coding" | "readonly";
+  /** Exact built-in tool allowlist for security-sensitive sessions. */
+  toolsAllowlist?: string[];
   /** Additional custom tools to merge with the base toolset */
   customTools?: ToolDefinition[];
   /**

@@ -1,0 +1,26 @@
+{
+  "title": "Handle out-of-range time conversions",
+  "summary": "Both failures originate in `_date_and_delta`: it constructs a date by adding or subtracting the input duration from the current datetime, and `_abs_timedelta` repeats date arithmetic to make negative durations positive. Those operations overflow for otherwise valid large durations or datetimes. Update the shared conversion logic to compute timedelta magnitudes directly and let `naturaltime` and `precisedelta` format durations without requiring an in-range date, then add regression coverage in the existing time tests.",
+  "steps": [
+    "Inspect the remaining `naturaltime` and `precisedelta` implementation to preserve their existing tense, rounding, localization, and formatting behavior while avoiding date arithmetic for duration-only formatting.",
+    "Refactor `_date_and_delta` and/or its callers so an out-of-range datetime can still produce a duration and a large negative timedelta can be made positive without constructing an intermediate datetime.",
+    "Add regression tests in `tests/test_time.py` for `naturaltime(datetime(9999, 12, 31))`, `naturaltime(timedelta(days=-800_000))`, and `precisedelta(timedelta(days=-800_000))`, checking readable year-based output.",
+    "Run the relevant time tests and the full test suite."
+  ],
+  "files": [
+    "src/humanize/time.py",
+    "tests/test_time.py"
+  ],
+  "verifyCommand": "python3 -m pytest -q",
+  "installCommand": "python3 -m pip install -e '.[tests]'",
+  "acceptanceCriteria": [
+    "`naturaltime(datetime.datetime(9999, 12, 31))` returns a human-readable future-relative string instead of raising `OverflowError`.",
+    "`naturaltime(datetime.timedelta(days=-800_000))` returns a human-readable future-relative string instead of raising `OverflowError`.",
+    "`precisedelta(datetime.timedelta(days=-800_000))` returns a readable year/month/day-style string instead of raising `OverflowError`.",
+    "Regression tests for all three reported reproductions are present in the existing test suite and assert the returned strings.",
+    "Existing time formatting behavior and the full test suite remain passing.",
+    "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+    "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+  ],
+  "raw": "```json\n{\n  \"title\": \"Handle out-of-range time conversions\",\n  \"summary\": \"Both failures originate in `_date_and_delta`: it constructs a date by adding or subtracting the input duration from the current datetime, and `_abs_timedelta` repeats date arithmetic to make negative durations positive. Those operations overflow for otherwise valid large durations or datetimes. Update the shared conversion logic to compute timedelta magnitudes directly and let `naturaltime` and `precisedelta` format durations without requiring an in-range date, then add regression coverage in the existing time tests.\",\n  \"steps\": [\n    \"Inspect the remaining `naturaltime` and `precisedelta` implementation to preserve their existing tense, rounding, localization, and formatting behavior while avoiding date arithmetic for duration-only formatting.\",\n    \"Refactor `_date_and_delta` and/or its callers so an out-of-range datetime can still produce a duration and a large negative timedelta can be made positive without constructing an intermediate datetime.\",\n    \"Add regression tests in `tests/test_time.py` for `naturaltime(datetime(9999, 12, 31))`, `naturaltime(timedelta(days=-800_000))`, and `precisedelta(timedelta(days=-800_000))`, checking readable year-based output.\",\n    \"Run the relevant time tests and the full test suite.\"\n  ],\n  \"files\": [\n    \"src/humanize/time.py\",\n    \"tests/test_time.py\"\n  ],\n  \"acceptanceCriteria\": [\n    \"`naturaltime(datetime.datetime(9999, 12, 31))` returns a human-readable future-relative string instead of raising `OverflowError`.\",\n    \"`naturaltime(datetime.timedelta(days=-800_000))` returns a human-readable future-relative string instead of raising `OverflowError`.\",\n    \"`precisedelta(datetime.timedelta(days=-800_000))` returns a readable year/month/day-style string instead of raising `OverflowError`.\",\n    \"Regression tests for all three reported reproductions are present in the existing test suite and assert the returned strings.\",\n    \"Existing time formatting behavior and the full test suite remain passing.\"\n  ],\n  \"verifyCommand\": \"python3 -m pytest -q\",\n  \"installCommand\": \"python3 -m pip install -e '.[tests]'\"\n}\n```"
+}

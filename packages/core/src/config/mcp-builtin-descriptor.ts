@@ -2,7 +2,7 @@ import type { McpServersSettings } from "../types.js";
 
 export const FUSION_MEMORY_MCP_SERVER_NAME = "fusion-memory";
 export const FUSION_MEMORY_MCP_LABEL = "Fusion memory";
-export const FUSION_MEMORY_MCP_TOOL_IDS = ["graph_query", "graph_neighbors", "graph_shortest_path", "recall_search", "recall_append"] as const;
+export const FUSION_MEMORY_MCP_TOOL_IDS = ["graph_query", "graph_neighbors", "graph_shortest_path", "graph_repository_context", "recall_search", "recall_append"] as const;
 export const FUSION_MEMORY_MCP_DESCRIPTION = "Built-in Fusion knowledge graph and durable recall tools.";
 export function isBuiltInMcpServerName(name: string): boolean { return name === FUSION_MEMORY_MCP_SERVER_NAME; }
 

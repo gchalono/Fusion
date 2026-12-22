@@ -1,0 +1,119 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..b44fe6d 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -861,6 +861,24 @@ class Parser(object):
+         if not fill:
+             fill = " "
+ 
++        # An untyped field without width or precision is an unrestricted
++        # wildcard. Keep fill characters out of the boundary where alignment
++        # adds padding so that padding and field content cannot overlap during
++        # backtracking. Preserve the opposite boundary as field content.
++        if (
++            not type
++            and not format.get("width")
++            and not format.get("precision")
++            and align in ("<", ">", "^")
++        ):
++            fill_class = re.escape(fill)
++            if align == ">":
++                s = r"[^%s].*?" % fill_class
++            elif align == "<":
++                s = r".*?[^%s]" % fill_class
++            else:
++                s = r"[^%s](?:.*?[^%s])?" % (fill_class, fill_class)
++
+         # Place into a group now - this captures the value we want to keep.
+         # Everything else from now is just padding to be stripped off
+         if wrap:
+diff --git a/tests/test_bugs.py b/tests/test_bugs.py
+index 5711585..8aa704c 100644
+--- a/tests/test_bugs.py
++++ b/tests/test_bugs.py
+@@ -3,6 +3,7 @@ import sys
+ from copy import deepcopy
+ from datetime import datetime
+ from datetime import time
++from time import perf_counter
+ 
+ import pytest
+ 
+@@ -141,6 +142,61 @@ def test_unused_left_alignment_bug():
+     assert r[0] == "foo"
+ 
+ 
++@pytest.mark.parametrize(
++    "format, text",
++    [
++        ("spam {:^} spam", "spam " + " " * 10000 + "x"),
++        ("with {:>} herring", "with " + " " * 10000 + "x"),
++        ("{:<} world", "hello" + " " * 10000 + "x"),
++    ],
++)
++def test_untyped_alignment_mismatch_with_long_padding_is_fast(format, text):
++    started = perf_counter()
++    result = parse.parse(format, text)
++    elapsed = perf_counter() - started
++
++    assert result is None
++    assert elapsed < 1
++
++
++def test_untyped_aligned_values_keep_padding_stripped():
++    cases = [
++        ("{:^}", "  hello world  ", "hello world"),
++        ("{:>}", "  hello world", "hello world"),
++        ("{:<}", "hello world  ", "hello world"),
++        ("{:^5}", "  hello world  ", "hello world"),
++        ("{:_^}", "__hello world__", "hello world"),
++        ("{:>5}", "    x", "    x"),
++        ("{:>2.4}", "  x", " x"),
++    ]
++    for format, text, expected in cases:
++        result = parse.parse(format, text)
++        assert result is not None
++        assert result[0] == expected
++
++
++def test_untyped_alignment_preserves_fill_characters_on_content_side():
++    cases = [
++        ("{:>}!", "a !", "a "),
++        ("{:<}!", " a!", " a"),
++        ("{:_>}!", "a_!", "a_"),
++        ("{:_<}!", "_a!", "_a"),
++    ]
++    for format, text, expected in cases:
++        result = parse.parse(format, text)
++        assert result is not None
++        assert result[0] == expected
++
++        # These APIs share the same generated field expression; preserve the
++        # same significant fill characters when searching as well as parsing.
++        searched = parse.search(format, text)
++        assert searched is not None
++        assert searched[0] == expected
++        found = list(parse.findall(format, text))
++        assert len(found) == 1
++        assert found[0][0] == expected
++
++
+ def test_match_trailing_newline():
+     r = parse.parse("{}", "test\n")
+     assert r[0] == "test\n"
+diff --git a/tests/test_pattern.py b/tests/test_pattern.py
+index 039ebde..3f90172 100644
+--- a/tests/test_pattern.py
++++ b/tests/test_pattern.py
+@@ -40,8 +40,9 @@ def test_numbered():
+ 
+ 
+ def test_bird():
+-    # skip some trailing whitespace
+-    _test_expression("{:>}", r" *(.+?)")
++    # Only the padding-side boundary excludes the fill character. The other
++    # boundary remains field content, avoiding ambiguity without losing spaces.
++    _test_expression("{:>}", r" *([^\ ].*?)")
+ 
+ 
+ def test_format_variety():

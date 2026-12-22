@@ -1,0 +1,90 @@
+{
+  "ceilingUsd": 2,
+  "runs": {
+    "probe-1": {
+      "committedUsd": 0.008324100000000001,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:03.879Z"
+    },
+    "probe-2": {
+      "committedUsd": 0.008324100000000001,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:30.925Z"
+    },
+    "probe-3": {
+      "committedUsd": 0.0027743000000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:45.799Z"
+    },
+    "probe-4": {
+      "committedUsd": 0.0027743000000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:19:33.635Z"
+    },
+    "probe-5": {
+      "committedUsd": 0.0018043000000000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:23:30.742Z"
+    },
+    "20261220-232629-build-a-python-command-l-a20f": {
+      "committedUsd": 0.008062995000000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:27:32.764Z"
+    },
+    "20261220-233025-build-a-python-command-l-fe1d": {
+      "committedUsd": 0.004456685,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:31:04.502Z"
+    },
+    "20261220-233947-extend-the-existing-expe-0f93": {
+      "committedUsd": 0.015370880000000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:41:29.570Z"
+    },
+    "20261220-234505-extend-the-existing-expe-b55e": {
+      "committedUsd": 0.017839815,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:46:53.548Z"
+    },
+    "20261220-235123-extend-the-existing-expe-d531": {
+      "committedUsd": 0.025582415000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:53:36.961Z"
+    },
+    "20261220-235626-extend-the-existing-expe-d28b": {
+      "committedUsd": 0.043426050000000015,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:00:19.889Z"
+    },
+    "20261221-000201-extend-the-existing-expe-e636": {
+      "committedUsd": 0.018833215000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:04:11.096Z"
+    },
+    "20261221-000631-extend-this-expense-trac-47a4": {
+      "committedUsd": 0.025548234999999992,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:09:18.443Z"
+    },
+    "20261221-001140-bug-report-from-a-user-o-c506": {
+      "committedUsd": 0.01057021,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:12:45.584Z"
+    },
+    "20261221-001832-bug-report-from-a-user-o-c686": {
+      "committedUsd": 0.023378965,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:21:22.589Z"
+    },
+    "20261221-003209-bug-report-from-a-user-o-fce0": {
+      "committedUsd": 0.04827936500000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:35:16.341Z"
+    },
+    "20261221-003700-bug-report-from-a-user-o-6577": {
+      "committedUsd": 0.08691985499999999,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-21T00:46:52.310Z"
+    }
+  }
+}

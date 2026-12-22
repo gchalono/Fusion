@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "runId": "20261221-001140-bug-report-from-a-user-o-c506",
+  "runDir": "/home/user/fusion-live/runs/20261221-001140-bug-report-from-a-user-o-c506",
+  "task": "Bug report (from a user of this library):\n\n`naturaltime` and `precisedelta` crash with `OverflowError` for dates/durations far in the future instead of returning a human-readable string.\n\nReproduction (Python 3.13):\n\n    >>> import datetime as dt, humanize\n    >>> humanize.naturaltime(dt.datetime(9999, 12, 31))\n    OverflowError: date value out of range\n    >>> humanize.naturaltime(dt.timedelta(days=-800_000))\n    OverflowError: date value out of range\n    >>> humanize.precisedelta(dt.timedelta(days=-800_000))\n    OverflowError: date value out of range\n\nExpected: the same kind of output these functions already give for smaller values (e.g. \"N years from now\" for naturaltime, and a \"N years, M months and D days\" style string for precisedelta).\n\nPlease investigate the root cause, fix it in the library, and add regression tests to the existing test suite. Keep the existing test suite passing and follow the project's conventions. Install the package and its test dependencies yourself (the project declares them as the `tests` optional dependency group).",
+  "repo": "/home/user/fusion-live/a4/humanize-fork.git",
+  "createdAt": "2026-12-21T00:11:40.018Z",
+  "updatedAt": "2026-12-21T00:12:45.736Z",
+  "phase": "done",
+  "completedPhases": [
+    "preparing",
+    "planning",
+    "coding",
+    "reviewing",
+    "committing",
+    "delivering"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 5745,
+      "outputTail": "[... 6042 earlier characters omitted ...]\nm.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m [ 98%]\n\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m                                                         [100%]\u001b[0m\n\n\u001b[33m-------------------------------------------------------------------------------------------- benchmark: 15 tests ---------------------------------------------------------------------------------------------\u001b[0m\nName (time in ns)            Min                     Max                  Mean                StdDev                Median                 IQR            Outliers  OPS (Kops/s)            Rounds  Iterations\n\u001b[33m--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\u001b[0m\ntest_natural_list   \u001b[32m\u001b[1m    245.6000 (1.0)    \u001b[0m\u001b[32m\u001b[1m   10,836.6750 (1.0)    \u001b[0m\u001b[32m\u001b[1m    267.7436 (1.0)    \u001b[0m\u001b[32m\u001b[1m     77.7605 (1.0)    \u001b[0m\u001b[32m\u001b[1m    258.8000 (1.0)    \u001b[0m\u001b[32m\u001b[1m    4.2000 (1.0)    \u001b[0m 1980;6445\u001b[32m\u001b[1m    3,734.9165 (1.0)    \u001b[0m   93520          40\ntest_clamp          \u001b[1m    298.9996 (1.22)   \u001b[0m\u001b[1m   98,132.9999 (9.06)   \u001b[0m\u001b[1m    342.8466 (1.28)   \u001b[0m\u001b[1m    420.9069 (5.41)   \u001b[0m\u001b[1m    326.0002 (1.26)   \u001b[0m\u001b[1m   26.0002 (6.19)   \u001b[0m  292;5082\u001b[1m    2,916.7560 (0.78)   \u001b[0m  186082           1\ntest_apnumber       \u001b[1m    464.0001 (1.89)   \u001b[0m\u001b[1m   80,479.9997 (7.43)   \u001b[0m\u001b[1m    542.6254 (2.03)   \u001b[0m\u001b[1m    519.3616 (6.68)   \u001b[0m\u001b[1m    520.0000 (2.01)   \u001b[0m\u001b[1m   43.0005 (10.24)  \u001b[0m  459;7225\u001b[1m    1,842.8919 (0.49)   \u001b[0m  176617           1\ntest_ordinal        \u001b[1m    558.0000 (2.27)   \u001b[0m\u001b[1m  130,371.0001 (12.03)  \u001b[0m\u001b[1m    658.5071 (2.46)   \u001b[0m\u001b[1m    689.1891 (8.86)   \u001b[0m\u001b[1m    631.9997 (2.44)   \u001b[0m\u001b[1m   46.9995 (11.19)  \u001b[0m  261;4634\u001b[1m    1,518.5866 (0.41)   \u001b[0m  104505           1\ntest_scientific     \u001b[1m    675.0001 (2.75)   \u001b[0m\u001b[1m  118,024.0001 (10.89)  \u001b[0m\u001b[1m    802.8211 (3.00)   \u001b[0m\u001b[1m    814.7334 (10.48)  \u001b[0m\u001b[1m    754.9997 (2.92)   \u001b[0m\u001b[1m   49.9999 (11.90)  \u001b[0m  711;3484\u001b[1m    1,245.6076 (0.33)   \u001b[0m   64525           1\ntest_metric         \u001b[1m    773.0000 (3.15)   \u001b[0m\u001b[1m  128,862.0001 (11.89)  \u001b[0m\u001b[1m    912.8859 (3.41)   \u001b[0m\u001b[1m    854.5780 (10.99)  \u001b[0m\u001b[1m    864.0000 (3.34)   \u001b[0m\u001b[1m   54.9994 (13.10)  \u001b[0m  629;2497\u001b[1m    1,095.4272 (0.29)   \u001b[0m   54476           1\ntest_intcomma       \u001b[1m    824.9999 (3.36)   \u001b[0m\u001b[1m  183,427.0001 (16.93)  \u001b[0m\u001b[1m    941.6125 (3.52)   \u001b[0m\u001b[1m    979.3027 (12.59)  \u001b[0m\u001b[1m    904.0000 (3.49)   \u001b[0m\u001b[1m   47.0000 (11.19)  \u001b[0m  339;4190\u001b[1m    1,062.0080 (0.28)   \u001b[0m   99050           1\ntest_naturalday     \u001b[1m  1,027.0001 (4.18)   \u001b[0m\u001b[1m  117,857.0001 (10.88)  \u001b[0m\u001b[1m  1,277.2260 (4.77)   \u001b[0m\u001b[1m    812.7963 (10.45)  \u001b[0m\u001b[1m  1,218.9998 (4.71)   \u001b[0m\u001b[1m   82.9996 (19.76)  \u001b[0m 1241;5119\u001b[1m      782.9468 (0.21)   \u001b[0m  100919           1\ntest_naturalsize    \u001b[1m  1,046.9998 (4.26)   \u001b[0m\u001b[31m\u001b[1m  302,703.0002 (27.93)  \u001b[0m\u001b[1m  1,278.0966 (4.77)   \u001b[0m\u001b[1m  1,723.0380 (22.16)  \u001b[0m\u001b[1m  1,198.0001 (4.63)   \u001b[0m\u001b[1m   93.9999 (22.38)  \u001b[0m  347;3050\u001b[1m      782.4135 (0.21)   \u001b[0m   46828           1\ntest_naturaldelta   \u001b[1m  1,049.0003 (4.27)   \u001b[0m\u001b[1m   32,552.0000 (3.00)   \u001b[0m\u001b[1m  1,287.1744 (4.81)   \u001b[0m\u001b[1m    767.7481 (9.87)   \u001b[0m\u001b[1m  1,235.0001 (4.77)   \u001b[0m\u001b[1m   85.0005 (20.24)  \u001b[0m  279;2386\u001b[1m      776.8955 (0.21)   \u001b[0m   52818           1\ntest_intword        \u001b[1m  1,256.9999 (5.12)   \u001b[0m\u001b[1m  103,860.0003 (9.58)   \u001b[0m\u001b[1m  1,479.1115 (5.52)   \u001b[0m\u001b[1m    937.8665 (12.06)  \u001b[0m\u001b[1m  1,401.0002 (5.41)   \u001b[0m\u001b[1m   95.9999 (22.86)  \u001b[0m  579;3459\u001b[1m      676.0815 (0.18)   \u001b[0m   46465           1\ntest_fractional     \u001b[1m  1,318.0002 (5.37)   \u001b[0m\u001b[1m   26,759.9999 (2.47)   \u001b[0m\u001b[1m  1,516.8307 (5.67)   \u001b[0m\u001b[1m    759.2052 (9.76)   \u001b[0m\u001b[1m  1,466.9999 (5.67)   \u001b[0m\u001b[1m   88.0000 (20.95)  \u001b[0m    54;465\u001b[1m      659.2694 (0.18)   \u001b[0m   12257           1\ntest_naturaldate    \u001b[1m  2,325.0000 (9.47)   \u001b[0m\u001b[1m   65,915.0001 (6.08)   \u001b[0m\u001b[1m  2,699.0577 (10.08)  \u001b[0m\u001b[1m  1,183.3613 (15.22)  \u001b[0m\u001b[1m  2,590.9999 (10.01)  \u001b[0m\u001b[1m  135.9999 (32.38)  \u001b[0m  525;2508\u001b[1m      370.4997 (0.10)   \u001b[0m   42937           1\ntest_naturaltime    \u001b[1m  2,476.9997 (10.09)  \u001b[0m\u001b[1m   99,148.0001 (9.15)   \u001b[0m\u001b[1m  2,928.6902 (10.94)  \u001b[0m\u001b[1m  1,280.8874 (16.47)  \u001b[0m\u001b[1m  2,818.9997 (10.89)  \u001b[0m\u001b[1m  152.9997 (36.43)  \u001b[0m  279;1639\u001b[1m      341.4496 (0.09)   \u001b[0m   34086           1\ntest_precisedelta   \u001b[31m\u001b[1m  7,835.9999 (31.91)  \u001b[0m\u001b[1m   55,550.0001 (5.13)   \u001b[0m\u001b[31m\u001b[1m  9,318.7589 (34.80)  \u001b[0m\u001b[31m\u001b[1m  2,445.3196 (31.45)  \u001b[0m\u001b[31m\u001b[1m  8,962.9998 (34.63)  \u001b[0m\u001b[31m\u001b[1m  671.9997 (160.00) \u001b[0m   324;506\u001b[31m\u001b[1m      107.3104 (0.03)   \u001b[0m   12844           1\n\u001b[33m--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\u001b[0m\n\nLegend:\n  Outliers: 1 Standard Deviation from Mean; 1.5 IQR (InterQuartile Range) from 1st Quartile and 3rd Quartile.\n  OPS: Operations Per Second, computed as 1 / Mean\n\u001b[32m\u001b[32m\u001b[1m746 passed\u001b[0m, \u001b[33m134 skipped\u001b[0m\u001b[32m in 4.49s\u001b[0m\u001b[0m\n"
+    }
+  ],
+  "reviews": [
+    {
+      "round": 1,
+      "verdict": "approve",
+      "summary": "The change fixes the reported overflow paths while preserving readable, correctly-tense output for large values. The added regression tests assert exact results for all three reproductions, and the reported full-suite run passed.",
+      "issues": [],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`naturaltime` now derives datetime tense from the input date and formats its delta without requiring an in-range constructed date. Running `python -c` probes returned `'7,978 years from now'` for `datetime(9999, 12, 31)`; the new frozen-time test asserts `'7,995 years from now'`."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`_date_and_delta` catches overflow when representing a timedelta as a datetime, and `naturaltime` determines timedelta tense from its sign. A runtime probe returned `'2,192 years from now'` for `timedelta(days=-800_000)`."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`_abs_timedelta` now uses direct timedelta negation rather than datetime arithmetic. A runtime probe returned `'2,191 years, 9 months and 10 days'` for `timedelta(days=-800_000)`."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`tests/test_time.py::test_naturaltime_large_future_values` and `test_precisedelta_large_negative_timedelta` assert exact returned strings for all three reproductions."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "The supplied verification reports `746 passed, 134 skipped`. Additional runtime probes confirmed outputs at timedelta bounds and preserved the expected past tense for a large positive timedelta."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "Each new regression test asserts the observable output string; the diff adds tests without deleting or weakening existing tests."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "The fix is confined to `src/humanize/time.py` and `tests/test_time.py`, follows the existing helper/public-function organization, and keeps business logic in the library."
+        }
+      ]
+    }
+  ],
+  "filesChanged": [
+    "src/humanize/time.py",
+    "tests/test_time.py"
+  ],
+  "usage": {
+    "planner": {
+      "inputTokens": 23461,
+      "cachedInputTokens": 13323,
+      "cacheWriteTokens": 10129,
+      "outputTokens": 591,
+      "costUsd": 0.001695755,
+      "modelCalls": 3,
+      "toolCalls": 3
+    },
+    "coder": {
+      "inputTokens": 173884,
+      "cachedInputTokens": 140343,
+      "cacheWriteTokens": 33505,
+      "outputTokens": 1648,
+      "costUsd": 0.006419154999999999,
+      "modelCalls": 12,
+      "toolCalls": 13
+    },
+    "reviewer": {
+      "inputTokens": 56560,
+      "cachedInputTokens": 45745,
+      "cacheWriteTokens": 10794,
+      "outputTokens": 1293,
+      "costUsd": 0.0024552999999999997,
+      "modelCalls": 7,
+      "toolCalls": 6
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.4,
+    "committedUsd": 0.01057021,
+    "pendingUsd": 0,
+    "reservations": 22,
+    "settled": 22,
+    "refused": 0,
+    "priorLedgerUsd": 0.18312139000000005,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261221-001140-bug-report-from-a-user-o-c506/repo",
+    "repo": "/home/user/fusion-live/a4/humanize-fork.git",
+    "baseBranch": "main",
+    "branch": "fusion/fix-far-future-overflow",
+    "remoteWasEmpty": false,
+    "baseCommit": "d16e6352c9785c5ab86de0133222bd22e89b0db2"
+  },
+  "inspection": {
+    "fileCount": 89,
+    "isEmpty": false,
+    "languages": {
+      "md": 12,
+      "yml": 15,
+      "json": 1,
+      "gitignore": 1,
+      "yaml": 2,
+      "css": 1,
+      "txt": 2,
+      "(none)": 1,
+      "toml": 1,
+      "sh": 2,
+      "py": 13,
+      "po": 36,
+      "typed": 1,
+      "ini": 1
+    },
+    "detectedVerifyCommand": "python3 -m pytest -q"
+  },
+  "plan": {
+    "title": "Handle out-of-range time conversions",
+    "summary": "Both failures originate in `_date_and_delta`: it constructs a date by adding or subtracting the input duration from the current datetime, and `_abs_timedelta` repeats date arithmetic to make negative durations positive. Those operations overflow for otherwise valid large durations or datetimes. Update the shared conversion logic to compute timedelta magnitudes directly and let `naturaltime` and `precisedelta` format durations without requiring an in-range date, then add regression coverage in the existing time tests.",
+    "steps": [
+      "Inspect the remaining `naturaltime` and `precisedelta` implementation to preserve their existing tense, rounding, localization, and formatting behavior while avoiding date arithmetic for duration-only formatting.",
+      "Refactor `_date_and_delta` and/or its callers so an out-of-range datetime can still produce a duration and a large negative timedelta can be made positive without constructing an intermediate datetime.",
+      "Add regression tests in `tests/test_time.py` for `naturaltime(datetime(9999, 12, 31))`, `naturaltime(timedelta(days=-800_000))`, and `precisedelta(timedelta(days=-800_000))`, checking readable year-based output.",
+      "Run the relevant time tests and the full test suite."
+    ],
+    "files": [
+      "src/humanize/time.py",
+      "tests/test_time.py"
+    ],
+    "verifyCommand": "python3 -m pytest -q",
+    "installCommand": "python3 -m pip install -e '.[tests]'",
+    "acceptanceCriteria": [
+      "`naturaltime(datetime.datetime(9999, 12, 31))` returns a human-readable future-relative string instead of raising `OverflowError`.",
+      "`naturaltime(datetime.timedelta(days=-800_000))` returns a human-readable future-relative string instead of raising `OverflowError`.",
+      "`precisedelta(datetime.timedelta(days=-800_000))` returns a readable year/month/day-style string instead of raising `OverflowError`.",
+      "Regression tests for all three reported reproductions are present in the existing test suite and assert the returned strings.",
+      "Existing time formatting behavior and the full test suite remain passing.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+    ],
+    "raw": "```json\n{\n  \"title\": \"Handle out-of-range time conversions\",\n  \"summary\": \"Both failures originate in `_date_and_delta`: it constructs a date by adding or subtracting the input duration from the current datetime, and `_abs_timedelta` repeats date arithmetic to make negative durations positive. Those operations overflow for otherwise valid large durations or datetimes. Update the shared conversion logic to compute timedelta magnitudes directly and let `naturaltime` and `precisedelta` format durations without requiring an in-range date, then add regression coverage in the existing time tests.\",\n  \"steps\": [\n    \"Inspect the remaining `naturaltime` and `precisedelta` implementation to preserve their existing tense, rounding, localization, and formatting behavior while avoiding date arithmetic for duration-only formatting.\",\n    \"Refactor `_date_and_delta` and/or its callers so an out-of-range datetime can still produce a duration and a large negative timedelta can be made positive without constructing an intermediate datetime.\",\n    \"Add regression tests in `tests/test_time.py` for `naturaltime(datetime(9999, 12, 31))`, `naturaltime(timedelta(days=-800_000))`, and `precisedelta(timedelta(days=-800_000))`, checking readable year-based output.\",\n    \"Run the relevant time tests and the full test suite.\"\n  ],\n  \"files\": [\n    \"src/humanize/time.py\",\n    \"tests/test_time.py\"\n  ],\n  \"acceptanceCriteria\": [\n    \"`naturaltime(datetime.datetime(9999, 12, 31))` returns a human-readable future-relative string instead of raising `OverflowError`.\",\n    \"`naturaltime(datetime.timedelta(days=-800_000))` returns a human-readable future-relative string instead of raising `OverflowError`.\",\n    \"`precisedelta(datetime.timedelta(days=-800_000))` returns a readable year/month/day-style string instead of raising `OverflowError`.\",\n    \"Regression tests for all three reported reproductions are present in the existing test suite and assert the returned strings.\",\n    \"Existing time formatting behavior and the full test suite remain passing.\"\n  ],\n  \"verifyCommand\": \"python3 -m pytest -q\",\n  \"installCommand\": \"python3 -m pip install -e '.[tests]'\"\n}\n```"
+  },
+  "verifyCommand": "python3 -m pytest -q",
+  "installCommand": "python3 -m pip install -e '.[tests]'",
+  "coderStatus": {
+    "status": "done"
+  },
+  "commit": "01e7f45278c597095400b0a41bf91bd0f8c7b491",
+  "pushed": true,
+  "outcome": "success",
+  "durationMs": 65718
+}

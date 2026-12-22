@@ -53,3 +53,15 @@ The tab queries capped node pages (200 nodes), node edges (200 per direction), a
 The HTTP surface is `GET /api/knowledge/graph/status`, `/nodes`, `/node`, `/neighbors`, and `/path`, plus `POST /api/knowledge/graph/build`. Missing artifacts are a recoverable status state; query endpoints report them as 404 rather than silently returning empty results.
 
 Dashboard shortest paths use a bounded undirected BFS, not the core unbounded helper. The default is six hops, the maximum is ten hops, and at most 20,000 nodes are expanded. Results are `found`, exhaustive `not-found`, or `limit-reached`; the latter has `truncated: true` and is intentionally distinct from no path. Unknown node IDs return 404. Whole-graph force-directed/canvas rendering remains an explicit non-goal.
+
+## Task-specific repository context
+
+Run **after** building the graph for the current checkout:
+
+```sh
+fn knowledge-graph context --query "checkout tax calculation" --scope packages/core/src --max-files 12 --max-bytes 5000
+```
+
+Repeat `--scope` for additional repo-relative files/directories; `--scope .` explicitly selects all indexed files. Repeat `--seed` for required indexed starting files inside that scope. The command emits JSON containing ranked file paths, exported symbol names and line anchors, qualified reasons, and extracted relative-import neighbors, with an exact UTF-8 JSON byte cap (excluding the trailing newline). Only in-scope file nodes participate in ranking and two-hop traversal. Inferred semantic relations are excluded. If seeds cannot fit, the command refuses instead of dropping them. `omittedFiles` counts relevant candidates excluded by the output budgets, not all repository files.
+
+This read-only graph query is an advisory context map, not a source-code bundle or authorization to edit. Rebuild the graph in the actual task worktree after source changes; the CLI validates artifact shape but does not prove freshness. The graph's existing support for relative TypeScript/TSX imports and exported symbols still applies; module aliases, non-exported symbols, dynamic imports and other languages are not guaranteed. No model or embedding service is called. The built-in fusion-memory MCP server also exposes graph_repository_context for on-demand use in agent sessions. See [MCP tools](./mcp.md). Automatic prompt injection and acceptance-test integration remain separate follow-up work.

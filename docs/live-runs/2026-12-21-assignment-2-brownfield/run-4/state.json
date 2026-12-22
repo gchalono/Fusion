@@ -1,0 +1,583 @@
+{
+  "version": 1,
+  "runId": "20261220-235626-extend-the-existing-expe-d28b",
+  "runDir": "/home/user/fusion-live/runs/20261220-235626-extend-the-existing-expe-d28b",
+  "task": "Extend the existing expense tracker in this repository. Read the current code, tests and README first; preserve all existing commands and behavior except where this assignment explicitly changes it.\n\n1. Integer-cent money: store amounts as integer cents (e.g. \"amount_cents\": 1250) instead of floats, and do all arithmetic in integer cents. Accept user input like 12, 12.5, 12.50; reject more than two decimal places, non-positive, non-numeric, NaN and infinite values. Display amounts with exactly two decimals.\n2. Backward-compatible migration: data files written by the current version (float \"amount\" field) must keep loading without user action and must be rewritten in the new format on the next write. Converting floats to cents must round correctly (e.g. 0.1 + 0.2 style artifacts, 19.99 -> 1999). Mixed or unknown formats must produce a clear error, not a traceback.\n3. Case-insensitive categories: categories that differ only by case are the same category everywhere (list filtering, summaries, budgets, import). Keep and display the first-seen spelling of a category.\n4. Per-category monthly budgets: `budget set <category> <amount>` (same monthly limit every month), `budget list`, and `budget delete <category>`. Persist budgets in the same JSON data file. The monthly `summary` must show, per category, the spent amount, the budget (if any) and the remaining or overspent amount.\n5. CSV export: `export <file.csv>` writes all expenses with a header row (id,date,amount,category,description); amounts in decimal form with two decimals. Properly quote commas, quotes and newlines.\n6. CSV import: `import <file.csv>` reads the same columns (id optional/ignored; new ids are assigned). Validate every row; if any row is invalid, import nothing and report every invalid row with its line number (header is line 1) and the reason, with a non-zero exit code.\n7. Atomic writes: every write of the data file must be atomic (write to a temporary file in the same directory, flush and fsync, then os.replace), so a crash mid-write can never leave a truncated or corrupt data file.\n8. Comprehensive regression tests: keep the existing tests passing unless they assert behavior this assignment changes (then update them). Add tests for cents parsing/formatting, migration of an old-format file, case-insensitive categories, budgets, CSV export/import round-trip, line-numbered import errors, and atomic writes (e.g. a simulated failure during write leaves the original file intact).\n9. Update README.md to document the new commands, the new data format and the migration behavior.\n\nUse only the Python standard library. Tests must run with `python -m unittest discover -s tests`.",
+  "repo": "https://github.com/gchalono/test-app",
+  "createdAt": "2026-12-20T23:56:26.975Z",
+  "updatedAt": "2026-12-21T00:00:20.013Z",
+  "phase": "done",
+  "completedPhases": [
+    "preparing",
+    "planning",
+    "coding",
+    "reviewing",
+    "committing"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 421,
+      "outputTail": "...Added expense 1: 1.25 [food] 2024-01-01\n..........\n----------------------------------------------------------------------\nRan 13 tests in 0.020s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 430,
+      "outputTail": "..Budget set: FOOD 10.00\nBudget deleted.\n..Added expense 1: 1.25 [food] 2024-01-01\n.....Added expense 1: 1.00 [other] 2026-12-20\n.......\n----------------------------------------------------------------------\nRan 16 tests in 0.028s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 431,
+      "outputTail": "..Budget set: FOOD 10.00\nBudget deleted.\n..Added expense 1: 1.25 [food] 2024-01-01\n......Added expense 1: 1.00 [other] 2026-12-20\n.......\n----------------------------------------------------------------------\nRan 17 tests in 0.041s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 536,
+      "outputTail": "..Budget set: FOOD 10.00\nBudget deleted.\n...Added expense 1: 1.25 [food] 2024-01-01\n.......Added expense 1: 1.00 [other] 2026-12-20\n.......\n----------------------------------------------------------------------\nRan 19 tests in 0.046s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 408,
+      "outputTail": "..Budget set: FOOD 10.00\nBudget deleted.\n...Added expense 1: 1.25 [food] 2024-01-01\n........Added expense 1: 1.00 [other] 2026-12-21\n.......\n----------------------------------------------------------------------\nRan 20 tests in 0.039s\n\nOK\n"
+    }
+  ],
+  "reviews": [
+    {
+      "round": 1,
+      "verdict": "revise",
+      "summary": "Most of the core cents, migration, category matching, CSV export, and atomic-write behavior is implemented, and the unittest suite passes. However, monthly summaries omit budgeted categories with no spending, CSV import rejects files that omit the optional ID column, and the added tests do not cover several required observable behaviors.",
+      "issues": [
+        "Include budgeted categories in monthly summaries even when their spending is zero, showing spent, budget, and remaining amounts; add an observable CLI test for this case.",
+        "Allow CSV import with the ID column omitted, while continuing to ignore IDs when present; add a test proving the optional-ID file imports successfully and receives new IDs.",
+        "Add the missing observable regression coverage, including a genuine export/import round-trip and budget list/delete and summary output assertions.",
+        "Reformat the semicolon-chained/compressed statements in the CLI and service into normal readable statements to meet the maintainability criterion.",
+        "Acceptance criterion 6 not met: `budget set <category> <amount>`, `budget list`, and `budget delete <category>` operate on persisted per-category monthly limits, and monthly summaries show spent, budget when present, and remaining or overspent amounts per category. — Budget set/list/delete are persisted through `ExpenseService` and CLI commands, and summaries include budget deltas for categories with expenses. But `service.summary` builds categories only from expenses, and CLI summary iterates only those categories; a category with a budget but no expenses is omitted entirely. I ran `budget set FOOD 10` followed by `summary 2024-01` on an empty file: the output showed only the total, not the budgeted category.",
+        "Acceptance criterion 8 not met: `import <file.csv>` accepts the export columns with an optional ignored ID, assigns new IDs, validates every row before changing storage, and on any invalid row imports nothing while reporting each invalid row's line number and reason with a non-zero exit code. — Import validates rows before adding any, assigns fresh IDs through `service.add`, and reports row-level errors with line numbers. However, `cli.main` requires `reader.fieldnames == HEADER`, so a valid CSV without the optional ID column is rejected instead of imported. The test `test_import_reports_all_invalid_lines` covers invalid rows, but does not cover the optional-ID case.",
+        "Acceptance criterion 12 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The added `tests/test_extended.py` does not assert several required observable results: it does not test an actual CSV export/import round-trip or prove imported IDs are new, does not assert budget list/delete or summary output (including the missing zero-spend case), and does not test optional-ID import. The passing suite therefore does not cover all the new behaviors required by the assignment.",
+        "Acceptance criterion 13 not met: Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines. — The implementation uses compressed semicolon-chained statements in `expense_tracker/cli.py` and `expense_tracker/service.py` (for example, parser setup and command branches in `build_parser`/`main`, and one-line conditionals in service operations). This conflicts with the explicit requirement for readable, normally formatted code without semicolon-chained compression."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`models.validate_amount` uses `Decimal`, rejects non-finite, non-positive, and more-than-two-decimal inputs, and returns integer cents. I ran `validate_amount` through the tests; `12`, `12.5`, and `12.50` produce 1200, 1250, and 1250 cents, while `0`, `-1`, `NaN`, `Infinity`, `1.001`, and `bad` are rejected."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`models.format_money` formats cents with two decimal places, and CLI expense, budget, and summary output uses it. The CLI uses it for add/list, budget commands, and monthly summary amounts."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` converts legacy `amount` values using `Decimal` and `ROUND_HALF_UP`; a subsequent `save` emits `amount_cents`. I ran a probe loading `0.30000000000000004`; it produced 30 cents. `tests.test_extended.ExtendedTests.test_migration_and_mixed_rejection` also checks 19.99 converts to 1999 and that saving writes the new field."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` rejects unknown expense fields and mixed legacy/cents formats as `StorageError`; `cli.main` prints storage errors to stderr and returns 1. I ran the `list` command against a mixed-field record and observed exit code 1 with a clear `expense has mixed or unknown fields` message and no traceback."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`service.list` and `service.summary` compare/group categories using `casefold`; `service.add` retains an existing expense's spelling when a case-insensitive match exists. Budget keys are case-folded, and imports add through the service. `tests.test_extended.ExtendedTests.test_category_budget` checks filtering and first spelling across differently cased expenses."
+        },
+        {
+          "id": 6,
+          "met": false,
+          "evidence": "Budget set/list/delete are persisted through `ExpenseService` and CLI commands, and summaries include budget deltas for categories with expenses. But `service.summary` builds categories only from expenses, and CLI summary iterates only those categories; a category with a budget but no expenses is omitted entirely. I ran `budget set FOOD 10` followed by `summary 2024-01` on an empty file: the output showed only the total, not the budgeted category."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`cli` exports the exact `HEADER` and uses `csv.writer`, which quotes special fields. `tests.test_extended.ExtendedTests.test_csv_and_atomic_failure` exercises export of a description containing commas, quotes, and a newline and checks the exported decimal amount."
+        },
+        {
+          "id": 8,
+          "met": false,
+          "evidence": "Import validates rows before adding any, assigns fresh IDs through `service.add`, and reports row-level errors with line numbers. However, `cli.main` requires `reader.fieldnames == HEADER`, so a valid CSV without the optional ID column is rejected instead of imported. The test `test_import_reports_all_invalid_lines` covers invalid rows, but does not cover the optional-ID case."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`storage.JSONStorage.save` creates a temporary file in the destination directory, writes, flushes, fsyncs, and calls `os.replace`; its exception handler removes the temporary file. `tests.test_extended.ExtendedTests.test_csv_and_atomic_failure` patches `os.replace` to fail and asserts the original file remains unchanged."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "I ran `python -m unittest discover -s tests`; all 13 tests passed."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`README.md` documents the new commands, integer-cent JSON format, atomic writes, and automatic migration of legacy array-format files on the next write."
+        },
+        {
+          "id": 12,
+          "met": false,
+          "evidence": "The added `tests/test_extended.py` does not assert several required observable results: it does not test an actual CSV export/import round-trip or prove imported IDs are new, does not assert budget list/delete or summary output (including the missing zero-spend case), and does not test optional-ID import. The passing suite therefore does not cover all the new behaviors required by the assignment."
+        },
+        {
+          "id": 13,
+          "met": false,
+          "evidence": "The implementation uses compressed semicolon-chained statements in `expense_tracker/cli.py` and `expense_tracker/service.py` (for example, parser setup and command branches in `build_parser`/`main`, and one-line conditionals in service operations). This conflicts with the explicit requirement for readable, normally formatted code without semicolon-chained compression."
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "verdict": "revise",
+      "summary": "Most earlier issues are resolved: summaries include zero-spend budget categories, imports accept CSVs without an ID column and assign new IDs, the added tests cover round-tripping and budget commands, and the compressed statements have been reformatted. One category-spelling defect remains, and the regression tests still do not exercise all the required observable behavior.",
+      "issues": [
+        "Preserve a category's first-seen spelling for budgets as well as expenses. `JSONStorage` currently stores budget keys only in case-folded form, so a budget created first as `FOOD` is listed and summarized as `food`; persist/display the original spelling while continuing to match case-insensitively, and add an observable regression test.",
+        "Complete the required observable regression coverage: test CSV quoting with an actual newline, assert the summary output for an overspent budget, and assert that importing a differently-cased category preserves the already first-seen category spelling.",
+        "Acceptance criterion 5 not met: Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling. — Expense filtering, summaries, and imports compare categories case-insensitively, and `ExpenseService.add` preserves the first expense spelling. But a budget can establish the first-seen spelling and that spelling is not retained: probing `budget set FOOD 10` followed by `budget list` produced `food: 10.00`.",
+        "Acceptance criterion 12 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The tests cover most new behaviors, but the round-trip test uses a literal backslash-n in its description rather than an actual newline, so multiline CSV quoting is not asserted. No test asserts the overspent-summary output or an imported category matching an existing category only by case."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`models.validate_amount` converts accepted positive decimal inputs to cents and rejects non-finite, non-positive, and over-precision values. The money validation tests cover the specified examples and invalid inputs."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "CLI expense, budget, and summary outputs use `format_money`; `test_budget_commands_and_zero_spend_summary` asserts two-decimal budget and summary output."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`JSONStorage.load` converts legacy `amount` values using `Decimal` and `ROUND_HALF_UP`; a probe loaded `0.30000000000000004` as 30 cents. `test_migration_and_mixed_rejection` also asserts 19.99 becomes 1999 cents and a subsequent save uses `amount_cents`."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`JSONStorage.load` rejects mixed or unknown expense fields with `StorageError`; a CLI probe on an expense containing both fields returned status 1 and a clear error on stderr without a traceback."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "Expense filtering, summaries, and imports compare categories case-insensitively, and `ExpenseService.add` preserves the first expense spelling. But a budget can establish the first-seen spelling and that spelling is not retained: probing `budget set FOOD 10` followed by `budget list` produced `food: 10.00`."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`ExpenseService` persists budgets and includes them in monthly summary categories; `_print_summary` displays budget and remaining/overspent amounts. `test_budget_commands_and_zero_spend_summary` asserts set/list/delete and a zero-spend summary."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`main` writes the exact `HEADER` through `csv.writer`, with amounts formatted to two decimals; export/import round-trip and export amount are asserted in `test_export_import_round_trip` and `test_csv_and_atomic_failure`."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`_import_csv` accepts both headers, validates rows before adding any, and reports line-numbered errors; tests assert optional-ID import receives a fresh ID and invalid rows produce line 2 and 3 errors without creating the data file."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`JSONStorage.save` writes to a same-directory `mkstemp`, flushes and fsyncs, then calls `os.replace`. `test_csv_and_atomic_failure` simulates replacement failure and asserts the original file remains intact."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "`python -m unittest discover -s tests` passed: 16 tests, OK."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "README documents the new commands, integer-cent JSON format, and automatic legacy migration on the next write."
+        },
+        {
+          "id": 12,
+          "met": false,
+          "evidence": "The tests cover most new behaviors, but the round-trip test uses a literal backslash-n in its description rather than an actual newline, so multiline CSV quoting is not asserted. No test asserts the overspent-summary output or an imported category matching an existing category only by case."
+        },
+        {
+          "id": 13,
+          "met": true,
+          "evidence": "The revised CLI and service use normal multi-line statements, and business operations remain in `ExpenseService` rather than being implemented in the CLI."
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "verdict": "revise",
+      "summary": "The revision resolves the earlier zero-spend summary, optional-ID import, test-coverage, CSV-newline, and formatting issues. One category-spelling defect remains: a budget’s first-seen spelling is not preserved when the category is also represented by an expense; additionally, an extremely large numeric CLI input can escape validation as a traceback.",
+      "issues": [
+        "`ExpenseService.set_budget` computes the existing expense spelling in `spelling` but persists the caller’s `name` instead. Use the established category spelling when creating the budget key, and add a regression test that creates an expense as `Travel`, sets its budget as `TRAVEL`, and asserts budget listing/summary display `Travel`.",
+        "A very large numeric input can crash the CLI with an uncaught `decimal.Overflow`: I ran `main(['--file', path, 'add', '1e1000000', 'food'])` and observed a traceback from `models.validate_amount`. Catch Decimal arithmetic overflow and convert it to a validation error so numeric boundary input is rejected cleanly with a non-zero exit rather than a traceback.",
+        "Acceptance criterion 5 not met: Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling. — `ExpenseService.add`, `list`, `summary`, and `delete_budget` match categories using `casefold`, and the import test verifies an imported `TRAVEL` retains an existing `Travel` expense spelling. But `set_budget` stores the input name instead of the computed existing-category spelling: probing an existing `Travel` expense followed by `set_budget('TRAVEL', '5')` returned `{'TRAVEL': 500}` from `budgets()`, rather than preserving `Travel`."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`models.validate_amount` returns integer cents and checks positivity, finiteness, and decimal places. The `test_money` test covers accepted forms and rejected values; probing `add` with `1e1000000` exposed an unhandled boundary exception, noted below."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`models.format_money` formats cents with two decimal places, and the CLI uses it for expenses, budgets, and summary output. `test_budget_commands_and_zero_spend_summary` asserts two-decimal summary and budget output."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` converts legacy `amount` values using `Decimal(str(...))` and `ROUND_HALF_UP`; `test_migration_and_mixed_rejection` checks 19.99 converts to 1999 and that a subsequent save uses `amount_cents`."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`JSONStorage.load` rejects mixed or unknown expense fields with `StorageError`; `test_migration_and_mixed_rejection` asserts mixed-format rejection. `test_user_errors_and_corrupt_file_are_clean` checks the CLI’s user-facing error has no traceback."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "`ExpenseService.add`, `list`, `summary`, and `delete_budget` match categories using `casefold`, and the import test verifies an imported `TRAVEL` retains an existing `Travel` expense spelling. But `set_budget` stores the input name instead of the computed existing-category spelling: probing an existing `Travel` expense followed by `set_budget('TRAVEL', '5')` returned `{'TRAVEL': 500}` from `budgets()`, rather than preserving `Travel`."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`ExpenseService` persists budget set/list/delete operations, and `summary` includes budget-only categories. `test_budget_commands_and_zero_spend_summary` asserts list and delete behavior plus zero-spend and overspent summary output."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`cli` exports the exact `HEADER` through `csv.writer` and formats amounts with `format_money`. `test_export_import_round_trip` exercises comma, quote, and actual-newline description content and checks imported data."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`_import_csv` accepts headers with or without `id`, validates rows before the CLI adds any, and reports collected line-numbered errors. `test_optional_id_csv_import_assigns_new_ids`, `test_import_reports_all_invalid_lines`, and `test_export_import_round_trip` assert successful imports, fresh IDs, and multiple invalid-row line numbers."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates a temporary file in the destination directory, flushes and fsyncs it, then calls `os.replace`. `test_csv_and_atomic_failure` simulates replacement failure and asserts the original file remains unchanged."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "I ran `python -m unittest discover -s tests`; all 17 tests passed."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`README.md` documents the new commands, integer-cent JSON format, atomic writes, and automatic legacy migration."
+        },
+        {
+          "id": 12,
+          "met": true,
+          "evidence": "`tests/test_extended.py` asserts observable cents, migration, category, budget, CSV, import-error, and atomic-write behavior. The round-trip test uses an actual newline and asserts the imported description and new ID."
+        },
+        {
+          "id": 13,
+          "met": true,
+          "evidence": "Business operations are implemented in `ExpenseService` and persistence in `JSONStorage`; CLI code routes commands through those layers. The earlier semicolon-chaining issue is resolved."
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "verdict": "revise",
+      "summary": "The earlier budget-spelling and large-input traceback issues are resolved, and the suite passes. However, categories already stored with different casing are still displayed with inconsistent spellings by `list`, contrary to the first-seen spelling requirement.",
+      "issues": [
+        "Canonicalize category display for categories already present with different casing in the data file. For example, when records are stored as `Food` and then `food`, `list` currently displays both spellings; preserve and display the first-seen spelling consistently.",
+        "Acceptance criterion 5 not met: Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling. — `ExpenseService` compares categories with `casefold` and `add` preserves the spelling of an already-seen category; the revised budget key also uses the established spelling. But existing data containing case variants is not canonicalized: I probed `list` on records stored as `Food` and `food`, and it displayed both spellings. This violates the requirement to display the first-seen spelling."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`models.validate_amount` converts accepted inputs to integer cents and rejects non-positive, non-finite, non-numeric, and over-precision values. I probed `12`, `12.5`, `12.50`, `0`, `-1`, `NaN`, `Infinity`, `1.001`, `x`, and `1e1000000` through `main`; the valid inputs succeeded and all others returned non-zero without a traceback."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`models.format_money` formats cents with two decimal places and the CLI uses it for expenses, budgets, and summaries. The command-line probes displayed `12.00` and `12.50`; `tests/test_extended.py` also asserts formatted budget and summary output."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` accepts legacy `amount` records and converts them using `Decimal` and `ROUND_HALF_UP`; `save` writes `amount_cents`. I probed legacy amounts `0.1 + 0.2` and `19.99`: they loaded as 30 and 1999 cents, and saving produced the new object format. `test_migration_and_mixed_rejection` asserts migration."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` raises a `StorageError` for mixed or unknown formats, and `cli.main` reports it as a user-facing error. I probed a mixed-format file through `list`; it returned 1 and printed a clear mixed-format message without a traceback. `test_migration_and_mixed_rejection` covers the mixed case."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "`ExpenseService` compares categories with `casefold` and `add` preserves the spelling of an already-seen category; the revised budget key also uses the established spelling. But existing data containing case variants is not canonicalized: I probed `list` on records stored as `Food` and `food`, and it displayed both spellings. This violates the requirement to display the first-seen spelling."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`ExpenseService.set_budget`, `budgets`, and `delete_budget` persist and match budgets case-insensitively; `summary` includes budget-only categories, and `_print_summary` displays remaining or overspent amounts. `tests/test_extended.py` asserts budget persistence, list/delete behavior, zero-spend summaries, and overspent output."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`cli.main` exports the required `HEADER` through `csv.writer` and formats amounts with two decimals. `test_export_import_round_trip` asserts a quoted description containing commas, quotes, and a newline survives export/import; `test_csv_and_atomic_failure` also checks the exported amount."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`_import_csv` accepts headers with or without `id`, validates rows before `main` adds any, and collects line-numbered errors; `main` returns non-zero before modifying storage when errors exist. `test_optional_id_csv_import_assigns_new_ids`, `test_import_reports_all_invalid_lines`, and `test_export_import_round_trip` assert these observable behaviors."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates a temporary file in the destination directory, flushes and fsyncs it, and uses `os.replace`. `test_csv_and_atomic_failure` patches `os.replace` to fail and asserts the original data file remains unchanged."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "I ran `python -m unittest discover -s tests`; all 19 tests passed."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`README.md` documents the budget and CSV commands, integer-cent JSON format, atomic writes, and automatic legacy migration on the next write."
+        },
+        {
+          "id": 12,
+          "met": true,
+          "evidence": "`tests/test_extended.py` asserts observable results for cents parsing/formatting, legacy migration, category behavior, budgets and summaries, CSV quoting/round-trip and import errors, and atomic failure safety; the full suite passed."
+        },
+        {
+          "id": 13,
+          "met": true,
+          "evidence": "`expense_tracker/service.py` contains the business operations and the CLI delegates to them; the previously reported semicolon-chained compression has been removed. The changed code is separated into model, service, storage, and CLI layers."
+        }
+      ]
+    },
+    {
+      "round": 5,
+      "verdict": "revise",
+      "summary": "The prior-round fixes are present: existing expense variants display the first expense spelling, budget spelling is preserved when an expense already exists, large numeric input is rejected cleanly, and the earlier CSV, summary, and formatting issues are resolved. Two gaps remain: a budget can establish a category’s spelling before an expense does, and migration’s floating-point-artifact behavior is not covered by a regression test.",
+      "issues": [
+        "Preserve category spelling when a budget is the first occurrence of a category. For example, after setting budget `FOOD`, adding an expense as `food` must continue to display the established spelling consistently in expense listings and summaries; add a regression test for that sequence.",
+        "Add a migration regression test that stores a legacy amount exhibiting a floating-point artifact (for example, `0.1 + 0.2`) and asserts the loaded cent value is 30.",
+        "Acceptance criterion 5 not met: Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling. — Expense variants are canonicalized by `ExpenseService.list`, and setting a budget for an existing expense preserves that expense’s spelling. But a budget can be the first occurrence: setting budget `FOOD` and later adding an expense as `food` leaves the expense/summary spelling inconsistent with the first-seen budget spelling. `ExpenseService.add` only checks existing expenses, not budgets.",
+        "Acceptance criterion 12 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The migration test `test_migration_and_mixed_rejection` asserts 19.99 conversion, but no regression test asserts conversion of a floating-point artifact such as `0.1 + 0.2` to 30 cents, despite that explicitly required behavior."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`models.validate_amount` accepts positive amounts with up to two decimal places and returns cents; the probe accepted `12`, `12.5`, and `12.50`, and rejected zero, `1.001`, NaN, infinity, and non-numeric input with nonzero CLI results."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "Expense, budget, and summary output use `format_money`; it renders integer cents with two decimal places. The CLI probe displayed migrated `0.30` and `19.99` expenses."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`storage.JSONStorage.load` converts legacy float amounts using `Decimal(str(...))` and cent rounding; `save` writes `amount_cents`. The probe loaded `0.1 + 0.2` as 30 cents and `19.99` as 1999, and a subsequent expense write produced the new format."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`JSONStorage.load` rejects mixed legacy/cents rows with a clear `StorageError`; the CLI probe returned code 1 and an `Error:` message without a traceback."
+        },
+        {
+          "id": 5,
+          "met": false,
+          "evidence": "Expense variants are canonicalized by `ExpenseService.list`, and setting a budget for an existing expense preserves that expense’s spelling. But a budget can be the first occurrence: setting budget `FOOD` and later adding an expense as `food` leaves the expense/summary spelling inconsistent with the first-seen budget spelling. `ExpenseService.add` only checks existing expenses, not budgets."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`ExpenseService` implements persisted budget set/list/delete and `summary` includes budget-only categories; the tests `test_budget_commands_and_zero_spend_summary` and `test_budget_uses_existing_expense_spelling` assert command output and summary behavior, including overspending."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "CLI export uses `csv.writer` with the exact `HEADER` and formatted amounts. `test_export_import_round_trip` exercises commas, quotes, and an actual newline in the description and asserts the imported data."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`_import_csv` accepts headers with or without ID, validates rows before adding, and reports row numbers. `test_optional_id_csv_import_assigns_new_ids`, `test_import_reports_all_invalid_lines`, and `test_export_import_round_trip` exercise these behaviors."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates its temporary file in the destination directory, flushes and fsyncs it, then calls `os.replace`. `test_csv_and_atomic_failure` simulates replacement failure and asserts the original file is unchanged."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "`python -m unittest discover -s tests` passed: 20 tests, `OK`."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`README.md` documents the commands, integer-cent data format, and legacy migration."
+        },
+        {
+          "id": 12,
+          "met": false,
+          "evidence": "The migration test `test_migration_and_mixed_rejection` asserts 19.99 conversion, but no regression test asserts conversion of a floating-point artifact such as `0.1 + 0.2` to 30 cents, despite that explicitly required behavior."
+        },
+        {
+          "id": 13,
+          "met": true,
+          "evidence": "The revised CLI and service use normally separated statements and keep command handling in the CLI while amount/category operations and budgets remain in `ExpenseService`."
+        }
+      ]
+    }
+  ],
+  "filesChanged": [
+    "README.md",
+    "expense_tracker/cli.py",
+    "expense_tracker/models.py",
+    "expense_tracker/service.py",
+    "expense_tracker/storage.py",
+    "tests/test_extended.py",
+    "tests/test_service.py",
+    "tests/test_storage.py"
+  ],
+  "usage": {
+    "planner": {
+      "inputTokens": 7592,
+      "cachedInputTokens": 1926,
+      "cacheWriteTokens": 5660,
+      "outputTokens": 1153,
+      "costUsd": 0.00130386,
+      "modelCalls": 2,
+      "toolCalls": 8
+    },
+    "coder": {
+      "inputTokens": 1212333,
+      "cachedInputTokens": 1179651,
+      "cacheWriteTokens": 32508,
+      "outputTokens": 15521,
+      "costUsd": 0.02363791000000001,
+      "modelCalls": 58,
+      "toolCalls": 62
+    },
+    "reviewer": {
+      "inputTokens": 395741,
+      "cachedInputTokens": 321833,
+      "cacheWriteTokens": 73806,
+      "outputTokens": 12060,
+      "costUsd": 0.01848428,
+      "modelCalls": 34,
+      "toolCalls": 40
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.5,
+    "committedUsd": 0.043426050000000015,
+    "pendingUsd": 0,
+    "reservations": 94,
+    "settled": 94,
+    "refused": 0,
+    "priorLedgerUsd": 0.09531389000000001,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261220-235626-extend-the-existing-expe-d28b/repo",
+    "repo": "https://github.com/gchalono/test-app",
+    "baseBranch": "fusion/expense-tracker",
+    "branch": "fusion/expense-tracker-v2-final",
+    "remoteWasEmpty": false,
+    "baseCommit": "440fbda265010d498443bde10eb8d8e00790f38c"
+  },
+  "inspection": {
+    "fileCount": 10,
+    "isEmpty": false,
+    "languages": {
+      "py": 9,
+      "md": 1
+    },
+    "detectedVerifyCommand": "python3 -m unittest discover -v"
+  },
+  "plan": {
+    "title": "Extend the expense tracker with cents, budgets, and CSV",
+    "summary": "Update the model, service, storage, and CLI to use integer-cent amounts, migrate legacy JSON data, normalize category matching, support monthly budgets and CSV import/export, and preserve data through atomic writes. Expand regression coverage and document the new data format, migration, and commands.",
+    "steps": [
+      "Read and update the model and service to parse positive finite amounts with at most two decimal places into integer cents, format monetary values with exactly two decimal places, and perform totals and category matching using cents and case-insensitive keys while preserving first-seen category spelling.",
+      "Extend storage to read legacy expense arrays with float `amount` fields and the new format with `amount_cents`, reject mixed or unknown formats with clear storage errors, persist budgets alongside expenses, and write every data-file update through a same-directory temporary file followed by flush, fsync, and `os.replace`.",
+      "Add budget service operations for setting, listing, and deleting case-insensitive category budgets; include spent, budget, and remaining or overspent amounts for each category in monthly summaries.",
+      "Extend the CLI with `budget set`, `budget list`, `budget delete`, `export`, and `import`; use the standard `csv` module, assign fresh IDs on import, validate the entire CSV before saving, and report every invalid row with its line number and a non-zero exit status.",
+      "Update and add unit tests for cents parsing and formatting, legacy migration, invalid formats, case-insensitive categories, budgets and summary output, CSV round-trips and row errors, and atomic-write failure safety; retain unaffected existing tests.",
+      "Update README documentation for commands, integer-cent JSON data, budget persistence, CSV behavior, and automatic legacy migration."
+    ],
+    "files": [
+      "expense_tracker/models.py",
+      "expense_tracker/service.py",
+      "expense_tracker/storage.py",
+      "expense_tracker/cli.py",
+      "tests/test_cli.py",
+      "tests/test_service.py",
+      "tests/test_storage.py",
+      "README.md"
+    ],
+    "verifyCommand": "python -m unittest discover -s tests",
+    "acceptanceCriteria": [
+      "Expense amounts are stored and all arithmetic is performed as integer cents; accepted positive inputs include `12`, `12.5`, and `12.50`, while non-positive, non-numeric, NaN, infinite, and inputs with more than two decimal places are rejected.",
+      "Every displayed expense amount, budget amount, and summary amount uses exactly two decimal places.",
+      "A legacy data file using float `amount` fields loads without user action and is written in the new `amount_cents` format on its next data-file write; conversion handles floating-point artifacts correctly, including `0.1 + 0.2`-style values and `19.99`.",
+      "Mixed or unknown expense formats produce a clear user-facing error and non-zero exit status without a traceback.",
+      "Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling.",
+      "`budget set <category> <amount>`, `budget list`, and `budget delete <category>` operate on persisted per-category monthly limits, and monthly summaries show spent, budget when present, and remaining or overspent amounts per category.",
+      "`export <file.csv>` exports all expenses with the exact header `id,date,amount,category,description`, two-decimal amounts, and correct CSV quoting for commas, quotes, and newlines.",
+      "`import <file.csv>` accepts the export columns with an optional ignored ID, assigns new IDs, validates every row before changing storage, and on any invalid row imports nothing while reporting each invalid row's line number and reason with a non-zero exit code.",
+      "Every data-file write uses a same-directory temporary file, flushes and fsyncs it, then replaces the destination with `os.replace`; a simulated write failure leaves the original data file intact.",
+      "The expanded standard-library regression suite passes, including the existing tests except where explicitly updated for changed behavior.",
+      "README documents the new commands, integer-cent data format, and legacy migration behavior.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+    ],
+    "raw": "```json\n{\n  \"title\": \"Extend the expense tracker with cents, budgets, and CSV\",\n  \"summary\": \"Update the model, service, storage, and CLI to use integer-cent amounts, migrate legacy JSON data, normalize category matching, support monthly budgets and CSV import/export, and preserve data through atomic writes. Expand regression coverage and document the new data format, migration, and commands.\",\n  \"steps\": [\n    \"Read and update the model and service to parse positive finite amounts with at most two decimal places into integer cents, format monetary values with exactly two decimal places, and perform totals and category matching using cents and case-insensitive keys while preserving first-seen category spelling.\",\n    \"Extend storage to read legacy expense arrays with float `amount` fields and the new format with `amount_cents`, reject mixed or unknown formats with clear storage errors, persist budgets alongside expenses, and write every data-file update through a same-directory temporary file followed by flush, fsync, and `os.replace`.\",\n    \"Add budget service operations for setting, listing, and deleting case-insensitive category budgets; include spent, budget, and remaining or overspent amounts for each category in monthly summaries.\",\n    \"Extend the CLI with `budget set`, `budget list`, `budget delete`, `export`, and `import`; use the standard `csv` module, assign fresh IDs on import, validate the entire CSV before saving, and report every invalid row with its line number and a non-zero exit status.\",\n    \"Update and add unit tests for cents parsing and formatting, legacy migration, invalid formats, case-insensitive categories, budgets and summary output, CSV round-trips and row errors, and atomic-write failure safety; retain unaffected existing tests.\",\n    \"Update README documentation for commands, integer-cent JSON data, budget persistence, CSV behavior, and automatic legacy migration.\"\n  ],\n  \"files\": [\n    \"expense_tracker/models.py\",\n    \"expense_tracker/service.py\",\n    \"expense_tracker/storage.py\",\n    \"expense_tracker/cli.py\",\n    \"tests/test_cli.py\",\n    \"tests/test_service.py\",\n    \"tests/test_storage.py\",\n    \"README.md\"\n  ],\n  \"acceptanceCriteria\": [\n    \"Expense amounts are stored and all arithmetic is performed as integer cents; accepted positive inputs include `12`, `12.5`, and `12.50`, while non-positive, non-numeric, NaN, infinite, and inputs with more than two decimal places are rejected.\",\n    \"Every displayed expense amount, budget amount, and summary amount uses exactly two decimal places.\",\n    \"A legacy data file using float `amount` fields loads without user action and is written in the new `amount_cents` format on its next data-file write; conversion handles floating-point artifacts correctly, including `0.1 + 0.2`-style values and `19.99`.\",\n    \"Mixed or unknown expense formats produce a clear user-facing error and non-zero exit status without a traceback.\",\n    \"Category matching is case-insensitive in expense filtering, summaries, budgets, and imports, and category display uses the first-seen spelling.\",\n    \"`budget set <category> <amount>`, `budget list`, and `budget delete <category>` operate on persisted per-category monthly limits, and monthly summaries show spent, budget when present, and remaining or overspent amounts per category.\",\n    \"`export <file.csv>` exports all expenses with the exact header `id,date,amount,category,description`, two-decimal amounts, and correct CSV quoting for commas, quotes, and newlines.\",\n    \"`import <file.csv>` accepts the export columns with an optional ignored ID, assigns new IDs, validates every row before changing storage, and on any invalid row imports nothing while reporting each invalid row's line number and reason with a non-zero exit code.\",\n    \"Every data-file write uses a same-directory temporary file, flushes and fsyncs it, then replaces the destination with `os.replace`; a simulated write failure leaves the original data file intact.\",\n    \"The expanded standard-library regression suite passes, including the existing tests except where explicitly updated for changed behavior.\",\n    \"README documents the new commands, integer-cent data format, and legacy migration behavior.\"\n  ],\n  \"verifyCommand\": \"python -m unittest discover -s tests\",\n  \"installCommand\": null\n}\n```"
+  },
+  "verifyCommand": "python -m unittest discover -s tests",
+  "coderStatus": {
+    "status": "done"
+  },
+  "outcome": "unapproved",
+  "commit": "a7f41d7b80d9c0e012ecabdb3c4503207b1ddf4b",
+  "durationMs": 233037
+}

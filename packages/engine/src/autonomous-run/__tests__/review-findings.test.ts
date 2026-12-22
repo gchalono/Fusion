@@ -1,0 +1,220 @@
+/**
+ * FNXC:AutonomousRunReviewFindings 2026-12-21-09:14:
+ * Real pipeline runs with scripted planner, coder and reviewer sessions (no model, no network): the controller must validate reproducible findings itself before forwarding them, give the reviewer one re-check for refuted or incomplete findings, and end with review_escalated instead of approving or looping when a rejection has no substantiated grounds.
+ */
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { emptyUsage, type RoleAgent } from "../agents.js";
+import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
+import { STANDARD_CRITERIA } from "../prompts.js";
+import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+
+const CRITERIA = 1 + STANDARD_CRITERIA.length;
+
+const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
+const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: null, installCommand: null, differential: null });
+const allMet = (unmet: number[] = []) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+const finding = (over: Record<string, unknown> = {}) => ({
+  id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt does not contain 42",
+  expected: "42", actual: "something else", reproduction: "grep -qx 42 value.txt", acceptance: "value.txt contains exactly 42", ...over,
+});
+const verdict = (v: "approve" | "revise", findings: unknown[] | undefined, unmet: number[] = v === "revise" ? [1] : [], issues: string[] = []) =>
+  json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: allMet(unmet), issues, ...(findings ? { findings } : {}) });
+
+/** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
+async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string }) {
+  const coderPrompts: string[] = [];
+  const reviewerPrompts: string[] = [];
+  const workspaceDuringCoding: string[] = [];
+  const events: string[] = [];
+  // The operator's behavioral criteria are the scripted plan's criteria, so criterion ids in reviews and conflict claims keep their meaning.
+  const criteria = JSON.parse((script.plan ?? PLAN).replace(/^```json\n|\n```$/g, "")).acceptanceCriteria as string[];
+  const fx = valueFixture({ criteria });
+  const result = await runAutonomousTask({
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
+    runsRoot: mkdtempSync(join(tmpdir(), "fusion-findings-runs-")),
+    isolatePython: false,
+    repoMap: false,
+    browserReview: false,
+    differential: false,
+    ...(script.reviewMode ? { reviewMode: script.reviewMode } : {}),
+    agentFactory: async (options) => {
+      const agent = {
+        role: options.role,
+        prompt: async (text: string) => {
+          if (options.role === "planner") return { text: script.plan ?? PLAN, stopReason: "stop", toolCalls: 0, continuations: 0 };
+          if (options.role === "coder") {
+            const turn = coderPrompts.push(text) - 1;
+            workspaceDuringCoding.push(readFileSync(join(options.cwd, "value.txt"), "utf8"));
+            writeFileSync(join(options.cwd, "value.txt"), `${script.values[Math.min(turn, script.values.length - 1)]}\n`);
+            return { text: script.coderText ?? "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
+          }
+          const turn = reviewerPrompts.push(text) - 1;
+          return { text: script.reviews[turn] ?? verdict("approve", []), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        },
+        usage: () => emptyUsage(),
+        dispose: async () => {},
+      } as unknown as RoleAgent;
+      return agent;
+    },
+    onEvent: (e) => events.push(`${e.type}:${e.message}`),
+  });
+  return { state: result.state as RunState, coderPrompts, reviewerPrompts, workspaceDuringCoding, events };
+}
+
+describe("evidence-backed reviewer findings", () => {
+  it("forwards a finding the controller reproduced, with its observed result, then accepts the fix", async () => {
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("[R1-F1 major, criteria 1] value.txt:1 value.txt does not contain 42");
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(coderPrompts[1]).toContain("Done when: value.txt contains exactly 42");
+    expect(state.reviews[0]!.findings![0]).toMatchObject({ id: "R1-F1", validation: { status: "confirmed", exitCode: 1 } });
+    expect(state.reviews[0]!.falsePositives ?? []).toEqual([]);
+  });
+
+  it("does not act on a finding that does not reproduce: one re-check, the reviewer withdraws it, the false positive is recorded", async () => {
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(1);
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("`grep -qx 42 value.txt` EXITED 0");
+    expect(state.reviews).toHaveLength(1);
+    expect(state.reviews[0]!.verdict).toBe("approve");
+    expect(state.reviews[0]!.recheck).toBe(true);
+    expect(state.reviews[0]!.falsePositives!.map((f) => f.id)).toEqual(["R1-F1"]);
+    expect(renderReport(state)).toMatch(/false positive/i);
+  });
+
+  it("ends review_escalated, not approved and not resumable, when the reviewer insists on refuted findings", async () => {
+    const { state, coderPrompts, events } = await run({ values: ["42"], reviews: [verdict("revise", [finding()]), verdict("revise", [finding()])] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.pushed).toBeFalsy();
+    expect(resumeDisposition(state).resumable).toBe(false);
+    expect(events.some((e) => e.startsWith("review-escalated:"))).toBe(true);
+    expect(renderReport(state)).toContain("review_escalated");
+  });
+
+  it("escalates a judgment finding the operator must decide instead of sending it to the coder", async () => {
+    const judgment = finding({ kind: "judgment", reproduction: undefined, evidence: "Storing the value in plain text conflicts with the deployment policy.", escalate: true });
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [judgment])] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(reviewerPrompts).toHaveLength(1);
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews[0]!.findings![0]).toMatchObject({ kind: "judgment", escalate: true, validation: { status: "not_required" } });
+  });
+
+  it("forwards a non-escalated judgment finding to the coder without executing anything", async () => {
+    const judgment = finding({ kind: "judgment", reproduction: undefined, evidence: "The value is hard-coded twice." });
+    const { state, coderPrompts } = await run({ values: ["42", "42"], reviews: [verdict("revise", [judgment]), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts[1]).toContain("Reviewer judgment (not executable): The value is hard-coded twice.");
+  });
+
+  // R10: an approval that reports a blocking finding contradicts itself; the reviewer restates it once (here as a revision) before anything reaches the coder.
+  it("never approves with a blocking finding: the contradiction is restated, then the confirmed finding drives a revision; the reviewer's command never touches the workspace", async () => {
+    // A genuine (non-trivial) failing probe that also overwrites the file in its copy.
+    const tamper = finding({ reproduction: "echo 0 > value.txt; grep -qx 0 value.txt && exit 1" });
+    const { state, coderPrompts, reviewerPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("revise", [tamper]), verdict("approve", [])] });
+    expect(reviewerPrompts[1]).toContain("reports 1 blocking finding(s)");
+    expect(state.outcome).toBe("success");
+    expect(state.reviews[0]!.verdict).toBe("revise");
+    expect(coderPrompts).toHaveLength(2);
+    expect(workspaceDuringCoding[1]).toBe("42\n");
+  });
+
+  it("keeps an unmet criterion that no finding explains as grounds after the re-check (fail closed)", async () => {
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", []), verdict("revise", []), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts[1]).toContain("Criteria 1 are judged unmet but no finding explains why");
+    expect(coderPrompts[1]).toContain("Acceptance criterion 1 judged unmet without a structured finding");
+  });
+
+  it("escalates an operator judgment even when other grounds exist, instead of dropping it", async () => {
+    const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, summary: "POLICY-CONCERN", evidence: "Conflicts with the deployment policy.", escalate: true });
+    const { state, coderPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding(), judgment]), verdict("approve", [])] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews[0]!.escalation).toContain("R1-F2");
+    expect(renderReport(state)).toContain("POLICY-CONCERN");
+  });
+
+  it("escalates a judgment finding beside a confirmed conflict claim that does not explain every unmet criterion, instead of looping", async () => {
+    const plan = json({ title: "Fast and compatible", summary: "s", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42", "value.txt stays 1", "value.txt ends with a newline"], verifyCommand: null, installCommand: null, differential: null });
+    const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task asks for 42" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+    const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, criteria: [3], summary: "POLICY-CONCERN", evidence: "Policy question.", escalate: true });
+    const review = json({ verdict: "revise", summary: "Conflict is real; policy question remains.", criteria: Array.from({ length: 3 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: ![2, 3].includes(i + 1), evidence: "checked" })), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
+    const { state, coderPrompts } = await run({ values: ["42"], reviews: [review, review, review], plan, coderText: claim });
+    expect(state.outcome).toBe("review_escalated");
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews.at(-1)!.escalation).toMatch(/R1r?-F1/);
+  });
+
+  it("lets a confirmed conflict that explains every unmet criterion pause for the trade-off decision even with a judgment escalation", async () => {
+    const plan = json({ title: "Fast and compatible", summary: "s", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42", "value.txt stays 1"], verifyCommand: null, installCommand: null, differential: null });
+    const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task asks for 42" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+    const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, criteria: [2], summary: "POLICY-CONCERN", evidence: "Which value wins is a product decision.", escalate: true });
+    const review = json({ verdict: "revise", summary: "Conflict is real.", criteria: Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: i + 1 !== 2, evidence: "checked" })), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
+    const { state, coderPrompts } = await run({ values: ["42"], reviews: [review, review], plan, coderText: claim });
+    expect(state.outcome).toBe("tradeoff_required");
+    expect(coderPrompts).toHaveLength(1);
+  });
+
+  it("re-checks a rejection whose defects are only free text, and escalates them rather than dropping them", async () => {
+    const freeText = json({ verdict: "revise", summary: "Wrong value.", criteria: allMet(), issues: ["value is 40, a real bug"], findings: [] });
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [freeText, freeText] });
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("value is 40, a real bug");
+    expect(state.outcome).toBe("review_escalated");
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews[0]!.escalation).toContain("value is 40, a real bug");
+    expect(renderReport(state)).toContain("value is 40, a real bug");
+  });
+
+  it("numbers re-check findings separately so ids stay unique within a round", async () => {
+    const fixed = finding({ reproduction: "grep -qx 41 value.txt", summary: "corrected" });
+    const { state } = await run({ values: ["42", "42"], reviews: [verdict("revise", [finding()]), verdict("revise", [fixed]), verdict("approve", [])] });
+    const ids = [...state.reviews[0]!.findings!, ...state.reviews[0]!.falsePositives!].map((f) => f.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(state.reviews[0]!.findings!.map((f) => f.id)).toEqual(["R1r-F1"]);
+  });
+
+  it("does not count a command that cannot run (exit 127) as a confirmed defect", async () => {
+    const broken = finding({ reproduction: "no-such-tool-xyz --check value.txt" });
+    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [broken]), verdict("approve", [])] });
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("could not run");
+    expect(state.outcome).toBe("success");
+  });
+
+  it("never executes reviewer commands under --static-review (the reviewer there has no shell)", async () => {
+    const tamper = finding({ reproduction: "touch /tmp/fusion-static-review-must-not-run-$$; exit 1" });
+    const { state, coderPrompts } = await run({ reviewMode: "static", values: ["40", "42"], reviews: [verdict("revise", [tamper]), verdict("approve", [])] });
+    expect(state.reviews[0]!.findings![0]!.validation).toMatchObject({ status: "unverified" });
+    expect(state.reviews[0]!.findings![0]!.validation!.exitCode).toBeUndefined();
+    expect(coderPrompts).toHaveLength(2);
+  });
+
+  it("keeps minor findings advisory: they never block an approval", async () => {
+    const { state, coderPrompts } = await run({ values: ["42"], reviews: [verdict("approve", [finding({ severity: "minor", reproduction: "exit 1" })])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(1);
+  });
+
+  it("keeps legacy verdicts without a findings field unchanged", async () => {
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", undefined, [1], ["value is 40"]), verdict("approve", undefined)] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("value is 40");
+    expect(state.reviews[0]!.findings).toBeUndefined();
+  });
+});

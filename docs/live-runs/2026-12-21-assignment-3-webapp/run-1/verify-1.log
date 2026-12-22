@@ -1,0 +1,72 @@
+$ python -m unittest discover -s tests -v && npm test
+test_crud_validation_filter_summary_series (test_api.ApiTests.test_crud_validation_filter_summary_series) ... 127.0.0.1 - - [21/Dec/2026 00:07:43] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "POST /api/expenses HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "GET /api/expenses?search=Lunch&month=2024-05&category=FOOD HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "POST /api/expenses HTTP/1.1" 400 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "POST /api/budgets HTTP/1.1" 201 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "GET /api/summary?month=2024-05 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "GET /api/series?from=2024-05&to=2024-06 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "GET /api/expenses/1 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "PUT /api/expenses/1 HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 00:07:43] "DELETE /api/expenses/1 HTTP/1.1" 200 -
+ok
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544cb055d0>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544cb06200>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544cb06890>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a76a0>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a6f20>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7790>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7880>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7970>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7c40>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7e20>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7d30>
+<frozen importlib._bootstrap>:488: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f544c9a7b50>
+/usr/local/lib/python3.13/unittest/suite.py:84: ResourceWarning: unclosed <socket.socket fd=4, family=2, type=1, proto=0, laddr=('127.0.0.1', 40205)>
+  return self.run(*args, **kwds)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+test_commands (test_cli.CLITests.test_commands) ... ok
+test_user_errors_and_corrupt_file_are_clean (test_cli.CLITests.test_user_errors_and_corrupt_file_are_clean) ... ok
+test_current_json_import (test_database.DatabaseTests.test_current_json_import) ... ok
+test_persistence_category_spelling_and_import (test_database.DatabaseTests.test_persistence_category_spelling_and_import) ... ok
+test_atomic_failure_keeps_original (test_features.FeatureTests.test_atomic_failure_keeps_original) ... ok
+test_budget_created_first_retains_category_spelling (test_features.FeatureTests.test_budget_created_first_retains_category_spelling) ... ok
+test_categories_budgets_and_summary (test_features.FeatureTests.test_categories_budgets_and_summary) ... ok
+test_cents (test_features.FeatureTests.test_cents) ... ok
+test_cli_budget_summary_and_import_errors (test_features.FeatureTests.test_cli_budget_summary_and_import_errors) ... ok
+test_csv_round_trip_and_errors (test_features.FeatureTests.test_csv_round_trip_and_errors) ... ok
+test_legacy_migration (test_features.FeatureTests.test_legacy_migration) ... ok
+test_mixed_format_is_clear (test_features.FeatureTests.test_mixed_format_is_clear) ... ok
+test_add_list_filter_delete (test_service.ServiceTests.test_add_list_filter_delete) ... ok
+test_summary (test_service.ServiceTests.test_summary) ... ok
+test_validation (test_service.ServiceTests.test_validation) ... ok
+test_corrupt_or_invalid_file (test_storage.StorageTests.test_corrupt_or_invalid_file) ... ok
+test_missing_and_empty_files (test_storage.StorageTests.test_missing_and_empty_files) ... ok
+test_round_trip (test_storage.StorageTests.test_round_trip) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.574s
+
+OK
+
+> test
+> node --test tests/frontend.test.js
+
+TAP version 13
+# Subtest: frontend formats cents and draws chart bars
+ok 1 - frontend formats cents and draws chart bars
+  ---
+  duration_ms: 34.972365
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 267.208874
+
+exit=0 timedOut=false

@@ -165,6 +165,14 @@ During fresh initialization, Fusion also installs the bundled `fusion` skill int
 
 ---
 
+## `fn run`
+
+```
+fn run --repo <url|owner/repo|path> --task "<assignment>" [--model provider/model] [--verify <cmd>] [--push | --pr] [--resume <run-id>] [--decision <json>]
+```
+
+Standalone autonomous pipeline: clones the repository into `~/.fusion/runs/<run-id>/repo`, plans, implements, runs verification itself, repairs failures, gets an independent review (optionally a different model per role via `--planner-model`, `--coder-model`, `--reviewer-model`), commits to a `fusion/...` branch and, when asked and only for verified + approved work, pushes and opens a pull request. Needs no dashboard, engine or registered project. Paid runs can be bounded with `--max-cost-usd` plus prices (`--price-input`, `--price-output`, `--price-cached`, `--price-cache-write`), a cross-run `--budget-ledger`/`--budget-ceiling`, and `--max-duration-minutes`. `--differential <spec.json>` compares base and candidate behavior on explicit example inputs inside the OS sandbox (planner-authored specs are used unless `--no-differential`; generated inputs need Hypothesis, which the sandbox cannot install). A run whose requirements genuinely conflict pauses as `tradeoff_required` (exit 3) with `tradeoff.md` in the run directory; continue it with `--resume <run> --decision '{"choice":"A"}'`. `--thinking auto` starts the coder at low reasoning effort and escalates it (one escalation judged at a time) on review stalls, persistent regressions and conflict claims; planner and reviewer stay at the first level. For planner-declared web frontends the reviewer gets a real browser (agent-browser) and frontend criteria need browser evidence; `--no-browser-review` turns that off. The planner and coder also get a ranked repository map (Aider-style symbol graph with personalized PageRank, `--repo-map-tokens`, default 1024); `--no-repo-map` is the baseline. Full guide: [`docs/autonomous-run.md`](./autonomous-run.md).
+
 ## `fn onboard`
 
 Run the interactive CLI onboarding wizard. It walks through central DB setup,
@@ -1414,3 +1422,5 @@ Agent create/update payloads accept `roles` (a non-empty role-tag array) and opt
 ## Knowledge graph
 
 `fn knowledge-graph build [--force] [--dir <path>] [--json]` refreshes the deterministic, committable structure graph. `--force` bypasses incremental reuse; `--dir` overrides the project `knowledgeGraphDir`; `--json` prints build statistics as JSON.
+
+`fn knowledge-graph context --query <objective> --scope <path> [--scope <path>] [--seed <path>] [--max-files <n>] [--max-bytes <n>] [--dir <path>]` emits a byte-bounded JSON map of task-relevant indexed files and symbols. Build the graph on the current checkout first. Explicit scope is required; use `--scope .` for all indexed files. See [Task-specific repository context](./knowledge-graph.md).

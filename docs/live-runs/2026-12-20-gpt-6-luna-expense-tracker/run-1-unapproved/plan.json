@@ -1,0 +1,24 @@
+{
+  "title": "Build a standard-library expense tracker",
+  "summary": "Create a Python 3.10+ command-line expense tracker with JSON persistence, validated add/list/delete commands, category filtering, and monthly summaries. Add standard-library unit tests for storage, business logic, and CLI behavior, plus a README with usage and data-format documentation.",
+  "steps": [
+    "Create an `expense_tracker` package with a JSON storage layer that handles missing and empty files and reports corrupt data cleanly.",
+    "Implement expense operations and validation for amounts, categories, dates, ids, category-filtered listing, and monthly totals.",
+    "Add an argparse CLI with configurable data-file path, clear errors, non-zero failure exit codes, and a `python -m expense_tracker` entry point.",
+    "Write unit tests for storage, business logic, validation, and CLI behavior using only `unittest`.",
+    "Document installation, every command with examples, JSON format, and test execution in README.md."
+  ],
+  "files": [
+    "expense_tracker/__init__.py",
+    "expense_tracker/__main__.py",
+    "expense_tracker/cli.py",
+    "expense_tracker/storage.py",
+    "expense_tracker/expenses.py",
+    "tests/test_storage.py",
+    "tests/test_expenses.py",
+    "tests/test_cli.py",
+    "README.md"
+  ],
+  "verifyCommand": "python -m unittest discover -s tests",
+  "raw": "```json\n{\"title\":\"Build a standard-library expense tracker\",\"summary\":\"Create a Python 3.10+ command-line expense tracker with JSON persistence, validated add/list/delete commands, category filtering, and monthly summaries. Add standard-library unit tests for storage, business logic, and CLI behavior, plus a README with usage and data-format documentation.\",\"steps\":[\"Create an `expense_tracker` package with a JSON storage layer that handles missing and empty files and reports corrupt data cleanly.\",\"Implement expense operations and validation for amounts, categories, dates, ids, category-filtered listing, and monthly totals.\",\"Add an argparse CLI with configurable data-file path, clear errors, non-zero failure exit codes, and a `python -m expense_tracker` entry point.\",\"Write unit tests for storage, business logic, validation, and CLI behavior using only `unittest`.\",\"Document installation, every command with examples, JSON format, and test execution in README.md.\"],\"files\":[\"expense_tracker/__init__.py\",\"expense_tracker/__main__.py\",\"expense_tracker/cli.py\",\"expense_tracker/storage.py\",\"expense_tracker/expenses.py\",\"tests/test_storage.py\",\"tests/test_expenses.py\",\"tests/test_cli.py\",\"README.md\"],\"verifyCommand\":\"python -m unittest discover -s tests\",\"installCommand\":null}\n```"
+}
