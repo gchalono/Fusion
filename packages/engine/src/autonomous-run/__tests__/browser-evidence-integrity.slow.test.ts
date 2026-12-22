@@ -298,6 +298,15 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
       return { round, holder };
     };
 
+    it("a same-filesystem socket replacement is not an authorized browser endpoint", async () => {
+      const { round, holder } = await roundWithWatch("swap-bridge");
+      expectFailedClosed(round);
+      expect(round.record.error).toMatch(/bridge|forward|socket|health/);
+      await round.session.stop();
+      expect(holder.app && holder.browser).toBeTruthy();
+      expectGone(holder.app!, holder.browser!);
+    });
+
     it("the app removes the forward socket mid-review", async () => {
       const { round, holder } = await roundWithWatch("rm-bridge");
       expectFailedClosed(round);
