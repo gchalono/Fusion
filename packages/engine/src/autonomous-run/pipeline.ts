@@ -195,6 +195,8 @@ export interface RunState {
   inspection?: Pick<RepoInspection, "fileCount" | "isEmpty" | "detectedVerifyCommand" | "detectedInstallCommand" | "languages">;
   plan?: Plan;
   verifyCommand?: string;
+  /** Persisted origin prevents an operator's custom command losing authorization on resume. */
+  verifySource?: "operator" | "planner" | "detected";
   installCommand?: string;
   coderStatus?: { status: string; reason?: string };
   verifications: VerificationRecord[];
@@ -1282,6 +1284,9 @@ class AutonomousRun {
       const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
+      this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
+        : this.state.plan.verifyCommand !== undefined ? "planner"
+        : inspection.detectedVerifyCommand !== undefined ? "detected" : undefined;
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
@@ -1457,7 +1462,7 @@ class AutonomousRun {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
     });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
-    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, this.options.verifyCommand !== undefined);
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, this.state.verifySource === "operator" || (this.state.verifySource === undefined && this.options.verifyCommand !== undefined));
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
@@ -1478,6 +1483,7 @@ class AutonomousRun {
       this.state.installCommand ??= inspection.detectedInstallCommand;
       await this.rejectTrivialVerifyCommand();
       if (!this.state.verifyCommand) return undefined;
+      this.state.verifySource ??= "detected";
       await this.emit("verify-detected", this.state.verifyCommand);
     }
     await this.maybeInstall(ws);
