@@ -82,6 +82,8 @@ npm install -g --prefix "$(mktemp -d)" ./runfusion-fusion-<version>.tgz
 
 Never run `pnpm release`, `npm publish`, `changeset publish` or create git tags as part of this procedure. Releasing is a human-operator action.
 
+The global install reads dependencies from registry.npmjs.org, so give npm the proxy CA (`npm_config_cafile`) at a path the installing user can read. During install, `ssh2`'s optional `cpu-features` addon runs node-gyp, which tries to download Node headers from nodejs.org. Where that host is blocked, the download fails and npm skips the optional addon. The install still succeeds.
+
 Checks on the installed CLI:
 
 - `fn --help` and `fn run --help` list the run flags.
