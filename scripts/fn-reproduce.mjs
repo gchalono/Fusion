@@ -32,6 +32,13 @@ const env = {
   npm_config_offline: mode === "fetch" ? "false" : "true",
 };
 /*
+FNXC:ReleaseInstall 2026-12-22-03:52:
+Clean-host D-H: run inside a network namespace with no interfaces, `offline` failed because electron's allowed postinstall downloads its runtime binary from github.com (getaddrinfo EAI_AGAIN github.com).
+On a networked host the same step silently reached the network, so "offline" was not offline. The binary is not a pnpm store artifact and no release gate launches Electron.
+Every install mode skips that download so the reproducible install is exactly the lockfile closure; desktop packaging fetches its runtime separately.
+*/
+env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+/*
 FNXC:AutonomousRunSandbox 2026-12-22-03:41:
 Clean-host D-H: `fetch` failed on a host whose only egress is a TLS-re-terminating proxy, because the scrubbed environment dropped the operator's CA bundle (corepack: "Error when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-10.33.0.tgz").
 Only `fetch` may reach the network, so only `fetch` inherits this fixed allowlist of proxy and CA trust variables; `offline` and `verify` keep the fully scrubbed environment.
