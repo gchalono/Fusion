@@ -223,6 +223,41 @@ jobs:
               out.write(f"### HIGH/CRITICAL results ({len(high)})\n\n```\n" + "\n".join(rows) + "\n```\n")
           PYEOF
 
+      # FNXC:SecurityDisposition 2026-12-22-20:14:
+      # MEDIUM/LOW triage is risk-based (group by rule, root cause and production reachability), so the log must carry the grouping.
+      # Prints a per-rule count split into test/fixture/doc paths vs production source, then every location for rules in the
+      # priority families (command execution, path/filesystem, SSRF, credentials, code evaluation, deserialization, SQL).
+      # Read-only reporting: it does not filter, suppress or change the uploaded SARIF or the scan outcome.
+      - name: Group MEDIUM/LOW results by rule and reachability
+        if: always() && hashFiles('threatcrush.sarif') != ''
+        run: |
+          python3 - <<'PYEOF'
+          import json, re, collections
+          results = json.load(open("threatcrush.sarif"))["runs"][0].get("results", [])
+          NONPROD = re.compile(r"(^|/)(__tests__|test|tests|fixtures?|__mocks__|e2e|docs|examples?)(/|$)|\.(test|spec)\.[cm]?[jt]sx?$|\.md$|^\.github/|^scripts/")
+          PRIORITY = re.compile(r"exec|shell|command|spawn|path|travers|file|ssrf|request|secret|credential|token|password|eval|function-constructor|deserial|sql|prototype", re.I)
+          def where(r):
+              loc = ((r.get("locations") or [{}])[0]).get("physicalLocation", {})
+              return loc.get("artifactLocation", {}).get("uri", "?"), loc.get("region", {}).get("startLine", "?")
+          groups = collections.defaultdict(lambda: [0, 0])
+          prio = []
+          for r in results:
+              lvl = r.get("level", "?")
+              if lvl == "error":
+                  continue
+              rule = r.get("ruleId", "?")
+              uri, line = where(r)
+              groups[(lvl, rule)][1 if NONPROD.search(uri) else 0] += 1
+              if PRIORITY.search(rule):
+                  prio.append((rule, "nonprod" if NONPROD.search(uri) else "PROD", uri, line))
+          print("RULE GROUPS level | rule | production | test/doc/script")
+          for (lvl, rule), (p, n) in sorted(groups.items(), key=lambda kv: -sum(kv[1])):
+              print(f"GRP {lvl} | {rule} | {p} | {n}")
+          print(f"PRIORITY LOCATIONS: {len(prio)}")
+          for rule, scope, uri, line in sorted(prio):
+              print(f"LOC {rule} | {scope} | {uri}:{line}")
+          PYEOF
+
       # Uploaded only when a scan actually produced results. Never on failure,
       # and never as a synthesised empty file.
       #
