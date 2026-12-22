@@ -381,8 +381,32 @@ jobs:
           echo "M1_SPEC_SHA256=$(sha256sum "$d/SPEC.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           echo "M1_EXECUTION_PAYLOAD_SHA256=$(sha256sum "$d/execution-task.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           echo "M1_SOURCE_SCOPE_SHA256=$(sha256sum "$d/source-scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          echo "M1_EFFECTIVE_SCOPE_SHA256=$(sha256sum "$d/execution-task.md.scope.json" | cut -d\x27 \x27 -f1)" >> "$GITHUB_ENV"
+          echo "M1_EFFECTIVE_SCOPE_SHA256=$(sha256sum "$d/execution-task.md.scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           cp "$d/execution-task.md" "$EV/"
+          cp "$d/execution-task.md.scope.json" "$EV/effective-source-scope.json"
+      - name: Test pinned engine assertScope against generated payload
+        run: |
+          set -euo pipefail
+          node --input-type=module - "$PREFIX" "$RUNNER_TEMP/m1-in/execution-task.md" "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" <<'JS'
+          import { createRequire } from "node:module";
+          import { readFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          import { join } from "node:path";
+          const [prefix, taskPath, scopePath] = process.argv.slice(2);
+          const root = join(prefix, "lib/node_modules/@runfusion/fusion/dist");
+          const files = (await import("node:fs")).readdirSync(root, {recursive:true}).map(x=>String(x));
+          const rel = files.find(x=>x.endsWith("source-scope.js"));
+          if (!rel) throw new Error("installed pinned package missing source-scope.js");
+          const { assertScope } = await import(pathToFileURL(join(root, rel)).href);
+          const task = readFileSync(taskPath, "utf8");
+          const scope = JSON.parse(readFileSync(scopePath, "utf8"));
+          const ws = { baseCommit: scope.baseCommit };
+          assertScope(scope, ws, task);
+          let rejected = false;
+          try { assertScope(scope, ws, task + "\nnegative-control"); } catch { rejected = true; }
+          if (!rejected) throw new Error("assertScope accepted mismatched task (negative control)");
+          console.log("assertScope PASS: generated payload/effective scope accepted; mismatched-task control rejected");
+          JS
       - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
         run: |
           set -euo pipefail
