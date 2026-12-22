@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
@@ -205,8 +205,12 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       return cwd;
     };
     // Any failure to observe (exit status, timeout, oversized output) is inconclusive: the run abstains, and it never counts as a kill.
-    const observeIn = async (cwd: string, command: string, env?: OperatorEnv) => {
-      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, ...(env ? { readOnly: env.mounts, venv: env.venv } : {}) },
+    const observeIn = async (cwd: string, command: string, env?: OperatorEnv, runtime: BehaviorRuntime = "python") => {
+      // Node may be outside the sandbox system paths (e.g. /opt/node22).
+      // Mount only the controller executable directory, read-only. The model
+      // cannot choose a runtime binary or a host path.
+      const nodeMount = runtime === "python" ? [] : [dirname(process.execPath)];
+      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: [...(env?.mounts ?? []), ...nodeMount], ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback" },
         { maxOutputChars: 8192, timeoutMs: timeout() });
       if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
         throw new Error("inconclusive behavioral observation");
@@ -243,12 +247,12 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       const replayKeys = new Set(replays[k]!.map((a) => JSON.stringify(a)));
       const generated = [...replays[k]!, ...fresh.filter((a) => !replayKeys.has(JSON.stringify(a)))];
       const runtime = validateBehaviorEntry(check.runtime, check.entry, scope.baseFiles, scope.changes);
-      const run = (argv: string[], env?: OperatorEnv) => behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined);
+      const run = (argv: string[], env?: OperatorEnv) => behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined, process.execPath);
       // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
       const settled = await settleBounded<string | string[]>([
-        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv, baseEnv), baseEnv), () => observeIn(candidate, run(test.argv, candidateEnv), candidateEnv)]),
+        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv, baseEnv), baseEnv, runtime), () => observeIn(candidate, run(test.argv, candidateEnv), candidateEnv, runtime)]),
         () => referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]),
-        ...generated.map((argv) => () => observeIn(candidate, run(argv, candidateEnv), candidateEnv)),
+        ...generated.map((argv) => () => observeIn(candidate, run(argv, candidateEnv), candidateEnv, runtime)),
       ], OBSERVATION_CONCURRENCY);
       const value = <T>(i: number): T => {
         const result = settled[i]!;
