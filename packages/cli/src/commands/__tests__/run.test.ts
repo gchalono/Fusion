@@ -3,7 +3,7 @@
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +13,116 @@ const engine = vi.hoisted(() => ({ runAutonomousTask: vi.fn(), loadRunState: vi.
 vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<typeof import("@fusion/engine")>()), runAutonomousTask: engine.runAutonomousTask, loadRunState: engine.loadRunState }));
 
 import { DecisionError, SpendingPolicyError, defaultRunsRoot } from "@fusion/engine";
-import { parseRunArgs, resumeHint, runRunCommand } from "../run.js";
+import { parseRunArgs, resumeHint, runDiscoveryCommand, runRunCommand } from "../run.js";
+import { listStoredRuns, readStoredRun } from "../run-discovery.js";
+
+describe("offline run checkpoint discovery", () => {
+  function fixture() {
+    const root = mkdtempSync(join(tmpdir(), "fusion-run-discovery-"));
+    const id = "20261222-test-abc";
+    mkdirSync(join(root, id));
+    writeFileSync(join(root, id, "state.json"), JSON.stringify({
+      runId: id, phase: "reviewing", updatedAt: "2026-12-22T10:00:00Z",
+      task: "Repair a parsing bug", repo: "acme/example", verifications: [
+        { passed: false, iteration: 0 }, { passed: true, iteration: 1 },
+      ], reviews: [{ verdict: "revise" }],
+      usage: {
+        planner: { inputTokens: 20, outputTokens: 10, toolCalls: 1, costUsd: 0.01 },
+        coder: { inputTokens: 100, outputTokens: 50, toolCalls: 5, costUsd: 0.1 },
+        reviewer: { inputTokens: 20, outputTokens: 10, toolCalls: 1, costUsd: 0.02 },
+      },
+      budget: { limitUsd: 0.5, committedUsd: 0.13, pendingUsd: 0.12 },
+      workspace: { branch: "fusion/repair" },
+    }));
+    return { root, id };
+  }
+
+  it("summarizes persisted spend, pending reservations, tokens and repairs without running agents", () => {
+    const { root, id } = fixture();
+    try {
+      const run = readStoredRun(root, id);
+      expect(run).toMatchObject({
+        id, phase: "reviewing", inputTokens: 140, outputTokens: 70,
+        toolCalls: 7, spentUsd: 0.13, reservedUsd: 0.12,
+        repairs: 1, checks: { passed: 1, failed: 1 }, reviews: 1,
+        branch: "fusion/repair",
+      });
+      expect(run.budgetRemainingUsd).toBeCloseTo(0.25);
+      expect(listStoredRuns(root).runs).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("refuses path traversal and warns about forged or symlinked state instead of silently hiding it", () => {
+    const { root, id } = fixture();
+    try {
+      expect(() => readStoredRun(root, "../outside")).toThrow(/invalid run id/);
+      mkdirSync(join(root, "spoofed-run"));
+      symlinkSync(join(root, id, "state.json"), join(root, "spoofed-run", "state.json"));
+      const output = listStoredRuns(root);
+      expect(output.runs.map((r) => r.id)).toEqual([id]);
+      expect(output.warnings.join(" ")).toMatch(/spoofed-run/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("exposes list/status with strict arguments and no model execution", () => {
+    const { root, id } = fixture();
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(runDiscoveryCommand(["list", "--json"], root)).toBe(0);
+      expect(JSON.parse(String(out.mock.lastCall?.[0])).runs[0].id).toBe(id);
+      expect(runDiscoveryCommand(["status", id], root)).toBe(0);
+      expect(String(out.mock.lastCall?.[0])).toMatch(/remaining run cap: \$0.2500/);
+      expect(runDiscoveryCommand(["status", "../escape"], root)).toBe(2);
+      expect(runDiscoveryCommand(["list", "--what"], root)).toBe(2);
+      expect(err).toHaveBeenCalled();
+      expect(engine.runAutonomousTask).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("versioned fn run config", () => {
+  it("expands a local repository, trusted scope, three roles and price cap through the existing parser", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-"));
+    try {
+      const config = join(dir, "coding.json");
+      writeFileSync(join(dir, "operator-scope.json"), JSON.stringify({ task: "Add tests", baseCommit: "a".repeat(40), baseFiles: [], changes: {}, checks: [] }));
+      writeFileSync(config, JSON.stringify({
+        version: 1, repo: "./example", task: "Add tests",
+        sourceScope: "./operator-scope.json",
+        model: "openai/gpt-4.1", reviewerModel: "openai/gpt-4.1",
+        maxRepairs: 2,
+        budget: { maxCostUsd: 0.5, maxOutputTokens: 4000, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 } },
+      }));
+      const parsed = parseRunArgs(["--config", config, "--coder-model", "openai/gpt-4.1"]);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.options).toMatchObject({
+        repo: join(dir, "example"), task: "Add tests", maxRepairIterations: 2,
+        models: { planner: { provider: "openai", modelId: "gpt-4.1" }, coder: { provider: "openai", modelId: "gpt-4.1" } },
+        budget: { maxCostUsd: 0.5, maxOutputTokensPerCall: 4000 },
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("refuses malformed schemas, missing pricing and unknown keys rather than loosening spending gates", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-bad-"));
+    try {
+      const p = join(dir, "config.json");
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", unknownFlag: true }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/unknown key/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: 2 } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/--price-input and --price-output/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: -1, pricing: { inputPer1M: 1, outputPer1M: 1 } } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/nonnegative/);
+      writeFileSync(p, JSON.stringify({ version: 99, repo: ".", task: "Test" }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/version: 1/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {

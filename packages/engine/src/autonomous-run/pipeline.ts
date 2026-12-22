@@ -35,6 +35,7 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { usageProgress } from "./progress.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -869,6 +870,9 @@ class AutonomousRun {
     const result = await agent.prompt(prompt);
     this.addUsage(agent, before);
     await this.save();
+    // Controller-observed accounting only, after durable checkpoint update.
+    // It is advisory display; BudgetGuard remains the sole spending authority.
+    await this.emit("usage", usageProgress(this.state, agent.role), agent.role);
     // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
     // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
     const failure = result.failure ?? (result.error && result.stopReason === "error" ? { failureClass: classifyProviderError(result.error), basis: "message_text" as const } : undefined);

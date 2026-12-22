@@ -10,14 +10,19 @@
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { formatRunSummary, listStoredRuns, readStoredRun } from "./run-discovery.js";
 import { fileURLToPath } from "node:url";
+import { expandRunConfig } from "./run-config.js";
 import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, SpendingPolicyError, defaultRunsRoot, paidModelReason, type ModelRef, type RunState, normalizeLadder, resumeDisposition, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
        fn run --resume <run-id|run-dir> [options]
+       fn run list [--runs-dir <dir>] [--json]
+       fn run status <run-id> [--runs-dir <dir>] [--json]
 
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
+  --config <file.json>      Optional versioned run settings; explicit CLI flags override config
   --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks (cases plus a trusted reference property)
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
@@ -60,6 +65,7 @@ Options:
   --budget-ceiling <usd>    Total USD authorized across the ledger (default: --max-cost-usd)
   --max-duration-minutes <n> Wall-clock limit for the whole run
   --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
+  list / status              Read checkpoint progress, spend, test/review results without starting models
   --parent-run-id <id>      Record the run this one follows up (provenance.json and commit trailers)
   --json                    Print the final run state as JSON
   --quiet                   Only print the final summary`;
@@ -77,6 +83,14 @@ const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file"
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
+  // A config never changes the runtime: expand strictly to the existing flags
+  // and apply their regular spending/scope/model/argument validation.
+  try {
+    const expanded = expandRunConfig(argv);
+    if (expanded !== argv) return parseRunArgs(expanded);
+  } catch (error) {
+    return { json: false, quiet: false, error: `invalid --config: ${error instanceof Error ? error.message : String(error)}` };
+  }
   const values = new Map<string, string>();
   const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
@@ -296,7 +310,49 @@ export function resumeHint(state: RunState, runsRoot = defaultRunsRoot()): strin
   return lines;
 }
 
+/** Read-only run inventory; never invokes preflight, a provider or the runtime. */
+export function runDiscoveryCommand(argv: string[], root = defaultRunsRoot()): number {
+  const kind = argv[0];
+  if (kind !== "list" && kind !== "status") return 2;
+  let runId: string | undefined;
+  let json = false;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--json") json = true;
+    else if (arg === "--quiet") continue; // Top-level CLI forwards this flag; inspection remains read-only.
+    else if (arg === "--runs-dir" && argv[i + 1]) root = argv[++i]!;
+    else if (kind === "status" && !runId && !arg.startsWith("-")) runId = arg;
+    else {
+      console.error(`Unknown ${kind} argument: ${arg}. Usage: fn run ${kind} ${kind === "status" ? "<run-id> " : ""}[--runs-dir <dir>] [--json]`);
+      return 2;
+    }
+  }
+  if (kind === "status" && !runId) {
+    console.error("fn run status requires a run id; use fn run list to find one");
+    return 2;
+  }
+  try {
+    if (kind === "status") {
+      const record = readStoredRun(root, runId!);
+      console.log(json ? JSON.stringify(record, null, 2) : formatRunSummary(record));
+    } else {
+      const { runs, warnings } = listStoredRuns(root);
+      if (json) console.log(JSON.stringify({ runs, warnings }, null, 2));
+      else {
+        if (!runs.length) console.log(`No run checkpoints in ${root}`);
+        for (const record of runs) console.log(formatRunSummary(record));
+        for (const warning of warnings) console.error(`Skipped checkpoint: ${warning}`);
+      }
+    }
+    return 0;
+  } catch (error) {
+    console.error(`Cannot inspect run: ${error instanceof Error ? error.message : String(error)}. Check --runs-dir and try fn run list.`);
+    return 2;
+  }
+}
+
 export async function runRunCommand(argv: string[]): Promise<number> {
+  if (argv[0] === "list" || argv[0] === "status") return runDiscoveryCommand(argv);
   const parsed = parseRunArgs(argv);
   if (parsed.help) {
     console.log(RUN_USAGE);
