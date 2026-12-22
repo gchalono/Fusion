@@ -23,7 +23,7 @@ describe("offline run checkpoint discovery", () => {
     mkdirSync(join(root, id));
     writeFileSync(join(root, id, "state.json"), JSON.stringify({
       runId: id, phase: "reviewing", updatedAt: "2026-12-22T10:00:00Z",
-      task: "Repair a parsing bug", repo: "acme/example", verifications: [
+      task: "Repair a parsing bug", repo: "acme/example", cursor: { step: "verify", repairs: 1 }, verifications: [
         { passed: false, iteration: 0 }, { passed: true, iteration: 1 },
       ], reviews: [{ verdict: "revise" }],
       usage: {
@@ -44,7 +44,7 @@ describe("offline run checkpoint discovery", () => {
       expect(run).toMatchObject({
         id, phase: "reviewing", inputTokens: 140, outputTokens: 70,
         toolCalls: 7, spentUsd: 0.13, reservedUsd: 0.12,
-        repairs: 1, checks: { passed: 1, failed: 1 }, reviews: 1,
+        failedVerifications: 1, currentRepairAttempts: 1, checks: { passed: 1, failed: 1 }, reviews: 1,
         branch: "fusion/repair",
       });
       expect(run.budgetRemainingUsd).toBeCloseTo(0.25);
