@@ -11,6 +11,8 @@ export interface UsageCounters {
   outputTokens: number;
   /** Guard-accounted cost if budgeted, provider/registry cost otherwise; NOT an invoice. */
   costUsd: number;
+  /** Only present if the provider explicitly reported a price. */
+  providerReportedCostUsd?: number;
 }
 export interface TurnMetric extends UsageCounters {
   role: ExecutionRole;
@@ -35,6 +37,10 @@ const keys = ["modelCalls", "toolCalls", "inputTokens", "cachedInputTokens", "ca
 export function usageDelta(before: UsageCounters, after: UsageCounters): UsageCounters {
   const values = Object.fromEntries(keys.map((key) => [key, (after[key] ?? 0) - (before[key] ?? 0)]));
   if (Object.values(values).some((n) => !Number.isFinite(n) || n < -1e-9)) throw new Error("invalid decreasing or non-finite usage counter");
+  if (after.providerReportedCostUsd !== undefined) {
+    values.providerReportedCostUsd = after.providerReportedCostUsd - (before.providerReportedCostUsd ?? 0);
+    if (!Number.isFinite(values.providerReportedCostUsd) || values.providerReportedCostUsd < -1e-9) throw new Error("invalid provider reported cost");
+  }
   return values as unknown as UsageCounters;
 }
 const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
@@ -49,6 +55,8 @@ export function executionMetrics(state: MetricsState) {
       cacheWriteTokens: 0, outputTokens: 0, costUsd: 0,
     };
     for (const name of keys) current[name] = (current[name] ?? 0) + (turn[name] ?? 0);
+    if (turn.providerReportedCostUsd !== undefined)
+      current.providerReportedCostUsd = (current.providerReportedCostUsd ?? 0) + turn.providerReportedCostUsd;
     current.wallMs += turn.wallMs;
     current.error ||= turn.error;
     stages.set(key, current);
@@ -56,10 +64,13 @@ export function executionMetrics(state: MetricsState) {
   const roleUsage = Object.fromEntries(roles.map((r) => [r, { ...state.usage[r] }]));
   const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))]));
   const accountedCost = total.costUsd as number;
+  const providerReportedCostUsd = roles.some((r) => state.usage[r].providerReportedCostUsd !== undefined)
+    ? sum(roles.map((r) => state.usage[r].providerReportedCostUsd ?? 0)) : null;
   const cost = state.budget ? {
     ...state.budget,
     /** Reservations aren't invoices; interrupted requests can be conservatively charged by the budget guard. */
     accountedVersusCommittedUsd: accountedCost - state.budget.committedUsd,
+    providerReportedVersusCommittedUsd: providerReportedCostUsd === null ? null : providerReportedCostUsd - state.budget.committedUsd,
   } : null;
   const success = state.outcome === "success";
   return {
@@ -69,7 +80,7 @@ export function executionMetrics(state: MetricsState) {
     wallMs: state.durationMs ?? null,
     perRole: roleUsage,
     perStageAndRole: [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage) || a.role.localeCompare(b.role)),
-    totals: total,
+    totals: { ...total, providerReportedCostUsd },
     time: {
       modelTurnWallMs: sum((state.turns ?? []).map((x) => x.wallMs)),
       verificationWallMs: sum(state.verifications.map((v) => v.durationMs)),
