@@ -337,6 +337,113 @@ describe("runRunCommand exit codes", () => {
   });
 });
 
+describe("synthetic complete DX journey (mocked provider/engine, no paid calls)", () => {
+  it("config -> progress -> failed verification -> interruption -> discovery -> resume -> review -> delivered report", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-dx-journey-"));
+    const id = "20261222-dx-journey";
+    const runDir = join(dir, id);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const task = "Fix subtract without breaking addition";
+    const scope = {
+      task, baseCommit: "a".repeat(40), baseFiles: ["calc.py"],
+      changes: { "calc.py": "M" },
+      checks: [{
+        criterion: "subtraction", entry: "calc.py",
+        cases: [
+          { argv: ["5", "2"], before: "7\\n", expected: "3\\n" },
+          { argv: ["8", "3"], before: "11\\n", expected: "5\\n" },
+        ],
+        property: { reference: "import sys\\nprint(int(sys.argv[1]) - int(sys.argv[2]))\\n", args: [{ int: [-1000, 1000] }, { int: [-1000, 1000] }], count: 8 },
+      }],
+    };
+    const initial = {
+      version: 1, runId: id, runDir, repo: join(dir, "public-synthetic-repo"), task,
+      phase: "coding", completedPhases: ["preparing", "planning"],
+      createdAt: "2026-12-22T00:00:00Z", updatedAt: "2026-12-22T00:01:00Z",
+      verifications: [{ iteration: 0, command: "python -m unittest", passed: false, exitCode: 1, durationMs: 20 }],
+      reviews: [], filesChanged: ["calc.py"],
+      usage: {
+        planner: { inputTokens: 30, outputTokens: 10, costUsd: 0.005, modelCalls: 1, toolCalls: 0 },
+        coder: { inputTokens: 70, outputTokens: 25, costUsd: 0.02, modelCalls: 2, toolCalls: 1 },
+        reviewer: { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 0 },
+      },
+      budget: { limitUsd: 0.50, committedUsd: 0.025, pendingUsd: 0.10 },
+      outcome: "timed_out", failureRecoverable: true,
+      failureReason: "mocked interruption after a failing controller verification",
+      models: { planner: "mock/scripted", coder: "mock/scripted", reviewer: "mock/scripted" },
+    };
+    let capturedFirst: Record<string, unknown> | undefined;
+    let capturedResume: Record<string, unknown> | undefined;
+    let saved = initial;
+    mkdirSync(runDir);
+    writeFileSync(join(dir, "scope.json"), JSON.stringify(scope));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      version: 1, repo: "./public-synthetic-repo", task, sourceScope: "./scope.json",
+      model: "mock/scripted", maxRepairs: 2,
+      budget: { maxCostUsd: 0.50, pricing: { inputPer1M: 0.1, outputPer1M: 0.4 } },
+      runsDir: dir, push: false,
+    }));
+    try {
+      engine.runAutonomousTask.mockImplementationOnce(async (options: Record<string, unknown>) => {
+        capturedFirst = options;
+        const onEvent = options.onEvent as (event: { at: string; phase: string; type: string; message: string; role?: string }) => void;
+        for (const [phase, type, message, role] of [
+          ["planning", "phase", "planning", undefined],
+          ["coding", "phase", "coding", undefined],
+          ["verifying", "verify-failed", "python -m unittest exit 1", undefined],
+          ["coding", "repair", "repair attempt 1/2", "coder"],
+          ["coding", "failed", "mocked interruption", undefined],
+        ] as const) onEvent({ at: "2026-12-22T00:01:00Z", phase, type, message, ...(role ? { role } : {}) });
+        writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
+        writeFileSync(join(runDir, "events.jsonl"), "mocked provider event receipt\\n");
+        return { state: saved, reportPath: join(runDir, "report.md") };
+      });
+      expect(await runRunCommand(["--config", join(dir, "run.json")])).toBe(1);
+      expect(capturedFirst?.sourceScope).toMatchObject({ baseCommit: scope.baseCommit });
+      expect(capturedFirst?.budget).toMatchObject({ maxCostUsd: 0.50 });
+      expect(String(log.mock.calls.flat().join("\\n"))).toContain("repair attempt 1/2");
+      log.mockClear();
+      expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
+      expect(String(log.mock.lastCall?.[0])).toContain("remaining run cap: $0.3750");
+
+      engine.loadRunState.mockResolvedValueOnce(saved);
+      engine.runAutonomousTask.mockImplementationOnce(async (options: Record<string, unknown>) => {
+        capturedResume = options;
+        const onEvent = options.onEvent as (event: { at: string; phase: string; type: string; message: string; role?: string }) => void;
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "verifying", type: "verify-passed", message: "python -m unittest exit 0" });
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "reviewing", type: "review", role: "reviewer", message: "round 1: approve" });
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "delivering", type: "phase", message: "delivering" });
+        saved = {
+          ...initial, updatedAt: "2026-12-22T00:03:00Z", phase: "done", outcome: "success",
+          verifications: [...initial.verifications, { iteration: 1, command: "python -m unittest", passed: true, exitCode: 0, durationMs: 15 }],
+          reviews: [{ verdict: "approve" }],
+          commit: "b".repeat(40), pushed: true,
+          prUrl: "https://github.com/example/synthetic/pull/1",
+          workspace: { branch: "fusion/mock-reviewed" },
+          failureReason: undefined,
+        };
+        writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
+        writeFileSync(join(runDir, "report.md"), "MOCK REVIEW/DELIVERY ONLY; NO ACTUAL PUSH\\n");
+        return { state: saved, reportPath: join(runDir, "report.md") };
+      });
+      expect(await runRunCommand(["--resume", id, "--runs-dir", dir, "--source-scope", join(dir, "scope.json"),
+        "--max-cost-usd", "0.5", "--price-input", "0.1", "--price-output", "0.4"])).toBe(0);
+      expect(capturedResume).toMatchObject({ runId: id, runsRoot: dir, sourceScope: scope, budget: { maxCostUsd: 0.50 } });
+      expect(String(log.mock.calls.flat().join("\\n"))).toContain("Pull request: https://github.com/example/synthetic/pull/1");
+      log.mockClear();
+      expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
+      expect(String(log.mock.lastCall?.[0])).toContain("success");
+      expect(engine.runAutonomousTask).toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("resumeHint", () => {
   const offline = { planner: "mock/scripted", coder: "mock/scripted", reviewer: "mock/scripted" };
   const paid = { planner: "openai/gpt-6-luna", coder: "openai/gpt-6-luna", reviewer: "openai/gpt-6-luna" };
