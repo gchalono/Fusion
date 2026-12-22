@@ -710,39 +710,52 @@ def pinned_bridge():
         if dirfd is not None:
             os.close(dirfd)
 def bridge_pipe(client, upstream):
+    # Bidirectional bounded copy. A normal TCP half-close must not truncate
+    # the response travelling in the opposite direction.
     last = [time.monotonic()]
-    done = threading.Event()
-    def move(a, b):
+    abort = threading.Event()
+    def stop_pair():
+        abort.set()
+        for peer in (client, upstream):
+            try:
+                peer.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    def move(source, target):
         try:
-            a.settimeout(1)
-            while not done.is_set():
+            source.settimeout(1)
+            target.settimeout(1)
+            while not abort.is_set():
                 try:
-                    data = a.recv(65536)
+                    data = source.recv(65536)
                 except socket.timeout:
                     if time.monotonic() - last[0] > IDLE_S:
-                        break
+                        stop_pair()
+                        return
                     continue
                 if not data:
-                    break
+                    try:
+                        target.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    return
                 last[0] = time.monotonic()
-                b.sendall(data)
+                target.sendall(data)
                 last[0] = time.monotonic()
         except OSError:
-            if not done.is_set():
+            if not abort.is_set():
                 fault("pipe")
-        finally:
-            done.set()
-            for peer in (client, upstream):
-                try:
-                    peer.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-    t = threading.Thread(target=move, args=(upstream, client), daemon=True)
-    t.start()
+                stop_pair()
+    worker = threading.Thread(target=move, args=(upstream, client), daemon=True)
+    worker.start()
     try:
         move(client, upstream)
-        t.join(timeout=2)
+        worker.join(timeout=IDLE_S + 3)
+        if worker.is_alive():
+            stop_pair()
+            worker.join(timeout=2)
     finally:
+        stop_pair()
         for peer in (client, upstream):
             peer.close()
         global active
