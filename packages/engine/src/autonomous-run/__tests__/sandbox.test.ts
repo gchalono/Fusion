@@ -3,7 +3,7 @@
  * Codex acceptance F6: a reviewer reproduction must not write outside its disposable copy (through a symlink or an absolute path), read the controller's run directory or real HOME, reach the network or inherit credentials; with no OS sandbox it must fail closed unless the operator opted in.
  * The isolation cases need a working sandbox on the host; they are skipped, with the detection's reason in the suite title, only when detection finds none. Detection and the fail-closed path are tested on every host through seams.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -343,5 +343,65 @@ print('SOCKETS_REFUSED')
     } finally {
       rmSync(probe, { force: true });
     }
+  });
+});
+
+/*
+FNXC:SandboxQualifiedCI 2026-12-22-23:51:
+Operator brief (sandbox and CI integrity): adversarial checks for stale processes surviving cancellation and for workspace Git metadata access, run against the real backend the host selects (bwrap with cgroup limits on the qualified shards).
+runProcess kills only the launcher's process group on timeout, while bwrap starts the command in a new session; survival must therefore be prevented by the private PID namespace (--die-with-parent) and the worker cgroup's cgroup.kill, which these tests observe from the host instead of assuming.
+*/
+describe.skipIf(host.kind === "none")(`runSandboxed cancellation and Git metadata (host: ${host.kind}${host.limits ? `, limits v${host.limits.version}` : ""})`, () => {
+  const liveWith = (marker: string) => {
+    const hits: string[] = [];
+    for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
+      try { if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(marker)) hits.push(pid); } catch { /* exited while scanning */ }
+    }
+    return hits;
+  };
+
+  it("cancellation: a timed-out command's detached, signal-ignoring descendants are gone when runSandboxed returns and write nothing afterwards", async () => {
+    const { dir } = repo();
+    const marker = `fusion-sbx-stale-${process.pid}-${Date.now()}`;
+    const started = Date.now();
+    const result = await runSandboxed(host, [
+      `setsid sh -c 'trap "" TERM HUP INT; while :; do printf x >> late; sleep 0.2; done' ${marker}-setsid </dev/null >/dev/null 2>&1 &`,
+      `nohup sh -c 'trap "" TERM HUP INT; while :; do sleep 1; done' ${marker}-nohup </dev/null >/dev/null 2>&1 &`,
+      `(trap "" TERM HUP INT; sh -c 'while :; do sleep 1; done' ${marker}-subshell) </dev/null >/dev/null 2>&1 &`,
+      "printf ready > ready; sleep 600",
+    ].join("\n"), { cwd: dir, writable: [dir] }, { timeoutMs: 3_000, env: sandboxEnv({}, dir) });
+    expect(result.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(readFileSync(join(dir, "ready"), "utf8")).toBe("ready");
+    expect(existsSync(join(dir, "late"))).toBe(true);
+    // Kernel teardown of a PID namespace completes asynchronously; allow it to settle, then require that nothing marked survives.
+    for (let i = 0; i < 20 && liveWith(marker).length; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(liveWith(marker)).toEqual([]);
+    const size = readFileSync(join(dir, "late")).length;
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(readFileSync(join(dir, "late")).length).toBe(size);
+  });
+
+  it("Git metadata: the workspace .git is masked, so a command cannot read its config or plant hooks, and the host .git is unchanged", async () => {
+    const { dir } = repo();
+    mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(dir, ".git", "config"), "[core]\n\tfusionMarker = HOST_GIT_CONFIG\n");
+    const result = await runSandboxed(host, [
+      "cat .git/config 2>/dev/null; ls -A .git 2>/dev/null | sed 's/^/ENTRY /'",
+      "for t in .git/hooks/pre-commit .git/config .git/HEAD; do if printf 'exit 0' > \"$t\" 2>/dev/null; then echo \"WROTE $t\"; fi; done",
+      "mkdir .git/x 2>/dev/null && echo MKDIR; rm -rf .git 2>/dev/null; echo done",
+    ].join("; "), { cwd: dir, writable: [dir] }, { timeoutMs: 20_000, env: sandboxEnv({}, dir) });
+    expect(result.output).toContain("done");
+    expect(result.output).not.toMatch(/HOST_GIT_CONFIG|ENTRY|WROTE|MKDIR/);
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toContain("HOST_GIT_CONFIG");
+    expect(existsSync(join(dir, ".git", "hooks", "pre-commit"))).toBe(false);
+    expect(existsSync(join(dir, ".git", "HEAD"))).toBe(false);
+  });
+
+  it("Git metadata: a workspace whose .git is a file (a gitdir pointer) is refused before anything runs", async () => {
+    const { root, dir } = repo();
+    writeFileSync(join(dir, ".git"), `gitdir: ${join(root, "elsewhere")}\n`);
+    await expect(runSandboxed(host, "printf ran > ran", { cwd: dir, writable: [dir] }, { timeoutMs: 20_000, env: sandboxEnv({}, dir) })).rejects.toThrow(/unexpected workspace \.git entry/);
+    expect(existsSync(join(dir, "ran"))).toBe(false);
   });
 });
