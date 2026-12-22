@@ -53,6 +53,8 @@ export interface BrowserSmoke {
   /** Console errors for requests the localhost-only allowlist blocked (reported, not enforced). */
   blockedRequests?: string[];
   screenshots: string[];
+  /** Why the document-identity check failed, with the operator/planner remedy (diagnostic only; the check stays fail-closed). */
+  identityNote?: string;
 }
 
 export function parseFrontendSpec(raw: unknown, criteriaCount: number): FrontendSpec | undefined {
@@ -62,6 +64,12 @@ export function parseFrontendSpec(raw: unknown, criteriaCount: number): Frontend
   const url = typeof r.url === "string" ? r.url.trim() : "";
   if (!start || !/^https?:\/\/(127\.0\.0\.1|localhost):\{port\}(\/|$)/.test(url)) return undefined;
   /*
+  FNXC:AutonomousRunBrowserReview 2026-12-22-19:25:
+  P-09 (FA-5): browsers normalize an origin-only URL to "<origin>/", so a declared http://127.0.0.1:{port} never matched location.href and every smoke observation failed the exact document-identity check.
+  Normalize to the form the browser reports; the identity check itself stays exact.
+  */
+  const normalizedUrl = /:\{port\}$/.test(url) ? `${url}/` : url;
+  /*
   FNXC:AutonomousRunBrowser 2026-12-22-10:01:
   R-06 (release blocker): invalid ids were silently dropped, so a frontend criterion could lose its browser-evidence requirement without notice.
   The id list is accepted only as a whole: a non-empty array of integers within 1..criteriaCount (the operator criteria); otherwise `criteria` is empty and `criteriaRejected` is set so the caller fails closed.
@@ -69,7 +77,7 @@ export function parseFrontendSpec(raw: unknown, criteriaCount: number): Frontend
   const declared = r.criteria;
   const valid = Array.isArray(declared) && declared.length > 0
     && declared.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= criteriaCount);
-  return valid ? { start, url, criteria: [...new Set(declared as number[])] } : { start, url, criteria: [], criteriaRejected: true };
+  return valid ? { start, url: normalizedUrl, criteria: [...new Set(declared as number[])] } : { start, url: normalizedUrl, criteria: [], criteriaRejected: true };
 }
 
 /** Chromium for agent-browser: explicit env first, then Playwright's browser caches (as OpenHands' browser tool does), else agent-browser's own default. */
@@ -486,7 +494,10 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
         if (value.url !== url || typeof value.origin !== "number" || !Number.isFinite(value.origin)
           || !Array.isArray(value.navigation) || value.navigation.length !== 1
           || value.navigation[0]?.name !== url || (value.navigation[0]?.redirect ?? -1) !== 0
-          || typeof value.history !== "number" || value.history < 1) return undefined;
+          || typeof value.history !== "number" || value.history < 1) {
+          smoke.identityNote ??= identityDiagnosis(url, value);
+          return undefined;
+        }
         return JSON.stringify(value);
       } catch {
         return undefined;
@@ -540,8 +551,40 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
   return smoke;
 }
 
+/**
+ * FNXC:AutonomousRunBrowserReview 2026-12-22-19:25:
+ * P-09 (FA-6): a client-side router that rewrites the URL during load (history.replaceState/pushState) fails the exact identity check, and the operator only saw "authorized initial URL, redirect or document identity".
+ * The reviewed R2 contract treats any in-document URL change during the smoke as a navigation, and a legitimate router cannot be told apart from an attack at that moment, so the check is NOT relaxed.
+ * Instead the failure is diagnosed: same document (one navigation entry named the authorized URL, no redirect) but a different same-origin href means client-side routing, and the remedy is to declare the route the app settles on as frontend.url (opening it directly satisfies the exact check).
+ */
+export function identityDiagnosis(url: string, value: { url?: string; navigation?: Array<{ name?: string; redirect?: number }> }): string | undefined {
+  const entry = Array.isArray(value.navigation) && value.navigation.length === 1 ? value.navigation[0] : undefined;
+  let authorized: URL;
+  let observed: URL;
+  try {
+    authorized = new URL(url);
+    observed = new URL(String(value.url));
+  } catch {
+    return undefined;
+  }
+  if ((entry?.redirect ?? 0) > 0) return `the browser was redirected before the page loaded (${url} -> ${observed.href}); the review only observes a document opened at the authorized URL without redirects`;
+  if (entry?.name === url && observed.origin === authorized.origin && observed.href !== authorized.href) {
+    return `the app changed its own URL to ${observed.href} after loading (client-side routing); declare "url": "${authorized.protocol}//${authorized.hostname}:{port}${observed.pathname}${observed.search}${observed.hash}" in the plan's frontend so the review opens that route directly`;
+  }
+  if (entry && entry.name !== url) return `the document was replaced by a navigation to ${String(entry.name)}`;
+  return undefined;
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 export function formatSmoke(smoke: BrowserSmoke): string {
-  if (!smoke.ok) return `Controller browser smoke FAILED at ${smoke.url}: ${smoke.error}`;
+  if (!smoke.ok) return `Controller browser smoke FAILED at ${smoke.url}: ${smoke.error}${smoke.identityNote ? `\n- document identity: ${smoke.identityNote}` : ""}`;
   return [
     `Controller browser smoke at ${smoke.url}:`,
     `- console errors: ${smoke.consoleErrors.length ? smoke.consoleErrors.join(" | ") : "none"}`,
@@ -549,6 +592,7 @@ export function formatSmoke(smoke: BrowserSmoke): string {
     `- horizontal overflow at 375px: ${smoke.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "YES (page scrolls sideways on phones)" : "no"}`,
     ...(smoke.incomplete.length ? [`- checks that could not be completed: ${smoke.incomplete.join(", ")}`] : []),
     ...(smoke.blockedRequests?.length ? [`- requests blocked by the review's localhost-only allowlist (not counted as errors): ${smoke.blockedRequests.join(" | ")}`] : []),
+    ...(smoke.identityNote ? [`- document identity: ${smoke.identityNote}`] : []),
     `- screenshots: ${smoke.screenshots.join(", ") || "none"}`,
   ].join("\n");
 }
@@ -632,7 +676,7 @@ Connections are only ever initiated from the browser side; the app side can reac
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
 const RELAY_SOURCE = String.raw`
-import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
     # PID 1 reaps orphans and ends the namespace when the relay ends.
@@ -816,6 +860,20 @@ def answers(url):
         return error.geturl() == url and not (300 <= error.code < 400)
     except Exception:
         return False
+def origin(u):
+    parts = urllib.parse.urlsplit(u)
+    return (parts.scheme, parts.hostname, parts.port)
+def startup_probe(url):
+    # Like answers(), but reports a redirect target instead of refusing it (start only; health probes keep refusing 3xx).
+    try:
+        with opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2) as response:
+            return ("answered", response.geturl() == url)
+    except urllib.error.HTTPError as error:
+        if 300 <= error.code < 400:
+            return ("redirect", error.headers.get("Location") or "")
+        return ("answered", error.geturl() == url)
+    except Exception:
+        return ("down", None)
 def start(port, timeout_s):
     # App role: the planner's start command on the port the browser side chose, plus the bridge socket that connects to it.
     global app, app_bridge_thread, app_bridge_identity
@@ -830,9 +888,22 @@ def start(port, timeout_s):
         app_bridge_thread = serve(bridge, lambda: socket.create_connection(("127.0.0.1", port), timeout=10))
     app = subprocess.Popen(["/bin/sh", "-c", cfg["start"].replace("{port}", str(port))], cwd=cfg["appDir"], env=env, stdin=subprocess.DEVNULL, stdout=open(log_path, "wb"), stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + timeout_s
+    # P-09 (FA-4): an app whose entry URL redirects (e.g. / -> /app/ or /login) used to time out as "did not answer".
+    # Follow at most 5 same-origin redirects and report the final URL; a cross-origin target fails at once, naming it.
+    current, hops = url, 0
     while time.monotonic() < deadline:
-        if answers(url):
-            return {"ok": True, "url": url, "port": port, "output": tail(), "bridgeIdentity": list(app_bridge_identity) if app_bridge_identity else None}
+        kind, value = startup_probe(current)
+        if kind == "answered" and value:
+            return {"ok": True, "url": current, "port": port, "output": tail(), "bridgeIdentity": list(app_bridge_identity) if app_bridge_identity else None}
+        if kind == "redirect":
+            target = urllib.parse.urljoin(current, value)
+            if not value or origin(target) != origin(url):
+                return {"ok": False, "url": url, "port": port, "exited": False, "redirect": value or "(no Location header)", "crossOrigin": True, "output": tail()}
+            hops += 1
+            if hops > 5 or target == current:
+                return {"ok": False, "url": url, "port": port, "exited": False, "redirect": target, "redirectLoop": True, "output": tail()}
+            current = target
+            continue
         if app.poll() is not None:
             return {"ok": False, "url": url, "port": port, "exited": True, "output": tail()}
         time.sleep(0.3)
@@ -1146,8 +1217,13 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
       } else port = await freePort();
       const reply = await app.request({ op: "start", port, timeoutS: timeoutMs / 1000 }, timeoutMs + 10_000);
       if (reply.error) throw new Error(String(reply.error));
+      if (!reply.ok && reply.crossOrigin) throw new Error(`the app redirected ${String(reply.url)} to ${String(reply.redirect)}, outside its own origin; the browser review only opens the app's loopback origin, so declare the frontend URL with the host and port the app redirects to, or serve the page without the redirect:\n${tailText(String(reply.output ?? ""), 2000)}`);
+      if (!reply.ok && reply.redirectLoop) throw new Error(`the app at ${String(reply.url)} redirected more than 5 times or in a loop (last target ${String(reply.redirect)}):\n${tailText(String(reply.output ?? ""), 2000)}`);
       if (!reply.ok) throw new Error(`the app did not answer at ${String(reply.url)} within ${Math.round(timeoutMs / 1000)}s${reply.exited ? " (the start command exited)" : ""}:\n${tailText(String(reply.output ?? ""), 2000)}`);
       const url = String(reply.url);
+      // P-09: the app relay runs beside candidate code, so the URL it reports after following startup redirects is accepted only within the authorized origin; the browser relay then re-probes it directly (3xx refused).
+      const authorized = options.spec.url.replace("{port}", String(port));
+      if (!sameOrigin(url, authorized)) throw new Error(`the app relay reported ${url}, outside the authorized origin of ${authorized}`);
       if (browser) {
         const identity = reply.bridgeIdentity;
         if (!Array.isArray(identity) || identity.length !== 2 || identity.some((v) => !Number.isSafeInteger(v) || v < 0)) {
