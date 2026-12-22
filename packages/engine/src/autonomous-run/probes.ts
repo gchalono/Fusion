@@ -122,7 +122,7 @@ const GO_TEST = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/m;
 const NODE_TEST = /^# tests\s+[1-9]\d*\s*$/m;
 const PYTEST_SUMMARY = /\b[1-9]\d* passed\b/i;
 const OTHER_TEST_SUMMARY = /\bTests run:\s*[1-9]\d*\b|\bOK \([1-9]\d* tests?,|\b[1-9]\d* tests? completed,/i;
-const EXPLICIT_TEST_FAILURES = /\\b(?:[1-9]\\d*\\s+(?:failed|failing)|Failures:\\s*[1-9]\\d*|Errors:\\s*[1-9]\\d*|# fail\\s+[1-9]\\d*)\\b/i;
+const EXPLICIT_TEST_FAILURES = /\b(?:[1-9]\d*\s+(?:failed|failing)|Failures:\s*[1-9]\d*|Errors:\s*[1-9]\d*|# fail\s+[1-9]\d*)\b/i;
 
 export function classifyVerification(
   command: string, output: string, exitCode: number | null, timedOut: boolean, operatorAuthorized = false,
