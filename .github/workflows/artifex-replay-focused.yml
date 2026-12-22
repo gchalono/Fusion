@@ -118,8 +118,20 @@ jobs:
           '
           # Select the existing locked native agent-browser binary, not an
           # unverified download or a repository-provided PATH command.
-          export AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
+          # Ubuntu's preinstalled Chromium resolves into /usr/local, which
+          # sandboxOperations intentionally forbids as a worker-selected mount.
+          # Copy the *runner-provided* executable and its sibling resources to
+          # one explicit operator-owned read-only mount instead of relaxing
+          # the forbidden /usr mount trust boundary.
+          chromium_real="$(realpath "$(command -v chromium)")"
+          chromium_parent="$(dirname "$chromium_real")"
+          if [[ "$chromium_parent" == /usr/local/* ]]; then
+            cp -a "$chromium_parent" "$RUNNER_TEMP/artifex-chromium"
+            chromium_real="$RUNNER_TEMP/artifex-chromium/$(basename "$chromium_real")"
+          fi
+          export AGENT_BROWSER_EXECUTABLE_PATH="$chromium_real"
           test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
+          sha256sum "$AGENT_BROWSER_EXECUTABLE_PATH" | tee "$RUNNER_TEMP/chromium-executable.sha256"
           export FUSION_AGENT_BROWSER="$GITHUB_WORKSPACE/packages/cli/node_modules/agent-browser/bin/agent-browser.js"
           test -f "$FUSION_AGENT_BROWSER"
           ab_native="${FUSION_AGENT_BROWSER%agent-browser.js}agent-browser-linux-x64"
