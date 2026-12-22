@@ -95,7 +95,7 @@ time.sleep(1)`);
       if (active.length) {
         const root = "unified" in host.limits!.roots ? host.limits!.roots.unified : host.limits!.roots.pids;
         const members = readFileSync(join(root, active[0]!, "cgroup.procs"), "utf8").trim();
-        if (members.split(/\\s+/).some(pid => /^[1-9][0-9]*$/.test(pid))) {
+        if (members.split(/\s+/).some(pid => /^[1-9][0-9]*$/.test(pid))) {
           observed = true;
           break;
         }
