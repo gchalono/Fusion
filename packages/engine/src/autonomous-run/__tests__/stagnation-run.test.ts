@@ -7,7 +7,6 @@
  * Runs use the shared value-CLI fixture with an operator source scope; without it every run stopped in `preparing` and no stagnation path was reached.
  * Scripts end on values the operator behavior accepts (42), and every scripted finding reproduces against a repository file, so a re-check turn cannot shift the scripted reviews onto later rounds.
  */
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

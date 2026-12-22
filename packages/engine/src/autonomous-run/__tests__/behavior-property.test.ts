@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { behavioralContract, observeBehavior, propertyInputs, type BehaviorProperty } from "../behavior-evidence.js";
+import { behavioralContract, observeBehavior, propertyInputs, settleBounded, type BehaviorProperty } from "../behavior-evidence.js";
 import { detectSandbox } from "../sandbox.js";
 import type { SourceScope } from "../source-scope.js";
 import type { Workspace } from "../workspace.js";
@@ -33,6 +33,28 @@ function fixture() {
   git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base");
   return { ws: { dir, baseCommit: git("rev-parse", "HEAD") } as Workspace, write };
 }
+
+/*
+ * FNXC:AutonomousRunBehavior 2026-12-22-00:36:
+ * Concurrent observation must judge results in launch order: a verdict decided by whichever launch finished first would change with timing.
+ */
+describe("bounded observation pool", () => {
+  it("returns results in task order whatever order they finish in, never exceeds the bound, and keeps rejections", async () => {
+    let running = 0;
+    let peak = 0;
+    const task = (i: number) => async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, (6 - i) * 5));
+      running--;
+      if (i === 2) throw new Error("inconclusive " + i);
+      return i;
+    };
+    const results = await settleBounded([0, 1, 2, 3, 4, 5].map(task), 3);
+    expect(peak).toBe(3);
+    expect(results.map((r) => (r.status === "fulfilled" ? r.value : (r.reason as Error).message))).toEqual([0, 1, "inconclusive 2", 3, 4, 5]);
+  });
+});
 
 describe("behavioral contract", () => {
   it("refuses a check without an independent property, with a domain small enough to enumerate, or with a malformed domain", () => {

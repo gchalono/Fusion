@@ -108,6 +108,27 @@ export function propertyInputs(property: BehaviorProperty, policyDigest: string,
   return inputs;
 }
 
+/**
+ * FNXC:AutonomousRunBehavior 2026-12-22-00:33:
+ * A check's launches (base controls, listed candidate cases, the reference, generated candidate inputs) run up to OBSERVATION_CONCURRENCY at once; each launch keeps its own namespaces, private /tmp and cgroup, and the checkouts are read-only, so inputs still cannot share state.
+ * Every launch settles before the checkouts are removed, and results are judged in the sequential order (controls, cases, reference agreement, generated inputs), so the first problem decides the verdict exactly as one launch at a time would.
+ * An approving run observes behavior three times (approval, commit, delivery); one launch at a time made that about 7.5 s per run.
+ */
+export const OBSERVATION_CONCURRENCY = 4;
+
+export async function settleBounded<T>(tasks: (() => Promise<T>)[], limit: number): Promise<PromiseSettledResult<T>[]> {
+  const results: PromiseSettledResult<T>[] = new Array(tasks.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await tasks[i]!().then((value) => ({ status: "fulfilled", value }) as const, (reason: unknown) => ({ status: "rejected", reason }) as const);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, lane));
+  return results;
+}
+
 export async function observeBehavior(ws: Workspace, tree: string, scope: SourceScope, policyDigest: string,
   criteria: string[], timeout: () => number): Promise<BehaviorEvidence> {
   const checks = behavioralContract(scope);
@@ -152,26 +173,37 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
     const base = await prepare(ws.baseCommit, "base");
     const candidate = await prepare(tree, "candidate");
     for (const check of checks) {
-      for (const test of check.cases) {
-        const command = ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...test.argv.map(quote)].join(" ");
-        const observe = (cwd: string) => observeIn(cwd, command);
-        const before = await observe(base);
-        if (before !== test.before) throw new Error("operator control did not reproduce on original base");
-        const observed = await observe(candidate);
-        if (observed !== test.expected) throw new Error("candidate failed operator behavior for " + check.criterion);
-        evidence.observations.push({ criterion: check.criterion, procedure: check.entry, input: digest(JSON.stringify(test.argv)),
-          base: digest(before), actual: digest(observed), expected: digest(test.expected) });
-      }
       const property = check.property!;
       const oracle = join(root, `reference-${evidence.observations.length}`);
       await mkdir(oracle);
       await writeFile(join(oracle, "reference.py"), property.reference);
       const generated = propertyInputs(property, policyDigest, tree, check.criterion);
-      const expectedOutputs = await referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]);
+      const run = (argv: string[]) => ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...argv.map(quote)].join(" ");
+      // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
+      const settled = await settleBounded<string | string[]>([
+        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv)), () => observeIn(candidate, run(test.argv))]),
+        () => referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]),
+        ...generated.map((argv) => () => observeIn(candidate, run(argv))),
+      ], OBSERVATION_CONCURRENCY);
+      const value = <T>(i: number): T => {
+        const result = settled[i]!;
+        if (result.status === "rejected") throw result.reason;
+        return result.value as T;
+      };
+      for (const [c, test] of check.cases.entries()) {
+        const before = value<string>(2 * c);
+        if (before !== test.before) throw new Error("operator control did not reproduce on original base");
+        const observed = value<string>(2 * c + 1);
+        if (observed !== test.expected) throw new Error("candidate failed operator behavior for " + check.criterion);
+        evidence.observations.push({ criterion: check.criterion, procedure: check.entry, input: digest(JSON.stringify(test.argv)),
+          base: digest(before), actual: digest(observed), expected: digest(test.expected) });
+      }
+      const referenceAt = 2 * check.cases.length;
+      const expectedOutputs = value<string[]>(referenceAt);
       if (check.cases.some((c, i) => expectedOutputs[i] !== c.expected)) throw new Error("operator property disagrees with its own cases");
       for (const [i, argv] of generated.entries()) {
         const expected = expectedOutputs[check.cases.length + i]!;
-        const observed = await observeIn(candidate, ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...argv.map(quote)].join(" "));
+        const observed = value<string>(referenceAt + 1 + i);
         if (observed !== expected) throw new Error("candidate failed operator behavior for " + check.criterion + " (generated input)");
         evidence.observations.push({ criterion: check.criterion, procedure: "property:" + check.entry, input: digest(JSON.stringify(argv)),
           base: "", actual: digest(observed), expected: digest(expected) });
