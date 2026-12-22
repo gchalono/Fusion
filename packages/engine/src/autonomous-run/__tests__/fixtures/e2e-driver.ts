@@ -146,6 +146,16 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { push: true, reviewMode: "static" },
   },
+  /*
+  FNXC:AutonomousRunDependencies 2026-12-22-19:04:
+  P-08 preflight: a JavaScript repository whose lockfile-exact install cannot succeed offline (no dependency cache) is refused before any provider request; the scripted planner turn must stay unused.
+  */
+  "js-deps-no-cache": {
+    seed: { ...SEED, "package.json": JSON.stringify({ name: "calc-web", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } }), "package-lock.json": JSON.stringify({ name: "calc-web", lockfileVersion: 3, requires: true, packages: { "": { dependencies: { "left-pad": "1.3.0" } } } }) },
+    task: TASK,
+    scripts: { planner: [plan("python3 -m unittest discover -v")], coder: [], reviewer: [] },
+    options: { reviewMode: "static" },
+  },
   "quality-plan-refuses": {
     seed: SEED, task: TASK,
     scripts: { planner: [say("```json\n{}\n```"), say("```json\n{}\n```")], coder: [], reviewer: [] },
