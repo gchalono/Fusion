@@ -28,8 +28,8 @@ describe("engine bundle reproducible timestamp", () => {
     try {
       const entry = join(root, "packages/engine/src/autonomous-run/provenance.ts");
       mkdirSync(dirname(entry), { recursive: true });
-      writeFileSync(entry, "export const source = 1;\\n");
-      writeFileSync(join(root, ".gitignore"), "dist/\\nnode_modules/\\n");
+      writeFileSync(entry, "export const source = 1;\n");
+      writeFileSync(join(root, ".gitignore"), "dist/\nnode_modules/\n");
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
       git("init", "-q", "-b", "main");
       git("add", "-A");
@@ -46,10 +46,10 @@ describe("engine bundle reproducible timestamp", () => {
 
       // An untracked source file, and then a tracked source edit, must both
       // still be visible to the reproducible build provenance.
-      writeFileSync(join(root, "packages/engine/src/autonomous-run/new.ts"), "export const newCode = 1;\\n");
+      writeFileSync(join(root, "packages/engine/src/autonomous-run/new.ts"), "export const newCode = 1;\n");
       expect(engineBuildDirtyStatus(entry, true)).not.toBe("");
       rmSync(join(root, "packages/engine/src/autonomous-run/new.ts"));
-      writeFileSync(entry, "export const source = 2;\\n");
+      writeFileSync(entry, "export const source = 2;\n");
       expect(engineBuildDirtyStatus(entry, true)).not.toBe("");
     } finally {
       rmSync(root, { recursive: true, force: true });
