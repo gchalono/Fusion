@@ -773,10 +773,10 @@ def serve(server, connect):
     threading.Thread(target=loop, daemon=True).start()
 def answers(url):
     try:
-        opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2).close()
-        return True
-    except urllib.error.HTTPError:
-        return True
+        with opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2) as response:
+            return response.geturl() == url
+    except urllib.error.HTTPError as error:
+        return error.geturl() == url
     except Exception:
         return False
 def start(port, timeout_s):
