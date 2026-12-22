@@ -501,7 +501,7 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
     const query = async (label: string, ...args: string[]) => {
       let r = await observe(label, ...args);
       let value = jsonData(r.output);
-      if (!value && r.exit !== 0) {
+      if (!value) {
         r = await observe(`${label} retry`, ...args);
         value = jsonData(r.output);
       }
