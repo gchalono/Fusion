@@ -101,6 +101,9 @@ export type CaptureBaseCommitShaStore = {
  * Persist a baseCommitSha for the task, preserving a still-valid resume base.
  * Needs store.updateTask — inject the store rather than TaskExecutor.
  */
+/** Canonical lowercase Git object id: SHA-1 (40 hex) or SHA-256 (64 hex). */
+const CANONICAL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 export async function captureBaseCommitSha(
   store: CaptureBaseCommitShaStore,
   task: Task,
@@ -116,7 +119,14 @@ export async function captureBaseCommitSha(
     // definition behind the new merge-base — preserving it would yield
     // stale diff math and (when reused as a contamination reference) the
     // FN-4417 false-positive cascade. Always recapture on non-resume.
-    if (options.isResume && task.baseCommitSha) {
+    /*
+    FNXC:SecurityDisposition 2026-12-22-20:05:
+    SEC-GIT-REF-01 (ThreatCrush js-shell-exec-interpolation): the persisted baseCommitSha was interpolated into a shell command on resume.
+    A stored value reaches the shell only when it is a canonical lowercase SHA-1 or SHA-256 object id; anything else is treated as stale and recaptured, never evaluated.
+    */
+    if (options.isResume && task.baseCommitSha && !CANONICAL_OBJECT_ID.test(task.baseCommitSha)) {
+      executorLog.warn(`${task.id}: stored baseCommitSha is not a canonical object id; recapturing`);
+    } else if (options.isResume && task.baseCommitSha) {
       try {
         execSync(`git merge-base --is-ancestor ${task.baseCommitSha} HEAD`, {
           cwd: worktreePath,
