@@ -343,7 +343,7 @@ FN-9125 established that former entry 3 was not PostgreSQL-suite-adjacent: `plug
 
 ### fn run delivery resume re-read timeout (first sighting)
 
-- **Status:** Root cause identified and the bundled case split (see below); a second sighting of any of the three resulting tests requires file-level quarantine, not a timeout increase.
+- **Status:** Quarantined on a second sighting (2026-12-22). The "fails closed when it moved" case timed out at 30,000 ms again in the D-H clean-host engine suite at `9ca3d5378` (748 passed, 4 skipped, 1 timeout; DealSpec#23 comment 7937966330). It was moved unchanged into `delivery-resume-drift.test.ts` with the shared fixture in `delivery-fixture.ts`, so the rest of `delivery.test.ts` stays enabled; ledger entry plus engine-default exclude in the same commit. Operator directive: it remains a mandatory standalone RC3 acceptance gate while quarantined. No timeout, retry or assertion changed.
 - **File:** `packages/engine/src/autonomous-run/__tests__/delivery.test.ts`
 - **Exact test:** `delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved` (before the split)
 - **Observed tree/SHA:** `2d950e098fd21e1609bc5f67f233f1d5ff89f451` (branch `claude/integration-rc2`), observed 2026-12-22 03:04-03:14 UTC on a 4-CPU host.

@@ -5,6 +5,11 @@
       "file": "packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts",
       "reason": "Repeat load-dependent 30s timeout after the 2026-12-21 rescue, on claude/integration-rc3 712b8263f: 30160ms (with 4 other files), 30826ms (alone), then passed alone at 28865ms; the scenario completes successfully (controller run 27.7s). See suite-only-flakes register and DealSpec#23.",
       "quarantinedAt": "2026-12-22"
+    },
+    {
+      "file": "packages/engine/src/autonomous-run/__tests__/delivery-resume-drift.test.ts",
+      "reason": "Second sighting: 'delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved' timed out at 30000ms in the D-H clean-host engine suite at 9ca3d5378 (748 passed, 4 skipped, 1 timeout; DealSpec#23 comment 7937966330) after its first-sighting split in 107084c42. Moved unchanged into its own file so the rest of delivery.test.ts stays enabled. Mandatory standalone RC3 acceptance gate while quarantined.",
+      "quarantinedAt": "2026-12-22"
     }
   ]
 }

@@ -12,69 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { emptyUsage, type RoleAgent } from "../agents.js";
-import { runAutonomousTask, type RunState } from "../pipeline.js";
-import { STANDARD_CRITERIA } from "../prompts.js";
-import type { SourceScope } from "../source-scope.js";
-import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
-
-const CRITERIA = 1 + STANDARD_CRITERIA.length;
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
-
-/** Operator scope of each remote built here (FNXC:AutonomousRunDelivery note in the header). */
-const scopes = new Map<string, SourceScope>();
-
-function bareRemote(seedFiles: Record<string, string> = {}): string {
-  const fx = valueFixture({ criteria: ["value.txt contains 42"], extraFiles: seedFiles });
-  scopes.set(fx.remote, fx.scope);
-  return fx.remote;
-}
-
-interface Delivered { state: RunState; events: string[]; remote: string; head: string; reviewerPrompts: string[]; files: string[]; value: string; parent: string; mainHead: string; branches: string[] }
-
-/** One coder turn writes 42 and then runs `sabotage` in the workspace; the reviewer approves. */
-async function deliver(sabotage: (ws: string) => void, remote = bareRemote(), extra: { push?: boolean; pr?: boolean; draftPr?: boolean; runsRoot?: string; runId?: string; inspect?: boolean; duringReview?: (ws: string) => void; changes?: SourceScope["changes"] } = {}): Promise<Delivered> {
-  const events: string[] = [];
-  const reviewerPrompts: string[] = [];
-  let workspaceDir = "";
-  const result = await runAutonomousTask({
-    repo: remote, task: VALUE_TASK, sourceScope: { ...scopes.get(remote)!, changes: { ...scopes.get(remote)!.changes, ...extra.changes } }, runsRoot: extra.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-delivery-runs-")), runId: extra.runId,
-    isolatePython: false, repoMap: false, browserReview: false, differential: false, push: extra.push ?? true, pr: extra.pr, draftPr: extra.draftPr,
-    agentFactory: async (options) => ({
-      role: options.role,
-      prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: "Set value to 42", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains 42"], verifyCommand: "grep -qx 42 value.txt", installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
-        if (options.role === "coder") {
-          workspaceDir = options.cwd;
-          writeFileSync(join(options.cwd, "value.txt"), "42\n");
-          sabotage(options.cwd);
-          return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
-        }
-        reviewerPrompts.push(text);
-        // The reviewer works in a probe copy; this writes to the real workspace, as a process the coder left running would.
-        extra.duringReview?.(workspaceDir);
-        return { text: json({ verdict: "approve", summary: "ok", criteria: Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "e" })), issues: [], findings: [] }), stopReason: "stop", toolCalls: 0, continuations: 0 };
-      },
-      usage: () => emptyUsage(),
-      dispose: async () => {},
-    }) as unknown as RoleAgent,
-    onEvent: (e) => events.push(`${e.type}:${e.message}`),
-  });
-  const state = result.state as RunState;
-  if (process.env.DEBUG_DELIVERY) console.log(state.outcome, state.failureReason, events.slice(-5));
-  if (extra.push === false || extra.inspect === false) return { state, events, reviewerPrompts } as Delivered;
-  const branch = state.workspace!.branch;
-  const head = git(remote, "rev-parse", `refs/heads/${branch}`);
-  return {
-    state, events, remote, head, reviewerPrompts,
-    files: git(remote, "ls-tree", "-r", "--name-only", head).split("\n"),
-    value: git(remote, "show", `${head}:value.txt`),
-    parent: git(remote, "rev-parse", `${head}^`),
-    mainHead: git(remote, "rev-parse", "refs/heads/main"),
-    branches: git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
-  };
-}
+import { bareRemote, deliver, git, resumeAfterPush, scopes, type Delivered } from "./delivery-fixture.js";
 
 /** The exact-scope gate refuses delivery of a path the operator did not authorize (`.gitattributes` can never be authorized); nothing is committed or pushed. */
 function expectOutOfScopeRefusal(r: Delivered, path: string) {
@@ -338,27 +276,6 @@ describe("delivery checks what actually happened", () => {
     expect(r.state.prUrl).toBeUndefined();
   });
 
-  /*
-  FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3 (resume trusted state.pushed without re-reading the remote).
-  FNXC:AutonomousRunDelivery 2026-12-22-03:50:
-  The three resume cases (remote unchanged, moved, deleted) were one test running six full deliveries: 20 s of its 30 s budget on an idle host, and a timeout under load (flake register, first sighting).
-  Each case is now its own test with the same assertions; the shared setup is resumeAfterPush.
-  */
-  async function resumeAfterPush(drift: (remote: string, branch: string, first: Awaited<ReturnType<typeof deliver>>) => void) {
-    const remote = bareRemote();
-    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-delivery-runs-"));
-    const first = await deliver(() => {}, remote, { runsRoot });
-    const branch = first.state.workspace!.branch;
-    drift(remote, branch, first);
-    const statePath = join(first.state.runDir, "state.json");
-    const stored = JSON.parse(readFileSync(statePath, "utf8"));
-    // As if the process died after the push was saved but before delivery finished.
-    Object.assign(stored, { phase: "delivering", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", pushed: true, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
-    writeFileSync(statePath, JSON.stringify(stored));
-    const second = await deliver(() => {}, remote, { runsRoot, runId: first.state.runId, inspect: false });
-    return { remote, branch, first, second };
-  }
-
   it("re-reads the remote branch when resuming a run that already pushed, and finishes when it is unchanged", async () => {
     const { remote, branch, first, second } = await resumeAfterPush((_remote, _branch, first) => {
       expect(first.state.outcome).toBe("success");
@@ -366,20 +283,6 @@ describe("delivery checks what actually happened", () => {
     });
     expect(second.state.outcome).toBe("success");
     expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.state.commit);
-  });
-
-  it("re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved", async () => {
-    const { remote, branch, first, second } = await resumeAfterPush((remote, branch, first) => {
-      expect(first.state.outcome).toBe("success");
-      expect(first.head).toBe(first.state.commit);
-      git(remote, "update-ref", `refs/heads/${branch}`, first.mainHead);
-    });
-    expect(second.state.outcome).toBe("failed");
-    expect(second.state.failureRecoverable).toBe(false);
-    expect(second.state.failureReason).toBe(`refusing to continue delivery: origin/${branch} now points at ${first.mainHead}, not the delivered commit ${first.state.commit}; inspect the remote branch and start a new run`);
-    expect(second.state.prUrl).toBeUndefined();
-    // Nothing re-pushed over the moved branch.
-    expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.mainHead);
   });
 
   it("treats a deleted remote branch as drift when resuming a run that already pushed", async () => {

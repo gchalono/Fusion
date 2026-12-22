@@ -411,6 +411,8 @@ export default defineConfig({
             FNXC:EngineTests 2026-06-14-02:11:
             FN-6433 rescued the AI-merge suites by replacing broad activeSessionRegistry cleanup with path-scoped cleanup, so the default engine lane should execute them again. The soft-delete blocker residue suite was deleted under the ratchet because deterministic soft-delete deadlock coverage already owns that invariant.
             */
+            // FNXC:AutonomousRunDelivery 2026-12-22-05:13: resume-drift delivery test quarantined on its second 30 s timeout; it stays a mandatory standalone RC3 acceptance gate. See scripts/lib/test-quarantine.json.
+            "src/autonomous-run/__tests__/delivery-resume-drift.test.ts",
           ],
         },
       },
