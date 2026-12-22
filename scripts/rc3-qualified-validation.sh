@@ -19,6 +19,9 @@ PILOT="${3:?missing existing dealspec-pilot checkout}"
 [[ "$(id -u)" -ne 0 ]] || { echo "run checks as non-root worker" >&2; exit 2; }
 # Verify the mandatory PG service actually accepts TCP before running its gate.
 node -e 'const net=require("node:net");const u=new URL(process.env.FUSION_PG_TEST_URL_BASE);const s=net.connect(Number(u.port||5432),u.hostname);s.setTimeout(3000);s.once("connect",()=>{s.destroy();process.exit(0)});for(const ev of ["error","timeout"])s.once(ev,()=>{s.destroy();process.exit(1)})' || { echo "PG unreachable" >&2; exit 2; }
+# A TCP listener is not proof PostgreSQL authentication or DDL works.
+command -v psql >/dev/null || { echo "psql unavailable; PG gate could skip" >&2; exit 2; }
+[[ "$(psql "$FUSION_PG_TEST_URL_BASE/postgres" -Atc 'SELECT 1' 2>/dev/null)" = 1 ]] || { echo "PostgreSQL authentication failed" >&2; exit 2; }
 mkdir -p "$OUT/logs"
 OUT="$(realpath "$OUT")"
 cat > "$OUT/identity.txt" <<EOF
@@ -94,9 +97,10 @@ if ! find "$OUT" -maxdepth 1 -type f -name '*.tgz' -print -quit | grep -q .; the
   echo "CLI package tarball missing" >> "$OUT/failures.txt"; failed=1
 fi
 grep -hE 'Test Files|Tests[[:space:]]|failed|skipped' "$OUT"/logs/*.log > "$OUT/test-counts.txt" || true
-find "$OUT" -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > "$OUT/SHA256SUMS"
 if [[ "$failed" != 0 || -s "$OUT/failures.txt" ]]; then
   printf 'BLOCKED: required evidence missing or failed (head %s)\n' "$EXPECTED_HEAD" | tee "$OUT/disposition.txt"
-  exit 1
+else
+  printf 'PREFREEZE GATES COMPLETE; OFFICIAL REPRODUCTION AND INDEPENDENT ACCEPTANCE STILL REQUIRED (head %s)\n' "$EXPECTED_HEAD" | tee "$OUT/disposition.txt"
 fi
-printf 'PREFREEZE GATES COMPLETE; OFFICIAL REPRODUCTION AND INDEPENDENT ACCEPTANCE STILL REQUIRED (head %s)\n' "$EXPECTED_HEAD" | tee "$OUT/disposition.txt"
+find "$OUT" -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > "$OUT/SHA256SUMS"
+if [[ "$failed" != 0 || -s "$OUT/failures.txt" ]]; then exit 1; fi
