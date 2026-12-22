@@ -58,8 +58,9 @@ def main() -> None:
             # Fetch the immutable named candidate commit, then verify it
             # byte-for-byte against the preapproved identity; branch drift
             # cannot silently alter this control experiment.
+            source_kind = "reference" if name == "correct" else name
             run("git", "fetch", "--quiet", "--depth=1", "origin",
-                f"refs/heads/codex/benchmark-b10-{name}", cwd=store, env=env, timeout=100)
+                f"refs/heads/codex/benchmark-b10-{source_kind}", cwd=store, env=env, timeout=100)
             actual = run("git", "rev-parse", "FETCH_HEAD", cwd=store, env=env)
             assert actual == sha, f"source drift for B10/{name}"
             checkout = parent / name
