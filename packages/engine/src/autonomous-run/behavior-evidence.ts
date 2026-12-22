@@ -6,11 +6,11 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
-import { behaviorCommand, validateBehaviorEntry, type BehaviorRuntime } from "./behavior-runtime.js";
+import { behaviorCommand, nodeRuntimeMounts, validateBehaviorEntry, type BehaviorRuntime } from "./behavior-runtime.js";
 import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
 import type { OperatorEnv, OperatorEnvironments, OperatorEnvRecord } from "./operator-env.js";
 
@@ -209,7 +209,7 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       // Node may be outside the sandbox system paths (e.g. /opt/node22).
       // Mount only the controller executable directory, read-only. The model
       // cannot choose a runtime binary or a host path.
-      const nodeMount = runtime === "python" ? [] : [dirname(process.execPath)];
+      const nodeMount = runtime === "python" ? [] : nodeRuntimeMounts(process.execPath);
       const readonly = [...(env?.mounts ?? []).filter(p => p !== cwd), ...nodeMount];
       const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: readonly, ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback" },
         { maxOutputChars: 8192, timeoutMs: timeout() });
