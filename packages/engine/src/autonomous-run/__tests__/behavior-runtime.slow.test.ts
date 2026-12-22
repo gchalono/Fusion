@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { behaviorCommand } from "../behavior-runtime.js";
+import { join } from "node:path";
+import { behaviorCommand, nodeRuntimeMounts } from "../behavior-runtime.js";
 import { commandSandbox, runSandboxed } from "../sandbox.js";
 
 const qualified = process.env.FUSION_TEST_SANDBOX_NODE === "1";
@@ -33,7 +33,7 @@ describe.runIf(qualified)("Node acceptance in the actual worker sandbox", () => 
       const result = await runSandboxed(
         sandbox,
         behaviorCommand("node", "check.mjs", [join(secret, "oracle.json")], undefined, process.execPath),
-        { cwd: root, writable: [root], readOnlyWorkspace: true, readOnly: [dirname(process.execPath)], network: "loopback" },
+        { cwd: root, writable: [root], readOnlyWorkspace: true, readOnly: nodeRuntimeMounts(process.execPath), network: "loopback" },
         { timeoutMs: 30_000, maxOutputChars: 4096 }
       );
       expect(result.exitCode).toBe(0);
