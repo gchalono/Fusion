@@ -60,7 +60,9 @@ describe("parseRunArgs", () => {
 
   it("rejects the removed unsandboxed-command escape hatch", () => {
     const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--allow-unsandboxed-commands"]);
-    expect(parsed.error).toMatch(/unknown option/);
+    // FNXC:AutonomousRunRecovery 2026-12-22-06:15: The refusal text has been "Unknown option for fn run: <flag>" since ae638a784; the lowercase regex never matched. Pin the exact refusal, including the rejected flag.
+    expect(parsed.error).toBe("Unknown option for fn run: --allow-unsandboxed-commands");
+    expect(parsed.options).toBeUndefined();
   });
 
   // Regression: --differential was handled but missing from the value-flag set, so every use was rejected as an unknown option (found by the first operator-spec benchmark run).
@@ -200,34 +202,43 @@ describe("runRunCommand exit codes", () => {
 describe("resumeHint", () => {
   const offline = { planner: "mock/scripted", coder: "mock/scripted", reviewer: "mock/scripted" };
   const paid = { planner: "openai/gpt-6-luna", coder: "openai/gpt-6-luna", reviewer: "openai/gpt-6-luna" };
+  /*
+  FNXC:AutonomousRunRecovery 2026-12-22-06:15:
+  b4af39325 made the operator source scope mandatory on resume (the engine's assertScope re-checks task and base on every run), so every resumable hint names `--source-scope <path>` right after the run id.
+  These cases previously expected the pre-scope hint and failed on every clean install (RC3 validation, DealSpec#23); they now pin the scope placeholder and keep the quoting, runs-dir and spending checks.
+  `<path>` is an operator placeholder like `<usd>`: tests substitute a real scope file before parsing or shell evaluation.
+  */
+  const SCOPE = "--source-scope <path>";
   const run = (fields: Record<string, unknown>) => ({ runId: "r", runDir: join(defaultRunsRoot(), "r"), repo: "x", task: "y", phase: "coding", outcome: "timed_out", models: offline, ...fields }) as never;
 
   it("prints only the run id for an offline run under the default runs root", () => {
-    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, failureReason: "coder model error: 500" }))).toEqual([expect.stringMatching(/^Resumable \(.+\): fn run --resume r$/)]);
+    expect(resumeHint(run({ outcome: "failed", failureRecoverable: true, failureReason: "coder model error: 500" }))).toEqual([expect.stringMatching(/^Resumable \(.+\): fn run --resume r --source-scope <path>$/)]);
   });
 
   it("names a non-default runs directory so the command finds the run", () => {
     const [line] = resumeHint(run({ runDir: "/srv/fusion runs/r" }))!;
-    expect(line).toMatch(/fn run --resume r --runs-dir '\/srv\/fusion runs'$/);
+    expect(line).toMatch(/fn run --resume r --source-scope <path> --runs-dir '\/srv\/fusion runs'$/);
   });
 
   it("quotes shell metacharacters in the run id and runs directory so a pasted command runs nothing", () => {
     const dir = "/srv/a'b $HOME `id`";
     const [line] = resumeHint(run({ runId: "r'$x`id`", runDir: join(dir, "r'$x`id`") }), "/srv/default")!;
     const command = line.replace(/^Resumable \(.+\): /, "");
+    expect(command).toContain(SCOPE);
+    const scopePath = "/srv/scope.json";
     // Each argument is single-quoted with embedded quotes escaped; bash -c prints exactly the original strings.
-    const echoed = execFileSync("bash", ["-c", `set -- ${command.replace(/^fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
-    expect(echoed).toEqual(["--resume", "r'$x`id`", "--runs-dir", dir]);
+    const echoed = execFileSync("bash", ["-c", `set -- ${command.replace(/^fn run /, "").replace("<path>", scopePath)}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+    expect(echoed).toEqual(["--resume", "r'$x`id`", "--source-scope", scopePath, "--runs-dir", dir]);
     // A lone `$` or `'` (no space to force quoting) must still be quoted.
     for (const [id, root] of [["r$HOME", "/srv/it's"], ["it's", "/srv/$HOME"]]) {
       const [only] = resumeHint(run({ runId: id, runDir: join(root, id) }), "/srv/default")!;
-      const args = execFileSync("bash", ["-c", `set -- ${only.replace(/^Resumable \(.+\): fn run /, "")}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
-      expect(args).toEqual(["--resume", id, "--runs-dir", root]);
+      const args = execFileSync("bash", ["-c", `set -- ${only.replace(/^Resumable \(.+\): fn run /, "").replace("<path>", scopePath)}; printf '%s\\0' "$@"`], { encoding: "utf8" }).split("\0").slice(0, -1);
+      expect(args).toEqual(["--resume", id, "--source-scope", scopePath, "--runs-dir", root]);
     }
   });
 
   it("compares runs directories by resolved path, not raw text", () => {
-    expect(resumeHint(run({ runDir: "/srv/runs/r" }), "/srv/runs/")![0]).toMatch(/fn run --resume r$/);
+    expect(resumeHint(run({ runDir: "/srv/runs/r" }), "/srv/runs/")![0]).toMatch(/fn run --resume r --source-scope <path>$/);
   });
 
   it("treats a malformed recorded model as paid", () => {
@@ -238,10 +249,21 @@ describe("resumeHint", () => {
     const lines = resumeHint(run({ outcome: "failed", failureRecoverable: true, models: paid }))!;
     expect(lines[0]).toContain("--max-cost-usd <usd> --price-input <usd-per-1M> --price-output <usd-per-1M>");
     expect(lines[1]).toMatch(/never inherits spending authorization/);
-    const filled = lines[0].replace(/^Resumable \(.+\): fn run /, "").replace("<usd>", "0.10").replace(/<usd-per-1M>/g, "1").split(" ");
-    const parsed = parseRunArgs(filled);
-    expect(parsed.error).toBeUndefined();
-    expect(parsed.options?.budget?.maxCostUsd).toBe(0.1);
+    expect(lines[0]).toContain(SCOPE);
+    const dir = mkdtempSync(join(tmpdir(), "fn-run-resume-"));
+    try {
+      const scopePath = join(dir, "scope.json");
+      const scope = { task: "y", baseCommit: "a".repeat(40), baseFiles: ["a.txt"], changes: { "a.txt": "M" } };
+      writeFileSync(scopePath, JSON.stringify(scope));
+      const filled = lines[0].replace(/^Resumable \(.+\): fn run /, "").replace("<path>", scopePath).replace("<usd>", "0.10").replace(/<usd-per-1M>/g, "1").split(" ");
+      const parsed = parseRunArgs(filled);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.resume).toBe("r");
+      expect(parsed.options?.sourceScope).toEqual(scope);
+      expect(parsed.options?.budget?.maxCostUsd).toBe(0.1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("treats a run with an unrecorded or default role model as paid", () => {
