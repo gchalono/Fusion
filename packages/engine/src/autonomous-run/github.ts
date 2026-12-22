@@ -66,12 +66,17 @@ function parseInfo(output: string): PullRequestInfo | undefined {
 }
 
 export async function createPullRequest(request: PullRequestRequest, cwd: string): Promise<PullRequestInfo> {
+  // Report content may include private task data and can exceed Linux's
+  // per-argument limit. Never include the PR body (or title) in argv/procfs:
+  // gh api accepts the complete JSON request on stdin instead.
+  const input = JSON.stringify({
+    title: request.title, head: request.head, base: request.base,
+    body: request.body, draft: Boolean(request.draft),
+  });
   const gh = await runProcess("gh", [
-    "api", `repos/${request.owner}/${request.repo}/pulls`,
-    "-f", `title=${request.title}`, "-f", `head=${request.head}`, "-f", `base=${request.base}`, "-f", `body=${request.body}`,
-    ...(request.draft ? ["-F", "draft=true"] : []),
-    "--jq", INFO_JQ,
-  ], { cwd, timeoutMs: 60_000 });
+    "api", "--method", "POST", `repos/${request.owner}/${request.repo}/pulls`,
+    "--input", "-", "--jq", INFO_JQ,
+  ], { cwd, timeoutMs: 60_000, input }, "gh api POST /pulls (body via stdin)");
   const fromGh = gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
   if (fromGh) return fromGh;
 
