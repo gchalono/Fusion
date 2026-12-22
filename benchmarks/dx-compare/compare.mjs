@@ -24,6 +24,7 @@ export function compareSuite(manifest, receipts) {
   for (const task of manifest.tasks) {
     requireValue(typeof task.id === "string" && /^[a-z0-9-]+$/.test(task.id) && !expected.has(task.id), "unique slug task ids required");
     requireValue(typeof task.repo === "string" && task.repo.length > 0 && SHA.test(task.baseCommit), `task ${task.id}: pinned repository and 40-hex baseCommit required`);
+    requireValue(typeof task.task === "string" && task.task.trim().length > 0, `task ${task.id}: fixed assignment text required`);
     requireValue(Array.isArray(task.criteria) && task.criteria.length > 0 && task.criteria.every((x) => typeof x.id === "string" && x.id.length > 0 && typeof x.description === "string"), `task ${task.id}: independently authored criteria required`);
     requireValue(ids(task.criteria).size === task.criteria.length, `task ${task.id}: duplicate criterion`);
     requireValue(typeof task.verifyCommand === "string" && task.verifyCommand.trim(), `task ${task.id}: fixed independent verifyCommand required`);
@@ -40,6 +41,7 @@ export function compareSuite(manifest, receipts) {
     seen.add(key);
     const task = expected.get(receipt.taskId);
     requireValue(receipt.baseCommit === task.baseCommit && receipt.repo === task.repo, `${key}: starting repository/commit mismatch`);
+    requireValue(receipt.task === task.task, `${key}: assignment text differs from independent suite`);
     requireValue(receipt.verifyCommand === task.verifyCommand, `${key}: verification command differs from independent suite`);
     requireValue(receipt.evaluator === "independent" && typeof receipt.evidenceLog === "string" && receipt.evidenceLog.length > 0, `${key}: independent evaluator log reference required`);
     requireValue(Array.isArray(receipt.criteria) && receipt.criteria.length === task.criteria.length && ids(receipt.criteria).size === task.criteria.length, `${key}: missing/duplicate criteria`);
