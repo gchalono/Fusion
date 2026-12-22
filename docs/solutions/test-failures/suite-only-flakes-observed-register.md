@@ -899,6 +899,12 @@ The assertion counts `createFnAgent` calls after a resume and observed zero only
 
 ## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
 
+- **Rescued 2026-12-22 (successor to RC3 `3880a91ef`, branch `claude/rc3-successor`):** on the frozen RC3 candidate the standalone gate passed 2 of 3 runs (37.0 s timeout, 27.3 s, 27.4 s; Claude-3, dealspec-pilot `fusion/rc3/validation/claude-3/RESULT.md`). That failure stays in the RC3 record.
+  - Root cause (Claude-3, `fusion/rc3/validation/claude-3/perf/DIAGNOSIS.md`): the budget, not a hang. A full synchronous `fn run` with three sandboxed browser rounds takes 27.5-29.1 s warm against the 30 s unit default. Most of the browser time is agent-browser's own command and `networkidle` latency, measured the same on the host.
+  - The 37.0 s run is unexplained: it was not reproduced and its run directory had been removed, so no cause is claimed.
+  - Change (operator-approved): this one test has a 60 s budget, passed to `runScenario` as the spawnSync watchdog too, because a Vitest timeout cannot interrupt spawnSync. Measured: when the watchdog fires (SIGTERM or SIGKILL), the driver exits at the timeout and the orphaned sandbox session with its browser processes is gone within 2 s. No assertion, scenario, isolation setting or product limit changed.
+  - Evidence: three fresh standalone passes at `dddd80abb` (30.1 s cold, in a fresh process with page and tsx caches dropped; 29.0 s; 29.6 s), dealspec-pilot `fusion/rc3/successor/`. The ledger entry and the engine-slow exclude are removed together.
+
 - **Status:** **Rescued 2026-12-21 with a root-cause fix; quarantine removed.** The test is unchanged and its assertions are untouched; it runs again in `engine-slow`. See "Root cause and rescue" at the end of this entry.
 - **Post-rescue sighting (2026-12-21, branch `fn-run/provider-failure-class` on `f0cbc1d6` plus uncommitted provider-failure classification, which does not touch browser review):** timed out at 30427 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 240 passed). That run overlapped other vitest processes on the same machine: a concurrent review run of two test files and the tail of an earlier suite run.
   - The next full directory run on the same tree, with no concurrent processes: **passed** (251/251).

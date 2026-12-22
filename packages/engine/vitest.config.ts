@@ -482,8 +482,7 @@ export default defineConfig({
           // and inflating wall time further. Excluded from the default
           // `pnpm test` lane; run via `pnpm test:slow` / `pnpm test:all`.
           include: ["src/**/*.slow.test.ts"],
-          // FNXC:AutonomousRunBrowser 2026-12-22-04:58: browser-evidence e2e quarantined again on a repeat load-dependent timeout after its 2026-12-21 rescue; see scripts/lib/test-quarantine.json.
-          exclude: ["src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts"],
+          // FNXC:AutonomousRunBrowser 2026-12-22-05:39: the browser-evidence e2e is back in this lane after its 60 s budget (enforced on the child) and three fresh standalone passes; see the suite-only-flakes register.
           minWorkers: 1,
           maxWorkers: 1,
           fileParallelism: false,
