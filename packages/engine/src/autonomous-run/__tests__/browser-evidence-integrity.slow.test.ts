@@ -269,6 +269,16 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
     expect(round.record.error).toMatch(/snapshot differs/);
   });
 
+  it("2g. file-mode-only reviewer edits cannot pass a byte-only snapshot comparison", async () => {
+    const round = await reviewRound({ op: "-", afterObserved: (_root, work) => {
+      chmodSync(join(work, "index.html"), 0o755);
+    } });
+    expect(round.claimedApprove).toBe(true);
+    expect(round.verdict.verdict).toBe("revise");
+    expect(round.record.error).toMatch(/snapshot differs/);
+    expect(round.record.downgraded).toEqual([1, 2]);
+  });
+
   describe("3. forwarding failures fail closed and leave nothing behind", () => {
     const expectFailedClosed = (round: Awaited<ReturnType<typeof reviewRound>>) => {
       expect(Boolean(round.record.error) || Boolean(round.record.smoke?.incomplete.length) || round.record.smoke?.ok === false).toBe(true);
