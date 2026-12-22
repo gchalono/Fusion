@@ -31,6 +31,8 @@ export interface FrontendState {
   /** Id of the standard frontend criterion. */
   standardCriterion?: number;
   disabledReason?: string;
+  /** Claude-3 R-06: rejected planner id list requires all operator criteria in browser. */
+  criteriaFallback?: string;
 }
 
 export interface BrowserReviewRecord {
@@ -69,9 +71,15 @@ export function browserToolingProblem(agentBrowser: { command: string; args: str
  * Validate the planner's frontend declaration and add the standard frontend criterion when browser review will run.
  * FNXC:AutonomousRunBrowser 2026-12-22-03:44: missing tooling no longer disables browser review here (that silently fell back to code reading); the caller refuses the run with frontendRefusal.
  */
-export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }): FrontendState | undefined {
+export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }, operatorCriteria: number): FrontendState | undefined {
   if (!plan.frontend) return undefined;
-  const spec = parseFrontendSpec(plan.frontend, plan.acceptanceCriteria.length);
+  const parsed = parseFrontendSpec(plan.frontend, operatorCriteria);
+  const criteriaFallback = parsed?.criteriaRejected
+    ? `the planner's frontend criteria ids are not all valid operator criteria (1-${operatorCriteria}); every operator criterion needs browser evidence`
+    : undefined;
+  const spec = parsed && (parsed.criteriaRejected
+    ? { start: parsed.start, url: parsed.url, criteria: Array.from({ length: operatorCriteria }, (_, i) => i + 1) }
+    : parsed);
   if (!spec) return { criteria: [], disabledReason: "the planner's frontend declaration is invalid (needs a start command and an http://127.0.0.1:{port}/ or http://localhost:{port}/ URL)" };
   const disabledReason = options.browserReview === false ? "--no-browser-review"
     : options.skipReview ? "review is disabled"
@@ -80,7 +88,12 @@ export function setupFrontend(plan: Plan, options: { browserReview?: boolean; re
   if (disabledReason) return { spec, criteria: [], disabledReason };
   plan.acceptanceCriteria.push(FRONTEND_CRITERION);
   const standardCriterion = plan.acceptanceCriteria.length;
-  return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion };
+  return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion, ...(criteriaFallback ? { criteriaFallback } : {}) };
+}
+
+/** Claude-3 R-06: the planner sees the authoritative numbered operator list. */
+export function frontendCriteriaGuide(operatorCriteria: readonly string[]): string {
+  return `\n\nThe acceptance criteria the reviewer will judge are fixed by the operator and numbered as follows; in "frontend".criteria use ONLY these numbers (the ids of the ones that are frontend behavior), never numbers from your own acceptanceCriteria list:\n${operatorCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`;
 }
 
 /**
