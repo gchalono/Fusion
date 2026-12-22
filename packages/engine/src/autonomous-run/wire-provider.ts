@@ -25,6 +25,17 @@ const commandTool = {
   },
 };
 
+/**
+ * FNXC:AutonomousRunProvider 2026-12-22-03:54:
+ * FD-1 keeps response model identity exact: an alias answered by a dated snapshot is refused, never accepted.
+ * The refusal names the returned model so the operator can authorize that exact id instead of guessing.
+ */
+function modelMismatch(data: unknown, id: string): string {
+  const returned = data && typeof data === "object" ? (data as { model?: unknown }).model : undefined;
+  const shown = typeof returned === "string" ? JSON.stringify(returned.slice(0, 200)) : "no model";
+  return "provider response model " + shown + " differs from the authorized " + JSON.stringify(id) + "; authorize that exact model id with --model openai/<id>";
+}
+
 function usageOf(response: Completion): SettleUsage | undefined {
   const prompt = response.usage?.prompt_tokens;
   const output = response.usage?.completion_tokens;
@@ -77,7 +88,7 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
       });
       if (!response.ok) throw new Error(String(response.status) + ": " + (await response.text()).slice(0, 2000));
       const data = await response.json() as Completion;
-      if (!data || typeof data !== "object" || data.model !== id) throw new Error("provider response model differs from the authorized request");
+      if (!data || typeof data !== "object" || data.model !== id) throw new Error(modelMismatch(data, id));
       usage = usageOf(data);
       if (!usage) throw new Error("missing or invalid provider usage");
       const choice = data.choices?.[0];

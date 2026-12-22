@@ -148,7 +148,7 @@ describe("controller transport authority", () => {
     ["network failure", () => { throw Error("synthetic socket failure"); }],
   ] as const) it("fully accounts for " + name, async () => {
     const g = guard(); respond = result;
-    await assert.rejects(send(g)(messages, signal(), "turn"));
+    await assert.rejects(send(g)(messages, signal(), "turn"), name === "wrong response model" ? /model "unexpected" differs from the authorized/ : Error);
     const snapshot = g.snapshot();
     assert.equal(snapshot.reservations, 1); assert.equal(snapshot.settled, 1);
     assert.equal(snapshot.abandoned, 1); assert(snapshot.committedUsd > 0);
