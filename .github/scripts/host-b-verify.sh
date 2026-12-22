@@ -73,7 +73,8 @@ test "$(git -C "$SOURCE" rev-parse HEAD)" = "$IN_SHA"
 TREE="$(git -C "$SOURCE" rev-parse 'HEAD^{tree}')"
 export TREE
 test -z "$IN_TREE" || test "$TREE" = "$IN_TREE"
-test -z "$(cd "$SOURCE" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain)"
+source_status="$(cd "$SOURCE" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain)"
+test -z "$source_status"
 # Host B's package managers and installed CLI are run ONLY under unshare -n.
 # Neither a missing namespace nor missing strace has a host-network fallback.
 offline() {
@@ -94,7 +95,8 @@ offline build "$CACHE/bin/pnpm" build 2>&1 | tee "$OUT/build.log"
 offline pack "$CACHE/bin/pnpm" --filter @runfusion/fusion pack 2>&1 | tee "$OUT/pack.log"
 test "$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | wc -l)" -eq 1
 HOSTB_TGZ="$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | head -n 1)"
-test -z "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=no)"
+package_status="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=no)"
+test -z "$package_status"
 python3 - "$RECEIPT/host-a-tgz.sha256" "$HOSTB_TGZ" <<'PY'
 import hashlib,pathlib,sys
 expected=pathlib.Path(sys.argv[1]).read_text().split()[0]
@@ -111,9 +113,24 @@ sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
 # strace proves no sandboxed package manager attempted an outbound TCP
 # connection even though the empty network namespace would have blocked it.
 # Emit only the number of attempts; never upload raw process traces.
-attempts="$(grep -hE 'connect\\(.*AF_INET(6)?' "$OUT"/strace-* 2>/dev/null | grep -Ev '127\\.0\\.0\\.1|::1' | wc -l || true)"
+# Parse syscall receipts with a fixed fail-closed parser. An absent or unreadable trace is not zero attempts.
+trace_files=("$OUT"/strace-*)
+test -f "${trace_files[0]}" || { echo "::error::Host B network syscall traces are absent"; exit 1; }
+attempts="$(python3 - "${trace_files[@]}" <<'PY'
+import pathlib,re,sys
+attempts=0
+for raw in sys.argv[1:]:
+    trace=pathlib.Path(raw)
+    if not trace.is_file() or trace.is_symlink(): raise SystemExit("unsafe or missing network trace")
+    for line in trace.read_text(encoding="utf-8").splitlines():
+        if not re.search(r"\bconnect\(", line) or not re.search(r"\bAF_INET(?:6)?\b", line): continue
+        if 'sin_addr=inet_addr("127.0.0.1")' in line or 'sin6_addr=inet_pton(AF_INET6, "::1")' in line: continue
+        attempts+=1
+print(attempts)
+PY
+)"
 test "$attempts" -eq 0 || { echo "::error::offline command attempted $attempts non-loopback network connections"; exit 1; }
-printf 'outbound_network_connect_attempts=%s\\n' "$attempts" > "$OUT/network-audit.txt"
+printf 'outbound_network_connect_attempts=%s\n' "$attempts" > "$OUT/network-audit.txt"
 python3 - "$OUT" <<'PY'
 import datetime,json,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])
