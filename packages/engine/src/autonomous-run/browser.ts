@@ -786,7 +786,7 @@ def answers(url):
         return False
 def start(port, timeout_s):
     # App role: the planner's start command on the port the browser side chose, plus the bridge socket that connects to it.
-    global app
+    global app, app_bridge_thread
     url = cfg["url"].replace("{port}", str(port))
     env = dict(cfg["appEnv"], PORT=str(port), BROWSER="none")
     app = subprocess.Popen(["/bin/sh", "-c", cfg["start"].replace("{port}", str(port))], cwd=cfg["appDir"], env=env, stdin=subprocess.DEVNULL, stdout=open(log_path, "wb"), stderr=subprocess.STDOUT, start_new_session=True)
