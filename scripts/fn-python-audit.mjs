@@ -1,3 +1,4 @@
+import {URL} from "node:url";
 import { src } from "./fn-audit-loader.mjs";
 import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
@@ -35,6 +36,10 @@ try {
   }
   assert.equal(process.env.PATH,originalPath);
   const pipeline=readFileSync(new URL("pipeline.ts",src),"utf8");
-  assert.doesNotMatch(pipeline,/activatePythonEnv|runProcess\(|runDifferential\(|ensureDriverPython\(/);
-  console.log("PASS controller PATH unchanged, no direct differential or raw process call in pipeline");
+  // FNXC:AutonomousRunSandbox 2026-12-22-03:08: the pipeline calls the differential runner again; the runner itself may start the driver only through runSandboxed.
+  assert.doesNotMatch(pipeline,/activatePythonEnv|runProcess\(/);
+  const runner=readFileSync(new URL("differential/runner.ts",src),"utf8");
+  assert.match(runner,/runSandboxed\(/);
+  assert.doesNotMatch(runner,/runProcess|child_process|execFile|spawn\(/);
+  console.log("PASS controller PATH unchanged, no raw process call in pipeline, differential driver only via runSandboxed");
 }finally{rmSync(root,{recursive:true,force:true})}

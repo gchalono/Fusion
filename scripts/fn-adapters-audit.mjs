@@ -6,6 +6,7 @@ import {registerHooks} from "node:module";
 import {mkdtempSync,mkdirSync,writeFileSync,existsSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {URL} from "node:url";
 import assert from "node:assert/strict";
 registerHooks({resolve(s,c,n){return s==="@fusion/core"?{shortCircuit:true,url:"data:text/javascript,export function superviseSpawn(){throw Error('unexpected server')}" }:n(s,c)}});
 const {runDifferential,ensureDriverPython}=await import(new URL("differential/runner.ts",src));
