@@ -17,12 +17,6 @@
 name: Host A reproducibility
 
 on:
-  # One-time development-only PR trigger. The exact marker is removed from
-  # PR metadata after dispatch so subsequent pushes do not execute R-12 again.
-  pull_request:
-    branches: [codex/s04-s05-runtime-bridge]
-    paths:
-      - .github/workflows/host-a-reproducibility.yml
   workflow_dispatch:
     inputs:
       sha:
@@ -52,15 +46,9 @@ env:
   COREPACK_VERSION: 0.37.0
   PNPM_VERSION: 10.33.0
   FUSION_REPO: https://github.com/gchalono/Fusion.git
-  REPRO_SHA: ${{ github.event_name == 'pull_request' && 'e0a42a9ba60b5e9c1e644c093251f58dd3c23bea' || inputs.sha }}
-  REPRO_TREE: ${{ github.event_name == 'pull_request' && '' || inputs.tree }}
-  REPRO_PURPOSE: ${{ github.event_name == 'pull_request' && 'dry-run' || inputs.purpose }}
 
 jobs:
   host-a:
-    # Only a same-repository PR with the short-lived operator marker may
-    # start a development replay. Workflow dispatch remains unchanged.
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == 'gchalono/Fusion' && contains(github.event.pull_request.body, 'R12-ONE-SHOT-DRY-RUN-20261222')) }}
     name: Host A fetch
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -68,9 +56,9 @@ jobs:
       - name: Validate inputs
         timeout-minutes: 2
         env:
-          IN_SHA: ${{ env.REPRO_SHA }}
-          IN_TREE: ${{ env.REPRO_TREE }}
-          IN_PURPOSE: ${{ env.REPRO_PURPOSE }}
+          IN_SHA: ${{ inputs.sha }}
+          IN_TREE: ${{ inputs.tree }}
+          IN_PURPOSE: ${{ inputs.purpose }}
         run: |
           set -eu
           printf '%s' "$IN_SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::sha must be 40 lowercase hex"; exit 1; }
@@ -277,24 +265,24 @@ jobs:
       - name: Download Host A sealed receipt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: host-a-${{ env.REPRO_PURPOSE }}-receipt-${{ env.REPRO_SHA }}
+          name: host-a-${{ inputs.purpose }}-receipt-${{ inputs.sha }}
           path: ${{ runner.temp }}/host-b/receipt
       - name: Download Host A pnpm cache
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: host-a-${{ env.REPRO_PURPOSE }}-cache-${{ env.REPRO_SHA }}
+          name: host-a-${{ inputs.purpose }}-cache-${{ inputs.sha }}
           path: ${{ runner.temp }}/host-b/pnpm
       - name: Download Host A npm cache
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: host-a-${{ env.REPRO_PURPOSE }}-npm-cache-${{ env.REPRO_SHA }}
+          name: host-a-${{ inputs.purpose }}-npm-cache-${{ inputs.sha }}
           path: ${{ runner.temp }}/host-b/npm
       - name: Verify Host A archives and build/install offline on Host B
         timeout-minutes: 110
         env:
-          IN_SHA: ${{ env.REPRO_SHA }}
-          IN_TREE: ${{ env.REPRO_TREE }}
-          PURPOSE: ${{ env.REPRO_PURPOSE }}
+          IN_SHA: ${{ inputs.sha }}
+          IN_TREE: ${{ inputs.tree }}
+          PURPOSE: ${{ inputs.purpose }}
           ART_ROOT: ${{ runner.temp }}/host-b
           OUT: ${{ runner.temp }}/host-b-receipt
         run: |
@@ -316,7 +304,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: host-b-${{ env.REPRO_PURPOSE }}-receipt-${{ env.REPRO_SHA }}
+          name: host-b-${{ inputs.purpose }}-receipt-${{ inputs.sha }}
           path: |
             ${{ runner.temp }}/host-b-receipt/job.log
             ${{ runner.temp }}/host-b-receipt/host-b-receipt.json
