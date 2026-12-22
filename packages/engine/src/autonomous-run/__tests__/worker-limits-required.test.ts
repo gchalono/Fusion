@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
-import { WORKER_LIMITS } from "../worker-limits.js";
+import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_LIMITS } from "../worker-limits.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const control = vi.hoisted(() => ({ stripLimits: false }));
@@ -50,5 +50,5 @@ it("refuses to start without enforced worker limits, and records the limits it r
   const allowed = await run();
   expect(allowed.state.failureReason).toBe("planner model error: stop here");
   expect(allowed.sessions).toEqual(["planner"]);
-  expect(allowed.state.commandSandbox?.limits).toEqual({ cgroup: expect.stringMatching(/^v[12]$/), ...WORKER_LIMITS });
+  expect(allowed.state.commandSandbox?.limits).toEqual({ cgroup: expect.stringMatching(/^v[12]$/), ...WORKER_LIMITS, run: RUN_LIMITS, maxConcurrentRuns: MAX_CONCURRENT_RUNS });
 });

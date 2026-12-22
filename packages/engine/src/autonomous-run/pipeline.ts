@@ -23,7 +23,7 @@ import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
 import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
-import { WORKER_CGROUP_NAME, WORKER_LIMITS, type WorkerLimits } from "./worker-limits.js";
+import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, admitRun, bindRunGroup, withRunScope, type RunGroup, type WorkerLimits } from "./worker-limits.js";
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
@@ -241,7 +241,7 @@ export interface RunState {
   /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
   delivery?: { push: boolean; pr: boolean; draftPr: boolean };
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
-  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits };
+  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
   behaviorEvidence?: BehaviorEvidence;
@@ -892,7 +892,14 @@ class AutonomousRun {
     return result;
   }
 
+  /** Every sandboxed command of this run, including agent workers and behavioral observation, nests inside the run group admitted in startIsolation. */
   async execute(): Promise<AutonomousRunResult> {
+    return withRunScope(() => this.executeInRunScope());
+  }
+
+  private runGroup?: RunGroup;
+
+  private async executeInRunScope(): Promise<AutonomousRunResult> {
     try {
       if (this.resumed) {
         const last = this.state.resumes?.at(-1);
@@ -947,6 +954,10 @@ class AutonomousRun {
         await this.emit("egress-refused", `${this.egress.refusedTotal() - this.egress.refusals.length} further refused request(s) were counted but not recorded individually`).catch(() => {});
       }
       await this.egress?.close().catch(() => {});
+      if (this.runGroup) {
+        await this.runGroup.dispose().catch((error) => this.emit("run-group", `could not remove the run's worker group: ${error instanceof Error ? error.message : String(error)}`).catch(() => {}));
+        this.runGroup = undefined;
+      }
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
     }
@@ -996,7 +1007,15 @@ class AutonomousRun {
     if (!this.sandbox.limits) {
       throw new RunFailure(`refusing to start untrusted repository execution without enforced worker resource limits: no ${WORKER_CGROUP_NAME} cgroup delegation (memory, pids and cpu) passed its enforcement self-test; see docs/autonomous-run.md`, "failed", true);
     }
-    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs)`);
+    // FNXC:AutonomousRunSandbox 2026-12-22-01:22: one aggregate run group per run, admitted host-wide (worker-limits.ts admitRun); per-command groups nest inside it.
+    try {
+      this.runGroup = await admitRun(this.sandbox.limits, { onWait: (live) => void this.emit("run-admission", `waiting for worker capacity: ${live} Fusion runs already hold it on this host (limit ${MAX_CONCURRENT_RUNS})`) });
+    } catch (error) {
+      throw new RunFailure(`refusing to start untrusted repository execution: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
+    }
+    bindRunGroup(this.runGroup);
+    this.state.commandSandbox.limits = { ...this.state.commandSandbox.limits!, run: RUN_LIMITS, maxConcurrentRuns: MAX_CONCURRENT_RUNS };
+    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs) inside this run's group (${RUN_LIMITS.memoryBytes / 1024 / 1024} MiB, ${RUN_LIMITS.pids} processes, ${RUN_LIMITS.cpuQuotaUs / RUN_LIMITS.cpuPeriodUs} CPUs in total; at most ${MAX_CONCURRENT_RUNS} runs per host)`);
   }
 
   /** Worker settings do not modify the controller environment. */
