@@ -852,6 +852,8 @@ class AutonomousRun {
     total.toolCalls += now.toolCalls - before.toolCalls;
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
+    if (now.providerReportedCostUsd !== undefined)
+      total.providerReportedCostUsd = (total.providerReportedCostUsd ?? 0) + now.providerReportedCostUsd - (before.providerReportedCostUsd ?? 0);
     total.modelCalls += now.modelCalls - before.modelCalls;
     const level = this.agentLevels.get(agent) ?? "off";
     const reasoning = this.state.reasoning!;
