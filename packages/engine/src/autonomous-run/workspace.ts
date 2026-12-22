@@ -9,6 +9,7 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runProcess, type CommandResult } from "./process.js";
+import { validateRepositorySpec } from "./operational-preflight.js";
 
 export interface Workspace {
   dir: string;
@@ -48,6 +49,7 @@ export async function gitOk(dir: string, args: string[], timeoutMs?: number): Pr
 
 /** GitHub https URL, ssh URL, or `owner/repo` shorthand; anything else is treated as a local path or git URL. */
 export function normalizeRepoSpec(spec: string): string {
+  validateRepositorySpec(spec);
   const trimmed = spec.trim();
   if (/^[\w.-]+\/[\w.-]+$/.test(trimmed) && !existsSync(trimmed)) return `https://github.com/${trimmed}`;
   return trimmed;
