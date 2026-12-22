@@ -371,10 +371,17 @@ export async function runRunCommand(argv: string[]): Promise<number> {
   }
   let options: AutonomousRunOptions = { ...parsed.options, invoker };
   if (parsed.resume) {
-    const runDir = resolveRunDir(parsed.resume, options.runsRoot);
-    const previous = await loadRunState(runDir);
-    const parent = runDir.slice(0, runDir.length - previous.runId.length - 1);
-    options = { ...options, repo: previous.repo, task: previous.task, runId: previous.runId, runsRoot: parent };
+    try {
+      const runDir = resolveRunDir(parsed.resume, options.runsRoot);
+      const previous = await loadRunState(runDir);
+      const parent = runDir.slice(0, runDir.length - previous.runId.length - 1);
+      options = { ...options, repo: previous.repo, task: previous.task, runId: previous.runId, runsRoot: parent };
+    } catch {
+      // The original checkpoint and all its candidate files must remain intact.
+      // Avoid printing untrusted JSON parse snippets that can contain secrets.
+      console.error("Cannot resume: the requested run directory or state.json is missing, corrupt or unreadable. Inspect it with fn run list and reconcile the workspace, budget ledger and remote branch before attempting recovery.");
+      return 2;
+    }
   }
   let result: Awaited<ReturnType<typeof runAutonomousTask>>;
   try {
