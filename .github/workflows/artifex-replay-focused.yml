@@ -41,3 +41,36 @@ jobs:
             echo "systemd_delegated_cgroup=fail: $(tail -n 2 /tmp/delegation)"
           fi
           echo "probe_only_not_qualification=true"
+      - name: Attempt least-privilege ephemeral sandbox setup (diagnostic only)
+        run: |
+          set -uo pipefail
+          echo "No global AppArmor restrictions are disabled."
+          if ! sudo -n apt-get update -qq >/tmp/fusion-apt-update 2>&1 ||
+             ! sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils >/tmp/fusion-apt-install 2>&1; then
+            echo "bubblewrap_install=fail"
+            tail -n 5 /tmp/fusion-apt-install 2>/dev/null || tail -n 5 /tmp/fusion-apt-update
+          else
+            echo "bubblewrap_install=pass"
+            profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if [ -f "$profile" ] && command -v apparmor_parser >/dev/null; then
+              sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+              if sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; then
+                echo "scoped_bwrap_apparmor_profile=loaded"
+              else
+                echo "scoped_bwrap_apparmor_profile=fail"
+              fi
+            else
+              echo "scoped_bwrap_apparmor_profile=unavailable"
+            fi
+            if bwrap --unshare-user --unshare-pid --unshare-net --ro-bind /usr /usr --proc /proc --dev /dev --tmpfs /tmp /usr/bin/true >/tmp/fusion-bwrap 2>&1; then
+              echo "bwrap_namespace_selftest=pass"
+            else
+              echo "bwrap_namespace_selftest=fail: $(tail -n 2 /tmp/fusion-bwrap)"
+            fi
+          fi
+          if sudo systemd-run --scope -p Delegate=yes /bin/sh -c 'test -w /sys/fs/cgroup/cgroup.subtree_control' >/tmp/fusion-scope 2>&1; then
+            echo "systemd_scope_delegation_probe=pass"
+          else
+            echo "systemd_scope_delegation_probe=fail: $(tail -n 2 /tmp/fusion-scope)"
+          fi
+          echo "qualification_requires_engine_behavioral_selftest=true"
