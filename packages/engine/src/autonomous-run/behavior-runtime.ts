@@ -21,6 +21,32 @@ export function requiresBehaviorNodeRuntime(checks: readonly {
   return checks?.some(check => ["node", "node-typescript"].includes(check.probe?.runtime ?? check.runtime ?? "python")) ?? false;
 }
 
+/**
+ * Check the approved read-only Node toolchain before any paid request.
+ * A Node executable can exist yet be too old to run a mandatory TS probe.
+ * Never replace or fetch a missing runtime from within the candidate sandbox.
+ */
+export function behaviorRuntimePreflight(
+  checks: readonly { runtime?: BehaviorRuntime; probe?: { runtime: BehaviorRuntime } }[] | undefined,
+  runtime: { bin: string; dirs: readonly string[]; tools: Readonly<Record<string, string>> } | undefined,
+): string | undefined {
+  if (!requiresBehaviorNodeRuntime(checks)) return undefined;
+  if (!runtime?.tools.node || !runtime.dirs.includes(runtime.bin)) {
+    return "mandatory Node/TypeScript behavior checks have no approved read-only Node runtime";
+  }
+  const needsTs = checks!.some(check => (check.probe?.runtime ?? check.runtime) === "node-typescript");
+  if (!needsTs) return undefined;
+  // --experimental-strip-types was introduced in Node v22.6. Older
+  // installations can run JS but cannot execute the frozen TypeScript probe.
+  const match = /^v(\d+)\.(\d+)\.(\d+)(?:$|[-+])/.exec(runtime.tools.node);
+  if (!match) return "approved Node version cannot be verified for TypeScript acceptance";
+  const major = Number(match[1]), minor = Number(match[2]);
+  if (major < 22 || (major === 22 && minor < 6)) {
+    return "mandatory TypeScript behavior checks require approved Node v22.6.0 or newer";
+  }
+  return undefined;
+}
+
 const SUFFIX: Record<BehaviorRuntime, RegExp> = {
   python: /\.py$/,
   node: /\.(?:js|mjs|cjs)$/,
