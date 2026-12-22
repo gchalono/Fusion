@@ -31,6 +31,15 @@ if(mode){
     await assert.rejects(admitRun(delegation,{maxRuns:5}),/invalid run capacity/);
     assert.deepEqual(readdirSync(dir),[]);
     console.log("PASS run ceiling enforced before any group writes including quota/period and invalid numbers");
+    const {readThrottleCount}=await import(new URL("sandbox.ts",src));
+    await assert.rejects(readThrottleCount(dir),/ENOENT/);
+    for(const data of ["nr_periods 1","nr_throttled 1.2","nr_throttled -1","nr_throttled 1\nnr_throttled 2"]){
+      writeFileSync(join(dir,"cpu.stat"),data);
+      await assert.rejects(readThrottleCount(dir),/invalid CPU/);
+    }
+    writeFileSync(join(dir,"cpu.stat"),"usage_usec 123\nnr_throttled 9007199254740993\nthrottled_usec 20\n");
+    assert.equal(await readThrottleCount(dir),9007199254740993n);
+    console.log("PASS CPU counter rejects missing, ambiguous and invalid values and preserves large counts");
     const gone=spawnSync("/bin/true").pid;
     const orphan="r-"+gone+"-aaaaaaaaaaaa";
     const roots={};

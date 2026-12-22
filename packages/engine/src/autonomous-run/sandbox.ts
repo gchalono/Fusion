@@ -14,7 +14,7 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WORKER_POLICY } from "./worker-policy.js";
 import { toolchainHomes } from "./child-network.js";
 import { runProcess, type CommandResult, type RunCommandOptions } from "./process.js";
-import { createWorkerGroup, findDelegation, WORKER_LIMITS, type CgroupDelegation, type WorkerLimits } from "./worker-limits.js";
+import { admitRun, bindRunGroup, createWorkerGroup, findDelegation, RUN_LIMITS, withRunScope, WORKER_LIMITS, type CgroupDelegation, type WorkerLimits } from "./worker-limits.js";
 
 export type SandboxKind = "bwrap" | "unshare";
 
@@ -390,7 +390,7 @@ print(n, big)`;
     const result = await runSandboxed(capability, `/usr/bin/python3 -I -S -c '${probe}'`, { cwd: root, writable: [root] }, { timeoutMs: 20_000, maxOutputChars: 2000, env: sandboxEnv({}, root) }, tiny);
     if (result.exitCode !== 0) return `limits self-test exited ${result.exitCode ?? "abnormally"}${result.timedOut ? " (timed out)" : ""}: ${result.output.trim().slice(-300)}`;
     const [forks, big] = result.output.trim().split(/\s+/).slice(-2);
-    if (!(Number(forks) < 40)) return "limits self-test: the process limit was not enforced";
+    if (!Number.isInteger(Number(forks)) || Number(forks) < 1 || Number(forks) >= Math.min(40, tiny.pids)) return "limits self-test: the process limit was not enforced";
     // Refused allocation (v1 typically) and an OOM kill of the allocating process (v2 typically) are both enforcement.
     if (big !== "refused" && big !== "killed") return "limits self-test: the memory limit was not enforced";
     return undefined;
@@ -398,6 +398,61 @@ print(n, big)`;
     return `limits self-test failed: ${error instanceof Error ? error.message : String(error)}`;
   } finally {
     await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// FNXC:AutonomousRunSandbox 2026-12-22-01:41: require measured CPU throttling on the
+// shared parent of two live workers. A readable cpu.max alone does not prove enforcement.
+export async function readThrottleCount(dir: string): Promise<bigint> {
+  const stat = await readFile(join(dir, "cpu.stat"), "utf8");
+  const values = stat.split("\n").filter(line => line.startsWith("nr_throttled "));
+  if (values.length !== 1 || !/^nr_throttled [0-9]+$/.test(values[0]!)) throw new Error("missing or invalid CPU throttle counter");
+  return BigInt(values[0]!.slice("nr_throttled ".length));
+}
+
+async function verifyRunLimits(capability: SandboxCapability): Promise<string | undefined> {
+  if (!capability.limits) return "missing cgroup delegation";
+  const limits = { ...RUN_LIMITS, cpuQuotaUs: 50_000 };
+  try {
+    const run = await admitRun(capability.limits, { limits });
+    try {
+      return await withRunScope(async () => {
+        bindRunGroup(run);
+        const tiny = { ...limits, memoryBytes: 64 * 1024 * 1024, pids: 16 };
+        const failure = await limitsSelfTest(capability, tiny);
+        if (failure) return failure;
+        const { roots } = run.delegation;
+        const parent = "unified" in roots ? roots.unified : roots.cpu;
+        const before = await readThrottleCount(parent);
+        const dir = await mkdtemp(join(tmpdir(), "fusion-cpu-probe-"));
+        try {
+          // Synchronize starts. Each child alone has the parent's quota (also valid under v1).
+          const probes = [0, 1].map(i => {
+            const program = `import os,time
+open("ready-${i}", "w").close()
+while not os.path.exists("ready-${1 - i}"): time.sleep(.01)
+end=time.monotonic()+1.5
+while time.monotonic()<end: pass
+print("finished")`;
+            return runSandboxed(capability, `/usr/bin/python3 -I -S -c '${program}'`,
+              { cwd: dir, writable: [dir] }, { timeoutMs: 10_000, maxOutputChars: 1000 }, tiny);
+          });
+          const results = await Promise.allSettled(probes);
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
+            if (result.value.exitCode !== 0 || result.value.timedOut || result.value.output.trim() !== "finished") return "concurrent CPU probe failed";
+          }
+          if (await readThrottleCount(parent) <= before) return "aggregate CPU throttling was not observed";
+          return undefined;
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+    } finally {
+      await run.dispose();
+    }
+  } catch (error) {
+    return `aggregate enforcement test failed: ${String(error)}`;
   }
 }
 
@@ -418,7 +473,7 @@ export async function detectSandbox(options: DetectSandboxOptions = {}): Promise
     const delegation = await findDelegation(options.cgroupRoot);
     if (delegation) {
       const limited: SandboxCapability = { ...capability, limits: delegation };
-      const limitsProblem = await (options.limitsSelfTest ?? limitsSelfTest)(limited);
+      const limitsProblem = await (options.limitsSelfTest ?? verifyRunLimits)(limited);
       if (limitsProblem) return { kind: "none", reason: [...reasons, `${kind}: worker cgroup delegation (v${delegation.version}) failed its enforcement self-test: ${limitsProblem}`].join("; ") };
       return reasons.length ? { ...limited, reason: reasons.join("; ") } : limited;
     }
