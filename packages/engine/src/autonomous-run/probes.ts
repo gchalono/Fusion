@@ -100,6 +100,15 @@ export function ranNoTests(output: string): boolean {
  * Unknown planner-generated commands do not become an independent pass just
  * because they exited zero.
  */
+/** Explicit operator authorization survives resume; unknown legacy origin is
+ * never guessed from a planner command. */
+export function operatorVerifierAuthorized(
+  persisted: "operator" | "planner" | "detected" | undefined,
+  explicitCurrent: boolean,
+): boolean {
+  return persisted === "operator" || (persisted === undefined && explicitCurrent);
+}
+
 export type VerifyEvidenceKind = "tests" | "static" | "operator_custom" | "unsubstantiated";
 export interface VerifyEvidence {
   kind: VerifyEvidenceKind;
