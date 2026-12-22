@@ -1841,6 +1841,7 @@ class AutonomousRun {
     const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);
     let browser: Awaited<ReturnType<typeof runBrowserReview>> | undefined;
     let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
+    let outcome: ReviewVerdict | undefined;
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
@@ -1866,7 +1867,7 @@ class AutonomousRun {
             verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
           }
         }
-        return verdict;
+        return outcome = verdict;
       }
       // Missing citations go back to the same reviewer once; the coder cannot act on them.
       const missing = browser.missingEvidence(verdict);
@@ -1889,7 +1890,7 @@ class AutonomousRun {
       (this.state.browserReviews ??= []).push(record);
       if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
       // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
-      return record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
+      return outcome = record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
     } finally {
       /*
       FNXC:AutonomousRunBrowser 2026-12-22-03:44:
@@ -1902,8 +1903,12 @@ class AutonomousRun {
         .map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason)).join("; ");
       if (cleanup) {
         await this.emit("browser-cleanup-failed", cleanup.slice(0, 500), "reviewer");
+        /*
+        FNXC:AutonomousRunBrowser 2026-12-22-10:12:
+        A cleanup failure replaces a completed round's verdict (fail closed), but never an error already propagating: replacing a terminal RunFailure with this recoverable one would make an unrecoverable run resumable (Claude-2 PR #45 review).
+        */
         // eslint-disable-next-line no-unsafe-finally
-        throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
+        if (outcome) throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
       }
     }
   }
