@@ -10,6 +10,17 @@
  */
 export type BehaviorRuntime = "python" | "node" | "node-typescript";
 
+/** Detect approved Node/TS acceptance BEFORE any model requests or install.
+ * An unavailable runtime must abstain immediately, not consume the operator's
+ * spending limit on a task whose mandatory checks cannot execute.
+ */
+export function requiresBehaviorNodeRuntime(checks: readonly {
+  runtime?: BehaviorRuntime;
+  probe?: { runtime: BehaviorRuntime };
+}[] | undefined): boolean {
+  return checks?.some(check => ["node", "node-typescript"].includes(check.probe?.runtime ?? check.runtime ?? "python")) ?? false;
+}
+
 const SUFFIX: Record<BehaviorRuntime, RegExp> = {
   python: /\.py$/,
   node: /\.(?:js|mjs|cjs)$/,
