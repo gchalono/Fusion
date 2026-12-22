@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { behaviorCommand, nodeRuntimeMounts, validateBehaviorEntry } from "../behavior-runtime.js";
+import { behavioralContract } from "../behavior-evidence.js";
+import type { SourceScope } from "../source-scope.js";
+
+const approved = ["control.py", "check.mjs", "api.cjs", "frontend.js", "typecheck.ts"];
+const changes: SourceScope["changes"] = { "src/implementation.js": "M" };
+const property = {
+  reference: "import sys\nprint(2 * int(sys.argv[1]))\n",
+  args: [{ int: [-1000, 1000] }], count: 8,
+};
+const cases = [
+  { argv: ["2"], before: "missing\n", expected: "4\n" },
+  { argv: ["-3"], before: "missing\n", expected: "-6\n" },
+];
+
+describe("operator-owned executable behavioral checks", () => {
+  it.each([
+    ["control.py", undefined, "python"],
+    ["check.mjs", "node", "node"],
+    ["api.cjs", "node", "node"],
+    ["frontend.js", "node", "node"],
+    ["typecheck.ts", "node-typescript", "node-typescript"],
+  ] as const)("accepts an immutable base entry %s", (entry, runtime, expected) => {
+    expect(validateBehaviorEntry(runtime, entry, approved, changes)).toBe(expected);
+    const scope = {
+      task: "test", baseCommit: "a".repeat(40), baseFiles: approved,
+      changes, checks: [{ criterion: "double an integer", entry, ...(runtime ? { runtime } : {}), cases, property }],
+    } as SourceScope;
+    expect(behavioralContract(scope)).toHaveLength(1);
+  });
+
+  it.each([
+    ["node", "control.py"], ["python", "check.mjs"],
+    ["node-typescript", "check.mjs"], ["ruby", "check.mjs"],
+    ["node", "../check.mjs"], ["node", "/tmp/check.mjs"],
+    ["node", "src/implementation.js"], ["node", "not-in-base.js"],
+    ["node", "check.mjs;touch /tmp/pwn"],
+  ])("refuses unsupported or candidate-controlled entry %s %s", (runtime, entry) => {
+    expect(() => validateBehaviorEntry(runtime as any, entry, approved, changes)).toThrow();
+  });
+
+  it("only mounts approved Node distribution roots, not arbitrary host directories", () => {
+    expect(nodeRuntimeMounts("/usr/bin/node")).toEqual([]);
+    expect(nodeRuntimeMounts("/opt/node22/bin/node")).toEqual(["/opt/node22"]);
+    expect(nodeRuntimeMounts("/opt/nvm/versions/node/v22.16.0/bin/node")).toEqual(["/opt/nvm/versions/node/v22.16.0"]);
+    expect(() => nodeRuntimeMounts("/tmp/secret/bin/node")).toThrow(/outside approved/);
+    expect(() => nodeRuntimeMounts("/opt/unrelated/bin/node")).toThrow(/outside approved/);
+  });
+
+  it("refuses even an approved check when the candidate is permitted to edit it", () => {
+    expect(() => validateBehaviorEntry("node", "check.mjs", approved, { "check.mjs": "M" })).toThrow();
+  });
+
+  it("quotes all arguments and never interprets shell metacharacters", () => {
+    const root = mkdtempSync(join(tmpdir(), "fusion-node-acceptance-"));
+    writeFileSync(join(root, "check.mjs"), "console.log(process.argv.slice(2).join('|'));\n");
+    const hostile = "a'; touch /tmp/fusion-node-acceptance-injected; echo '";
+    const cmd = behaviorCommand("node", "check.mjs", [hostile, "$(exit 4)"], undefined, process.execPath);
+    const output = execFileSync("/bin/sh", ["-c", cmd], { cwd: root, encoding: "utf8" });
+    expect(output).toBe(hostile + "|$(exit 4)\n");
+  });
+
+  it("executes a TypeScript entry with the fixed interpreter without exposing a reference", () => {
+    const root = mkdtempSync(join(tmpdir(), "fusion-ts-acceptance-"));
+    writeFileSync(join(root, "typecheck.ts"), "const n: number = Number(process.argv[2]); console.log(n * 2);\n");
+    const cmd = behaviorCommand("node-typescript", "typecheck.ts", ["-3"], undefined, process.execPath);
+    expect(execFileSync("/bin/sh", ["-c", cmd], { cwd: root, encoding: "utf8" })).toBe("-6\n");
+  });
+
+  it("refuses property-free, oracle-less, or nondistinguishing controls", () => {
+    const scope = {
+      task: "test", baseCommit: "a".repeat(40), baseFiles: approved, changes,
+      checks: [{ criterion: "unverified", entry: "check.mjs", runtime: "node", cases, property: undefined }],
+    } as unknown as SourceScope;
+    expect(() => behavioralContract(scope)).toThrow();
+    scope.checks![0]!.property = property;
+    scope.checks![0]!.cases[1]!.expected = "4\n";
+    expect(() => behavioralContract(scope)).toThrow();
+  });
+});
