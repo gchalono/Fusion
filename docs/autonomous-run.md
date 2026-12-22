@@ -322,9 +322,9 @@ The offline crash tests (`autonomous-run-recovery.e2e.slow.test.ts`) kill the ru
 
 When the assignment changes a web frontend, the planner declares how to serve it: `"frontend": {"start": "<command serving on {port}>", "url": "http://127.0.0.1:{port}/<page>", "criteria": [<frontend criterion ids>]}`. The URL must be on `127.0.0.1` or `localhost` and contain `:{port}`. The controller then adds a standard criterion: the changed pages load without console or uncaught page errors, stay usable at a 375px viewport without horizontal scrolling, and handle errors visibly. In every probe review round:
 
-1. The app starts in the reviewer's disposable copy on a free port. It runs supervised, and its whole process group is stopped afterwards.
+1. The app starts from the reviewer's disposable copy, mounted read-only, inside the verified OS sandbox, together with agent-browser and the Chromium it drives. The session has a private network namespace with only a loopback interface, so the browser reaches the app and nothing on the host or beyond it. The run directory is hidden, the only writable directories are the screenshot directories, and the session runs in its own limited cgroup. Its processes and cgroup are removed after every round and after an early failure; a round whose cleanup cannot be confirmed fails the run.
 2. The controller runs a smoke pass with [agent-browser](https://github.com/vercel-labs/agent-browser) (Apache-2.0, already a Fusion dependency) driving Chromium. It loads the page, takes desktop and 375px screenshots, and collects console errors, uncaught page errors and horizontal overflow at 375px. A check that fails or returns unreadable output is recorded as incomplete, not as a pass.
-3. The reviewer gets an `agent-browser` command that forwards each call to the controller. The controller runs the call itself in the reviewer's browser session, restricted to localhost, and records it.
+3. The reviewer gets an `agent-browser` command that forwards each call to the controller through request files in the review copy. The controller validates the call, runs it in the reviewer's browser session inside the sandboxed session, and records it.
    - The reviewer can open pages, take accessibility snapshots, click, fill, press keys and select options, resize the viewport, read console output and errors, evaluate JavaScript, and take screenshots, which it can look at with its read tool.
    - Only those documented commands and their flags are accepted.
    - agent-browser runs from a controller-owned directory with an empty pinned config, so an `agent-browser.json` in the repository or in the operator's home cannot redirect it.
@@ -341,14 +341,15 @@ When the assignment changes a web frontend, the planner declares how to serve it
 
 Screenshots and the command record are kept in `<run-dir>/review-<round>/browser/`. Each attempt starts with an empty directory, so a resumed round never reuses evidence from an earlier attempt. `report.md` gets a "Browser review" section.
 
-**Browser traffic suppression (not a security boundary).** Review Chromium starts on `about:blank` with background networking, component updates, sync and default apps disabled. On Linux and macOS each round runs it through a small launcher script that adds the features Chromium needs disabled to stop its network-time query and Google preconnects, and points the component updater and push service at a closed local port. This is best-effort suppression through Chromium launch arguments. It depends on agent-browser passing them through and on Chromium honouring them; it does not cover direct UDP (STUN, mDNS); and on Windows the launcher is not used. Do not rely on it to contain an untrusted page. Network containment needs an outer control such as the environment's proxy or firewall.
+**Browser traffic suppression (not a security boundary).** Review Chromium starts on `about:blank` with background networking, component updates, sync and default apps disabled. On Linux and macOS each round runs it through a small launcher script that adds the features Chromium needs disabled to stop its network-time query and Google preconnects, and points the component updater and push service at a closed local port. This is best-effort suppression through Chromium launch arguments. It depends on agent-browser passing them through and on Chromium honouring them; it does not cover direct UDP (STUN, mDNS); and on Windows the launcher is not used. Do not rely on it to contain an untrusted page. Chromium runs with `--no-sandbox`, because its own sandbox cannot start under the worker policy; neither its flags nor its profile settings are a boundary. The OS sandbox around the whole session is the boundary.
 
 Chromium is located from `AGENT_BROWSER_EXECUTABLE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`, `/opt/pw-browsers` or `~/.cache/ms-playwright`. This discovery order is adapted from OpenHands' browser tool (MIT). `FUSION_AGENT_BROWSER` overrides the agent-browser binary.
 
 Browser review is turned off, and the run records why, in these cases:
-- agent-browser or Chromium is missing;
 - `--static-review`, which cannot drive a browser;
 - `--no-browser-review`, the baseline. It has no frontend criterion, and its planner prompt is the same as before this feature.
+
+A frontend plan with browser review on fails at planning, recoverably and before any coder turn, when there is no verified OS sandbox, agent-browser or Chromium. Browser review never falls back to the host; rerun with `--no-browser-review` to review by reading code.
 
 `--no-browser-review` on a resumed run is ignored with a `browser-review-options-ignored` event.
 
@@ -357,6 +358,8 @@ Limitations:
 - Page errors caused by blocked third-party scripts (a CDN library that never loads) still count against the standard criterion.
 - If the planner's start command is wrong, every frontend criterion fails, and the coder is asked to fix it.
 - Console errors are enforced as they are found. Errors that the existing app already produced are not separated out.
+- The app under test shares the sandboxed session with the browser daemon and could drive the browser through it, as page JavaScript can drive the page. Neither can leave the session.
+- The sandbox runs `/usr/bin/python3` for its session relay, so that path must resolve to a system interpreter inside the sandbox.
 
 ## Evidence-backed review findings (`review_escalated`)
 
@@ -508,7 +511,7 @@ The last row is an upper bound for nested workers sharing the same delegation. C
 
 ### Other commands: current boundary
 
-Planner, coder and reviewer agents have file tools only; their shell tool is removed. Installer, Python environment creation and verification shell commands use the verified OS sandbox with an allowlisted environment, no network and a single writable worktree plus an isolated Python environment. Differential execution and browser server/automation commands are refused until their complete process trees use that same boundary. If the OS sandbox is unavailable, the run fails before inference.
+Planner, coder and reviewer agents have file tools only; their shell tool is removed. Installer, Python environment creation and verification shell commands use the verified OS sandbox with an allowlisted environment, no network and a single writable worktree plus an isolated Python environment. Differential execution, the frontend app server and agent-browser with Chromium run inside that same boundary; browser review adds only a private loopback interface. If the OS sandbox is unavailable, the run fails before inference.
 
 This is an incomplete F6 integration. The sandbox self-test must pass on the target host, and the independent adversarial suite must demonstrate the effective boundary before any paid or unattended execution. Git commands and trusted controller setup still execute in the controller process; this change does not certify the whole application process tree as isolated.
 
