@@ -1889,6 +1889,8 @@ class AutonomousRun {
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
       if (cleanup) {
         await this.emit("browser-cleanup-failed", cleanup.slice(0, 500), "reviewer");
+        // The cleanup failure deliberately replaces the round's result.
+        // eslint-disable-next-line no-unsafe-finally
         if (outcome) throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
       }
     }
