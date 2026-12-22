@@ -952,3 +952,17 @@ The scenario starts a real app server and real headless Chromium through `agent-
 Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, which runs discovery). The scenario's test time dropped to 20–22 s. Before both fixes, the driver alone took 30.3 s. No timeout was widened, no retry added, and no assertion relaxed. The remaining time is real work: the app server, Chromium smoke checks and the reviewer's browser commands. Regression tests:
 - `pi-create-fn-agent.test.ts` covers "extensionProviders: process-cached".
 - `model-registry-refresh.test.ts` covers the offline default.
+
+## Entry: `worker-limits` per-command group leftover descendants (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file is the main coverage for per-command cgroup and rlimit enforcement, so file-level quarantine would remove that coverage.
+- **File:** `packages/engine/src/autonomous-run/__tests__/worker-limits.test.ts`
+- **Exact test:** the case "runs each command in its own group … leftover descendants".
+- **Observed tree/SHA:** branch `claude/operator-dep-env` during D-E development, based on `e126fdf2b`. Reported by the D-E engineer in DealSpec#23 comment 7936473181 and recorded here at integration (2026-12-22-04:19 UTC).
+- **Reproduction data:**
+  - It failed once when run alongside two other files.
+  - It passed when run alone, 2 of 2.
+  - It passed in the full `src/autonomous-run/__tests__/` run at `b2ba19be2` (755 passed, 0 failed).
+  - Host: cgroup v1, with delegation under `/sys/fs/cgroup/{memory,pids,cpu}/fusion-workers`.
+- **Suspected cause, unverified:** contention on the shared cgroup delegation between concurrently running files.
+- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
