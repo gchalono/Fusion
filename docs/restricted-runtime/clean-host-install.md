@@ -4,6 +4,10 @@
 FNXC:ReleaseInstall 2026-12-22-04:36:
 D-H (DealSpec#23) requires reproducible operator installation instructions verified on a clean host.
 Every command below was run on the host described in "Verified host"; evidence lives in dealspec-pilot fusion/rc/clean-host/.
+
+FNXC:ReleaseInstall 2026-12-22-06:21:
+RC3 remediation (DealSpec#23) requires the Node heap requirement, reproducible build commands, a corrected interpreter preflight, and an offline full-package build.
+Evidence lives in dealspec-pilot fusion/rc3/remediation/claude-4/.
 -->
 
 These are the exact steps that took a fresh Linux host to a verified Fusion build and an installed `fn` CLI. Every gate below was run that way. Raw logs, exit codes and durations are in dealspec-pilot `fusion/rc/clean-host/`.
@@ -21,7 +25,13 @@ These are the exact steps that took a fresh Linux host to a verified Fusion buil
 1. **A non-root user.** Run the boot smoke and the test suites as an ordinary user. Run as root, the embedded-postgres `initdb` cannot enter the 0700 temporary directories the boot smoke creates, and `pnpm smoke:boot` fails with `Permission denied`. Nothing is wrong with the product.
 2. **`/usr/bin/python3` must resolve to a real CPython 3.12 binary along a path the sandbox can see.** The autonomous-run worker sandbox (both the bwrap and the unshare backends) mounts only `/bin`, `/lib`, `/lib64`, `/usr/bin`, `/usr/lib`, `/usr/lib64` and two `/usr/share` directories. A Debian `update-alternatives` link (`/usr/bin/python3 -> /etc/alternatives/python3 -> ...`) dangles inside the sandbox. The sandbox self-test then fails with `setpriv: failed to execute /usr/bin/python3: No such file or directory`, and every sandboxed run fails closed. Fix the host. Do not widen the sandbox mounts.
 
-   Preflight. It follows every symlink hop and exits 1 if any hop leaves the sandbox-visible directories, or if the interpreter is not 3.12:
+   Preflight. It follows every symlink hop and exits 1 if any hop leaves the sandbox-visible directories, or if the interpreter is not 3.12. A `readlink -f` check is not enough: on the RC3 host it reported `/usr/bin/python3.13`, inside `/usr/bin`, while the intermediate `/etc/alternatives/python3` hop is invisible to the sandbox. From a checkout, run the repository check, whose mount list is drift-tested against `packages/engine/src/autonomous-run/sandbox.ts`:
+
+   ```bash
+   node scripts/check-sandbox-interpreter.mjs
+   ```
+
+   On a host without a checkout, the equivalent shell one-liner:
 
    ```bash
    sh -c 'p=/usr/bin/python3; while [ -L "$p" ]; do t=$(readlink "$p"); case "$t" in /*) p=$t ;; *) p=$(dirname "$p")/$t ;; esac; case "$p" in /bin/*|/lib/*|/lib64/*|/usr/bin/*|/usr/lib/*|/usr/lib64/*) ;; *) echo "INCOMPATIBLE: /usr/bin/python3 resolves through $p, outside the Fusion sandbox mounts"; exit 1 ;; esac; done; [ -x "$p" ] || { echo "INCOMPATIBLE: $p is not executable"; exit 1; }; v=$("$p" -c "import sys; print(\"%d.%d\" % sys.version_info[:2])"); [ "$v" = 3.12 ] || { echo "INCOMPATIBLE: $p is Python $v, expected 3.12"; exit 1; }; echo "OK: /usr/bin/python3 -> $p (Python $v)"'
@@ -34,7 +44,14 @@ These are the exact steps that took a fresh Linux host to a verified Fusion buil
    ```
 
 3. **cgroup delegation for the unprivileged user** (enforced per-command limits). On a cgroup v1 host, chown `memory`, `pids` and `cpu` `fusion-workers` groups to that user. Delegation does not survive a reboot or container restart.
-4. **PostgreSQL for the pg merge-gate suites.** CI runs a `postgres:15` service on `localhost:5432`. Without a server, `test:pg-gate` skips all 10 of its tests and still exits 0, so read it as a skip, not a pass. Set `FUSION_PG_TEST_URL_BASE=postgresql://postgres:postgres@localhost:5432` and `PGPASSWORD=postgres`.
+4. **A Node heap of at least 8 GiB for typecheck and build.** Node's default old-space limit on the verified host is about 2 GiB (`node -e "console.log(require('v8').getHeapStatistics().heap_size_limit/2**20)"` printed 2096 under `env -i`). `pnpm typecheck` and `pnpm build` then abort in the engine `tsc` step with exit 134 (`FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory`). Export the limit in the same scrubbed environment that runs the gates:
+
+   ```bash
+   export NODE_OPTIONS=--max-old-space-size=8192
+   ```
+
+   The host needs about 8 GiB of free memory for this. It is a build-tool requirement, not a runtime one; the installed CLI runs with the default heap.
+5. **PostgreSQL for the pg merge-gate suites.** CI runs a `postgres:15` service on `localhost:5432`. Without a server, `test:pg-gate` skips all 10 of its tests and still exits 0, so read it as a skip, not a pass. Set `FUSION_PG_TEST_URL_BASE=postgresql://postgres:postgres@localhost:5432` and `PGPASSWORD=postgres`.
 
 ## Install (reproducible, integrity-pinned)
 
@@ -56,15 +73,25 @@ Never pass `--no-frozen-lockfile` and never skip integrity checks. The lockfile 
 
 ## Gates
 
-Run these from the repository root after the offline install:
+Run these from the repository root after the offline install, with the heap limit from prerequisite 4:
 
 ```bash
+export NODE_OPTIONS=--max-old-space-size=8192
 pnpm lint
 pnpm typecheck
 pnpm build
 pnpm smoke:boot
 pnpm test:gate
 ```
+
+`pnpm build` builds the full CLI package when `CI=true` (or `CI=1`), when `FUSION_CLI_FULL_PACKAGE=1`, or under `npm_lifecycle_event=prepack`; `FUSION_CLI_FULL_PACKAGE=0` forces the fast local build. Choose the mode explicitly so two runs build the same thing:
+
+```bash
+FUSION_CLI_FULL_PACKAGE=1 pnpm build   # release-shaped: desktop runtime, staged plugins, full DTS
+FUSION_CLI_FULL_PACKAGE=0 pnpm build   # fast local: bin.js, extension.js and migrations only
+```
+
+The full build stages the desktop production closure with `pnpm deploy --frozen-lockfile` from the store that the frozen install used, so it runs with networking disabled. Before the RC3 remediation it used `pnpm deploy --legacy`, which re-resolved every dependency from registry metadata: offline it failed with `ERR_PNPM_NO_OFFLINE_META`, and online it could stage versions the lockfile never pinned.
 
 Run `smoke:boot` and `test:gate` as the non-root user, with PostgreSQL reachable as described above. Run the autonomous-run engine regression on its own, with nothing else running, from `packages/engine`:
 
