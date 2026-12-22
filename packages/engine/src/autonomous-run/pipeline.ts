@@ -36,6 +36,7 @@ import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { usageProgress } from "./progress.js";
+import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -592,10 +593,12 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   const runId = requested.runId ?? newRunId(requested.task);
   if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
   const runDir = join(runsRoot, runId);
+  if (requested.repo) validateRepositorySpec(requested.repo);
   if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
   const prior = existing ? await loadRunState(runDir) : undefined;
+  if (prior) validateRepositorySpec(prior.repo);
   if (prior && (prior.runId !== runId || resolve(prior.runDir) !== resolve(runDir))) throw new Error("run directory identity changed");
   // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
   if (prior && !prior.interrupt && prior.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${prior.runId} was ended by the operator's rejection of requirement conflict ${prior.decisions.at(-1)!.interruptId}; start a new run instead`);
@@ -625,6 +628,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     }
   }
   await mkdir(runDir, { recursive: true });
+  assertOperationalSpace(runDir);
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
   const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
   const state: RunState = decided ?? prior
@@ -932,6 +936,7 @@ class AutonomousRun {
       this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
+      assertOperationalSpace(ws.dir);
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
       behavioralContract(scope);
