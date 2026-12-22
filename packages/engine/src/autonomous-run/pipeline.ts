@@ -648,7 +648,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
       await writeFile(reportPath, renderReport(state));
-      await writeFile(join(runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(state), null, 2)}\n`);
+      await writeFile(join(runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(state), null, 2)}\n`).catch(() => {});
       return { state, reportPath };
     }
   }
@@ -1001,7 +1001,8 @@ class AutonomousRun {
     const reportPath = join(this.runDir, "report.md");
     await writeFile(reportPath, renderReport(this.state));
     // Numeric-only machine-readable export complements the existing human-readable usage report.
-    await writeFile(join(this.runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(this.state), null, 2)}\n`);
+    await writeFile(join(this.runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(this.state), null, 2)}\n`)
+      .catch(async (error: unknown) => this.emit("metrics-export-error", `execution metrics export failed: ${error instanceof Error ? error.name : "unknown"}`));
     await this.emit("report", reportPath);
     return { state: this.state, reportPath };
   }
