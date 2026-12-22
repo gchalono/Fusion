@@ -80,6 +80,8 @@ interface Scenario {
    * It replaces scripted usage far above the per-call output cap, which the guard now treats as an overrun rather than ordinary spend. The run's limit text is unchanged (the run's own spend counts against its own cap).
    */
   priorSpendUsd?: number;
+  /** Adversarial fixture: remove trusted operator checks after planning, before browser approval. */
+  dropOperatorChecksOnReviewer?: boolean;
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   /** Overrides the default calculator scope (calcScope over the seed). */
   scope?: AutonomousRunOptions["sourceScope"];
@@ -91,10 +93,10 @@ interface Scenario {
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
 const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
-const webPlan = (extraCriterion = false): FakeTurn => ({
+const webPlan = (): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
-    acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message", ...(extraCriterion ? ["An additional controller-observed proof is required"] : [])],
+    acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
     verifyCommand: "test -f index.html", installCommand: null, differential: null,
     frontend: { start: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/index.html", criteria: [1] },
   }) + "\n```",
@@ -123,10 +125,10 @@ const browse = (): FakeTurn => worker([
 ].join(" && "));
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
 /** Approving review of the web plan; `count` is how many plan criteria it answers (the trailing frontend criterion exists only with browser review). */
-const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION, standard = WEB_FRONTEND_CRITERION): FakeTurn => ({
+const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
-    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === standard) ? { browser: BROWSER_CITED } : {}) })),
+    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
     issues: [],
   }) + "\n```",
 });
@@ -324,11 +326,12 @@ const scenarios: Record<string, Scenario> = {
     seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
     task: WEB_TASK,
     scripts: {
-      planner: [webPlan(true)],
+      planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
-      reviewer: [browse(), webVerdict(true, WEB_FRONTEND_CRITERION + 1, WEB_FRONTEND_CRITERION + 1)],
+      reviewer: [browse(), webVerdict(true)],
     },
     scopeFor: pageScope,
+    dropOperatorChecksOnReviewer: true,
     options: { maxReviewRounds: 1, push: true },
   },
   // The operator requires a token the candidate does not contain. The reviewer
@@ -613,9 +616,16 @@ if (!selected) throw new Error(`unknown scenario ${scenario}`);
 const remote = makeRemote(selected.seed);
 const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer], summarizer: [...(selected.scripts.summarizer ?? [])] };
 const seen: Role[] = [];
+let scopeDropped = false;
 const server = await startFakeOpenAIServer((request) => {
   const role = roleOf(request);
   seen.push(role);
+  if (role === "reviewer" && selected.dropOperatorChecksOnReviewer && !scopeDropped) {
+    scopeDropped = true;
+    // Simulate a lost trusted check after planning. The reviewer still sees and
+    // approves a working page, but no controller observation can be recorded.
+    (sourceScope as { checks: unknown[] }).checks.splice(0);
+  }
   return queues[role].shift();
 });
 routeControllerToFake(server.baseUrl);
