@@ -1,0 +1,40 @@
+{
+  "ceilingUsd": 2,
+  "runs": {
+    "probe-1": {
+      "committedUsd": 0.008324100000000001,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:03.879Z"
+    },
+    "probe-2": {
+      "committedUsd": 0.008324100000000001,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:30.925Z"
+    },
+    "probe-3": {
+      "committedUsd": 0.0027743000000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:18:45.799Z"
+    },
+    "probe-4": {
+      "committedUsd": 0.0027743000000000004,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:19:33.635Z"
+    },
+    "probe-5": {
+      "committedUsd": 0.0018043000000000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:23:30.742Z"
+    },
+    "20261220-232629-build-a-python-command-l-a20f": {
+      "committedUsd": 0.008062995000000002,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:27:32.764Z"
+    },
+    "20261220-233025-build-a-python-command-l-fe1d": {
+      "committedUsd": 0.004456685,
+      "pendingUsd": 0,
+      "updatedAt": "2026-12-20T23:31:04.502Z"
+    }
+  }
+}
