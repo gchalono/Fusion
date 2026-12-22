@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { detectSandbox, limitsSelfTest, runSandboxed, sandboxEnv, type SandboxCapability } from "../sandbox.js";
 import { findDelegation, WORKER_CGROUP_NAME, type WorkerLimits } from "../worker-limits.js";
 
@@ -81,22 +81,31 @@ describe.skipIf(!delegation || backend.kind === "none")(`worker cgroup enforceme
     return roots.flatMap((r) => readdirSync(r).filter((n) => n.startsWith(`w-${process.pid}-`)));
   };
 
+  // This suite must leave no process-owned worker cgroup behind. Checking at
+  // suite teardown also catches leaks from limit probes, not just this case.
+  afterAll(() => { expect(groups()).toEqual([]); });
+
   it("runs each command in its own group below the delegation and removes the group afterwards, including leftover descendants", async () => {
-    // A cgroup namespace may present its own root as 0::/ even when the host
-    // sees the process inside fusion-workers/w-.... Inspect host-side cgroup.procs
-    // while the limited worker is alive instead of trusting its namespace path.
+    // A cgroup namespace may present its root as 0::/. Read the host's actual
+    // cgroup membership, and attribute cleanup to THIS test's worker rather
+    // than an unrelated concurrently running worker with the same test PID.
+    const existing = new Set(groups());
     const pending = run(limited, `import subprocess,time
 subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
 print(open("/proc/self/cgroup").read(), flush=True)
 time.sleep(1)`);
-    let observed = false;
+    let observedGroup: string | undefined;
     for (let attempt = 0; attempt < 100; attempt++) {
-      const active = groups();
+      const active = groups().filter(group => !existing.has(group));
       if (active.length) {
         const root = "unified" in host.limits!.roots ? host.limits!.roots.unified : host.limits!.roots.pids;
-        const members = readFileSync(join(root, active[0]!, "cgroup.procs"), "utf8").trim();
+        let members = "";
+        try { members = readFileSync(join(root, active[0]!, "cgroup.procs"), "utf8").trim(); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         if (members.split(/\s+/).some(pid => /^[1-9][0-9]*$/.test(pid))) {
-          observed = true;
+          observedGroup = active[0];
           break;
         }
       }
@@ -104,13 +113,13 @@ time.sleep(1)`);
     }
     const r = await pending;
     expect(r.exitCode).toBe(0);
-    expect(observed).toBe(true);
+    expect(observedGroup).toBeDefined();
     if (host.limits!.version === 2) {
       expect(r.output).toContain("0::/");
     } else {
       expect(r.output).toMatch(new RegExp(`/${WORKER_CGROUP_NAME}/w-${process.pid}-[0-9a-f]{12}`));
     }
-    expect(groups()).toEqual([]);
+    expect(groups()).not.toContain(observedGroup);
   });
 
   it("memory: an allocation above the limit is stopped and one below it works; without the group the same allocation succeeds", async () => {
