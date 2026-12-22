@@ -12,9 +12,12 @@ import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
-import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
+import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
+// Post-release requirement trace adds exactly one planner review obligation;
+// the operator behavioral criterion and all STANDARD_CRITERIA remain unchanged.
+const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
 
 function sh(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.com", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.com" } }).trim();
@@ -37,7 +40,7 @@ function makeRemote(seed: Record<string, string> | null): string {
 
 
 const plan = (verifyCommand: string | null, differential: unknown = null) => ({
-  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential }) + "\n```",
+  text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: ["Expose subtract(a,b), preserve add(a,b), add regression tests and document README usage"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
 // The coder prompt carries the plan while the planner prompt does not: a long plan step makes the first coder request's byte-sized reservation measurably larger than the planner's, so one prior spend can admit the planner and refuse the coder.
 const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); return { text: p.text.replace("Add tests", `Add tests covering ${Array.from({ length: 400 }, (_, i) => `case ${i}`).join(", ")}`) }; };
@@ -52,7 +55,7 @@ const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CR
 
 // Requirement-conflict fixtures (tradeoff.ts): a well-formed claim whose recommended alternative A is the regressed add() already written.
 // With a differential the plan's criteria are STANDARD_CRITERIA plus the behavior-preservation criterion, which comes last.
-const DIFF_CRITERION = STANDARD_CRITERIA.length + 1;
+const DIFF_CRITERION = STANDARD_CRITERIA.length + 2;
 /*
 FNXC:AutonomousRunDifferential 2026-12-22-02:41:
 With the operator behavioral criterion in the plan, an active differential appends its behavior-preservation criterion after it (CALC_CRITERIA + 1).
@@ -405,7 +408,7 @@ const scenarios: Record<string, Scenario> = {
     seed: { ...SEED, "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n" },
     task: TASK,
     scripts: {
-      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
+      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], acceptanceCriteria: ["Implement subtract and preserve add compatibility"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
       coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
       reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
     },
@@ -421,7 +424,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), changes: { "calc.py": "M", "install_calcdep.py": "M" } }),
     scripts: {
-      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: "python3 install_calcdep.py", differential: ADD_DIFFERENTIAL }) + "\n```" }],
+      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], acceptanceCriteria: ["Implement subtract and preserve add compatibility"], verifyCommand: "python3 -m unittest discover -v", installCommand: "python3 install_calcdep.py", differential: ADD_DIFFERENTIAL }) + "\n```" }],
       coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), writeFile("install_calcdep.py", "raise SystemExit(3)\n"), say("STATUS: DONE")],
       reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
     },
