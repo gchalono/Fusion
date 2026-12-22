@@ -45,6 +45,22 @@ function packageVersion(file: string): string | undefined {
   }
 }
 
+/** The standard reproducible-build epoch is pinned by the caller to the
+ * exact source commit. Ordinary development builds retain wall-clock time.
+ * Do not accept a malformed epoch and silently claim deterministic output.
+ */
+export function buildStampTime(now: Date, sourceDateEpoch = process.env.SOURCE_DATE_EPOCH): string {
+  if (sourceDateEpoch === undefined) return now.toISOString();
+  if (!/^(?:0|[1-9][0-9]{0,11})$/.test(sourceDateEpoch)) {
+    throw new Error("invalid SOURCE_DATE_EPOCH for reproducible build stamp");
+  }
+  const millis = Number(sourceDateEpoch) * 1000;
+  if (!Number.isSafeInteger(millis) || !Number.isFinite(new Date(millis).getTime())) {
+    throw new Error("out-of-range SOURCE_DATE_EPOCH for reproducible build stamp");
+  }
+  return new Date(millis).toISOString();
+}
+
 export function engineBuildStampText(sourceFile: string, now = new Date()): string {
   const dir = dirname(sourceFile);
   const head = gitOutput(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -58,7 +74,7 @@ export function engineBuildStampText(sourceFile: string, now = new Date()): stri
     ...(commit ? { engineCommit: commit } : {}),
     ...(packagesTree ? { sourceTrees: { packages: packagesTree } } : {}),
     ...(status !== undefined ? { engineDirty: status.length > 0 } : {}),
-    builtAt: now.toISOString(),
+    builtAt: buildStampTime(now),
   });
 }
 
