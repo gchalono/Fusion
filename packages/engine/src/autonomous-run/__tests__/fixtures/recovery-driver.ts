@@ -7,6 +7,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { createRoleAgent } from "../../agents.js";
@@ -46,7 +48,17 @@ interface RecoveryScenario {
   providerErrorOnce?: boolean;
   /** Rewrites the stored state between the phases, standing in for a failure the scripted model cannot produce (e.g. ENOSPC). */
   mutateCrashed?: (state: Record<string, unknown>) => void;
+  /** Kill the first phase immediately after a completed write of the run's state.json whose content satisfies this predicate. */
+  crashAfterStateWrite?: (state: { cursor?: { step?: string }; coderStatus?: { status?: string } }) => boolean;
 }
+
+/*
+FNXC:AutonomousRunRecovery 2026-12-22-09:52:
+Recovery integrity: a completed coding turn persisted before the cursor advances to verify must not be dispatched again on resume.
+The crash point is the state.json write that records the turn's STATUS line while the cursor still says `code`; the kill follows the completed write, so the durable state is exactly what a power loss between the two saves leaves.
+*/
+const coderTurnSavedBeforeCursorAdvance = (state: { cursor?: { step?: string }; coderStatus?: { status?: string } }): boolean =>
+  state.cursor?.step === "code" && state.coderStatus?.status === "done";
 
 const CALC_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
 
@@ -67,6 +79,23 @@ const scenarios: Record<string, RecoveryScenario> = {
   coding: {
     first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), "CRASH"] },
     resume: { coder: [writeFile("test_calc.py", TEST), writeFile("README.md", README), done], reviewer: [verdict("approve")] },
+  },
+  // Killed after the completed coder turn was saved and before the cursor advanced to verify; the resumed coder turn (if any) writes a marker file.
+  "coder-completed": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
+    resume: { coder: [writeFile("REPLAYED.md", "replayed\n"), say("Re-applied the change.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
+    crashAfterStateWrite: coderTurnSavedBeforeCursorAdvance,
+  },
+  // As coder-completed, but the replayed turn rewrites an in-scope file: the approved candidate silently differs from the completed turn's.
+  "coder-completed-inscope": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
+    resume: { coder: [writeFile("calc.py", `${CALC_FIXED}\n# replayed coder turn\n`), say("Re-applied the change.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
+    crashAfterStateWrite: coderTurnSavedBeforeCursorAdvance,
+  },
+  // Control: killed while the completed coder response is in flight (request received, response never delivered): genuinely uncertain.
+  "coder-uncertain": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, "CRASH"] },
+    resume: { coder: [writeFile("REPLAYED.md", "replayed\n"), say("Re-applied the change.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
   },
   // Killed while the verification command runs, after the coder finished.
   verification: {
@@ -151,6 +180,23 @@ if (phase === "first") {
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", remote, "main");
+}
+
+if (phase === "first" && selected.crashAfterStateWrite) {
+  const predicate = selected.crashAfterStateWrite;
+  const original = fsPromises.writeFile;
+  fsPromises.writeFile = (async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    const [target, data] = args;
+    if (typeof target === "string" && target.startsWith(runsRoot) && target.endsWith("/state.json") && typeof data === "string" && predicate(JSON.parse(data))) {
+      appendFileSync(join(scratch, "crash-point.json"), `${data.length}\n`);
+      writeFileSync(join(scratch, "crash-state.json"), data);
+      const record = join(target.slice(0, -"/state.json".length), "budget.json");
+      if (existsSync(record)) writeFileSync(join(scratch, "crash-budget.json"), readFileSync(record));
+      process.kill(process.pid, "SIGKILL");
+    }
+  }) as typeof original;
+  syncBuiltinESMExports();
 }
 
 const scripts = phase === "first" ? selected.first : selected.resume;
