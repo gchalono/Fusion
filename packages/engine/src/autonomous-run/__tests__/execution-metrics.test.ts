@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executionMetrics, usageDelta } from "../execution-metrics.js";
+import { executionMetrics, observeTurn, usageDelta } from "../execution-metrics.js";
 
 const blank = () => ({
   modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0,
@@ -126,6 +126,27 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(metrics.cost?.accountedVersusCommittedUsd).toBeCloseTo(-0.02);
     expect(metrics.cost?.abandoned).toBe(1);
     expect(metrics.costPerCompletedAssignmentUsd).toBeNull();
+  });
+
+  it("accounts a completed and a rejected prompt without suppressing the original exception", async () => {
+    const events: Array<{ rejected: boolean; modelCalls: number; error: boolean }> = [];
+    let current = blank();
+    const after = async (result: { error?: string } | undefined, rejected: boolean) => {
+      events.push({ rejected, modelCalls: current.modelCalls, error: rejected || Boolean(result?.error) });
+    };
+    const success = await observeTurn(async () => {
+      current = { ...current, modelCalls: 1, inputTokens: 100, cachedInputTokens: 40 };
+      return { error: undefined };
+    }, after);
+    expect(success.error).toBeUndefined();
+    await expect(observeTurn(async (): Promise<{ error?: string }> => {
+      current = { ...current, modelCalls: 2, inputTokens: 180, cachedInputTokens: 80, costUsd: 0.02 };
+      throw new Error("transport failed after settlement");
+    }, after)).rejects.toThrow(/transport failed/);
+    expect(events).toEqual([
+      { rejected: false, modelCalls: 1, error: false },
+      { rejected: true, modelCalls: 2, error: true },
+    ]);
   });
 
   it("does not serialize task text, evidence, provider prompts or tool output", () => {
