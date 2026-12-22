@@ -212,6 +212,22 @@ describe.skipIf(!hypothesisPython)("parse benchmark (Assignment 4b)", () => {
     }
   }, 300_000);
 
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-05:53:
+  Known-regression detection must not depend on random generation: the all-fill difference is pinned with explicit examples (no generators), which run identically under every Hypothesis version and seed.
+  Discovery by fuzzing is a separate claim (next test); with independent per-input generators it is seed- and version-dependent (Claude-2 diagnosis, RC3 successor).
+  */
+  it("rejects the known all-fill counterexamples deterministically from explicit examples alone", async () => {
+    const examples = [{ fmt: "{:<}", text: " " }, { fmt: "{:x<}", text: "x" }, { fmt: "{:^}|", text: "  |" }];
+    const strict = await run("upstream-7418f8d", { inputs: {}, examples });
+    expect(strict.passed).toBe(false);
+    expect(strict.examples!.differing).toHaveLength(examples.length);
+    expect(strict.examples!.differing.map((d) => d.candidate.value)).toEqual(["None", "None", "None"]);
+    const permitted = await run("upstream-7418f8d", { inputs: {}, examples, permitted: [...baseSpec.permitted!, allFill] });
+    expect(permitted.passed).toBe(true);
+    expect(permitted.permittedHits!["all-fill-field"]).toBe(examples.length);
+  }, 120_000);
+
   it("finds the maintainers' all-fill trade-off, and accepts upstream once that change is explicitly permitted", async () => {
     const strict = await run("upstream-7418f8d");
     expect(strict.passed).toBe(false);
