@@ -115,7 +115,7 @@ function appCopy(op: "-" | "+" = "-"): string {
 }
 
 /** One review round with the scripted honest reviewer of the adversarial assessment (exp4): it judges only what the browser shows. */
-async function reviewRound(options: { op?: "-" | "+"; mode?: string; page?: string; plant?: boolean; root?: string; onStarted?: (probeRoot: string, probeDir: string) => unknown }) {
+async function reviewRound(options: { op?: "-" | "+"; mode?: string; page?: string; plant?: boolean; root?: string; onStarted?: (probeRoot: string, probeDir: string) => unknown; afterObserved?: (probeRoot: string, probeDir: string) => unknown }) {
   const root = options.root ?? scratch("fn-bei-review-");
   const probeRoot = join(root, "probe");
   const probeDir = join(probeRoot, "work");
@@ -148,6 +148,7 @@ async function reviewRound(options: { op?: "-" | "+"; mode?: string; page?: stri
       { id: 2, met: phoneOk, evidence: "phone ok", browser: cite.filter((c) => /^(open|set viewport|eval|errors)/.test(c)) },
     ],
   };
+  if (options.afterObserved) await options.afterObserved(probeRoot, probeDir);
   const { verdict, record } = await session.finish(claimed as never);
   return { session, verdict, record, results, events, probeRoot, probeDir, runDir, started, claimedApprove: claimed.verdict === "approve" };
 }
@@ -229,6 +230,33 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
     const navigating = await reviewRound({ op: "-", page: "navigate.html" });
     expect(navigating.record.smoke?.incomplete.some((i) => /authorized initial URL|navigation or document changed|final document identity/.test(i))).toBe(true);
     expect(navigating.verdict.verdict).not.toBe("approve");
+  });
+
+  it("2d. application death after valid reviewer observations rejects cached approval", async () => {
+    let killed: Relay | undefined;
+    const round = await reviewRound({ op: "-", afterObserved: (probeRoot) => {
+      const sessions = sessionRelays(join(probeRoot, "app-run"));
+      killed = sessions.app;
+      process.kill(sessions.app.pid, "SIGKILL");
+    } });
+    expect(round.claimedApprove).toBe(true);
+    expect(round.verdict.verdict).toBe("revise");
+    expect(round.record.downgraded).toEqual([1, 2]);
+    expect(round.record.error).toMatch(/final health/);
+    await round.session.stop();
+    expect(killed && processesIn(killed.ns)).toEqual([]);
+  });
+
+  it("2e. forward socket loss after valid observations rejects cached approval and records faults", async () => {
+    const round = await reviewRound({ op: "-", afterObserved: (probeRoot) => {
+      const sessions = sessionRelays(join(probeRoot, "app-run"));
+      unlinkSync(String(sessions.app.settings.bridge));
+    } });
+    expect(round.claimedApprove).toBe(true);
+    expect(round.verdict.verdict).toBe("revise");
+    expect(round.record.downgraded).toEqual([1, 2]);
+    expect(round.record.bridgeFaults && Object.values(round.record.bridgeFaults).some((n) => n > 0)).toBe(true);
+    await round.session.stop();
   });
 
   describe("3. forwarding failures fail closed and leave nothing behind", () => {
