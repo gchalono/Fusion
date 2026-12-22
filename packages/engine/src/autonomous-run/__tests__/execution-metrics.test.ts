@@ -20,7 +20,7 @@ describe("execution metrics (numeric-only, offline)", () => {
       outcome: "success", durationMs: 12000,
       usage: { planner: usage, coder: blank(), reviewer: blank() },
       turns: [{ ...usage, role: "planner", stage: "planning", wallMs: 700, error: false }],
-      verifications: [{ passed: false, durationMs: 500 }, { passed: true, durationMs: 400 }],
+      verifications: [{ passed: false, durationMs: 500, iteration: 0 }, { passed: true, durationMs: 400, iteration: 1 }],
       reviews: [{ verdict: "revise" }, { verdict: "approve" }],
       budget: { committedUsd: 0.02, pendingUsd: 0.03, reservations: 3, settled: 2, refused: 1 },
     });
@@ -84,6 +84,48 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(metric.outcome).toBe("in_progress");
     expect(metric.perStageAndRole[0].stage).toBe("unknown");
     expect(JSON.stringify(metric)).not.toContain("PROTECTED");
+  });
+
+  it("counts only actual repair iterations across completed and resumed review rounds", () => {
+    const data = { outcome: "success", usage: { planner: blank(), coder: blank(), reviewer: blank() },
+      reviews: [{ verdict: "revise" }, { verdict: "approve" }],
+      verifications: [
+        { passed: false, durationMs: 20, iteration: 0 },
+        { passed: true, durationMs: 20, iteration: 1 },
+        { passed: true, durationMs: 20, iteration: 0 },
+      ],
+    };
+    expect(executionMetrics(data).verification.repairsAttempted).toBe(1);
+    expect(executionMetrics({ ...data, verifications: [{ passed: false, durationMs: 20 }] }).verification.repairsAttempted).toBeNull();
+  });
+
+  it("preserves cached and failed-call counters on resumed usage without inventing provider cost", () => {
+    const p = { ...blank(), modelCalls: 3, inputTokens: 410, cachedInputTokens: 150,
+      cacheWriteTokens: 20, outputTokens: 70, costUsd: 0.04 };
+    const first = { ...blank(), modelCalls: 1, inputTokens: 120, cachedInputTokens: 50,
+      outputTokens: 10, costUsd: 0.01 };
+    const second = { ...blank(), modelCalls: 2, inputTokens: 290, cachedInputTokens: 100,
+      cacheWriteTokens: 20, outputTokens: 60, costUsd: 0.03 };
+    expect(usageDelta(first, p)).toMatchObject({ modelCalls: 2, inputTokens: 290, cachedInputTokens: 100, outputTokens: 60 });
+    const state = {
+      outcome: "failed", durationMs: 3000,
+      usage: { planner: p, coder: blank(), reviewer: blank() },
+      turns: [
+        { ...first, role: "planner" as const, stage: "planning", wallMs: 500, error: false },
+        { ...second, role: "planner" as const, stage: "planning", wallMs: 900, error: true },
+      ],
+      verifications: [], reviews: [],
+      budget: { committedUsd: 0.06, pendingUsd: 0.02, reservations: 4, settled: 3, refused: 1, abandoned: 1, abandonedUsd: 0.02 },
+    };
+    const metrics = executionMetrics(state);
+    expect(metrics.totals.modelCalls).toBe(3);
+    expect(metrics.totals.cachedInputTokens).toBe(150);
+    expect(metrics.totals.cacheWriteTokens).toBe(20);
+    expect(metrics.perStageAndRole[0].error).toBe(true);
+    expect(metrics.totals.runtimeReportedCostUsd).toBeNull();
+    expect(metrics.cost?.accountedVersusCommittedUsd).toBeCloseTo(-0.02);
+    expect(metrics.cost?.abandoned).toBe(1);
+    expect(metrics.costPerCompletedAssignmentUsd).toBeNull();
   });
 
   it("does not serialize task text, evidence, provider prompts or tool output", () => {
