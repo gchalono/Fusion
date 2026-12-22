@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 // runRunCommand exit codes are tested against a stubbed pipeline; argument parsing uses the real module.
@@ -569,5 +569,18 @@ describe("resumeHint", () => {
     expect(resumeHint(run({ outcome: "tradeoff_required", pendingInterrupt: { id: "i1" } }))).toBeUndefined();
     expect(resumeHint(run({ outcome: "blocked" }))).toBeUndefined();
     expect(resumeHint(run({ outcome: "failed", failureRecoverable: false }))).toBeUndefined();
+  });
+});
+
+describe("fn run --record-exchanges", () => {
+  it("passes an absolute recording path to the engine on fresh runs and on --resume, and records nothing by default", () => {
+    const fresh = parseRunArgs(["--repo", "/r", "--task", "t", "--record-exchanges", "out/exchanges.json"]);
+    expect(fresh.error).toBeUndefined();
+    expect(fresh.options?.recordExchanges).toBe(resolve("out/exchanges.json"));
+    const resumed = parseRunArgs(["--resume", "run-1", "--record-exchanges", "/x/exchanges.json"]);
+    expect(resumed.resume).toBe("run-1");
+    expect(resumed.options?.recordExchanges).toBe("/x/exchanges.json");
+    expect(parseRunArgs(["--repo", "/r", "--task", "t"]).options?.recordExchanges).toBeUndefined();
+    expect(parseRunArgs(["--repo", "/r", "--task", "t", "--record-exchanges"]).error).toBeDefined();
   });
 });

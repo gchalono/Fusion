@@ -15,6 +15,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -110,6 +111,8 @@ export interface AutonomousRunOptions {
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
   budget?: BudgetOptions;
+  /** FNXC:AutonomousRunProvider 2026-12-22-20:10: absolute file for `--record-exchanges` (controller-side provider body capture; exchange-recorder.ts). A resumed run continues the file stored in state. */
+  recordExchanges?: string;
   /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
   maxDurationMs?: number;
   push?: boolean;
@@ -216,6 +219,8 @@ export interface RunState {
   turns?: TurnMetric[];
   models: Partial<Record<AgentRole, string>>;
   budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
+  /** Canonical `--record-exchanges` file of this run; a resume keeps appending to it. */
+  recordExchanges?: string;
   durationMs?: number;
   /** Per-run Python virtual environment, when one was created. */
   pythonEnv?: string;
@@ -782,6 +787,28 @@ class AutonomousRun {
     }
   }
 
+  /**
+   * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+   * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
+   * The provider key is passed as a secret that must never reach the file.
+   */
+  private async openExchangeRecording(ws: Workspace): Promise<void> {
+    const requested = this.options.recordExchanges;
+    const stored = this.state.recordExchanges;
+    if (!requested && !stored) return;
+    const model = this.options.models?.planner?.modelId;
+    if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
+    try {
+      const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+    } catch (error) {
+      throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
+    }
+    this.state.recordExchanges = this.exchangeRecorder.path;
+    await this.save();
+    await this.emit("exchange-recording", `recording provider request and response bodies to ${this.exchangeRecorder.path}`);
+  }
+
   /** Remaining wall-clock budget, clamped to `fallback`; throws once the run deadline has passed. */
   private clampToDeadline(fallback: number): number {
     if (this.deadline === undefined) return fallback;
@@ -880,6 +907,7 @@ class AutonomousRun {
       thinkingLevel: level,
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
+      ...(this.exchangeRecorder ? { exchangeRecorder: this.exchangeRecorder } : {}),
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
       readOnly,
@@ -998,6 +1026,7 @@ class AutonomousRun {
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       assertOperationalSpace(ws.dir);
+      await this.openExchangeRecording(ws);
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
       behavioralContract(scope);
@@ -1128,6 +1157,7 @@ class AutonomousRun {
 
   /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
   private runtime?: SandboxRuntime;
+  private exchangeRecorder?: ExchangeRecorder;
 
   /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
