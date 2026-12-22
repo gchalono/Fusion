@@ -12,7 +12,7 @@
 import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
@@ -731,6 +731,13 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
   // Own the entire load/execute/save/reconcile lifecycle. Acquire BEFORE reading
   // the checkpoint so a second process cannot race the first into paid work.
+  /*
+  FNXC:AutonomousRunSpending 2026-12-22-19:20:
+  A refused run must leave nothing behind: no clone and no run directory (spending-policy acceptance).
+  The lease is a flock on the run directory, so the directory has to exist before the checkpoint is read and the policy is checked.
+  When this call created the directory and every check refused before anything was written, it is removed again, while the lease is still held; rmdir never removes content, and a directory that existed before (a resume) is never touched.
+  */
+  const createdRunDir = !existsSync(runDir);
   await mkdir(runDir, { recursive: true });
   const lease = await acquireRunLease(runDir);
   try {
@@ -817,6 +824,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   }
   return await new AutonomousRun(options, state, existing, lease).execute();
   } finally {
+    if (createdRunDir) await rmdir(runDir).catch(() => {});
     await lease.release();
   }
 }
