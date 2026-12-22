@@ -43,6 +43,8 @@ export interface BrowserReviewRecord {
   /** Reviewer browser commands executed by the broker, and how many succeeded. */
   commands: number;
   succeeded: number;
+  /** Sum of relay-side fault counters at final health (zero required for approval). */
+  bridgeFaults?: Record<string, number>;
   /** Criteria the reviewer was asked to back with evidence before the verdict was enforced. */
   evidenceRequested?: number[];
   /** Criteria the controller turned unmet, and why. */
@@ -251,7 +253,7 @@ export async function runBrowserReview(options: {
       const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
         round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),
-        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length,
+        commands: log.length, succeeded: log.filter((e) => e.exit === 0).length, bridgeFaults: health.faults,
         ...(evidenceRequested ? { evidenceRequested } : {}),
         downgraded: enforced.downgraded, issues: enforced.issues, evidenceDir, screenshots: await collectScreenshots(log),
       };
