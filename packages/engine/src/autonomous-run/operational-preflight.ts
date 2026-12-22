@@ -16,6 +16,7 @@ export function validateRepositorySpec(spec: string): void {
     if (url.password || (url.username && !(url.protocol === "ssh:" && url.username === "git"))) {
       throw new Error("repository URL embeds credentials; use an operator-managed SSH identity or Git credential helper, never a token-bearing URL");
     }
+    if (url.hash) throw new Error("repository URL fragments are unsupported; do not put secrets or references in the URL fragment");
     if ([...url.searchParams.keys()].some((key) => SECRET_QUERY.test(key))) {
       throw new Error("repository URL contains credential-like query parameters; use an operator-managed credential, not a token-bearing URL");
     }
