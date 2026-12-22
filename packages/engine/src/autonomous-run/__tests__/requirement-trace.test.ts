@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertRequirementMapping, createRequirements, mapPlannerFrontend, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
+import { assertRequirementMapping, createRequirements, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
 
 describe("stable operator and planner requirement identity", () => {
   const operator = ["API returns correct value", "CLI returns appropriate error"];
@@ -21,12 +21,11 @@ describe("stable operator and planner requirement identity", () => {
     expect(proven.slice(0, 2).every(r => r.controllerProof?.kind === "operator_behavior")).toBe(true);
     expect(proven.slice(2).every(r => !r.controllerProof)).toBe(true);
   });
-  it("fails closed on missing review assessment, substituted criteria, or unsupported frontend IDs", () => {
+  it("fails closed on missing review assessment and substituted criteria", () => {
     const rows = createRequirements(operator, planner);
     const partial = withReviewAssessments(rows, 1, [{ id: 1, met: true, evidence: "checked" }]);
     expect(partial[1]?.review?.met).toBe(false);
     expect(() => assertRequirementMapping([...operator, ...planner.slice(0, 2)], rows, operator)).toThrow();
-    expect(() => mapPlannerFrontend({ start: "pnpm dev", url: "http://localhost:{port}/", criteria: [4] }, 3, 2)).toThrow();
   });
   it("accepts an explicitly recorded operator decision amendment but still binds the original operator check", () => {
     const amendment = operator[0] + " [Operator decision C-1: alternative A accepted, with this consequence: limited behavior]";
@@ -40,9 +39,4 @@ describe("stable operator and planner requirement identity", () => {
     expect(() => createRequirements(operator, Array.from({ length: 25 }, (_, i) => `criterion ${i}`))).toThrow(/24-item/);
   });
 
-  it("preserves frontend obligation identity after operator checks are prepended", () => {
-    const mapped = mapPlannerFrontend({ start: "pnpm dev", url: "http://127.0.0.1:{port}/", criteria: [1,3] }, 3, 2) as { criteria: number[] };
-    expect(mapped.criteria).toEqual([3,5]);
-    expect(mapPlannerFrontend(undefined, 3, 2)).toBeUndefined();
-  });
 });
