@@ -254,8 +254,17 @@ export async function runBrowserReview(options: {
       // request through the bridge, and zero fault counters on both relays.
       const health = url && session ? await session.health(url) : { ok: false, faults: {}, error: "no running browser session" };
       const unchanged = await snapshotMatches(probeDir, appRun);
-      const finalError = error ?? (!health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}`
-        : !unchanged ? "the application snapshot differs from the reviewed files" : undefined);
+      /*
+      FNXC:AutonomousRunBrowser 2026-12-22-09:26:
+      Qualified-host validation of PR #45: an earlier setup or smoke error used to replace the final-health and snapshot results, so an endpoint substitution surfaced only as "could not open ... ERR_EMPTY_RESPONSE" without the bridge fault that caused it.
+      Every failed condition is reported; any one of them still makes every frontend criterion unmet.
+      */
+      const causes = [
+        error,
+        url && session && !health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}` : undefined,
+        !unchanged ? "the application snapshot differs from the reviewed files" : undefined,
+      ].filter((cause): cause is string => Boolean(cause));
+      const finalError = causes.length ? causes.join("; ") : (!url || !session ? "no running browser session" : undefined);
       const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
         round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),

@@ -620,6 +620,10 @@ Each round therefore runs two sandbox sessions, both started by runSandboxed wit
 The only connectivity is a single-purpose forward: the browser relay listens on one 127.0.0.1 port in the browser namespace and pipes each accepted connection to a filesystem unix socket in the bridge directory (mounted read-only there), where the app relay connects it to the same port on its own loopback.
 Connections are only ever initiated from the browser side; the app side can reach nothing but its own namespace through the socket, and loopback ports and abstract sockets do not cross namespaces.
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
+
+FNXC:AutonomousRunBrowser 2026-12-22-09:26:
+Qualified-host validation of PR #45 (DealSpec #23): when the bridge socket disappeared after the reviewer's observations, final health refused approval but recorded zero faults, because the health check found the missing endpoint by stat and never attempted a connection.
+A pinned-endpoint identity mismatch found by the health check on either relay now counts as a "resolution" fault, so endpoint loss or substitution is always recorded in bridgeFaults, independent of whether Chromium happened to open another connection.
 */
 const RELAY_SOURCE = String.raw`
 import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
@@ -874,12 +878,17 @@ while True:
                     healthy = (identity.st_dev, identity.st_ino) == app_bridge_identity and stat.S_ISSOCK(identity.st_mode)
                 except OSError:
                     healthy = False
+                if not healthy:
+                    # Endpoint loss or substitution found at health time is a fault, not only a failed check.
+                    fault("resolution")
             if healthy and cfg.get("agentBrowser") and cfg.get("bridge"):
                 try:
                     identity = os.stat(cfg["bridge"], follow_symlinks=False)
                     healthy = bridge_identity is not None and (identity.st_dev, identity.st_ino) == bridge_identity and stat.S_ISSOCK(identity.st_mode)
                 except OSError:
                     healthy = False
+                if not healthy:
+                    fault("resolution")
             if healthy and isinstance(req.get("url"), str):
                 healthy = answers(req["url"])
             reply = {"ok": bool(healthy), **status()}
