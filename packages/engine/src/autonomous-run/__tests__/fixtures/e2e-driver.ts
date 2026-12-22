@@ -362,7 +362,7 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => {
       const scope = pageScope(baseCommit, baseFiles, task);
       scope.checks[0]!.cases.push({ argv: ["REQUIRED_BY_OPERATOR"], before: "no\n", expected: "yes\n" });
-      scope.checks[0]!.property.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'REQUIRED_BY_OPERATOR') else 'no')\n";
+      scope.checks[0]!.property!.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'REQUIRED_BY_OPERATOR') else 'no')\n";
       return scope;
     },
     options: { maxReviewRounds: 1, push: true },
@@ -380,7 +380,7 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => {
       const scope = pageScope(baseCommit, baseFiles, task);
       scope.checks[0]!.cases.push({ argv: ["RAISE_ON_CANDIDATE"], before: "no\n", expected: "yes\n" });
-      scope.checks[0]!.property.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'RAISE_ON_CANDIDATE') else 'no')\n";
+      scope.checks[0]!.property!.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'RAISE_ON_CANDIDATE') else 'no')\n";
       return scope;
     },
     options: { maxReviewRounds: 1, push: true },
