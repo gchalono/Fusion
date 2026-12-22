@@ -169,6 +169,22 @@ describe.skipIf(!rawUnshare)(`sandboxSelfTest on a host with working user namesp
   });
 });
 
+/*
+FNXC:SandboxQualifiedCI 2026-12-22-23:47:
+The positive control above needs raw unprivileged user namespaces, which the qualified CI host (Ubuntu 24.04, apparmor_restrict_unprivileged_userns=1) deliberately refuses, so on that host it never exercised the backend production actually selects.
+Run the same control against the detected bwrap capability: a correctly isolating bwrap backend must pass the self-test with its fixture under /tmp (bwrap's private tmpfs) and outside it.
+The qualified shards' skip audit fails when this block is skipped there, so the coverage cannot silently disappear.
+*/
+describe.skipIf(host.kind !== "bwrap")(`sandboxSelfTest positive control on the detected bwrap backend (host: ${host.kind})`, () => {
+  it("accepts the isolating bwrap backend whether its fixture sits under /tmp or outside it", async () => {
+    const underTmp = mkdtempSync("/tmp/fusion-sbx-bwrap-base-");
+    cleanup.push(underTmp);
+    mkdirSync(OUTSIDE_TMP, { recursive: true });
+    expect(await sandboxSelfTest(host, 15_000, underTmp)).toBeUndefined();
+    expect(await sandboxSelfTest(host, 15_000, OUTSIDE_TMP)).toBeUndefined();
+  });
+});
+
 describe.skipIf(host.kind === "none")(`validateFindings in the OS sandbox (host: ${host.kind}${host.reason ? `; ${host.reason}` : ""})`, () => {
   const validate = (reproduction: string, dir: string, extra: Partial<Parameters<typeof validateFindings>[1]> = {}) => validateFindings(finding(reproduction), { workspaceDir: dir, env: {}, sandbox: host, ...extra });
 

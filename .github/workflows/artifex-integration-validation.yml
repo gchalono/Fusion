@@ -140,6 +140,7 @@ jobs:
             *) exit 2 ;;
           esac
       # FNXC:SandboxQualifiedCI 2026-12-22-18:56:
+      # FNXC:SandboxQualifiedCI 2026-12-22-23:47: the audit's own negative/positive controls run first; a platform-inapplicable skip is accepted only while its host condition re-checks true, and is listed with its reason.
       # Acceptance needs zero sandbox-related skips. Read every per-package vitest JSON result the shard wrote, list all skipped cases in the log and step summary, and fail when a sandbox-related case was skipped or no result was written at all (missing evidence never counts as a pass).
       - name: Audit skipped tests for sandbox-related skips
         if: ${{ always() && startsWith(matrix.check, 'shard-') }}
@@ -148,6 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sandbox-probe"
+          python3 .github/scripts/test-audit-sandbox-skips.py
           python3 .github/scripts/audit-sandbox-skips.py "$CHECK" "$RUNNER_TEMP/sandbox-probe/skip-audit.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload shard sandbox capability probe
         if: ${{ always() && startsWith(matrix.check, 'shard-') }}
