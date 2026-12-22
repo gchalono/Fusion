@@ -37,6 +37,7 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
+import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, mapPlannerFrontend, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
@@ -258,6 +259,8 @@ export interface RunState {
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
+  /** Stable review obligations; reviewer citations are not independent proof. */
+  requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
   approval?: { tree?: string; diffSha256: string; round: number; at: string };
   /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
@@ -547,7 +550,11 @@ export function applyOperatorDecision(state: RunState, raw: unknown, now = new D
   if (next.plan) {
     for (const id of alternative.violates) {
       const criterion = next.plan.acceptanceCriteria[id - 1];
-      if (criterion !== undefined) next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+      if (criterion !== undefined) {
+        next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+        if (next.requirements) next.requirements = next.requirements.map(r => r.reviewIndex === id
+          ? { ...r, criterion: next.plan!.acceptanceCriteria[id - 1]! } : r);
+      }
     }
   }
   next.task = `${next.task}\n\n${decisionAmendment(report, decision)}`;
@@ -1275,8 +1282,18 @@ class AutonomousRun {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       this.state.plan = parsePlan(result.text, this.state.task);
-      const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
-      this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
+      const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+      const planner = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
+      if (!planner.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
+      this.state.requirements = createRequirements(operator, planner);
+      // The operator's checks are fixed at the front, and the planner may only
+      // ADD review obligations. They can never replace or relax operator checks.
+      this.state.plan.acceptanceCriteria = [...operator, ...planner, ...STANDARD_CRITERIA];
+      try {
+        this.state.plan.frontend = mapPlannerFrontend(this.state.plan.frontend, planner.length, operator.length);
+      } catch (error) {
+        throw new RunFailure(`planner frontend criteria do not map to stable requirements: ${error instanceof Error ? error.message : String(error)}`, "failed", false);
+      }
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
       await this.rejectTrivialVerifyCommand();
@@ -1671,7 +1688,8 @@ class AutonomousRun {
         this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
         this.state.pendingDecision = undefined;
       } else {
-        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) };
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) +
+          (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
       }
       await this.save();
     }
@@ -1725,6 +1743,9 @@ class AutonomousRun {
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
       });
+      if (this.state.requirements) {
+        this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
+      }
       // Escalations judged by this round get its final disposition: "tradeoff_required" when it pauses, else the recorded verdict.
       const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
       const settle = (disposition: string) => noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
@@ -1847,6 +1868,7 @@ class AutonomousRun {
       throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
     }
     this.state.behaviorEvidence = await this.requireBehavior(ws, tree);
+    if (this.state.requirements) this.state.requirements = withOperatorProof(this.state.requirements, tree);
     this.state.approval = { tree, diffSha256: fingerprint, round, at: new Date().toISOString() };
   }
 
@@ -1908,7 +1930,11 @@ class AutonomousRun {
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${assessment}${browserText}`);
+      const legend = this.state.requirements?.length
+        ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
+          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
+        : "";
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${legend}${assessment}${browserText}`);
       const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
@@ -2069,13 +2095,22 @@ class AutonomousRun {
     if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
+    const authoritative = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+    const reviewable = criteria.slice(0, end);
+    try {
+      if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));
+      else if (reviewable.length !== authoritative.length || authoritative.some((c,i) => reviewable[i] !== c))
+        throw new Error("legacy criteria do not match operator checks");
+    } catch (error) {
+      throw new RunFailure(`unmapped or substituted requirement identity: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
     // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
     const runsRoot = dirname(this.runDir);
     const policy = this.state.scopeDigest!;
     try {
       // Only a candidate result is a verdict; an inconclusive observation, invalid operator material or an unbuildable dependency environment leaves the tree's challenge pending for replay.
       return await judgeBehavior(runsRoot, policy, tree, this.state.runId, (challenge) =>
-        observeBehavior(ws, tree, this.options.sourceScope!, policy, criteria.slice(0,end), () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments()));
+        observeBehavior(ws, tree, this.options.sourceScope!, policy, authoritative, () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments()));
     } catch (error) {
       throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
     }
