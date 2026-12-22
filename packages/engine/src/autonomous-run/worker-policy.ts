@@ -11,11 +11,16 @@ lib.seccomp_init.restype = c.c_void_p
 ctx = c.c_void_p(lib.seccomp_init(0x7fff0000))  # SCMP_ACT_ALLOW
 if not ctx:
     raise SystemExit(125)
+# FNXC:AutonomousRunBrowser 2026-12-22-03:53: argv[4] "loopback" (browser review only) lifts the socket deny; the private network namespace remains the boundary.
+loopback = len(sys.argv) > 4 and sys.argv[4] == "loopback"
+socket_calls = set("socket connect bind listen accept accept4".split()) if loopback else set()
 for name in """mount umount2 pivot_root chroot move_mount open_tree fsopen fsconfig fsmount fspick mount_setattr
 unshare setns ptrace process_vm_readv process_vm_writev pidfd_getfd kcmp bpf perf_event_open
 keyctl add_key request_key userfaultfd io_uring_setup io_uring_enter io_uring_register
 open_by_handle_at init_module finit_module delete_module kexec_load reboot swapon swapoff
 socket connect bind listen accept accept4""".split():
+    if name in socket_calls:
+        continue
     nr = lib.seccomp_syscall_resolve_name(name.encode())
     if nr == -1 or lib.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, nr, 0):
         raise SystemExit("cannot filter " + name)
