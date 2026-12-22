@@ -87,15 +87,15 @@ const scenarios: Record<string, RecoveryScenario> = {
     resume: { reviewer: [verdict("revise", [FINDING])] },
     options: { maxReviewRounds: 1 },
   },
-  // Killed during Pi's context-compaction summary request inside a coder turn.
+  // Killed during the controller's context-compaction summary request.
+  // FNXC:AutonomousRunRecovery 2026-12-22-01:47: the controller compacts at the start of a prompt once history passes 128 KB, so the first coder turn grows the history and leaves calc.py failing; the repair prompt starts with the summary request that is killed. The resumed coder turn replays the repair.
   compaction: {
     first: {
       planner: [plan(UNITTEST)],
-      coder: [...writeAll, ..."abcdef".split("").map((c) => worker(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20, cached_tokens: 110000 } }],
-      // FNXC:AutonomousRunBudget 2026-12-21-19:58: 110k of the reported 120k prompt tokens are cache hits, so the billed cost stays within the request's reservation (an actual cost above it is a spending-guard overrun that stops the run).
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), writeFile("README.md", README), ..."abcdef".split("").map((c) => worker(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), done],
       summarizer: ["CRASH"],
     },
-    resume: { coder: [say("Everything is in place.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
+    resume: { coder: [writeFile("calc.py", CALC_FIXED), say("Fixed subtract.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
   },
   // Killed between `git commit` and saving the commit to state.
   commit: {
@@ -201,7 +201,8 @@ if (phase === "first") {
   process.exit(1);
 }
 
-const runId = readdirSync(runsRoot)[0]!;
+// Controller-private stores (the post-freeze challenge store) are dot-directories beside the runs.
+const runId = readdirSync(runsRoot).filter((name) => !name.startsWith("."))[0]!;
 const crashed = JSON.parse(readFileSync(join(runsRoot, runId, "state.json"), "utf8"));
 if (selected.mutateCrashed) {
   selected.mutateCrashed(crashed);

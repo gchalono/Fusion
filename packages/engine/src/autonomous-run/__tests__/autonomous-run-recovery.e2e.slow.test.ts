@@ -111,7 +111,8 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
   it("charges a compaction summary interrupted in flight at its worst case and replays the coder turn", () => {
     const { result: r } = recover("compaction");
     expect(roles(r.first).at(-1)).toBe("summarizer");
-    expect(r.crashed.cursor).toMatchObject({ step: "code" });
+    // The controller compacts at the start of the repair prompt, so the interrupted step is the first repair.
+    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
     expect(r.resumed[0]).toMatchObject({ role: "coder", recovery: true, assignment: true });
     expect(r.state.compactions).toBeUndefined();
     expect(r.state.outcome).toBe("success");

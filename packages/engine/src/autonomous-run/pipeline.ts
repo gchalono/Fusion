@@ -1224,6 +1224,12 @@ class AutonomousRun {
   The baseline is the count when the current coder session started: a resumed run restores earlier compaction counts from state.json but starts a fresh, uncompacted session, which must not be told it was compacted.
   */
   private seenCoderCompactions = 0;
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-22-01:52:
+   * A run resumed at a verify or review step starts a fresh coder session whose first prompt is a repair or revision instruction.
+   * Without the recovery preamble that session never saw the assignment or the acceptance criteria; only a resumed code step used to carry them.
+   */
+  private coderNeedsRecovery = false;
   private countCompaction(role: AgentRole, succeeded: boolean): void {
     const key = succeeded ? "compactions" : "compactionFailures";
     const counts = (this.state[key] ??= {});
@@ -1239,6 +1245,8 @@ class AutonomousRun {
 
   private async coderTurn(prompt: string): Promise<void> {
     const coder = this.coder!;
+    if (this.coderNeedsRecovery && this.state.plan) prompt = recoveryPrompt(this.state.task, this.state.plan.acceptanceCriteria, prompt);
+    this.coderNeedsRecovery = false;
     let result = await this.turn(coder, this.anchored(prompt));
     let status = parseStatus(result.text);
     // Premature termination guard: a turn that ends without the status line (or was cut off) gets bounded nudges to keep working.
@@ -1449,6 +1457,7 @@ class AutonomousRun {
     this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
     this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
     const interrupted = this.state.cursor;
+    this.coderNeedsRecovery = !!interrupted && interrupted.step !== "code";
     if (interrupted) {
       await this.emit("recovery", `continuing the interrupted ${interrupted.step} step${interrupted.step === "code" ? ` (the ${interrupted.kind ?? "coder"} instruction is replayed in a fresh coder session)` : interrupted.step === "review" ? " (verification runs again, then a fresh independent review)" : " (verification runs again)"}`, "coder");
     } else {
