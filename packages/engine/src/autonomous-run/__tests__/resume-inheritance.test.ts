@@ -16,7 +16,12 @@ import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
-const NO_KEY = "No API key found for openai.\n\nUse /login to log into a provider via OAuth or API key.";
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-22-19:12:
+ * The first attempt needs a failure that is recoverable under every provider-recovery policy; these tests are about what a resume inherits, not about credentials.
+ * A transient provider outage is resumable by design; a missing or rejected credential is governed separately (providerFailureNeedsCorrection).
+ */
+const TRANSIENT = "503 Service Unavailable: upstream connect error";
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const local = (role: string): ModelRef => ({ provider: "local", modelId: role });
@@ -44,7 +49,7 @@ async function attempt(base: Partial<AutonomousRunOptions> & { repo: string; run
         role: options.role,
         prompt: async () => {
           if (options.role === "planner") {
-            if (plannerFails) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: NO_KEY };
+            if (plannerFails) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: TRANSIENT };
             return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains 42"], verifyCommand: "grep -qx 42 value.txt", installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
           }
           if (options.role === "coder") {

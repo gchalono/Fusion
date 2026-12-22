@@ -149,15 +149,28 @@ export function classifyProviderFailure(evidence: ProviderFailureEvidence): Prov
   return { failureClass: "unknown", basis: "none" };
 }
 
+/** A credential that was never configured locally: the runtime refused before any request reached the provider. */
+const MISSING_LOCAL_CREDENTIAL = /no api key found|\/login to log into|api key (is )?(missing|not set|not configured)/i;
+/** Evidence that the provider itself rejected the credential (status, error code or rejection wording). */
+const PROVIDER_REJECTION = /\b401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication_error|permission_error|permission denied/i;
+
 /** True only for known permanent credential or explicitly exhausted quota conditions.
  * Generic 429/rate-limit and 5xx/network failures are not treated as permanent.
+ *
+ * FNXC:AutonomousRunProviderFailures 2026-12-22-19:28:
+ * Two acceptance requirements met here: a credential the provider rejected, or an exhausted quota, must not be resent with unchanged authorization (provider recovery, b9f66f1e7); a credential that was never configured stays resumable once the operator configures it (provider classification, 2ba5fb377).
+ * They do not conflict: a missing local credential never reached the provider, so nothing was rejected and nothing is resent unchanged.
+ * Any provider-rejection evidence (401, invalid key, authentication or permission error) wins over missing-key wording.
  */
 export function providerFailureNeedsCorrection(
   failureClass: ProviderFailureClass | undefined,
   detail?: string,
   message?: string,
 ): boolean {
-  if (failureClass === "auth") return true;
+  if (failureClass === "auth") {
+    const evidence = `${detail ?? ""} ${message ?? ""}`;
+    return PROVIDER_REJECTION.test(evidence) || !MISSING_LOCAL_CREDENTIAL.test(evidence);
+  }
   if (failureClass !== "rate_limit") return false;
   return /\binsufficient_quota\b|\bexceeded your current quota\b/i.test(`${detail ?? ""} ${message ?? ""}`);
 }

@@ -114,7 +114,15 @@ describe("permanent provider failure recovery", () => {
   it("requires credential correction after 401/invalid API keys, including legacy state", () => {
     expect(providerFailureNeedsCorrection("auth", "401")).toBe(true);
     expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "auth", failureReason: "coder model error: 401 invalid_api_key" })).toMatchObject({ resumable: false });
-    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureReason: "coder model error: No API key found for openai" })).toMatchObject({ resumable: false });
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "auth", failureEvidence: { basis: "error_code", detail: "authentication_error" }, failureReason: "coder model error: authentication failed" })).toMatchObject({ resumable: false });
+  });
+
+  it("keeps a credential that was never configured resumable: no request reached the provider, so nothing is resent with unchanged authorization", () => {
+    expect(providerFailureNeedsCorrection("auth", undefined, "No API key found for openai.\n\nUse /login to log into a provider via OAuth or API key.")).toBe(false);
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureReason: "coder model error: No API key found for openai" })).toMatchObject({ resumable: true });
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "auth", failureReason: "planner model error: API key is missing for provider openai" })).toMatchObject({ resumable: true });
+    // A provider rejection stays non-resumable even when its message also mentions a missing key.
+    expect(providerFailureNeedsCorrection("auth", "401", "401 Unauthorized: no api key found in request")).toBe(true);
   });
 
   it("treats insufficient_quota as permanent but ordinary 429 rate limits as retryable", () => {
