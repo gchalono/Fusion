@@ -37,7 +37,7 @@ export function validateBehaviorEntry(
  */
 export function nodeRuntimeMounts(nodePath: string): string[] {
   if (nodePath === "/usr/bin/node") return [];
-  const trusted = nodePath.startsWith("/opt/") ||
+  const trusted = /^\/opt\/(?:node[0-9.]*|nvm\/versions\/node\/v[0-9][^/]*)\/bin\/node$/.test(nodePath) ||
     /^\/usr\/local\/bin\/node$/.test(nodePath) ||
     /^\/home\/[^/]+\/\.nvm\/versions\/node\/v[0-9][^/]*\/bin\/node$/.test(nodePath);
   if (!trusted || !nodePath.endsWith("/bin/node") || nodePath.split("/").includes("..")) {
