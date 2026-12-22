@@ -2,7 +2,7 @@
  * Offline run discovery: read existing fn run checkpoints, never start agents,
  * repair state, or initiate a model call. The engine remains the sole executor.
  */
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RunState } from "@fusion/engine";
 
@@ -28,14 +28,25 @@ export interface RunSummary {
 }
 
 const safe = (value: unknown, limit = 160): string =>
-  String(value ?? "").replace(/[\x00-\x1f\x7f\x1b]/g, " ").slice(0, limit);
+  String(value ?? "")
+    .replace(/(https?:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, "$1[credentials]@")
+    .replace(/((?:api[_-]?key|access[_-]?token|token|password|secret)=)[^\s&]+/gi, "$1[redacted]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{10,})\b/g, "[redacted]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/[\x00-\x1f\x7f\x1b]/g, " ").slice(0, limit);
+
+function counter(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`invalid saved ${label}`);
+  return value;
+}
 
 function summary(state: RunState): RunSummary {
   const usage = Object.values(state.usage ?? {});
-  const spent = usage.reduce((n, u) => n + (Number.isFinite(u?.costUsd) ? u.costUsd : 0), 0);
+  const spent = usage.reduce((n, u) => n + counter(u?.costUsd ?? 0, "usage cost"), 0);
   const budget = state.budget;
-  const committed = budget?.committedUsd ?? spent;
-  const pending = budget?.pendingUsd ?? 0;
+  const committed = budget ? counter(budget.committedUsd, "committed budget") : spent;
+  const pending = budget ? counter(budget.pendingUsd, "reserved budget") : 0;
+  if (budget) counter(budget.limitUsd, "budget ceiling");
   const verifications = state.verifications ?? [];
   return {
     id: safe(state.runId, 120),
@@ -47,9 +58,9 @@ function summary(state: RunState): RunSummary {
     spentUsd: committed,
     reservedUsd: pending,
     ...(budget ? { budgetRemainingUsd: Math.max(0, budget.limitUsd - committed - pending) } : {}),
-    inputTokens: usage.reduce((n, u) => n + (u.inputTokens ?? 0), 0),
-    outputTokens: usage.reduce((n, u) => n + (u.outputTokens ?? 0), 0),
-    toolCalls: usage.reduce((n, u) => n + (u.toolCalls ?? 0), 0),
+    inputTokens: usage.reduce((n, u) => n + counter(u?.inputTokens ?? 0, "input tokens"), 0),
+    outputTokens: usage.reduce((n, u) => n + counter(u?.outputTokens ?? 0, "output tokens"), 0),
+    toolCalls: usage.reduce((n, u) => n + counter(u?.toolCalls ?? 0, "tool calls"), 0),
     repairs: verifications.filter((v) => !v.passed).length,
     checks: { passed: verifications.filter((v) => v.passed).length, failed: verifications.filter((v) => !v.passed).length },
     reviews: (state.reviews ?? []).length,
@@ -64,9 +75,19 @@ export function readStoredRun(root: string, id: string): RunSummary {
   if (!VALID_ID.test(id) || id === "." || id === "..") throw new Error("invalid run id; use fn run list to discover IDs");
   const dir = join(root, id);
   const path = join(dir, "state.json");
-  if (!lstatSync(dir).isDirectory() || !lstatSync(path).isFile()) throw new Error(`run ${id} is not a regular checkpoint directory`);
-  if (lstatSync(path).size > 2 * 1024 * 1024) throw new Error(`run ${id} checkpoint exceeds the 2 MiB inspection limit`);
-  const state = JSON.parse(readFileSync(path, "utf8")) as RunState;
+  if (!lstatSync(dir).isDirectory()) throw new Error(`run ${id} is not a regular checkpoint directory`);
+  // Bind an open descriptor to the checkpoint. Never follow a substituted
+  // symlink between the metadata check and read.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let state: RunState;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`run ${id} checkpoint is not a regular file`);
+    if (st.size > 2 * 1024 * 1024) throw new Error(`run ${id} checkpoint exceeds the 2 MiB inspection limit`);
+    state = JSON.parse(readFileSync(fd, "utf8")) as RunState;
+  } finally {
+    closeSync(fd);
+  }
   if (state.runId !== id || !state.updatedAt || !state.repo || !state.phase) throw new Error(`run ${id} has inconsistent checkpoint metadata`);
   return summary(state);
 }
