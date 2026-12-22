@@ -1,0 +1,78 @@
+{
+  "kind": "offline_synthetic_varied_coding_transcripts",
+  "environment": {
+    "node": "v22.16.0",
+    "mode": "experimental TypeScript type stripping",
+    "network": false
+  },
+  "local_command": "node --experimental-strip-types --test context-realistic.test.mjs && node --experimental-strip-types context-varied.mjs",
+  "local_regressions": {
+    "pass": 10,
+    "fail": 0,
+    "exit": 0
+  },
+  "benchmark_exit": 0,
+  "results": [
+    {
+      "name": "successful_small_tools",
+      "outcome": "accepted",
+      "baselineCalls": 2,
+      "optimizedCalls": 2,
+      "promptBytesBefore": 534,
+      "promptBytesAfter": 534,
+      "estimatedTokensBefore": 134,
+      "estimatedTokensAfter": 134
+    },
+    {
+      "name": "failed_same_tests",
+      "outcome": "rejected",
+      "baselineCalls": 3,
+      "optimizedCalls": 3,
+      "promptBytesBefore": 11561,
+      "promptBytesAfter": 4697,
+      "estimatedTokensBefore": 2891,
+      "estimatedTokensAfter": 1175
+    },
+    {
+      "name": "repair_evolving_diagnostics",
+      "outcome": "stalled",
+      "baselineCalls": 3,
+      "optimizedCalls": 3,
+      "promptBytesBefore": 11513,
+      "promptBytesAfter": 11513,
+      "estimatedTokensBefore": 2879,
+      "estimatedTokensAfter": 2879
+    },
+    {
+      "name": "infrastructure_abstention",
+      "outcome": "abstention",
+      "baselineCalls": 1,
+      "optimizedCalls": 1,
+      "promptBytesBefore": 530,
+      "promptBytesAfter": 530,
+      "estimatedTokensBefore": 133,
+      "estimatedTokensAfter": 133
+    },
+    {
+      "name": "compacted_resume",
+      "outcome": "in_progress",
+      "baselineCalls": 1,
+      "optimizedCalls": 1,
+      "promptBytesBefore": 3967,
+      "promptBytesAfter": 3967,
+      "estimatedTokensBefore": 992,
+      "estimatedTokensAfter": 992
+    }
+  ],
+  "transformLoops": 1000,
+  "transformOverheadMs": 19.24,
+  "estimateDefinition": "ceil(JSON UTF-8 bytes / 4) rough heuristic, not tokenizer",
+  "providerReportedUsageTokens": null,
+  "liveCostSavingsUsd": null,
+  "limitations": [
+    "Local Node tests exercise a functionally equivalent context helper; they are not the repository Vitest suite.",
+    "Source of fixtures is synthetic: not real customer transcripts or protected challenges.",
+    "No inference provider was invoked, no live savings, no automatic decisions.",
+    "The published repository benchmark has parallel scenario semantics but differs in literal fixture strings; rerun it on the dependency-equipped host before reporting those particular byte totals."
+  ]
+}

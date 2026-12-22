@@ -35,12 +35,14 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
+import { detectUnchangedFailingRepair } from "./redundant-repair.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
@@ -200,6 +202,8 @@ export interface RunState {
   outcome?: RunOutcome;
   failureReason?: string;
   usage: Record<AgentRole, UsageTotals>;
+  /** Redacted per-turn stage counters; optional for legacy saved runs. */
+  turns?: TurnMetric[];
   models: Partial<Record<AgentRole, string>>;
   budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
   durationMs?: number;
@@ -668,6 +672,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
       await writeFile(reportPath, renderReport(state));
+      await writeFile(join(runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(state), null, 2)}\n`).catch(() => {});
       return { state, reportPath };
     }
   }
@@ -874,8 +879,12 @@ class AutonomousRun {
     total.cachedInputTokens += now.cachedInputTokens - before.cachedInputTokens;
     total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (now.cacheWriteTokens ?? 0) - (before.cacheWriteTokens ?? 0);
     total.toolCalls += now.toolCalls - before.toolCalls;
+    if (now.toolExecutionMs !== undefined)
+      total.toolExecutionMs = (total.toolExecutionMs ?? 0) + now.toolExecutionMs - (before.toolExecutionMs ?? 0);
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
+    if (now.runtimeReportedCostUsd !== undefined)
+      total.runtimeReportedCostUsd = (total.runtimeReportedCostUsd ?? 0) + now.runtimeReportedCostUsd - (before.runtimeReportedCostUsd ?? 0);
     total.modelCalls += now.modelCalls - before.modelCalls;
     const level = this.agentLevels.get(agent) ?? "off";
     const reasoning = this.state.reasoning!;
@@ -894,9 +903,17 @@ class AutonomousRun {
     this.lease.assertHeld();
     this.clampToDeadline(1);
     const before = agent.usage();
-    const result = await agent.prompt(prompt);
-    this.addUsage(agent, before);
-    await this.save();
+    const result = await observeTurn(
+      () => agent.prompt(prompt),
+      async (observed, rejected, wallMs) => {
+        // A rejected provider promise may still have committed inference charges.
+        this.addUsage(agent, before);
+        (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
+          wallMs, error: rejected || Boolean(observed?.error),
+          ...usageDelta(before, agent.usage()), });
+        await this.save();
+      },
+    );
     // Controller-observed accounting only, after durable checkpoint update.
     // It is advisory display; BudgetGuard remains the sole spending authority.
     await this.emit("usage", usageProgress(this.state, agent.role), agent.role);
@@ -1019,6 +1036,9 @@ class AutonomousRun {
     }
     const reportPath = join(this.runDir, "report.md");
     await writeFile(reportPath, renderReport(this.state));
+    // Numeric-only machine-readable export complements the existing human-readable usage report.
+    await writeFile(join(this.runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(this.state), null, 2)}\n`)
+      .catch(async (error: unknown) => { await this.emit("metrics-export-error", `execution metrics export failed: ${error instanceof Error ? error.name : "unknown"}`).catch(() => {}); });
     await this.emit("report", reportPath);
     return { state: this.state, reportPath };
   }
@@ -1489,7 +1509,12 @@ class AutonomousRun {
         await this.emit("differential-conflict", "the behavioral differential still differs and the coder claims a requirement conflict; sending the claim to independent review", "coder");
         return record;
       }
-      const stall = (!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined;
+      // Require a fresh second verification on the unchanged binary patch
+      // before refusing another model repair; never re-use an old test result.
+      const redundant = failingTests
+        ? detectUnchangedFailingRepair(attempts, this.state.verifications, Boolean(this.conflictClaim))
+        : undefined;
+      const stall = redundant ?? ((!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined);
       if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
         throw new RunFailure(record && !record.passed

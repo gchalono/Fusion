@@ -5,7 +5,7 @@ name: Operational candidate — ordinary validation (NOT sandbox-qualified)
 # paid models, protected challenges, or cloud infrastructure.
 on:
   push:
-    branches: [codex/ops-integration-candidate]
+    branches: [codex/ops-integration-candidate, codex/post-release-unified-candidate]
   workflow_dispatch:
 
 permissions:
