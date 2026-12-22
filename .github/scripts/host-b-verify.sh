@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# R-12: fresh Host B runner; independently verify Host A's sealed artifacts and
+# execute the installed CLI with no network interface. No models or secrets.
+set -euo pipefail
+: "$IN_SHA" "$IN_TREE" "$PURPOSE" "$ART_ROOT" "$OUT" "$FUSION_REPO"
+[[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+[[ -z "$IN_TREE" || "$IN_TREE" =~ ^[0-9a-f]{40}$ ]] || exit 2
+case "$PURPOSE" in dry-run|official) ;; *) exit 2;; esac
+if [[ "$PURPOSE" == official && -z "$IN_TREE" ]]; then exit 2; fi
+command -v git-lfs
+command -v strace
+command -v sha256sum
+command -v unshare
+umask 077
+mkdir -p "$OUT"
+RECEIPT="$ART_ROOT/receipt"
+PNPM="$ART_ROOT/pnpm"
+NPM="$ART_ROOT/npm"
+(cd "$RECEIPT" && sha256sum -c SHA256SUMS)
+python3 - "$RECEIPT" <<'PY'
+import json,os,pathlib,sys
+p=pathlib.Path(sys.argv[1])
+r=json.loads((p/"host-a-receipt.json").read_text())
+i=json.loads((p/"inputs.json").read_text())
+e=os.environ
+expected={"head":e["IN_SHA"],"node":e["NODE_VERSION"],"corepack":e["COREPACK_VERSION"],
+          "manager":"pnpm@"+e["PNPM_VERSION"],"arch":"x64"}
+for k,v in expected.items():
+ if i.get(k)!=v:raise SystemExit("Host A cache identity mismatch: "+k)
+if r.get("head")!=e["IN_SHA"] or r.get("purpose")!=e["PURPOSE"]:raise SystemExit("Host A identity mismatch")
+if e["IN_TREE"] and r.get("tree")!=e["IN_TREE"]:raise SystemExit("Host A tree mismatch")
+if e["PURPOSE"]=="official" and (r.get("official") is not True or not r.get("tree_pinned")):
+ raise SystemExit("Dry-run or unpinned artifacts cannot become official")
+if r.get("node")!=e["NODE_VERSION"] or r.get("pnpm")!=e["PNPM_VERSION"]:
+ raise SystemExit("Host A toolchain identity mismatch")
+if r.get("workflow",{}).get("repository")!="gchalono/Fusion":raise SystemExit("Foreign receipt")
+print("PASS Host A receipt, toolchain, exact source and purpose identity")
+PY
+NODE_TAR="node-$NODE_VERSION-linux-x64.tar.xz"
+(cd "$RECEIPT" && sha256sum -c node-tarball.sha256)
+sudo mkdir -p /opt/fusion-node
+sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$RECEIPT/$NODE_TAR"
+NODE_BIN=/opt/fusion-node/bin
+test "$("$NODE_BIN/node" --version)" = "$NODE_VERSION"
+sudo mkdir -p /srv
+sudo chown "$(id -u):$(id -g)" /srv
+CACHE="/srv/fusion-cache-$IN_SHA"
+cp "$PNPM/fusion-cache-$IN_SHA.tar" "/srv/fusion-cache-$IN_SHA.tar"
+cp "$NPM/fusion-cache-$IN_SHA.npm.tar" "/srv/fusion-cache-$IN_SHA.npm.tar"
+(cd /srv && sha256sum -c "$PNPM/fusion-cache-$IN_SHA.tar.sha256")
+(cd /srv && sha256sum -c "$NPM/fusion-cache-$IN_SHA.npm.tar.sha256")
+python3 - "$RECEIPT/host-a-receipt.json" "/srv/fusion-cache-$IN_SHA.tar" "/srv/fusion-cache-$IN_SHA.npm.tar" <<'PY'
+import hashlib,json,pathlib,sys
+r=json.loads(pathlib.Path(sys.argv[1]).read_text())
+for k,path in zip(("cache_tar_sha256","npm_cache_tar_sha256"),sys.argv[2:]):
+ h=hashlib.sha256()
+ with open(path,"rb") as f:
+  for p in iter(lambda:f.read(1048576),b""):h.update(p)
+ if h.hexdigest()!=r.get(k):raise SystemExit("Host A archive digest mismatch: "+k)
+print("PASS all cache archives verified against sealed receipt")
+PY
+tar -C /srv -xf "/srv/fusion-cache-$IN_SHA.tar"
+tar -C "$CACHE" -xf "/srv/fusion-cache-$IN_SHA.npm.tar"
+cmp "$CACHE/inputs.json" "$RECEIPT/inputs.json"
+mkdir -p "$CACHE/home/tmp" "$OUT/install"
+SOURCE="/srv/fusion-offline-$IN_SHA"
+git clone --quiet "$FUSION_REPO" "$SOURCE"
+git -C "$SOURCE" checkout --quiet --detach "$IN_SHA"
+git -C "$SOURCE" lfs install --local
+test "$(git -C "$SOURCE" rev-parse HEAD)" = "$IN_SHA"
+TREE="$(git -C "$SOURCE" rev-parse 'HEAD^{tree}')"
+test -z "$IN_TREE" || test "$TREE" = "$IN_TREE"
+test -z "$(cd "$SOURCE" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain)"
+# Host B's package managers and installed CLI are run ONLY under unshare -n.
+# Neither a missing namespace nor missing strace has a host-network fallback.
+offline() {
+ local label="$1"; shift
+ sudo unshare -n runuser -u "$(id -un)" -- env -i \
+   HOME="$CACHE/home" TMPDIR="$CACHE/home/tmp" PATH="$CACHE/bin:$NODE_BIN:/usr/bin:/bin" \
+   COREPACK_HOME="$CACHE/corepack" COREPACK_ENABLE_NETWORK=0 COREPACK_DEFAULT_TO_LATEST=0 \
+   CI=true LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+   GIT_TERMINAL_PROMPT=0 npm_config_userconfig=/dev/null npm_config_offline=true \
+   ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_OFFLINE=1 NODE_OPTIONS=--max-old-space-size=8192 \
+   FUSION_CLI_FULL_PACKAGE=1 \
+   strace -ff -e trace=network -o "$OUT/strace-$label" "$@"
+}
+cd "$SOURCE"
+offline install "$NODE_BIN/node" scripts/fn-reproduce.mjs offline "$CACHE" 2>&1 | tee "$OUT/offline.log"
+grep -qx "PASS offline $IN_SHA" "$OUT/offline.log"
+offline build "$CACHE/bin/pnpm" build 2>&1 | tee "$OUT/build.log"
+offline pack "$CACHE/bin/pnpm" --filter @runfusion/fusion pack 2>&1 | tee "$OUT/pack.log"
+test "$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | wc -l)" -eq 1
+HOSTB_TGZ="$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | head -n 1)"
+test -z "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=no)"
+python3 - "$RECEIPT/host-a-tgz.sha256" "$HOSTB_TGZ" <<'PY'
+import hashlib,pathlib,sys
+expected=pathlib.Path(sys.argv[1]).read_text().split()[0]
+h=hashlib.sha256()
+with open(sys.argv[2],"rb") as f:
+ for p in iter(lambda:f.read(1048576),b""):h.update(p)
+if h.hexdigest()!=expected:raise SystemExit("Host B package differs from Host A")
+print("PASS Host A and B byte-identical CLI packages")
+PY
+offline npm "$NODE_BIN/npm" install --offline -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
+offline help "$OUT/install/bin/fn" run --help > "$OUT/fn-help.txt" 2>&1
+grep -qi resume "$OUT/fn-help.txt"
+sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
+python3 - "$OUT" <<'PY'
+import datetime,json,os,pathlib,sys
+p=pathlib.Path(sys.argv[1])
+r={"schema":"fusion-host-b-v1","sha":os.environ["IN_SHA"],"tree":os.environ["TREE"],
+   "purpose":os.environ["PURPOSE"],"official":os.environ["PURPOSE"]=="official",
+   "networkIsolation":"sudo unshare -n; strace -ff network syscalls",
+   "separateRunner":True,"sourceClean":True,"byteIdenticalTarball":True,
+   "offlinePackageInstall":True,"installedCliHelp":True,
+   "tarballSha256":(p/"host-b-tgz.sha256").read_text().split()[0],
+   "at":datetime.datetime.now(datetime.timezone.utc).isoformat()}
+(p/"host-b-receipt.json").write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+print(json.dumps(r,sort_keys=True))
+PY
+(cd "$OUT" && sha256sum host-b-receipt.json host-b-tgz.sha256 > SHA256SUMS)
+echo "PASS Host B purpose=$PURPOSE source=$IN_SHA tree=$TREE"
