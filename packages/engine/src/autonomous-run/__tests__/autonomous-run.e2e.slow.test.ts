@@ -127,14 +127,28 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   /*
   FNXC:AutonomousRunDifferential 2026-12-22-02:43:
   The install command runs before the self-check, so a project dependency the install provides is importable by the differential workers.
-  The operator's behavioral check deliberately runs base and candidate without the coder-writable venv, so a project that needs an installed dependency cannot be observed there: approval abstains (fail closed).
+
+  FNXC:AutonomousRunVerification 2026-12-22-03:36:
+  Delegated D-E: the operator behavioral check no longer abstains on a project that needs an installed dependency.
+  It builds a controller-owned environment per observed revision (base and candidate) with the run's install command, never the coder-writable venv, and approval, commit and delivery of the same tree reuse those verified environments and reach identical evidence.
   */
-  it("installs dependencies before the differential self-check", () => {
+  it("installs dependencies before the differential self-check and observes operator behavior in per-revision dependency environments", () => {
     const r = runScenario("differential-deps");
     expect(r.state.differential.selfCheck?.passed).toBe(true);
     expect(r.state.differentials.map((d: any) => d.passed)).toEqual([true]);
-    expect(r.state.outcome).toBe("unapproved");
-    expect(r.state.failureReason).toBe("abstaining from approval: inconclusive behavioral observation");
+    expect(r.state.failureReason).toBeUndefined();
+    expect(r.state.outcome).toBe("success");
+    expect(r.remoteBranches).toContain(r.state.workspace.branch);
+    expect(r.report).toContain("- subtract(a, b) returns a - b: 2 operator case(s) and 8 generated input(s) matched the operator's expected output");
+    // One build per revision (base commit, candidate tree); commit and delivery re-verified and reused them.
+    const builds = r.events.filter((e: string) => e.startsWith("operator-env:"));
+    expect(builds).toHaveLength(2);
+    expect(builds[0]).toContain(r.state.workspace.baseCommit.slice(0, 12));
+    expect(builds[1]).toContain(r.state.approval.tree.slice(0, 12));
+    const environments = r.state.behaviorEvidence.environments;
+    expect(environments.base.installDigest).toBe(environments.candidate.installDigest);
+    expect(environments.base.manifestDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(r.state.behaviorEvidence)).not.toContain(r.state.runDir);
   });
 
   it("fails the run when an operator differential spec cannot run", () => {

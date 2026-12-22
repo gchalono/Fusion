@@ -394,6 +394,7 @@ const scenarios: Record<string, Scenario> = {
     options: { maxRepairIterations: 1, push: true, reviewMode: "static" },
   },
   // The project imports a dependency that only the install command provides (into the run venv): the self-check must run after installing.
+  // FNXC:AutonomousRunVerification 2026-12-22-03:36: the operator check builds its own per-revision dependency environments with the same install command, so the run delivers; push exercises the delivery replay of the evidence.
   "differential-deps": {
     seed: { ...SEED, "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n" },
     task: TASK,
@@ -402,7 +403,7 @@ const scenarios: Record<string, Scenario> = {
       coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
       reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
     },
-    options: { reviewMode: "static" },
+    options: { reviewMode: "static", push: true },
   },
   // Coder claims a conflict; tests pass but the differential differs; the reviewer confirms it -> tradeoff_required (not pushed).
   // Resumed with decision A plus an operator-permitted differential rule: a fresh coder accepts the preserved candidate, review approves, push.
