@@ -72,7 +72,7 @@ describe("offline run checkpoint discovery", () => {
       expect(runDiscoveryCommand(["list", "--json"], root)).toBe(0);
       expect(JSON.parse(String(out.mock.lastCall?.[0])).runs[0].id).toBe(id);
       expect(runDiscoveryCommand(["status", id], root)).toBe(0);
-      expect(String(out.mock.lastCall?.[0])).toMatch(/remaining: \$0.2500/);
+      expect(String(out.mock.lastCall?.[0])).toMatch(/remaining run cap: \$0.2500/);
       expect(runDiscoveryCommand(["status", "../escape"], root)).toBe(2);
       expect(runDiscoveryCommand(["list", "--what"], root)).toBe(2);
       expect(err).toHaveBeenCalled();
