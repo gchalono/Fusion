@@ -3,7 +3,7 @@
  * Master mandate priority 4: bounded CPU, memory and processes for every sandboxed command, with real positive and negative controls and descendant cleanup, failing closed.
  * Discovery and the fail-closed detection paths run on every host through seams; the enforcement cases need an operator delegation (`fusion-workers`) and are skipped, with the reason in the title, only when the host has none.
  */
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -82,11 +82,34 @@ describe.skipIf(!delegation || backend.kind === "none")(`worker cgroup enforceme
   };
 
   it("runs each command in its own group below the delegation and removes the group afterwards, including leftover descendants", async () => {
-    const r = await run(limited, `import subprocess
+    // A cgroup namespace may present its own root as 0::/ even when the host
+    // sees the process inside fusion-workers/w-.... Inspect host-side cgroup.procs
+    // while the limited worker is alive instead of trusting its namespace path.
+    const pending = run(limited, `import subprocess,time
 subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
-print(open("/proc/self/cgroup").read())`);
+print(open("/proc/self/cgroup").read(), flush=True)
+time.sleep(1)`);
+    let observed = false;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const active = groups();
+      if (active.length) {
+        const root = "unified" in host.limits!.roots ? host.limits!.roots.unified : host.limits!.roots.pids;
+        const members = readFileSync(join(root, active[0]!, "cgroup.procs"), "utf8").trim();
+        if (members.split(/\\s+/).some(pid => /^[1-9][0-9]*$/.test(pid))) {
+          observed = true;
+          break;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const r = await pending;
     expect(r.exitCode).toBe(0);
-    expect(r.output).toMatch(new RegExp(`/${WORKER_CGROUP_NAME}/w-${process.pid}-[0-9a-f]{12}`));
+    expect(observed).toBe(true);
+    if (host.limits!.version === 2) {
+      expect(r.output).toContain("0::/");
+    } else {
+      expect(r.output).toMatch(new RegExp(`/${WORKER_CGROUP_NAME}/w-${process.pid}-[0-9a-f]{12}`));
+    }
     expect(groups()).toEqual([]);
   });
 
