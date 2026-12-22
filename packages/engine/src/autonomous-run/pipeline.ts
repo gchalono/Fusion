@@ -37,6 +37,7 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { usageProgress } from "./progress.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
+import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -602,6 +603,11 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
   const runDir = join(runsRoot, runId);
   if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
+  // Own the entire load/execute/save/reconcile lifecycle. Acquire BEFORE reading
+  // the checkpoint so a second process cannot race the first into paid work.
+  await mkdir(runDir, { recursive: true });
+  const lease = await acquireRunLease(runDir);
+  try {
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
   const prior = existing ? await loadRunState(runDir) : undefined;
@@ -670,7 +676,10 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
     if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
   }
-  return new AutonomousRun(options, state, existing).execute();
+  return await new AutonomousRun(options, state, existing, lease).execute();
+  } finally {
+    await lease.release();
+  }
 }
 
 /** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
@@ -721,7 +730,7 @@ class AutonomousRun {
   private readonly budget?: BudgetGuard;
   private readonly deadline?: number;
 
-  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean) {
+  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
     this.factory = options.agentFactory ?? createRoleAgent;
     if (options.maxDurationMs) this.deadline = this.started + options.maxDurationMs;
     // The policy is fixed at the first start; a resumed run keeps it (and its rung) so its escalation record stays coherent.
@@ -754,6 +763,7 @@ class AutonomousRun {
   }
 
   private async save(): Promise<void> {
+    this.lease.assertHeld();
     this.state.updatedAt = new Date().toISOString();
     await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
   }
@@ -874,6 +884,7 @@ class AutonomousRun {
 
   /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
+    this.lease.assertHeld();
     this.clampToDeadline(1);
     const before = agent.usage();
     const result = await agent.prompt(prompt);
@@ -2067,6 +2078,7 @@ class AutonomousRun {
   }
 
   private async commit(ws: Workspace): Promise<void> {
+    this.lease.assertHeld();
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
     await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
     await this.enter("committing");
@@ -2161,6 +2173,7 @@ class AutonomousRun {
   }
 
   private async deliver(ws: Workspace): Promise<void> {
+    this.lease.assertHeld();
     if (!this.options.push && !this.options.pr) return;
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
@@ -2181,6 +2194,7 @@ class AutonomousRun {
     await this.validateDeliveryTree(ws, this.state.commit);
     await this.releaseWorkers();
     if (!this.state.pushed) {
+      this.lease.assertHeld();
       await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
@@ -2201,6 +2215,7 @@ class AutonomousRun {
       }
       const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
+      this.lease.assertHeld();
       const pr = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
