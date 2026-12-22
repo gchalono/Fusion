@@ -11,7 +11,8 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, mkdir, open, opendir, readFile, readlink, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { nodeRuntimeMounts } from "./behavior-runtime.js";
 import { createPythonEnv } from "./python-env.js";
 import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
 import { snapshotBase, treeMatchesBase } from "./workspace.js";
@@ -30,6 +31,8 @@ export interface OperatorEnvRecord {
 export interface OperatorEnv {
   /** The venv directory; launches run `<venv>/bin/python` with it mounted read-only. */
   venv: string;
+  /** Separate revision checkout with dependencies, never exposed to coder or reviewer. */
+  checkout: string;
   /** Every directory an observation must mount read-only (the venv and the build checkout, which an editable install points at). */
   mounts: string[];
   record: OperatorEnvRecord;
@@ -44,6 +47,8 @@ export interface OperatorEnvOptions {
   /** Controller-owned root, inside the run directory. */
   root: string;
   installCommand: string;
+  /** Only Node checks need the controller Node binary during dependency installation. */
+  nodeRuntime?: boolean;
   /** Untrusted child environment (the same one the workspace install step gets); `VIRTUAL_ENV` is replaced with the new venv. */
   env: NodeJS.ProcessEnv;
   /** Directories hidden from the install command, at least the run directory. */
@@ -92,7 +97,7 @@ export async function manifestDigest(dirs: string[]): Promise<string> {
 }
 
 export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvironments {
-  const installDigest = sha256(options.installCommand);
+  const installDigest = sha256(options.nodeRuntime ? "node-runtime\\0" + options.installCommand : options.installCommand);
   return {
     async prepare(objectsDir, revision) {
       if (!/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(revision)) throw new OperatorEnvError("invalid revision for a dependency environment");
@@ -102,7 +107,7 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       const venv = join(dir, "venv");
       const checkout = join(dir, "checkout");
       const recordPath = join(dir, "record.json");
-      const env: OperatorEnv = { venv, mounts: [venv, checkout], record: { installDigest, manifestDigest: "" } };
+      const env: OperatorEnv = { venv, checkout, mounts: [venv, checkout], record: { installDigest, manifestDigest: "" } };
 
       const recorded = await readFile(recordPath, "utf8").then((t) => JSON.parse(t) as Partial<OperatorEnvRecord>, () => undefined);
       if (recorded?.installDigest === installDigest && typeof recorded.manifestDigest === "string") {
@@ -122,8 +127,16 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       }
       const sandbox = options.sandbox ?? await commandSandbox();
       if (sandbox.kind === "none") throw new OperatorEnvError("dependency environment needs the verified OS sandbox");
-      const result = await runSandboxed(sandbox, options.installCommand,
-        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide },
+      // Preserve the legacy Python install path byte-for-byte. Only a Node
+      // behavioral check needs the controller-pinned Node directory mounted.
+      // A Python venv stays before Node, so mixed-project installers still
+      // execute python3 inside the independent venv.
+      const nodeBinDir = dirname(process.execPath);
+      const install = options.nodeRuntime
+        ? `export PATH=${JSON.stringify(venv + "/bin:" + nodeBinDir + ":/usr/bin:/bin")}; ${options.installCommand}`
+        : options.installCommand;
+      const result = await runSandboxed(sandbox, install,
+        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, ...(options.nodeRuntime ? { readOnly: nodeRuntimeMounts(process.execPath) } : {}) },
         { timeoutMs: options.timeoutMs(), maxOutputChars: 4000, env: sandboxEnv({ ...options.env, VIRTUAL_ENV: venv }, "/tmp") });
       if (result.timedOut) throw new OperatorEnvError(`dependency environment install timed out: ${options.installCommand}`);
       if (result.exitCode !== 0) throw new OperatorEnvError(`dependency environment install exited ${result.exitCode ?? "abnormally"}: ${result.output.slice(-400)}`);

@@ -33,7 +33,7 @@ import {
 } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
-import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
@@ -300,7 +300,7 @@ export interface LoopCursor {
   step: "code" | "verify" | "review";
   /** Step `code`: the coder instruction being executed. */
   prompt?: string;
-  kind?: "initial" | "decision" | "revision" | "redesign";
+  kind?: "initial" | "decision" | "revision" | "redesign" | "repair";
   /** Repair turns used by the current verification step. */
   repairs?: number;
   /** Step `verify`: patch hash and failure signature after each verification so far, so stagnation detection survives a resume. */
@@ -1282,9 +1282,14 @@ class AutonomousRun {
       return;
     }
     await this.enter("planning");
-    const planner = await this.agent("planner", plannerSystemPrompt(this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static"), ws.dir);
+    const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
+    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
+      // Claude-3 R-06: operator IDs occupy the first positions even after F2
+      // appends planner review obligations. Never map browser IDs by position
+      // in the planner-authored acceptance list.
+      const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
       let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
@@ -1303,9 +1308,6 @@ class AutonomousRun {
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
       this.state.plan.acceptanceCriteria = [...operator, ...planner, ...STANDARD_CRITERIA];
-      // R-06 frontend criterion mapping belongs exclusively to Claude-3.
-      // Refuse ambiguity until their reviewed mapping can be integrated.
-      if (this.state.plan.frontend) throw new RunFailure("frontend criterion identity requires Claude-3 R-06 integration", "failed", false);
       // Operator flags win, then the planner's choice, then deterministic detection.
       this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
         : this.state.plan.verifyCommand !== undefined ? "planner"
@@ -1314,10 +1316,11 @@ class AutonomousRun {
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview });
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, operator.length);
       if (frontend) {
         this.refuseUnrunnableFrontend(frontend);
         this.state.frontend = frontend;
+        if (frontend.criteriaFallback) await this.emit("browser-criteria-fallback", frontend.criteriaFallback);
         await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
           ? `frontend declared but browser review is off: ${frontend.disabledReason}`
           : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence in the sandboxed browser`);
@@ -1383,7 +1386,14 @@ class AutonomousRun {
     this.state.coderStatus = status;
     this.conflictClaim = undefined;
     if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
+    // P-05: cursor progression and completed status are one durable checkpoint.
+    // An uncertain request still retains a replayable code instruction.
+    const current = this.state.cursor;
+    if (current?.step === "code") {
+      this.state.cursor = { step: "verify", ...(current.repairs !== undefined ? { repairs: current.repairs } : {}), ...(current.attempts ? { attempts: current.attempts } : {}) };
+    }
     await this.save();
+    await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
@@ -1524,9 +1534,9 @@ class AutonomousRun {
     const maxRepairs = this.options.maxRepairIterations ?? 3;
     const outcomes: Array<"tests" | "differential" | "pass"> = [];
     // FNXC:AutonomousRunStagnation 2026-12-21-09:33: patch hash and failure signature after each verification of this loop; a stall stops the loop before the next repair turn is spent.
-    const attempts: RepairAttempt[] = this.state.cursor?.step === "verify" ? [...(this.state.cursor.attempts ?? [])] : [];
+    const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
     // Repair turns already used by this verification step before an interruption still count toward the limit.
-    for (let iteration = this.state.cursor?.step === "verify" ? this.state.cursor.repairs ?? 0 : 0; ; iteration++) {
+    for (let iteration = this.state.cursor?.repairs ?? 0; ; iteration++) {
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
@@ -1557,13 +1567,14 @@ class AutonomousRun {
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
-      this.state.cursor = { step: "verify", repairs: iteration + 1, attempts };
+      const repairInstruction = record && !record.passed
+        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
+        : differentialRepairPrompt(differential!.coderText);
+      this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
       await this.enter("coding");
       if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
       await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
-      await this.coderTurn(record && !record.passed
-        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
-        : differentialRepairPrompt(differential!.coderText));
+      await this.coderTurn(repairInstruction);
       await this.enter("verifying");
     }
   }
@@ -1724,8 +1735,7 @@ class AutonomousRun {
         await this.enter("coding");
         const instruction = cursor.prompt ?? "";
         await this.coderTurn(replay ? recoveryPrompt(this.state.task, this.state.plan!.acceptanceCriteria, instruction) : instruction);
-        this.state.cursor = { step: "verify" };
-        await this.save();
+        // Completion checkpoint and cursor advancement happen together in coderTurn.
       }
       replay = false;
       // A resumed review step verifies again first: the workspace may have changed while the run was down.
@@ -2146,6 +2156,7 @@ class AutonomousRun {
     if (!installCommand) return undefined;
     return operatorEnvironments({
       root: join(this.runDir, "operator-env"), installCommand,
+      nodeRuntime: this.options.sourceScope?.checks?.some(check => ["node", "node-typescript"].includes(check.probe?.runtime ?? check.runtime ?? "")) === true,
       env: untrustedChildEnv({ filter: this.egress, home: this.childHome }),
       hide: [this.runDir], sandbox: this.sandbox,
       timeoutMs: () => this.clampToDeadline(15 * 60_000),

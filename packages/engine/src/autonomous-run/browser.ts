@@ -25,6 +25,8 @@ export interface FrontendSpec {
   url: string;
   /** 1-based acceptance-criterion ids that are frontend behavior (the controller adds the standard frontend criterion). */
   criteria: number[];
+  /** R-06: planner ids were missing or not all valid operator ids. */
+  criteriaRejected?: true;
 }
 
 export interface BrowserLogEntry {
@@ -58,8 +60,12 @@ export function parseFrontendSpec(raw: unknown, criteriaCount: number): Frontend
   const start = typeof r.start === "string" ? r.start.trim() : "";
   const url = typeof r.url === "string" ? r.url.trim() : "";
   if (!start || !/^https?:\/\/(127\.0\.0\.1|localhost):\{port\}(\/|$)/.test(url)) return undefined;
-  const criteria = Array.isArray(r.criteria) ? [...new Set(r.criteria.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= criteriaCount))] : [];
-  return { start, url, criteria };
+  // Claude-3 R-06: accept only a complete list of valid operator ids.
+  // Never silently drop invalid entries or retarget planner indices.
+  const declared = r.criteria;
+  const valid = Array.isArray(declared) && declared.length > 0
+    && declared.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= criteriaCount);
+  return valid ? { start, url, criteria: [...new Set(declared as number[])] } : { start, url, criteria: [], criteriaRejected: true };
 }
 
 /** Chromium for agent-browser: explicit env first, then Playwright's browser caches (as OpenHands' browser tool does), else agent-browser's own default. */

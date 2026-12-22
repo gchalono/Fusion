@@ -71,6 +71,17 @@ const scenarios: Record<string, RecoveryScenario> = {
     first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), "CRASH"] },
     resume: { coder: [writeFile("test_calc.py", TEST), writeFile("README.md", README), done], reviewer: [verdict("approve")] },
   },
+  "completed-coder-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+  },
+  "completed-repair-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), writeFile("README.md", README), done, writeFile("calc.py", CALC_FIXED), done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+    crashOnEventNth: 2,
+  },
   // Killed while the verification command runs, after the coder finished.
   verification: {
     first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },

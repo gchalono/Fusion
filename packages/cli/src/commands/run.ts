@@ -404,6 +404,7 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     console.log("");
     console.log(`Outcome: ${state.outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`);
     if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
+    if (state.commit) console.log(`Commit: ${state.commit}`);
     if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
     if (state.outcome === "tradeoff_required") console.log(`Decision required: ${join(state.runDir, "tradeoff.md")}`);
     // FNXC:AutonomousRunRecovery 2026-12-21-13:54: the CLI walkthrough found that a failed but resumable run gave no hint how to continue; print the resume command (budget_exhausted also needs a raised cap, which the reason names).
