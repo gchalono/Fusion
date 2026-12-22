@@ -11,8 +11,8 @@ export interface UsageCounters {
   outputTokens: number;
   /** Guard-accounted cost if budgeted, provider/registry cost otherwise; NOT an invoice. */
   costUsd: number;
-  /** Only present if the provider explicitly reported a price. */
-  providerReportedCostUsd?: number;
+  /** Only present when the model runtime explicitly provides a cost figure; not necessarily a bill. */
+  runtimeReportedCostUsd?: number;
 }
 export interface TurnMetric extends UsageCounters {
   role: ExecutionRole;
@@ -37,9 +37,9 @@ const keys = ["modelCalls", "toolCalls", "inputTokens", "cachedInputTokens", "ca
 export function usageDelta(before: UsageCounters, after: UsageCounters): UsageCounters {
   const values = Object.fromEntries(keys.map((key) => [key, (after[key] ?? 0) - (before[key] ?? 0)]));
   if (Object.values(values).some((n) => !Number.isFinite(n) || n < -1e-9)) throw new Error("invalid decreasing or non-finite usage counter");
-  if (after.providerReportedCostUsd !== undefined) {
-    values.providerReportedCostUsd = after.providerReportedCostUsd - (before.providerReportedCostUsd ?? 0);
-    if (!Number.isFinite(values.providerReportedCostUsd) || values.providerReportedCostUsd < -1e-9) throw new Error("invalid provider reported cost");
+  if (after.runtimeReportedCostUsd !== undefined) {
+    values.runtimeReportedCostUsd = after.runtimeReportedCostUsd - (before.runtimeReportedCostUsd ?? 0);
+    if (!Number.isFinite(values.runtimeReportedCostUsd) || values.runtimeReportedCostUsd < -1e-9) throw new Error("invalid provider reported cost");
   }
   return values as unknown as UsageCounters;
 }
@@ -55,8 +55,8 @@ export function executionMetrics(state: MetricsState) {
       cacheWriteTokens: 0, outputTokens: 0, costUsd: 0,
     };
     for (const name of keys) current[name] = (current[name] ?? 0) + (turn[name] ?? 0);
-    if (turn.providerReportedCostUsd !== undefined)
-      current.providerReportedCostUsd = (current.providerReportedCostUsd ?? 0) + turn.providerReportedCostUsd;
+    if (turn.runtimeReportedCostUsd !== undefined)
+      current.runtimeReportedCostUsd = (current.runtimeReportedCostUsd ?? 0) + turn.runtimeReportedCostUsd;
     current.wallMs += turn.wallMs;
     current.error ||= turn.error;
     stages.set(key, current);
@@ -64,13 +64,13 @@ export function executionMetrics(state: MetricsState) {
   const roleUsage = Object.fromEntries(roles.map((r) => [r, { ...state.usage[r] }]));
   const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))]));
   const accountedCost = total.costUsd as number;
-  const providerReportedCostUsd = roles.some((r) => state.usage[r].providerReportedCostUsd !== undefined)
-    ? sum(roles.map((r) => state.usage[r].providerReportedCostUsd ?? 0)) : null;
+  const runtimeReportedCostUsd = roles.some((r) => state.usage[r].runtimeReportedCostUsd !== undefined)
+    ? sum(roles.map((r) => state.usage[r].runtimeReportedCostUsd ?? 0)) : null;
   const cost = state.budget ? {
     ...state.budget,
     /** Reservations aren't invoices; interrupted requests can be conservatively charged by the budget guard. */
     accountedVersusCommittedUsd: accountedCost - state.budget.committedUsd,
-    providerReportedVersusCommittedUsd: providerReportedCostUsd === null ? null : providerReportedCostUsd - state.budget.committedUsd,
+    runtimeReportedVersusCommittedUsd: runtimeReportedCostUsd === null ? null : runtimeReportedCostUsd - state.budget.committedUsd,
   } : null;
   const success = state.outcome === "success";
   const reviewApproved = success && state.reviews.some((r) => r.verdict === "approve");
@@ -82,7 +82,7 @@ export function executionMetrics(state: MetricsState) {
     wallMs: state.durationMs ?? null,
     perRole: roleUsage,
     perStageAndRole: [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage) || a.role.localeCompare(b.role)),
-    totals: { ...total, providerReportedCostUsd },
+    totals: { ...total, runtimeReportedCostUsd },
     time: {
       modelTurnWallMs: sum((state.turns ?? []).map((x) => x.wallMs)),
       verificationWallMs: sum(state.verifications.map((v) => v.durationMs)),
@@ -105,7 +105,7 @@ export function executionMetrics(state: MetricsState) {
     timePerCompletedAssignmentMs: success ? state.durationMs ?? null : null,
     costPerReviewApprovedAssignmentUsd: reviewApproved ? accountedCost : null,
     limitations: [
-      "Cost is guard-accounted or provider/registry-reported, not independently invoiced.",
+      "Cost is guard-accounted or provider/registry-runtime-reported, not independently invoiced.",
       "Turn wall time includes tool execution; pure provider latency is unavailable.",
       "Interrupted requests may be charged in budget but absent from settled role totals.",
     ],
