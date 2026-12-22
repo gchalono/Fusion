@@ -50,13 +50,19 @@ export function usageDelta(before: UsageCounters, after: UsageCounters): UsageCo
   return values as unknown as UsageCounters;
 }
 const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
+const validStages = new Set(["preparing", "planning", "coding", "verifying", "reviewing", "committing", "delivering", "done"]);
+const validOutcomes = new Set(["success", "failed", "blocked", "unapproved", "review_escalated", "stalled", "budget_exhausted", "timed_out", "tradeoff_required"]);
+// Enums are controller-owned in current code, but a resumed legacy state may be malformed.
+const stageName = (value: string) => validStages.has(value) ? value : "unknown";
 export function executionMetrics(state: MetricsState) {
   const roles: ExecutionRole[] = ["planner", "coder", "reviewer"];
   const stages = new Map<string, TurnMetric>();
   for (const turn of state.turns ?? []) {
-    const key = `${turn.stage}/${turn.role}`;
+    if (!roles.includes(turn.role)) continue;
+    const stage = stageName(turn.stage);
+    const key = `${stage}/${turn.role}`;
     const current = stages.get(key) ?? {
-      role: turn.role, stage: turn.stage, error: false, wallMs: 0,
+      role: turn.role, stage, error: false, wallMs: 0,
       modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0,
       cacheWriteTokens: 0, outputTokens: 0, costUsd: 0,
     };
@@ -100,7 +106,7 @@ export function executionMetrics(state: MetricsState) {
   const reviewApproved = success && state.reviews.some((r) => r.verdict === "approve");
   return {
     schemaVersion: 1,
-    outcome: state.outcome ?? "in_progress",
+    outcome: state.outcome && validOutcomes.has(state.outcome) ? state.outcome : "in_progress",
     completed: success,
     reviewApproved,
     wallMs: state.durationMs ?? null,
