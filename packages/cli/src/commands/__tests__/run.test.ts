@@ -3,7 +3,7 @@
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -61,6 +61,35 @@ describe("offline run checkpoint discovery", () => {
       const output = listStoredRuns(root);
       expect(output.runs.map((r) => r.id)).toEqual([id]);
       expect(output.warnings.join(" ")).toMatch(/spoofed-run/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("redacts embedded repository credentials and provider tokens from persisted checkpoint display", () => {
+    const { root, id } = fixture();
+    try {
+      const statePath = join(root, id, "state.json");
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as Record<string, unknown>;
+      state.repo = "https://my-user:very-private-password@github.com/acme/repo.git?access_token=github_pat_this_is_a_secret_1234567890";
+      state.failureReason = "Bearer super.private.key sk-abcdefghijklmnop";
+      writeFileSync(statePath, JSON.stringify(state));
+      const record = readStoredRun(root, id);
+      expect(JSON.stringify(record)).not.toContain("very-private-password");
+      expect(JSON.stringify(record)).not.toContain("this_is_a_secret");
+      expect(JSON.stringify(record)).not.toContain("super.private.key");
+      expect(JSON.stringify(record)).not.toContain("sk-abcdefghijklmnop");
+      expect(record.repo).toContain("[credentials]");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("rejects nonsensical or tampered saved spend and token counters", () => {
+    const { root, id } = fixture();
+    try {
+      const statePath = join(root, id, "state.json");
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as { usage: Record<string, { inputTokens: unknown }> };
+      state.usage.coder!.inputTokens = "12345-secret";
+      writeFileSync(statePath, JSON.stringify(state));
+      expect(() => readStoredRun(root, id)).toThrow(/invalid saved input tokens/);
+      expect(listStoredRuns(root).warnings).toHaveLength(1);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
