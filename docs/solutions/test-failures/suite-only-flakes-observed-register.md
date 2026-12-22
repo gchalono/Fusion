@@ -343,13 +343,14 @@ FN-9125 established that former entry 3 was not PostgreSQL-suite-adjacent: `plug
 
 ### fn run delivery resume re-read timeout (first sighting)
 
-- **Status:** Active first sighting; retain the other 21 passing delivery cases. A second sighting requires file-level quarantine, not a timeout increase.
+- **Status:** Root cause identified and the bundled case split (see below); a second sighting of any of the three resulting tests requires file-level quarantine, not a timeout increase.
 - **File:** `packages/engine/src/autonomous-run/__tests__/delivery.test.ts`
-- **Exact test:** `delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved`
+- **Exact test:** `delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved` (before the split)
 - **Observed tree/SHA:** `2d950e098fd21e1609bc5f67f233f1d5ff89f451` (branch `claude/integration-rc2`), observed 2026-12-22 03:04-03:14 UTC on a 4-CPU host.
 - **Reproduction:** as the sandbox test user, `node_modules/.bin/vitest run src/autonomous-run/__tests__/ --maxWorkers=3` from `packages/engine`: one 30,000ms timeout, 748 passed, 4 skipped. Audit scripts and scripted `fn run` scenarios were running concurrently on the same host (load average about 4).
 - **Evidence:** run alone twice right afterwards, the file passed 22/22 both times, this test taking 14,248ms and 14,394ms. The test runs two resumed deliveries with real Git pushes to a local bare remote; the measured time leaves about 50% headroom when the host is not shared.
 - **Investigation:** CPU contention from overlapping processes is suspected, not proven. No timeout, retry, assertion or exclusion changed. The release-candidate suite was re-run without overlapping work.
+- **Root cause and change (2026-12-22, `claude/integration-rc3`):** the case was three independent resume cases (remote unchanged, moved, deleted) in one test, six full deliveries in total: 20,022 ms of its 30,000 ms budget in the isolated release-candidate run at `e126fdf2b`, so ordinary host load could exceed it. It is split into three tests with the same assertions and a shared setup helper; no timeout, retry, assertion or exclusion changed. Measured alone after the split: 5,424 ms, 5,806 ms and 6,179 ms. This gives each case its own budget, which is stated here so it is not mistaken for a speed-up of the delivery path. A further timeout of any of the three tests is a second sighting and is quarantined.
 
 ### CLI dispatcher cold-import timeout (first sighting)
 

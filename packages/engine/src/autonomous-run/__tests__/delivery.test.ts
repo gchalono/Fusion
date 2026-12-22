@@ -338,44 +338,52 @@ describe("delivery checks what actually happened", () => {
     expect(r.state.prUrl).toBeUndefined();
   });
 
-  it("re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved", async () => {
-    // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3 (resume trusted state.pushed without re-reading the remote).
-    for (const moved of [false, true]) {
-      const remote = bareRemote();
-      const runsRoot = mkdtempSync(join(tmpdir(), "fusion-delivery-runs-"));
-      const first = await deliver(() => {}, remote, { runsRoot });
-      expect(first.state.outcome).toBe("success");
-      expect(first.head).toBe(first.state.commit);
-      const branch = first.state.workspace!.branch;
-      if (moved) git(remote, "update-ref", `refs/heads/${branch}`, first.mainHead);
-      const statePath = join(first.state.runDir, "state.json");
-      const stored = JSON.parse(readFileSync(statePath, "utf8"));
-      // As if the process died after the push was saved but before delivery finished.
-      Object.assign(stored, { phase: "delivering", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", pushed: true, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
-      writeFileSync(statePath, JSON.stringify(stored));
-      const second = await deliver(() => {}, remote, { runsRoot, runId: first.state.runId, inspect: false });
-      if (!moved) {
-        expect(second.state.outcome).toBe("success");
-        expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.state.commit);
-        continue;
-      }
-      expect(second.state.outcome).toBe("failed");
-      expect(second.state.failureRecoverable).toBe(false);
-      expect(second.state.failureReason).toBe(`refusing to continue delivery: origin/${branch} now points at ${first.mainHead}, not the delivered commit ${first.state.commit}; inspect the remote branch and start a new run`);
-      expect(second.state.prUrl).toBeUndefined();
-      // Nothing re-pushed over the moved branch.
-      expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.mainHead);
-    }
-    // A deleted branch is drift too.
+  /*
+  FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3 (resume trusted state.pushed without re-reading the remote).
+  FNXC:AutonomousRunDelivery 2026-12-22-03:50:
+  The three resume cases (remote unchanged, moved, deleted) were one test running six full deliveries: 20 s of its 30 s budget on an idle host, and a timeout under load (flake register, first sighting).
+  Each case is now its own test with the same assertions; the shared setup is resumeAfterPush.
+  */
+  async function resumeAfterPush(drift: (remote: string, branch: string, first: Awaited<ReturnType<typeof deliver>>) => void) {
     const remote = bareRemote();
     const runsRoot = mkdtempSync(join(tmpdir(), "fusion-delivery-runs-"));
     const first = await deliver(() => {}, remote, { runsRoot });
-    git(remote, "update-ref", "-d", `refs/heads/${first.state.workspace!.branch}`);
+    const branch = first.state.workspace!.branch;
+    drift(remote, branch, first);
     const statePath = join(first.state.runDir, "state.json");
     const stored = JSON.parse(readFileSync(statePath, "utf8"));
+    // As if the process died after the push was saved but before delivery finished.
     Object.assign(stored, { phase: "delivering", outcome: "failed", failureRecoverable: true, failureReason: "interrupted", pushed: true, completedPhases: stored.completedPhases.filter((p: string) => !["delivering", "done"].includes(p)) });
     writeFileSync(statePath, JSON.stringify(stored));
     const second = await deliver(() => {}, remote, { runsRoot, runId: first.state.runId, inspect: false });
+    return { remote, branch, first, second };
+  }
+
+  it("re-reads the remote branch when resuming a run that already pushed, and finishes when it is unchanged", async () => {
+    const { remote, branch, first, second } = await resumeAfterPush((_remote, _branch, first) => {
+      expect(first.state.outcome).toBe("success");
+      expect(first.head).toBe(first.state.commit);
+    });
+    expect(second.state.outcome).toBe("success");
+    expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.state.commit);
+  });
+
+  it("re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved", async () => {
+    const { remote, branch, first, second } = await resumeAfterPush((remote, branch, first) => {
+      expect(first.state.outcome).toBe("success");
+      expect(first.head).toBe(first.state.commit);
+      git(remote, "update-ref", `refs/heads/${branch}`, first.mainHead);
+    });
+    expect(second.state.outcome).toBe("failed");
+    expect(second.state.failureRecoverable).toBe(false);
+    expect(second.state.failureReason).toBe(`refusing to continue delivery: origin/${branch} now points at ${first.mainHead}, not the delivered commit ${first.state.commit}; inspect the remote branch and start a new run`);
+    expect(second.state.prUrl).toBeUndefined();
+    // Nothing re-pushed over the moved branch.
+    expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(first.mainHead);
+  });
+
+  it("treats a deleted remote branch as drift when resuming a run that already pushed", async () => {
+    const { second } = await resumeAfterPush((remote, branch) => { git(remote, "update-ref", "-d", `refs/heads/${branch}`); });
     expect(second.state.outcome).toBe("failed");
     expect(second.state.failureReason).toContain("now points at nothing");
   });
