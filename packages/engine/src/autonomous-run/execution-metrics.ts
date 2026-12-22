@@ -5,6 +5,8 @@ export type ExecutionRole = "planner" | "coder" | "reviewer";
 export interface UsageCounters {
   modelCalls: number;
   toolCalls: number;
+  /** Actual runtime tool execution durations; excludes provider latency. */
+  toolExecutionMs?: number;
   inputTokens: number;
   cachedInputTokens: number;
   cacheWriteTokens?: number;
@@ -37,6 +39,10 @@ const keys = ["modelCalls", "toolCalls", "inputTokens", "cachedInputTokens", "ca
 export function usageDelta(before: UsageCounters, after: UsageCounters): UsageCounters {
   const values = Object.fromEntries(keys.map((key) => [key, (after[key] ?? 0) - (before[key] ?? 0)]));
   if (Object.values(values).some((n) => !Number.isFinite(n) || n < -1e-9)) throw new Error("invalid decreasing or non-finite usage counter");
+  if (after.toolExecutionMs !== undefined) {
+    values.toolExecutionMs = after.toolExecutionMs - (before.toolExecutionMs ?? 0);
+    if (!Number.isFinite(values.toolExecutionMs) || values.toolExecutionMs < -1e-9) throw new Error("invalid tool execution time");
+  }
   if (after.runtimeReportedCostUsd !== undefined) {
     values.runtimeReportedCostUsd = after.runtimeReportedCostUsd - (before.runtimeReportedCostUsd ?? 0);
     if (!Number.isFinite(values.runtimeReportedCostUsd) || values.runtimeReportedCostUsd < -1e-9) throw new Error("invalid provider reported cost");
@@ -57,6 +63,8 @@ export function executionMetrics(state: MetricsState) {
     for (const name of keys) current[name] = (current[name] ?? 0) + (turn[name] ?? 0);
     if (turn.runtimeReportedCostUsd !== undefined)
       current.runtimeReportedCostUsd = (current.runtimeReportedCostUsd ?? 0) + turn.runtimeReportedCostUsd;
+    if (turn.toolExecutionMs !== undefined)
+      current.toolExecutionMs = (current.toolExecutionMs ?? 0) + turn.toolExecutionMs;
     current.wallMs += turn.wallMs;
     current.error ||= turn.error;
     stages.set(key, current);
@@ -64,6 +72,8 @@ export function executionMetrics(state: MetricsState) {
   const roleUsage = Object.fromEntries(roles.map((r) => [r, { ...state.usage[r] }]));
   const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))]));
   const accountedCost = total.costUsd as number;
+  const toolExecutionMs = roles.some((r) => state.usage[r].toolExecutionMs !== undefined)
+    ? sum(roles.map((r) => state.usage[r].toolExecutionMs ?? 0)) : null;
   const runtimeReportedCostUsd = roles.some((r) => state.usage[r].runtimeReportedCostUsd !== undefined)
     ? sum(roles.map((r) => state.usage[r].runtimeReportedCostUsd ?? 0)) : null;
   const cost = state.budget ? {
@@ -82,13 +92,13 @@ export function executionMetrics(state: MetricsState) {
     wallMs: state.durationMs ?? null,
     perRole: roleUsage,
     perStageAndRole: [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage) || a.role.localeCompare(b.role)),
-    totals: { ...total, runtimeReportedCostUsd },
+    totals: { ...total, runtimeReportedCostUsd, toolExecutionMs },
     time: {
       modelTurnWallMs: sum((state.turns ?? []).map((x) => x.wallMs)),
       verificationWallMs: sum(state.verifications.map((v) => v.durationMs)),
       /** Pure model latency and tool execution time cannot be inferred from aggregate turn wall time. */
       pureModelLatencyMs: null,
-      pureToolExecutionMs: null,
+      toolExecutionMs,
     },
     verification: {
       runs: state.verifications.length,
@@ -106,7 +116,7 @@ export function executionMetrics(state: MetricsState) {
     costPerReviewApprovedAssignmentUsd: reviewApproved ? accountedCost : null,
     limitations: [
       "Cost is guard-accounted or provider/registry-runtime-reported, not independently invoiced.",
-      "Turn wall time includes tool execution; pure provider latency is unavailable.",
+      "Turn wall time includes tool execution; provider-only latency is unavailable. Tool time is measured only when execution events are available.",
       "Interrupted requests may be charged in budget but absent from settled role totals.",
     ],
   };
