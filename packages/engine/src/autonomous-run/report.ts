@@ -7,10 +7,7 @@ import type { RunState } from "./pipeline.js";
 import type { ReviewFinding } from "./findings.js";
 import { effectiveEscalations } from "./reasoning.js";
 import { executionMetrics } from "./execution-metrics.js";
-
-function usd(value: number): string {
-  return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
-}
+import { usd } from "./report-format.js";
 
 export function renderReport(state: RunState, options: { forPullRequest?: boolean } = {}): string {
   const lines: string[] = [];
