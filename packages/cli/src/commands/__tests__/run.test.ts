@@ -3,7 +3,7 @@
  * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +13,149 @@ const engine = vi.hoisted(() => ({ runAutonomousTask: vi.fn(), loadRunState: vi.
 vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<typeof import("@fusion/engine")>()), runAutonomousTask: engine.runAutonomousTask, loadRunState: engine.loadRunState }));
 
 import { DecisionError, SpendingPolicyError, defaultRunsRoot } from "@fusion/engine";
-import { parseRunArgs, resumeHint, runRunCommand } from "../run.js";
+import { parseRunArgs, resumeHint, runDiscoveryCommand, runRunCommand } from "../run.js";
+import { listStoredRuns, readStoredRun } from "../run-discovery.js";
+
+describe("offline run checkpoint discovery", () => {
+  function fixture() {
+    const root = mkdtempSync(join(tmpdir(), "fusion-run-discovery-"));
+    const id = "20261222-test-abc";
+    mkdirSync(join(root, id));
+    writeFileSync(join(root, id, "state.json"), JSON.stringify({
+      runId: id, phase: "reviewing", updatedAt: "2026-12-22T10:00:00Z",
+      task: "Repair a parsing bug", repo: "acme/example", cursor: { step: "verify", repairs: 1 }, verifications: [
+        { passed: false, iteration: 0 }, { passed: true, iteration: 1 },
+      ], reviews: [{ verdict: "revise" }],
+      usage: {
+        planner: { inputTokens: 20, outputTokens: 10, toolCalls: 1, costUsd: 0.01 },
+        coder: { inputTokens: 100, outputTokens: 50, toolCalls: 5, costUsd: 0.1 },
+        reviewer: { inputTokens: 20, outputTokens: 10, toolCalls: 1, costUsd: 0.02 },
+      },
+      budget: { limitUsd: 0.5, committedUsd: 0.13, pendingUsd: 0.12 },
+      workspace: { branch: "fusion/repair" },
+    }));
+    return { root, id };
+  }
+
+  it("summarizes persisted spend, pending reservations, tokens and repairs without running agents", () => {
+    const { root, id } = fixture();
+    try {
+      const run = readStoredRun(root, id);
+      expect(run).toMatchObject({
+        id, phase: "reviewing", inputTokens: 140, outputTokens: 70,
+        toolCalls: 7, spentUsd: 0.13, reservedUsd: 0.12,
+        failedVerifications: 1, currentRepairAttempts: 1, checks: { passed: 1, failed: 1 }, reviews: 1,
+        branch: "fusion/repair",
+      });
+      expect(run.budgetRemainingUsd).toBeCloseTo(0.25);
+      expect(listStoredRuns(root).runs).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("refuses path traversal and warns about forged or symlinked state instead of silently hiding it", () => {
+    const { root, id } = fixture();
+    try {
+      expect(() => readStoredRun(root, "../outside")).toThrow(/invalid run id/);
+      mkdirSync(join(root, "spoofed-run"));
+      symlinkSync(join(root, id, "state.json"), join(root, "spoofed-run", "state.json"));
+      const output = listStoredRuns(root);
+      expect(output.runs.map((r) => r.id)).toEqual([id]);
+      expect(output.warnings.join(" ")).toMatch(/spoofed-run/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("redacts embedded repository credentials and provider tokens from persisted checkpoint display", () => {
+    const { root, id } = fixture();
+    try {
+      const statePath = join(root, id, "state.json");
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as Record<string, unknown>;
+      state.repo = "https://my-user:very-private-password@github.com/acme/repo.git?access_token=github_pat_this_is_a_secret_1234567890";
+      state.failureReason = "Bearer super.private.key sk-abcdefghijklmnop";
+      writeFileSync(statePath, JSON.stringify(state));
+      const record = readStoredRun(root, id);
+      expect(JSON.stringify(record)).not.toContain("very-private-password");
+      expect(JSON.stringify(record)).not.toContain("this_is_a_secret");
+      expect(JSON.stringify(record)).not.toContain("super.private.key");
+      expect(JSON.stringify(record)).not.toContain("sk-abcdefghijklmnop");
+      expect(record.repo).toContain("[credentials]");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("rejects nonsensical or tampered saved spend and token counters", () => {
+    const { root, id } = fixture();
+    try {
+      const statePath = join(root, id, "state.json");
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as { usage: Record<string, { inputTokens: unknown }> };
+      state.usage.coder!.inputTokens = "12345-secret";
+      writeFileSync(statePath, JSON.stringify(state));
+      expect(() => readStoredRun(root, id)).toThrow(/invalid saved input tokens/);
+      expect(listStoredRuns(root).warnings).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("exposes list/status with strict arguments and no model execution", () => {
+    const { root, id } = fixture();
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(runDiscoveryCommand(["list", "--json"], root)).toBe(0);
+      expect(JSON.parse(String(out.mock.lastCall?.[0])).runs[0].id).toBe(id);
+      expect(runDiscoveryCommand(["status", id], root)).toBe(0);
+      expect(String(out.mock.lastCall?.[0])).toMatch(/remaining run cap: \$0.2500/);
+      expect(runDiscoveryCommand(["status", "../escape"], root)).toBe(2);
+      expect(runDiscoveryCommand(["list", "--what"], root)).toBe(2);
+      expect(err).toHaveBeenCalled();
+      expect(engine.runAutonomousTask).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("versioned fn run config", () => {
+  it("expands a local repository, trusted scope, three roles and price cap through the existing parser", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-"));
+    try {
+      const config = join(dir, "coding.json");
+      writeFileSync(join(dir, "operator-scope.json"), JSON.stringify({ task: "Add tests", baseCommit: "a".repeat(40), baseFiles: [], changes: {}, checks: [] }));
+      writeFileSync(config, JSON.stringify({
+        version: 1, repo: "./example", task: "Add tests",
+        sourceScope: "./operator-scope.json",
+        model: "openai/gpt-4.1", reviewerModel: "openai/gpt-4.1",
+        maxRepairs: 2,
+        budget: { maxCostUsd: 0.5, maxOutputTokens: 4000, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 } },
+      }));
+      const parsed = parseRunArgs(["--config", config, "--coder-model", "openai/gpt-4.1"]);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.options).toMatchObject({
+        repo: join(dir, "example"), task: "Add tests", maxRepairIterations: 2,
+        models: { planner: { provider: "openai", modelId: "gpt-4.1" }, coder: { provider: "openai", modelId: "gpt-4.1" } },
+        budget: { maxCostUsd: 0.5, maxOutputTokensPerCall: 4000 },
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("refuses malformed schemas, missing pricing and unknown keys rather than loosening spending gates", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-bad-"));
+    try {
+      const p = join(dir, "config.json");
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", unknownFlag: true }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/unknown key/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: 2 } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/--price-input and --price-output/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: -1, pricing: { inputPer1M: 1, outputPer1M: 1 } } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/nonnegative/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: 123, task: "Test" }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/repo must be a valid string/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", plannerModel: 77 }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/plannerModel must be a valid string/);
+      writeFileSync(p, JSON.stringify({ version: 99, repo: ".", task: "Test" }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/version: 1/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {
@@ -196,6 +338,113 @@ describe("runRunCommand exit codes", () => {
     expect(await runRunCommand(quiet)).toBe(2);
     expect(error.mock.calls.flat().join("\n")).toContain("must be one of");
     error.mockRestore();
+  });
+});
+
+describe("synthetic complete DX journey (mocked provider/engine, no paid calls)", () => {
+  it("config -> progress -> failed verification -> interruption -> discovery -> resume -> review -> delivered report", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-dx-journey-"));
+    const id = "20261222-dx-journey";
+    const runDir = join(dir, id);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const task = "Fix subtract without breaking addition";
+    const scope = {
+      task, baseCommit: "a".repeat(40), baseFiles: ["calc.py"],
+      changes: { "calc.py": "M" },
+      checks: [{
+        criterion: "subtraction", entry: "calc.py",
+        cases: [
+          { argv: ["5", "2"], before: "7\n", expected: "3\n" },
+          { argv: ["8", "3"], before: "11\n", expected: "5\n" },
+        ],
+        property: { reference: "import sys\nprint(int(sys.argv[1]) - int(sys.argv[2]))\n", args: [{ int: [-1000, 1000] }, { int: [-1000, 1000] }], count: 8 },
+      }],
+    };
+    const initial = {
+      version: 1, runId: id, runDir, repo: join(dir, "public-synthetic-repo"), task,
+      phase: "coding", completedPhases: ["preparing", "planning"],
+      createdAt: "2026-12-22T00:00:00Z", updatedAt: "2026-12-22T00:01:00Z",
+      verifications: [{ iteration: 0, command: "python -m unittest", passed: false, exitCode: 1, durationMs: 20 }],
+      reviews: [], filesChanged: ["calc.py"],
+      usage: {
+        planner: { inputTokens: 30, outputTokens: 10, costUsd: 0.005, modelCalls: 1, toolCalls: 0 },
+        coder: { inputTokens: 70, outputTokens: 25, costUsd: 0.02, modelCalls: 2, toolCalls: 1 },
+        reviewer: { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0, toolCalls: 0 },
+      },
+      budget: { limitUsd: 0.50, committedUsd: 0.025, pendingUsd: 0.10 },
+      outcome: "timed_out", failureRecoverable: true,
+      failureReason: "mocked interruption after a failing controller verification",
+      models: { planner: "mock/scripted", coder: "mock/scripted", reviewer: "mock/scripted" },
+    };
+    let capturedFirst: Record<string, unknown> | undefined;
+    let capturedResume: Record<string, unknown> | undefined;
+    let saved: Record<string, unknown> = initial;
+    mkdirSync(runDir);
+    writeFileSync(join(dir, "scope.json"), JSON.stringify(scope));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({
+      version: 1, repo: "./public-synthetic-repo", task, sourceScope: "./scope.json",
+      model: "mock/scripted", maxRepairs: 2,
+      budget: { maxCostUsd: 0.50, pricing: { inputPer1M: 0.1, outputPer1M: 0.4 } },
+      runsDir: dir, push: true, pr: true,
+    }));
+    try {
+      engine.runAutonomousTask.mockImplementationOnce(async (options: Record<string, unknown>) => {
+        capturedFirst = options;
+        const onEvent = options.onEvent as (event: { at: string; phase: string; type: string; message: string; role?: string }) => void;
+        for (const [phase, type, message, role] of [
+          ["planning", "phase", "planning", undefined],
+          ["coding", "phase", "coding", undefined],
+          ["verifying", "verify-failed", "python -m unittest exit 1", undefined],
+          ["coding", "repair", "repair attempt 1/2", "coder"],
+          ["coding", "failed", "mocked interruption", undefined],
+        ] as const) onEvent({ at: "2026-12-22T00:01:00Z", phase, type, message, ...(role ? { role } : {}) });
+        writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
+        writeFileSync(join(runDir, "events.jsonl"), "mocked provider event receipt\n");
+        return { state: saved, reportPath: join(runDir, "report.md") };
+      });
+      expect(await runRunCommand(["--config", join(dir, "run.json")])).toBe(1);
+      expect(capturedFirst?.sourceScope).toMatchObject({ baseCommit: scope.baseCommit });
+      expect(capturedFirst?.budget).toMatchObject({ maxCostUsd: 0.50 });
+      expect(String(log.mock.calls.flat().join("\n"))).toContain("repair attempt 1/2");
+      log.mockClear();
+      expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
+      expect(String(log.mock.lastCall?.[0])).toContain("remaining run cap: $0.3750");
+
+      engine.loadRunState.mockResolvedValueOnce(saved);
+      engine.runAutonomousTask.mockImplementationOnce(async (options: Record<string, unknown>) => {
+        capturedResume = options;
+        const onEvent = options.onEvent as (event: { at: string; phase: string; type: string; message: string; role?: string }) => void;
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "verifying", type: "verify-passed", message: "python -m unittest exit 0" });
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "reviewing", type: "review", role: "reviewer", message: "round 1: approve" });
+        onEvent({ at: "2026-12-22T00:03:00Z", phase: "delivering", type: "phase", message: "delivering" });
+        saved = {
+          ...initial, updatedAt: "2026-12-22T00:03:00Z", phase: "done", outcome: "success",
+          verifications: [...initial.verifications, { iteration: 1, command: "python -m unittest", passed: true, exitCode: 0, durationMs: 15 }],
+          reviews: [{ verdict: "approve" }],
+          commit: "b".repeat(40), pushed: true,
+          prUrl: "https://github.com/example/synthetic/pull/1",
+          workspace: { branch: "fusion/mock-reviewed" },
+          failureReason: undefined,
+        };
+        writeFileSync(join(runDir, "state.json"), JSON.stringify(saved));
+        writeFileSync(join(runDir, "report.md"), "MOCK REVIEW/DELIVERY ONLY; NO ACTUAL PUSH\n");
+        return { state: saved, reportPath: join(runDir, "report.md") };
+      });
+      expect(await runRunCommand(["--resume", id, "--runs-dir", dir, "--source-scope", join(dir, "scope.json"),
+        "--max-cost-usd", "0.5", "--price-input", "0.1", "--price-output", "0.4"])).toBe(0);
+      expect(capturedResume).toMatchObject({ runId: id, runsRoot: dir, sourceScope: scope, budget: { maxCostUsd: 0.50 } });
+      expect(String(log.mock.calls.flat().join("\n"))).toContain("Pull request: https://github.com/example/synthetic/pull/1");
+      log.mockClear();
+      expect(runDiscoveryCommand(["status", id, "--runs-dir", dir])).toBe(0);
+      expect(String(log.mock.lastCall?.[0])).toContain("success");
+      expect(engine.runAutonomousTask).toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

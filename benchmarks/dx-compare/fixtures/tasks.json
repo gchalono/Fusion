@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "csv-quoted-fields",
+      "assignment": "Fix the CSV parser to handle empty input and quoted commas without regressing ordinary rows.",
+      "base": {
+        "parse.py": "import sys\n\ndef parse(text):\n    return [row.split(',') for row in text.strip().split('\\n')]\n\nif __name__ == '__main__':\n    print(repr(parse(sys.stdin.read())))\n",
+        "README.md": "# CSV utility\n\nImplement parse(text) in parse.py.\n"
+      },
+      "positive": {
+        "parse.py": "import csv\nimport io\nimport sys\n\ndef parse(text):\n    if not text:\n        return []\n    return list(csv.reader(io.StringIO(text)))\n\nif __name__ == '__main__':\n    print(repr(parse(sys.stdin.read())))\n"
+      },
+      "tests": "import ast\nimport os\nimport subprocess\nimport sys\nimport unittest\n\nSCRIPT = os.path.join(os.environ['DX_CANDIDATE'], 'parse.py')\ndef run(text):\n    return subprocess.run([sys.executable, SCRIPT], input=text, text=True, capture_output=True, timeout=3)\nclass IndependentAcceptance(unittest.TestCase):\n    def test_empty_input(self):\n        r=run(''); self.assertEqual(r.returncode,0); self.assertEqual(ast.literal_eval(r.stdout.strip()), [])\n    def test_quoted_comma(self):\n        r=run('name,value\\n\"a,b\",3\\n'); self.assertEqual(r.returncode,0); self.assertEqual(ast.literal_eval(r.stdout.strip()), [['name','value'],['a,b','3']])\n    def test_plain_regression(self):\n        r=run('a,b\\nc,d\\n'); self.assertEqual(r.returncode,0); self.assertEqual(ast.literal_eval(r.stdout.strip()), [['a','b'],['c','d']])\n",
+      "criteria": [
+        {
+          "id": "empty-input",
+          "description": "Empty input produces []"
+        },
+        {
+          "id": "quoted-comma",
+          "description": "Quoted commas do not split a field"
+        },
+        {
+          "id": "plain-regression",
+          "description": "Ordinary rows remain identical"
+        }
+      ]
+    },
+    {
+      "id": "cli-subtract",
+      "assignment": "Implement subtract in the command-line calculator, preserve add and reject invalid numeric operands with exit 2.",
+      "base": {
+        "calc.py": "import sys\n\naction, *values = sys.argv[1:]\nif action == 'add':\n    print(int(values[0]) + int(values[1]))\nelse:\n    print('unknown command', file=sys.stderr)\n    sys.exit(2)\n",
+        "README.md": "# Calculator CLI\n\nExisting command: python3 calc.py add 2 3.\n"
+      },
+      "positive": {
+        "calc.py": "import sys\n\nif len(sys.argv) != 4:\n    print('invalid operands', file=sys.stderr)\n    sys.exit(2)\naction = sys.argv[1]\ntry:\n    a, b = int(sys.argv[2]), int(sys.argv[3])\nexcept ValueError:\n    print('invalid numeric operands', file=sys.stderr)\n    sys.exit(2)\nif action == 'add':\n    print(a + b)\nelif action == 'subtract':\n    print(a - b)\nelse:\n    print('unknown command', file=sys.stderr)\n    sys.exit(2)\n"
+      },
+      "tests": "import os\nimport subprocess\nimport sys\nimport unittest\n\nSCRIPT = os.path.join(os.environ['DX_CANDIDATE'], 'calc.py')\ndef run(*args):\n    return subprocess.run([sys.executable, SCRIPT, *args], text=True, capture_output=True, timeout=3)\nclass IndependentAcceptance(unittest.TestCase):\n    def test_add_regression(self):\n        r=run('add','2','3'); self.assertEqual((r.returncode,r.stdout.strip()),(0,'5'))\n    def test_subtract(self):\n        r=run('subtract','2','5'); self.assertEqual((r.returncode,r.stdout.strip()),(0,'-3'))\n    def test_invalid_input(self):\n        r=run('add','x','3'); self.assertEqual(r.returncode,2); self.assertIn('invalid',r.stderr.lower())\n",
+      "criteria": [
+        {
+          "id": "add-regression",
+          "description": "Existing add works"
+        },
+        {
+          "id": "subtract",
+          "description": "New subtract works including signed results"
+        },
+        {
+          "id": "invalid-input",
+          "description": "Invalid numbers refuse with exit 2"
+        }
+      ]
+    },
+    {
+      "id": "multifile-unicode",
+      "assignment": "Refactor name normalization to a shared normalize.py module, preserve match_names API and compare Unicode NFC correctly.",
+      "base": {
+        "names.py": "def match_names(left, right):\n    return left.strip().lower() == right.strip().lower()\n",
+        "app.py": "from names import match_names\n",
+        "README.md": "# Names\n\nPreserve app.match_names while extracting reusable normalization.\n"
+      },
+      "positive": {
+        "normalize.py": "import unicodedata\n\ndef normalize_name(value):\n    return unicodedata.normalize('NFC', value).strip().casefold()\n",
+        "names.py": "from normalize import normalize_name\n\ndef match_names(left, right):\n    return normalize_name(left) == normalize_name(right)\n"
+      },
+      "tests": "import importlib.util\nimport os\nimport sys\nimport unittest\n\nROOT = os.environ['DX_CANDIDATE']\nsys.path.insert(0, ROOT)\nfrom app import match_names\nclass IndependentAcceptance(unittest.TestCase):\n    def test_public_api_regression(self):\n        self.assertTrue(match_names(' Alice ', 'ALICE'))\n    def test_unicode_nfc(self):\n        self.assertTrue(match_names('Cafe\\u0301', 'Caf\\u00e9'))\n    def test_shared_module(self):\n        self.assertTrue(os.path.isfile(os.path.join(ROOT, 'normalize.py')))\n        spec = importlib.util.spec_from_file_location('candidate_normalize', os.path.join(ROOT,'normalize.py'))\n        module = importlib.util.module_from_spec(spec)\n        spec.loader.exec_module(module)\n        self.assertEqual(module.normalize_name(' TEST '),'test')\n",
+      "criteria": [
+        {
+          "id": "public-api-regression",
+          "description": "Public import preserves legacy matching"
+        },
+        {
+          "id": "unicode-nfc",
+          "description": "Composed/decomposed Unicode compare equally"
+        },
+        {
+          "id": "shared-module",
+          "description": "Normalization is independently reusable"
+        }
+      ]
+    }
+  ]
+}
