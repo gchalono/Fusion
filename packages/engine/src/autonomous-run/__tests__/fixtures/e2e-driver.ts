@@ -154,7 +154,7 @@ const scenarios: Record<string, Scenario> = {
   "quality-no-test-evidence": {
     seed: SEED, task: TASK,
     scripts: {
-      planner: [plan("echo all good")],
+      planner: [plan("python3 -c \"import calc; print(calc.add(2,3))\"")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE"), say("STATUS: BLOCKED: unable to provide independent test proof")],
       reviewer: [],
     },
