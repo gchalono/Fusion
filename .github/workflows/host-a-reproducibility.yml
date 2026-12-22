@@ -1,0 +1,235 @@
+# FNXC:ReleaseReproducibility 2026-12-22-10:41:
+# Host A for the two-host reproducibility receipt (dealspec-pilot task register R-12).
+# Claude sessions cannot reach registry.npmjs.org or nodejs.org (proxy policy), so the only networked step of the
+# release procedure (`fn-reproduce fetch`) runs here on a free GitHub-hosted runner; Host B stays offline.
+# Procedure source of truth, preserved unchanged: dealspec-pilot fusion/rc3/remediation/claude-4/OPERATOR-RECEIPT.md
+# section 2, and the R-08 npm-cache decision (TASK-REGISTER.md conditions 1-4).
+# Requirements (operator, 2026-12-22): manual dispatch only; standard free Linux runner; minimal token permissions;
+# actions pinned to commit SHAs; bounded time; SHA inputs validated and never interpolated into shell (inputs reach
+# scripts only through env); public logs and artifacts hold no credentials, private dependencies or acceptance
+# material (no secrets are referenced; the lockfile resolves only public registry packages); short retention;
+# dry-run evidence is never release evidence (purpose is part of every artifact name and of the receipt).
+#
+# FNXC:ReleaseReproducibility 2026-12-22-10:46:
+# Release-lead review (Fusion#71): official artifacts are retained 30 days so the independent acceptor can download them;
+# the Host A build runs under `unshare -n` so it is a second offline proof next to Host B's install.
+# This workflow never builds from, writes to or modifies the candidate branch: it checks out the given commit read-only.
+name: Host A reproducibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Fusion commit, 40 hex. official: only the FINAL_SHA posted by the release lead on DealSpec#23."
+        required: true
+        type: string
+      tree:
+        description: "Tree of that commit, 40 hex (required for official)."
+        required: false
+        type: string
+        default: ""
+      purpose:
+        description: "dry-run = pipeline check, never a receipt. official = FINAL_SHA receipt."
+        required: true
+        type: choice
+        options: [dry-run, official]
+
+permissions: {}
+
+concurrency:
+  group: host-a-reproducibility
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NODE_VERSION: v22.24.0
+  COREPACK_VERSION: 0.37.0
+  PNPM_VERSION: 10.33.0
+  FUSION_REPO: https://github.com/gchalono/Fusion.git
+
+jobs:
+  host-a:
+    name: Host A fetch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Validate inputs
+        timeout-minutes: 2
+        env:
+          IN_SHA: ${{ inputs.sha }}
+          IN_TREE: ${{ inputs.tree }}
+          IN_PURPOSE: ${{ inputs.purpose }}
+        run: |
+          set -eu
+          printf '%s' "$IN_SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::sha must be 40 lowercase hex"; exit 1; }
+          [ -z "$IN_TREE" ] || printf '%s' "$IN_TREE" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::tree must be 40 lowercase hex"; exit 1; }
+          case "$IN_PURPOSE" in dry-run|official) ;; *) echo "::error::bad purpose"; exit 1;; esac
+          if [ "$IN_PURPOSE" = official ] && [ -z "$IN_TREE" ]; then echo "::error::official runs must pin the tree"; exit 1; fi
+          [ "$(uname -m)" = x86_64 ]
+          # Official artifacts stay 30 days so the independent acceptor (unavailable about 5 days) can fetch them; dry runs 2 days.
+          if [ "$IN_PURPOSE" = official ]; then RET=30; else RET=2; fi
+          {
+            echo "SHA=$IN_SHA"; echo "TREE=$IN_TREE"; echo "PURPOSE=$IN_PURPOSE"; echo "RETENTION=$RET"
+            echo "CACHE=/srv/fusion-cache-$IN_SHA"; echo "FETCH_CO=/srv/fusion-fetch-$IN_SHA"
+            echo "OUT=$RUNNER_TEMP/host-a-out"
+          } >> "$GITHUB_ENV"
+
+      - name: Prepare disk
+        timeout-minutes: 10
+        run: |
+          set -eu
+          # Preinstalled toolchains this job never uses; the fetch, pack and archives need several GiB.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          sudo mkdir -p /srv && sudo chown "$(id -u):$(id -g)" /srv
+          mkdir -p "$OUT"; df -h / /srv | tee "$OUT/disk.txt"
+
+      - name: Install Node from nodejs.org (sha256-verified), not the runner's preinstalled Node
+        timeout-minutes: 10
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/node-dl" && cd "$RUNNER_TEMP/node-dl"
+          f="node-$NODE_VERSION-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/$f"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+          grep " $f\$" SHASUMS256.txt | sha256sum -c -
+          sudo mkdir -p /opt/fusion-node && sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$f"
+          cp SHASUMS256.txt "$OUT/node-SHASUMS256.txt"; sha256sum "$f" > "$OUT/node-tarball.sha256"
+          test "$(/opt/fusion-node/bin/node --version)" = "$NODE_VERSION"
+          test "$(PATH=/opt/fusion-node/bin:/usr/bin:/bin corepack --version)" = "$COREPACK_VERSION"
+          echo "NODE_BIN=/opt/fusion-node/bin" >> "$GITHUB_ENV"
+
+      - name: Clean checkout pinned to the commit
+        timeout-minutes: 15
+        run: |
+          set -eu
+          git clone --quiet "$FUSION_REPO" "$FETCH_CO"
+          git -C "$FETCH_CO" checkout --quiet --detach "$SHA"
+          test "$(git -C "$FETCH_CO" rev-parse HEAD)" = "$SHA"
+          [ -z "$TREE" ] || test "$(git -C "$FETCH_CO" rev-parse 'HEAD^{tree}')" = "$TREE"
+          test -z "$(git -C "$FETCH_CO" status --porcelain)"
+          git -C "$FETCH_CO" rev-parse 'HEAD^{tree}' > "$OUT/tree.txt"
+          echo "clean checkout at $SHA"
+
+      # OPERATOR-RECEIPT.md section 2, unmodified command; fn-reproduce scrubs its own environment.
+      - name: fn-reproduce fetch
+        timeout-minutes: 30
+        run: |
+          set -eu -o pipefail
+          cd "$FETCH_CO"
+          PATH="$NODE_BIN:/usr/bin:/bin" node scripts/fn-reproduce.mjs fetch "$CACHE" 2>&1 | tee "$OUT/fetch.log"
+          grep -qx "PASS fetch $SHA" "$OUT/fetch.log"
+
+      - name: Check receipt; seal cache archive before anything else touches the cache
+        timeout-minutes: 15
+        run: |
+          set -eu
+          export PATH="$NODE_BIN:/usr/bin:/bin"
+          cat "$CACHE/inputs.json"
+          pin=$(sed -n 's/.*assert.equal(lock, "\([0-9a-f]\{64\}\)".*/\1/p' "$FETCH_CO/scripts/fn-reproduce.mjs")
+          node -e '
+            const r = require(process.argv[1]), e = process.env;
+            const want = { head: process.argv[2], lock: process.argv[3], manager: "pnpm@" + e.PNPM_VERSION,
+              node: e.NODE_VERSION, corepack: e.COREPACK_VERSION, arch: "x64" };
+            for (const [k, v] of Object.entries(want)) if (r[k] !== v) { console.error("inputs.json " + k + " mismatch"); process.exit(1); }
+          ' "$CACHE/inputs.json" "$SHA" "$pin"
+          cp "$CACHE/inputs.json" "$OUT/inputs.json"; sha256sum "$CACHE/inputs.json" | tee "$OUT/inputs.json.sha256"
+          tar -C /srv -cf "$CACHE.tar" "fusion-cache-$SHA"
+          sha256sum "$CACHE.tar" | tee "$CACHE.tar.sha256"
+          cp "$CACHE.tar.sha256" "$OUT/cache.tar.sha256"
+          du -sb "$CACHE" "$CACHE.tar" | tee "$OUT/sizes.txt"
+
+      # R-08 condition 1: a tarball packed from the same commit; built offline from a COPY of the sealed cache.
+      - name: Build and pack the release-shaped CLI from the same commit (offline)
+        timeout-minutes: 60
+        run: |
+          set -eu -o pipefail
+          W="/srv/work-$SHA"; P="/srv/fusion-pack-$SHA"
+          cp -a "$CACHE" "$W"; mkdir -p "$W/home/tmp"
+          git clone --quiet "$FETCH_CO" "$P"; git -C "$P" checkout --quiet --detach "$SHA"
+          cd "$P"
+          # Offline by network namespace, not only by configuration: no interfaces at all during install, build and pack.
+          sudo unshare -n runuser -u "$(id -un)" -- env -i HOME="$W/home" TMPDIR="$W/home/tmp" PATH="$W/bin:$NODE_BIN:/usr/bin:/bin" \
+            COREPACK_HOME="$W/corepack" COREPACK_ENABLE_NETWORK=0 COREPACK_DEFAULT_TO_LATEST=0 CI=true \
+            FUSION_CLI_FULL_PACKAGE=1 LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+            npm_config_userconfig=/dev/null npm_config_offline=true ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_OFFLINE=1 \
+            NODE_OPTIONS=--max-old-space-size=8192 STORE="$W/store" sh -c '
+              set -e; pnpm --version
+              pnpm install --offline --frozen-lockfile --store-dir "$STORE"
+              pnpm build
+              pnpm --filter @runfusion/fusion pack' 2>&1 | tee "$OUT/pack.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          tgz=$(find "$P/packages/cli" "$P" -maxdepth 1 -name 'runfusion-fusion-*.tgz' | sort -u)
+          [ "$(printf '%s\n' "$tgz" | wc -l)" -eq 1 ] && [ -f "$tgz" ]
+          echo "TGZ=$tgz" >> "$GITHUB_ENV"
+          cp "$tgz" "$OUT/"; (cd "$(dirname "$tgz")" && sha256sum "$(basename "$tgz")") | tee "$OUT/host-a-tgz.sha256"
+
+      # R-08 conditions 1, 2 and 4: npm cache at $CACHE/npm, own archive and sha256 (not in inputs.json); npm ls recorded.
+      - name: Populate the npm cache by installing that tarball
+        timeout-minutes: 20
+        run: |
+          set -eu -o pipefail
+          T=$(mktemp -d); H=$(mktemp -d)
+          env -i HOME="$H" PATH="$NODE_BIN:/usr/bin:/bin" npm_config_userconfig=/dev/null LANG=C.UTF-8 \
+            ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install -g --prefix "$T" --cache "$CACHE/npm" "$TGZ" 2>&1 | tee "$OUT/npm-install.log"
+          env -i HOME="$H" PATH="$NODE_BIN:/usr/bin:/bin" npm_config_userconfig=/dev/null \
+            npm ls -g --all --json --prefix "$T" > "$OUT/npm-ls-g-all.json"
+          env -i HOME="$H" PATH="$T/bin:$NODE_BIN:/usr/bin:/bin" PI_OFFLINE=1 fn --help > "$OUT/fn-help.txt" 2>&1
+          tar -C "$CACHE" -cf "$CACHE.npm.tar" npm
+          sha256sum "$CACHE.npm.tar" | tee "$CACHE.npm.tar.sha256"
+          cp "$CACHE.npm.tar.sha256" "$OUT/npm-cache.tar.sha256"
+
+      - name: Provenance receipt
+        timeout-minutes: 5
+        run: |
+          set -eu
+          export PATH="$NODE_BIN:/usr/bin:/bin"
+          node -e '
+            const fs = require("fs"), e = process.env, o = e.OUT;
+            const h = n => fs.readFileSync(o + "/" + n, "utf8").trim().split(/\s+/)[0];
+            fs.writeFileSync(o + "/host-a-receipt.json", JSON.stringify({
+              purpose: e.PURPOSE, official: e.PURPOSE === "official",
+              notice: e.PURPOSE === "official" ? "Official Host A evidence for the head below." : "DRY RUN. Pipeline check only. Not release evidence and never a reproducibility receipt.",
+              head: e.SHA, tree: fs.readFileSync(o + "/tree.txt", "utf8").trim(), tree_pinned: e.TREE !== "",
+              cache_path: e.CACHE, inputs_json_sha256: h("inputs.json.sha256"),
+              cache_tar_sha256: h("cache.tar.sha256"), npm_cache_tar_sha256: h("npm-cache.tar.sha256"),
+              host_a_tgz_sha256: h("host-a-tgz.sha256"), node_tarball_sha256: h("node-tarball.sha256"),
+              node: process.version, corepack: require("child_process").execSync("corepack --version").toString().trim(),
+              pnpm: e.PNPM_VERSION, arch: process.arch,
+              runner: { os: e.ImageOS, image_version: e.ImageVersion, environment: e.RUNNER_ENVIRONMENT },
+              workflow: { repository: e.GITHUB_REPOSITORY, workflow_ref: e.GITHUB_WORKFLOW_REF, workflow_sha: e.GITHUB_WORKFLOW_SHA,
+                run_id: e.GITHUB_RUN_ID, run_attempt: e.GITHUB_RUN_ATTEMPT,
+                run_url: e.GITHUB_SERVER_URL + "/" + e.GITHUB_REPOSITORY + "/actions/runs/" + e.GITHUB_RUN_ID },
+              finished_at: new Date().toISOString(),
+              limitations: ["npm resolves the CLI runtime dependencies at Host A time, outside the workspace lockfile (R-08 condition 4).",
+                            "The Node tarball is verified by sha256 against nodejs.org SHASUMS256.txt over TLS; its GPG signature is not checked."]
+            }, null, 2) + "\n");'
+          cat "$OUT/host-a-receipt.json"
+          (cd "$OUT" && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
+
+      - name: Upload receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-a-${{ env.PURPOSE }}-receipt-${{ env.SHA }}
+          path: ${{ env.OUT }}
+          retention-days: ${{ env.RETENTION }}
+          if-no-files-found: error
+      - name: Upload pnpm cache archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-a-${{ env.PURPOSE }}-cache-${{ env.SHA }}
+          path: |
+            /srv/fusion-cache-${{ env.SHA }}.tar
+            /srv/fusion-cache-${{ env.SHA }}.tar.sha256
+          compression-level: 0
+          retention-days: ${{ env.RETENTION }}
+          if-no-files-found: error
+      - name: Upload npm cache archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-a-${{ env.PURPOSE }}-npm-cache-${{ env.SHA }}
+          path: |
+            /srv/fusion-cache-${{ env.SHA }}.npm.tar
+            /srv/fusion-cache-${{ env.SHA }}.npm.tar.sha256
+          compression-level: 0
+          retention-days: ${{ env.RETENTION }}
+          if-no-files-found: error
