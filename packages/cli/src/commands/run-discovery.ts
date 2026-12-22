@@ -78,7 +78,7 @@ export function readStoredRun(root: string, id: string): RunSummary {
   if (!lstatSync(dir).isDirectory()) throw new Error(`run ${id} is not a regular checkpoint directory`);
   // Bind an open descriptor to the checkpoint. Never follow a substituted
   // symlink between the metadata check and read.
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let state: RunState;
   try {
     const st = fstatSync(fd);
