@@ -1,10 +1,10 @@
 {
-  "mode": "build-only",
+  "mode": "validate",
   "candidate_sha": "374192597730d64bbae7c1f6cf9687deec1b7b28",
   "candidate_tree": "4108c2e657fa84a1a57ab2ee626cb6f4d9edff27",
   "source_scope_sha256": "9c5ddc1150a7bd7c1e4b1c0d95386f6d4ba0389d4257999746774e226b5fdc90",
   "confirm": "",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "Non-billable build-only run by Claude-5 at Claude-1's M1 pin (DealSpec#23 7966108721) with Merlin's FINAL SPEC sha 61f802f8. source-scope.json remains a DRAFT for AltCodex."
+  "note": "Non-billable validate run after build-only passed. Runs installed CLI refusal check and generated-payload/effective-scope assertScope positive and negative checks. No provider request."
 }
