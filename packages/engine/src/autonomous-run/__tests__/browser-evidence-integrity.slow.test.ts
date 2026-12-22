@@ -312,6 +312,8 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
       const { round, holder } = await roundWithWatch("swap-bridge");
       expectFailedClosed(round);
       expect(round.record.error).toMatch(/bridge|forward|socket|health/);
+      expect(round.record.bridgeFaults?.resolution ?? 0).toBeGreaterThan(0);
+      expect([...round.results.values()].some((output) => output.includes("SUBSTITUTED"))).toBe(false);
       await round.session.stop();
       expect(holder.app && holder.browser).toBeTruthy();
       expectGone(holder.app!, holder.browser!);

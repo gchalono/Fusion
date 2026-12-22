@@ -127,6 +127,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if count == 2 and mode == "swap-bridge":
             # A same-device, valid AF_UNIX socket with a different inode must
             # never be accepted by B's descriptor-pinned bridge connector.
+            # FNXC:AutonomousRunBrowser 2026-12-22-09:26: the impostor answers well-formed HTTP, so only the inode pin (not a malformed reply) can refuse it.
             b = own_bridge()
             if b:
                 os.unlink(b)
@@ -140,7 +141,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         except OSError:
                             return
                         try:
-                            peer.sendall(b"HTTP/1.0 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n")
+                            peer.recv(65536)
+                            peer.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: 45\r\n\r\n<html><body><p id=out>SUBSTITUTED</p></body>\n")
                         except OSError:
                             pass
                         finally:
