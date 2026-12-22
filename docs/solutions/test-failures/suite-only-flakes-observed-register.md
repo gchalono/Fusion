@@ -966,3 +966,23 @@ Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, w
   - Host: cgroup v1, with delegation under `/sys/fs/cgroup/{memory,pids,cpu}/fusion-workers`.
 - **Suspected cause, unverified:** contention on the shared cgroup delegation between concurrently running files.
 - **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
+
+## Entry: `autonomous-run-browser.e2e.slow` browser-evidence scenario: recurrence after rescue (quarantined 2026-12-22)
+
+- **Status:** quarantined on sight (ledger entry plus an `engine-slow` exclude), because the test recurred after the 2026-12-21 rescue. The deletion clock runs to 2027-01-05 unless the test is rescued with a root-cause fix. No timeout was widened, no retry added, and no assertion changed.
+- **File / test:** `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts` > "requires browser evidence for frontend criteria and treats the controller smoke check as authoritative".
+- **Tree:** `claude/integration-rc3` @ `712b8263f` (RC2 + D-E + D-G; the scenario was restored by D-G `55dfc3eb`). Host: 4 vCPU, cgroup v1, unshare sandbox (no bwrap), just after a container restart.
+- **Observations (unprivileged user, real sandbox):**
+  - 30160 ms timeout, run alongside 4 other files (`--maxWorkers=3`);
+  - 30826 ms timeout, run alone;
+  - **passed alone at 28865 ms**, with every assertion green;
+  - a direct driver run without vitest gave outcome `success` in 29.7 s (controller 27.7 s).
+  - D-G's engineer measured 27 s on its own host.
+- **Where the time goes** (`events.jsonl`):
+  - sandbox and cgroup self-test 3.5 s;
+  - isolated Python env 3.0 s;
+  - 3 browser smoke rounds at about 4 s each (app server and Chromium inside the sandbox);
+  - reviewer browser commands about 2.7 s, twice;
+  - clean verify about 1 s.
+  This is real work with no product defect: the scenario is correct and close to the 30 s budget.
+- **Second quarantine in this subsystem.** Candidates for a root-cause rescue: the per-run fixed costs (sandbox self-test and venv creation, about 6.5 s per run) and the per-round browser session startup. Out of scope for RC3; recorded as a release risk in the RC3 acceptance package.

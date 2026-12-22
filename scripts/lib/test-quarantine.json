@@ -1,4 +1,10 @@
 {
   "$comment": "Flaky-test quarantine ledger (deletion ratchet \u2014 see AGENTS.md 'Flaky tests: quarantine on sight' and docs/testing.md 'Quarantine ledger and the deletion ratchet'). A test observed failing without a corresponding real bug is quarantined ON SIGHT: add an entry here AND a matching one-line `exclude` entry in that package's vitest config, in the same commit. Every entry needs a non-empty `reason` (link the failing run) and a `quarantinedAt` date \u2014 the entry expires 14 days later, at which point the test file is DELETED unless someone rescues it with evidence it catches real regressions plus a root-cause fix (never appeasement). scripts/check-quarantine-ledger.mjs mechanically verifies this ledger and concrete `exclude:` array entries stay in lockstep.",
-  "entries": []
+  "entries": [
+    {
+      "file": "packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts",
+      "reason": "Repeat load-dependent 30s timeout after the 2026-12-21 rescue, on claude/integration-rc3 712b8263f: 30160ms (with 4 other files), 30826ms (alone), then passed alone at 28865ms; the scenario completes successfully (controller run 27.7s). See suite-only-flakes register and DealSpec#23.",
+      "quarantinedAt": "2026-12-22"
+    }
+  ]
 }
