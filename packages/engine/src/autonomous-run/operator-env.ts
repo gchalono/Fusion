@@ -46,6 +46,8 @@ export interface OperatorEnvOptions {
   /** Controller-owned root, inside the run directory. */
   root: string;
   installCommand: string;
+  /** Only Node checks need the controller Node binary during dependency installation. */
+  nodeRuntime?: boolean;
   /** Untrusted child environment (the same one the workspace install step gets); `VIRTUAL_ENV` is replaced with the new venv. */
   env: NodeJS.ProcessEnv;
   /** Directories hidden from the install command, at least the run directory. */
@@ -94,7 +96,7 @@ export async function manifestDigest(dirs: string[]): Promise<string> {
 }
 
 export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvironments {
-  const installDigest = sha256(options.installCommand);
+  const installDigest = sha256(options.nodeRuntime ? "node-runtime\\0" + options.installCommand : options.installCommand);
   return {
     async prepare(objectsDir, revision) {
       if (!/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(revision)) throw new OperatorEnvError("invalid revision for a dependency environment");
@@ -124,13 +126,16 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       }
       const sandbox = options.sandbox ?? await commandSandbox();
       if (sandbox.kind === "none") throw new OperatorEnvError("dependency environment needs the verified OS sandbox");
+      // Preserve the legacy Python install path byte-for-byte. Only a Node
+      // behavioral check needs the controller-pinned Node directory mounted.
+      // A Python venv stays before Node, so mixed-project installers still
+      // execute python3 inside the independent venv.
       const nodeBinDir = dirname(process.execPath);
-      // Node projects use the same controller-pinned interpreter inside the
-      // isolated build, even if Node is installed outside /usr/bin. Only the
-      // executable directory is mounted; no credential or package cache is
-      // implicitly exposed. Install still obeys sandbox and egress policy.
-      const result = await runSandboxed(sandbox, `PATH=${JSON.stringify(nodeBinDir + ":/usr/bin:/bin")} ${options.installCommand}`,
-        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, readOnly: [nodeBinDir] },
+      const install = options.nodeRuntime
+        ? `export PATH=${JSON.stringify(venv + "/bin:" + nodeBinDir + ":/usr/bin:/bin")}; ${options.installCommand}`
+        : options.installCommand;
+      const result = await runSandboxed(sandbox, install,
+        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, ...(options.nodeRuntime ? { readOnly: [nodeBinDir] } : {}) },
         { timeoutMs: options.timeoutMs(), maxOutputChars: 4000, env: sandboxEnv({ ...options.env, VIRTUAL_ENV: venv }, "/tmp") });
       if (result.timedOut) throw new OperatorEnvError(`dependency environment install timed out: ${options.installCommand}`);
       if (result.exitCode !== 0) throw new OperatorEnvError(`dependency environment install exited ${result.exitCode ?? "abnormally"}: ${result.output.slice(-400)}`);
