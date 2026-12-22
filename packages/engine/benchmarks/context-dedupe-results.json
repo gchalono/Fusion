@@ -1,0 +1,24 @@
+{
+  "fixture": "synthetic exact repeats of the same large tool output",
+  "node": "v22.16.0",
+  "messages": 34,
+  "modelCallsBefore": 1,
+  "modelCallsAfter": 1,
+  "mockProviderCallsTotal": 2,
+  "originalPromptBytes": 355842,
+  "dedupedPromptBytes": 28002,
+  "bytesAvoided": 327840,
+  "percentBytesAvoided": 92.13,
+  "duplicateToolMessagesReplaced": 15,
+  "benchmarkRuns": 2000,
+  "aggregateTransformWallMs": 19.25,
+  "liveTokenSavings": null,
+  "liveCostSavingsUsd": null,
+  "notes": [
+    "All text is synthetic.",
+    "The first tool output remains unmodified; each later duplicate references it within the same outgoing context.",
+    "These are byte counts, not tokenizer outputs or billed inference costs.",
+    "Repeated-output fixture is intentionally favorable; do not generalize percentage to real tasks.",
+    "Full engine Vitest, transport integration and CI unavailable on the current local host."
+  ]
+}

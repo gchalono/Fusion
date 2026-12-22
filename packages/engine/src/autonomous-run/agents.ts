@@ -9,6 +9,7 @@
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { controllerTransport, type Message } from "./wire-provider.js";
+import { contextDeduplicationEnabled, dedupeRepeatedToolOutputs } from "./context-dedupe.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import { BUDGET_REFUSAL, BudgetOverrunError, type BudgetGuard } from "./budget.js";
 import { classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "./provider-errors.js";
@@ -519,7 +520,11 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
         }
         history.push({ role: "user", content: text });
         for (;;) {
-          const message = await send(history, signal, "turn", level);
+          // Only compress byte-identical large tool outputs whose full first copy is still
+          // present in this exact outgoing context. Stored history remains unchanged.
+          const outbound = contextDeduplicationEnabled(process.env.FUSION_CONTEXT_DEDUPE)
+            ? dedupeRepeatedToolOutputs(history).messages : history;
+          const message = await send(outbound, signal, "turn", level);
           history.push(message);
           if (!message.tool_calls) {
             return { text: message.content!, stopReason: "stop", toolCalls, continuations: 0 };
