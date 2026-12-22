@@ -1,0 +1,58 @@
+/**
+ * Post-release functional quality gates: actual Fusion controller, scripted
+ * OpenAI-compatible server, OS sandbox and local bare Git. Not a helper mock.
+ * These tests cannot be treated as passing until a qualified host runs them.
+ */
+import { describe, expect, it } from "vitest";
+import { scenarioRunner } from "./fixtures/run-scenario.js";
+
+const { runScenario } = scenarioRunner();
+describe("quality integration: controller-level acceptance and refusal", () => {
+  it("corrects one malformed plan and delivers through real verification and review", () => {
+    const r = runScenario("quality-plan-corrects");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.requirements?.map((x: {id:string}) => x.id)).toEqual(["OP-001", "REQ-001"]);
+    expect(r.state.requirements?.[0]?.controllerProof?.tree).toBe(r.state.approval?.tree);
+    expect(r.state.requirements?.[1]?.controllerProof).toBeUndefined();
+    expect(r.state.verifications.at(-1)?.evidenceKind).toBe("tests");
+    expect(r.state.verifications.at(-1)?.testCountProven).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(true);
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.remoteBranches).toContain(r.state.workspace.branch);
+    expect(r.leftover).toMatchObject({planner: 0, coder: 0, reviewer: 0});
+  });
+
+  it("refuses two malformed planner responses before any coder dispatch or delivery", () => {
+    const r = runScenario("quality-plan-refuses");
+    expect(r.state.outcome).not.toBe("success");
+    expect(r.state.failureReason).toMatch(/planner did not provide a usable plan/);
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.roleSequence).not.toContain("coder");
+    expect(r.roleSequence).not.toContain("reviewer");
+    expect(r.state.commit).toBeUndefined();
+    expect(r.state.pushed).not.toBe(true);
+  });
+
+  it("rejects superficial exit-zero verification instead of approving or pushing", () => {
+    const r = runScenario("quality-no-test-evidence");
+    expect(r.state.outcome).not.toBe("success");
+    expect(r.state.verifications.length).toBeGreaterThan(0);
+    expect(r.state.verifications[0]).toMatchObject({
+      evidenceKind: "unsubstantiated", passed: false, testCountProven: false,
+    });
+    expect(r.state.approval).toBeUndefined();
+    expect(r.state.pushed).not.toBe(true);
+    expect(r.roleSequence).not.toContain("reviewer");
+  });
+
+  it("preserves stable requirement identity and verification origin across real process interruption", () => {
+    const r = runScenario("verification", { driver: "recovery" });
+    expect(r.crashed?.requirements?.map((x: {id:string}) => x.id)).toEqual(["OP-001", "REQ-001"]);
+    expect(r.state.requirements?.map((x: {id:string}) => x.id)).toEqual(["OP-001", "REQ-001"]);
+    expect(r.crashed.verifySource).toBe("planner");
+    expect(r.state.verifySource).toBe("planner");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.verifications.at(-1)?.passed).toBe(true);
+    expect(r.remoteCommits).toBe(0);
+  });
+});
