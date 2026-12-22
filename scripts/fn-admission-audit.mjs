@@ -1,0 +1,65 @@
+// FNXC:AutonomousRunSandbox 2026-12-22-01:33: independent processes, distinct temp roots and interrupted owners.
+import {src} from "./fn-audit-loader.mjs";
+import assert from "node:assert/strict";
+import {fork, spawnSync} from "node:child_process";
+import {once} from "node:events";
+import {mkdtempSync,mkdirSync,rmSync,readdirSync,writeFileSync,utimesSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+const {admitRun,withAdmissionLock}=await import(new URL("worker-limits.ts",src));
+const [mode,root]=process.argv.slice(2);
+if(mode){
+  const start=once(process,"message");
+  process.send("ready");
+  await start;
+  await withAdmissionLock(root,async()=>{
+    if(mode==="crash")process.exit(43);
+    const sentinel=join(root,"occupied");
+    mkdirSync(sentinel);
+    try{await delay(40);}finally{rmSync(sentinel,{recursive:true});}
+  });
+  process.disconnect();
+}else{
+  const dir=mkdtempSync(join(tmpdir(),"admission-"));
+  try {
+    const gone=spawnSync("/bin/true").pid;
+    const orphan="r-"+gone+"-aaaaaaaaaaaa";
+    const roots={};
+    for(const key of ["memory","pids","cpu"]){
+      const path=roots[key]=join(dir,key);
+      mkdirSync(join(path,orphan),{recursive:true});
+      writeFileSync(join(path,orphan,"cgroup.procs"),"");
+      writeFileSync(join(path,orphan,"cannot-remove"),"synthetic");
+    }
+    // Regular directories deliberately simulate a failed rmdir. They do not prove kernel limits.
+    await assert.rejects(admitRun({version:1,roots},{waitMs:0}),/cleanup|ENOTEMPTY/);
+    for(const root of Object.values(roots))assert.deepEqual(readdirSync(root),[orphan]);
+    const missing={...roots,memory:join(dir,"absent")};
+    await assert.rejects(admitRun({version:1,roots:missing},{waitMs:0}),/ENOENT/);
+    console.log("PASS unreadable root and failed stale group cleanup block admission");
+    let serial=0;
+    const launch=mode=>{
+      const tmp=join(dir,"private-"+serial++);
+      mkdirSync(tmp);
+      const child=fork(process.argv[1],[mode,dir],{env:{PATH:"/usr/bin:/bin",TMPDIR:tmp},timeout:15000});
+      return {child,ready:once(child,"message"),exit:once(child,"exit")};
+    };
+    const crashed=launch("crash");
+    await crashed.ready;
+    crashed.child.send("go");
+    assert.equal((await crashed.exit)[0],43);
+    const workers=Array.from({length:8},()=>launch("contend"));
+    await Promise.all(workers.map(w=>w.ready));
+    await withAdmissionLock(dir,async()=>{
+      utimesSync(dir,new Date(0),new Date(0));
+      mkdirSync(join(dir,"occupied"));
+      for(const w of workers)w.child.send("go");
+      await delay(150);
+      rmSync(join(dir,"occupied"),{recursive:true});
+    });
+    const exits=await Promise.all(workers.map(w=>w.exit));
+    assert.ok(exits.every(([code])=>code===0),JSON.stringify(exits));
+    console.log("PASS 8 independent contenders serialized across TMPDIRs, dead owner released, old mtime ignored");
+  }finally{rmSync(dir,{recursive:true,force:true});}
+}
