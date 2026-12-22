@@ -43,4 +43,23 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
     expect(r.report).toContain("## Browser review");
   }, BROWSER_SCENARIO_BUDGET_MS);
 
+  for (const [scenario, label] of [
+    ["browser-trust-missing", "missing operator observation"],
+    ["browser-trust-failed", "failed operator observation"],
+    ["browser-trust-inconclusive", "contradictory browser approval and inconclusive observation"],
+  ] as const) {
+    it.skipIf(!findChromium())(`does not deliver after ${label}`, () => {
+      const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
+      // An approving reviewer is never sufficient to authorize a commit,
+      // and even a local candidate commit is not a delivered branch.
+      expect(["unapproved", "failed"]).toContain(r.state.outcome);
+      expect(r.state.approval).toBeUndefined();
+      expect(r.state.commit).toBeUndefined();
+      expect(r.state.pushed).not.toBe(true);
+      expect(r.state.behaviorEvidence).toBeUndefined();
+      expect(r.remoteBranches).toEqual(["main"]);
+      expect(r.branchCommitsOnRemote).toBeNull();
+    }, BROWSER_SCENARIO_BUDGET_MS);
+  }
+
 });
