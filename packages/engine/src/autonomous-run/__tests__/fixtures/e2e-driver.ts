@@ -679,17 +679,35 @@ const server = await startFakeOpenAIServer((request) => {
       } catch { return false; }
     });
     if (!observationsConfirmed) throw new Error("post-observation fixture received no successful reviewer browser command");
-    const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
+    /*
+    FNXC:AutonomousRunBrowser 2026-12-22-09:25:
+    Qualified-host run of 023a71e: the app relay serves an independent snapshot under the OS temp directory (/tmp/fusion-review-XXXXXX/app-run), never under this scenario's scratch, so matching config.appDir against the scratch prefix found nothing and the fault was never injected.
+    The app relay is identified instead as a descendant of this driver process whose relay config is the app side (start command and appDir present; the browser side carries agentBrowser instead).
+    Every matching process of that one relay is killed, and its single bridge path is removed, so the fault remains a post-observation failure of the app side only.
+    */
+    const parentOf = (pid: string): string | undefined => {
+      try { return /^\d+ \(.*\) \S+ (\d+)/s.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))?.[1]; } catch { return undefined; }
+    };
+    const descendsFromDriver = (pid: string): boolean => {
+      let current: string | undefined = pid;
+      for (let hops = 0; current && current !== "0" && hops < 64; hops++) {
+        if (current === String(process.pid)) return true;
+        current = parentOf(current);
+      }
+      return false;
+    };
+    const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name) && descendsFromDriver(name)).flatMap((name) => {
       try {
         const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
         if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
-        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string };
-        return config.appDir?.startsWith(scratch) ? [{ pid: Number(name), bridge: config.bridge }] : [];
+        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; start?: string; bridge?: string };
+        return config.appDir && config.start ? [{ pid: Number(name), bridge: config.bridge, configPath: argv.at(-1)! }] : [];
       } catch { return []; }
     });
     if (!appRelays.length) throw new Error("adversarial fixture did not find its app relay");
+    if (new Set(appRelays.map((relay) => relay.configPath)).size !== 1) throw new Error("adversarial fixture found more than one app relay");
     const target = appRelays[0]!;
-    if (selected.breakBrowserAfterObservation === "app") process.kill(target.pid, "SIGKILL");
+    if (selected.breakBrowserAfterObservation === "app") for (const relay of appRelays) process.kill(relay.pid, "SIGKILL");
     else {
       if (!target.bridge) throw new Error("adversarial fixture found no bridge path");
       unlinkSync(target.bridge);

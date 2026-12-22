@@ -74,7 +74,12 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
       expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
       if (scenario === "browser-trust-missing") {
         expect(r.operatorEvidenceRemoved).toBe(true);
-        expect(r.state.failureReason).toMatch(/unmapped or changed behavioral criterion/);
+        /*
+        FNXC:AutonomousRunVerification 2026-12-22-09:25:
+        With every operator check removed, observeBehavior refuses at the scope contract ("missing or ambiguous behavioral criteria") before the criterion mapping is compared, so this is the exact abstention reason (observed 5/5 on a qualified host at 023a71e).
+        The "unmapped or changed behavioral criterion" refusal for checks that still exist but no longer map is covered in behavior-property.test.ts.
+        */
+        expect(r.state.failureReason).toBe("abstaining from approval: missing or ambiguous behavioral criteria");
       } else if (scenario === "browser-trust-failed") {
         expect(r.operatorEvidenceRemoved).toBe(false);
         expect(r.state.failureReason).toMatch(/candidate failed operator behavior/);
