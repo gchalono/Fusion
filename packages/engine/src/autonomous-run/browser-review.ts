@@ -22,6 +22,7 @@ import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises
 import { basename, join } from "node:path";
 import { brokerRun, browserSmoke, checkBrowserEvidence, findChromium, formatSmoke, nativeAgentBrowser, parseFrontendSpec, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, type BrowserBroker, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke, type FrontendSpec } from "./browser.js";
 import type { SandboxCapability } from "./sandbox.js";
+import type { SandboxRuntime } from "./runtimes.js";
 import { browserReviewAddendum, FRONTEND_CRITERION, type Plan, type ReviewVerdict } from "./prompts.js";
 
 export interface FrontendState {
@@ -178,6 +179,7 @@ export async function runBrowserReview(options: {
   serverEnv?: NodeJS.ProcessEnv;
   /** Test seam: the verified sandbox (default commandSandbox()). */
   capability?: SandboxCapability;
+  runtime?: SandboxRuntime;
 }): Promise<BrowserReviewSession> {
   const { frontend, probeRoot, probeDir, round } = options;
   if (!frontend?.spec) throw new Error("browser review needs the planner's frontend declaration");
@@ -203,7 +205,7 @@ export async function runBrowserReview(options: {
     await session?.stop();
   })();
   try {
-    session = await startBrowserSandbox({ spec: frontend.spec, appDir: probeDir, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: probeDir, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability, ...(options.runtime ? { runtime: options.runtime } : {}) });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
     await writeFile(join(binDir, "app-url"), `${url}\n`);
