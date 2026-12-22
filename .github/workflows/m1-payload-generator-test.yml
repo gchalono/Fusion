@@ -1,0 +1,53 @@
+name: M1 payload generator credential-free test
+on:
+  push:
+    branches: [ci/m1-live-run]
+    paths:
+      - .github/scripts/generate_m1_execution_payload.py
+      - .github/scripts/test_generate_m1_execution_payload.py
+      - .github/workflows/m1-payload-generator-test.yml
+permissions:
+  contents: read
+jobs:
+  payload-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run committed unit tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_generate_m1_execution_payload.py' -v
+      - name: Compare generator with previous workflow logic on pinned M1 inputs
+        env:
+          SPEC_SHA: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+          SCOPE_SHA: 9c5ddc1150a7bd7c1e4b1c0d95386f6d4ba0389d4257999746774e226b5fdc90
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/generate_m1_execution_payload.py .github/m1/ledgerline/SPEC.md .github/m1/ledgerline/source-scope.json "$RUNNER_TEMP/generated.md" "$SPEC_SHA" "$SCOPE_SHA"
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          spec_path = pathlib.Path(".github/m1/ledgerline/SPEC.md")
+          scope_path = pathlib.Path(".github/m1/ledgerline/source-scope.json")
+          spec = spec_path.read_bytes()
+          scope_bytes = scope_path.read_bytes()
+          scope = json.loads(scope_bytes)
+          paths = sorted(scope["changes"])
+          marker = b"\n\n## Operator-authorized permitted files\n\n"
+          section = marker + b"You may create only these repository paths; this list is generated from and exactly matches the enforced source-scope allowlist.\n\n"
+          section += b"".join(("- " + p + "\n").encode() for p in paths)
+          expected = spec + section
+          actual = pathlib.Path(os.environ["RUNNER_TEMP"] + "/generated.md").read_bytes()
+          if actual != expected:
+              print("generator output differs byte-for-byte from prior workflow logic", file=sys.stderr); sys.exit(1)
+          if hashlib.sha256(spec).hexdigest() != os.environ["SPEC_SHA"]:
+              sys.exit("pinned SPEC hash mismatch")
+          if hashlib.sha256(scope_bytes).hexdigest() != os.environ["SCOPE_SHA"]:
+              sys.exit("pinned source-scope hash mismatch")
+          eff = json.loads(pathlib.Path(os.environ["RUNNER_TEMP"] + "/generated.md.scope.json").read_text())
+          if eff["task"].encode() != actual: sys.exit("effective scope task mismatch")
+          if any(eff[k] != scope[k] for k in scope if k != "task"): sys.exit("non-task scope fields changed")
+          communicated = [x[2:] for x in actual[len(spec):].decode().splitlines() if x.startswith("- ")]
+          if communicated != paths: sys.exit("communicated allowlist differs")
+          print("PASS: byte-identical payload; SPEC and scope hashes verified; effective scope preserves non-task fields; path list exact")
+          PY
