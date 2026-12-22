@@ -15,6 +15,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -110,6 +111,8 @@ export interface AutonomousRunOptions {
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
   budget?: BudgetOptions;
+  /** FNXC:AutonomousRunProvider 2026-12-22-20:10: absolute file for `--record-exchanges` (controller-side provider body capture; exchange-recorder.ts). A resumed run continues the file stored in state. */
+  recordExchanges?: string;
   /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
   maxDurationMs?: number;
   push?: boolean;
@@ -216,6 +219,8 @@ export interface RunState {
   turns?: TurnMetric[];
   models: Partial<Record<AgentRole, string>>;
   budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
+  /** Canonical `--record-exchanges` file of this run; a resume keeps appending to it. */
+  recordExchanges?: string;
   durationMs?: number;
   /** Per-run Python virtual environment, when one was created. */
   pythonEnv?: string;
@@ -661,8 +666,12 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (decision?.choice !== "reject") {
     assertSpendingPolicy(options);
     if (!options.agentFactory && (!options.budget || [options.models?.planner, options.models?.coder, options.models?.reviewer]
-      .some(m => !m || m.provider !== "openai" || !m.modelId.trim() || m.modelId !== options.models?.planner?.modelId))) {
-      throw new SpendingPolicyError("fn run requires one priced OpenAI chat model for every role. Other transports require an offline test factory.");
+      .some(m => !m || !["openai", "replay"].includes(m.provider) || !m.modelId.trim() ||
+        m.modelId !== options.models?.planner?.modelId || m.provider !== options.models?.planner?.provider) ||
+      (options.models?.planner?.provider === "replay" &&
+        (process.env.FUSION_ENABLE_REPLAY !== "1" || !process.env.FUSION_REPLAY_FILE ||
+         !process.env.FUSION_REPLAY_CURSOR_FILE)))) {
+      throw new SpendingPolicyError("fn run requires one explicitly priced model for every role; replay additionally requires FUSION_ENABLE_REPLAY=1, FUSION_REPLAY_FILE and FUSION_REPLAY_CURSOR_FILE. No implicit provider fallback.");
     }
   }
   await mkdir(runDir, { recursive: true });
@@ -778,6 +787,28 @@ class AutonomousRun {
     }
   }
 
+  /**
+   * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+   * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
+   * The provider key is passed as a secret that must never reach the file.
+   */
+  private async openExchangeRecording(ws: Workspace): Promise<void> {
+    const requested = this.options.recordExchanges;
+    const stored = this.state.recordExchanges;
+    if (!requested && !stored) return;
+    const model = this.options.models?.planner?.modelId;
+    if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
+    try {
+      const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+    } catch (error) {
+      throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
+    }
+    this.state.recordExchanges = this.exchangeRecorder.path;
+    await this.save();
+    await this.emit("exchange-recording", `recording provider request and response bodies to ${this.exchangeRecorder.path}`);
+  }
+
   /** Remaining wall-clock budget, clamped to `fallback`; throws once the run deadline has passed. */
   private clampToDeadline(fallback: number): number {
     if (this.deadline === undefined) return fallback;
@@ -876,6 +907,7 @@ class AutonomousRun {
       thinkingLevel: level,
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
+      ...(this.exchangeRecorder ? { exchangeRecorder: this.exchangeRecorder } : {}),
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
       readOnly,
@@ -994,6 +1026,7 @@ class AutonomousRun {
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
       assertOperationalSpace(ws.dir);
+      await this.openExchangeRecording(ws);
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
       behavioralContract(scope);
@@ -1124,6 +1157,7 @@ class AutonomousRun {
 
   /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
   private runtime?: SandboxRuntime;
+  private exchangeRecorder?: ExchangeRecorder;
 
   /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
@@ -2032,16 +2066,21 @@ class AutonomousRun {
       // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
       return outcome = record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
     } finally {
-      await reviewer?.dispose();
       /*
       FNXC:AutonomousRunBrowser 2026-12-22-03:44:
-      Cleanup is asserted after every round and after early failure: stop() rejects unless the session's processes and cgroup are gone, and the run then fails closed rather than continuing beside a leftover browser or server.
+      Always dispose the reviewer and stop both sandboxes, even if one cleanup
+      rejects. A failed browser cleanup cannot leave an approving round.
       */
-      const cleanup = await browser?.stop().then(() => undefined, (error: unknown) => error instanceof Error ? error.message : String(error));
+      const cleanups = await Promise.allSettled([reviewer?.dispose(), browser?.stop()]);
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
+      const cleanup = cleanups.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+        .map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason)).join("; ");
       if (cleanup) {
         await this.emit("browser-cleanup-failed", cleanup.slice(0, 500), "reviewer");
-        // The cleanup failure deliberately replaces the round's result.
+        /*
+        FNXC:AutonomousRunBrowser 2026-12-22-10:12:
+        A cleanup failure replaces a completed round's verdict (fail closed), but never an error already propagating: replacing a terminal RunFailure with this recoverable one would make an unrecoverable run resumable (Claude-2 PR #45 review).
+        */
         // eslint-disable-next-line no-unsafe-finally
         if (outcome) throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
       }
@@ -2205,6 +2244,12 @@ class AutonomousRun {
   }
 
   private async commit(ws: Workspace): Promise<void> {
+    // Restricted-release browser evidence is a hard authorization boundary,
+    // including on the unapproved local-commit path. Preserve candidate.patch,
+    // but do not mint a Git commit for an unapproved browser-reviewed tree.
+    if (this.state.frontend?.spec && !this.state.frontend.disabledReason && !this.state.approval) {
+      throw new RunFailure("refusing to commit: browser review did not authorize this candidate", this.state.outcome ?? "unapproved", false);
+    }
     this.lease.assertHeld();
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
     await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);

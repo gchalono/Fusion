@@ -36,6 +36,6 @@ describe("offline execution progress formatting", () => {
   it("floors exhausted budget at zero instead of negative estimated headroom", () => {
     const data = fixture();
     data.budget!.pendingUsd = 0.95;
-    expect(usageProgress(data, "reviewer")).toContain("remaining $0.0000");
+    expect(usageProgress(data, "reviewer")).toContain("remaining run cap $0.0000");
   });
 });

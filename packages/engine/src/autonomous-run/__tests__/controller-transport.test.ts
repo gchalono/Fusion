@@ -1,6 +1,7 @@
 // FNXC:AutonomousRunBudget 2026-12-22-02:01: D-A direct controller contract, synthetic fetch and worker only.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAutonomousTask } from "../pipeline.js";
@@ -343,6 +344,58 @@ describe("errored planner integration", () => {
       assert.deepEqual(roles, ["planner"]);
       assert.equal(requests.length, 1);
       assert.equal(state.budget?.pendingUsd, 0);
+    } finally {
+      rmSync(runsRoot, { recursive: true, force: true });
+      rmSync(fixture.remote, { recursive: true, force: true });
+    }
+  });
+});
+
+// FNXC:AutonomousRunProvider 2026-12-22-20:20: `fn run --record-exchanges` through the real pipeline: the controller records every request it sends, and a path inside the repository refuses the run before any provider request.
+describe("run-level exchange recording", () => {
+  function plannerRun(fixture: ReturnType<typeof valueFixture>, runsRoot: string, recordExchanges: string) {
+    return runAutonomousTask({
+      repo: fixture.remote, task: VALUE_TASK, runsRoot, sourceScope: fixture.scope,
+      isolatePython: false, repoMap: false, browserReview: false, differential: false,
+      models: { planner: model, coder: model, reviewer: model }, budget: limits, recordExchanges,
+      agentFactory: async options => { active = options.budget!; return agent(options); },
+    });
+  }
+
+  it("records each controller request and response body of a run, mode 0600, without the key", async () => {
+    const fixture = valueFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "controller-record-"));
+    const out = mkdtempSync(join(tmpdir(), "controller-record-out-"));
+    const file = join(out, "exchanges.json");
+    respond = () => completion({ role: "assistant", content: "{}" }, "length");
+    try {
+      const { state } = await plannerRun(fixture, runsRoot, file);
+      assert.equal(state.outcome, "failed");
+      assert.equal(requests.length, 1);
+      assert.equal(state.recordExchanges, file);
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const text = readFileSync(file, "utf8");
+      assert(!text.includes("synthetic-unit-key"));
+      const recording = JSON.parse(text);
+      assert.equal(recording.model, model.modelId);
+      assert.equal(recording.runId, state.runId);
+      assert.equal(recording.exchanges.length, requests.length);
+      assert.deepEqual(JSON.parse(recording.exchanges[0].requestBody), requests[0].body);
+      assert.equal(recording.exchanges[0].requestSha256, createHash("sha256").update(recording.exchanges[0].requestBody).digest("hex"));
+    } finally {
+      for (const path of [runsRoot, out, fixture.remote]) rmSync(path, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a recording path inside the repository before any provider request", async () => {
+    const fixture = valueFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "controller-record-"));
+    try {
+      const { state } = await plannerRun(fixture, runsRoot, join(fixture.remote, "exchanges.json"));
+      assert.equal(state.outcome, "failed");
+      assert.match(state.failureReason!, /outside the candidate workspace/);
+      assert.equal(requests.length, 0);
+      assert.equal(existsSync(join(fixture.remote, "exchanges.json")), false);
     } finally {
       rmSync(runsRoot, { recursive: true, force: true });
       rmSync(fixture.remote, { recursive: true, force: true });

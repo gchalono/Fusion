@@ -36,6 +36,21 @@ describe("BudgetGuard", () => {
     expect(guard.guardPayload({ messages: [], max_tokens: 500 }).max_tokens).toBe(500);
   });
 
+  it("reserves input at no less than the request's full UTF-8 byte count on every path", () => {
+    // FNXC:AutonomousRunBudget 2026-12-22-19:40: input tokens are bounded by request bytes; the former bytes/3 average is not a proven bound.
+    for (const authorizedModel of [undefined, "openai/gpt-4.1"]) {
+      for (const content of ["x".repeat(30_000), "\u00e9\u4e2d".repeat(6_000)]) {
+        const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1, ...(authorizedModel ? { authorizedModel } : {}) }, "r-bytes");
+        const payload = { ...(authorizedModel ? { model: "gpt-4.1" } : {}), input: [{ role: "user", content }] };
+        const { payload: sent } = guard.guardRequest(payload, authorizedModel);
+        const bytes = Buffer.byteLength(JSON.stringify(sent), "utf8");
+        const reference = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1 }, "r-ref").reserve(bytes, 1).usd;
+        expect(guard.snapshot().pendingUsd).toBeGreaterThanOrEqual(reference);
+        expect(BudgetGuard.estimateInputTokens(sent)).toBe(bytes);
+      }
+    }
+  });
+
   it("rejects reservations and settlements without the exact priced model identity", () => {
     const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 2000, authorizedModel: "openai/gpt-4.1" }, "r-model");
     expect(() => guard.guardRequest({ messages: [] }, "anthropic/claude-sonnet")).toThrow(/authorized model/);

@@ -6,7 +6,7 @@
  * Usage: tsx e2e-driver.ts <scenario> <scratchDir>; prints one line `E2E_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
@@ -83,6 +83,10 @@ interface Scenario {
    * It replaces scripted usage far above the per-call output cap, which the guard now treats as an overrun rather than ordinary spend. The run's limit text is unchanged (the run's own spend counts against its own cap).
    */
   priorSpendUsd?: number;
+  /** Adversarial fixture: remove trusted operator checks after planning, before browser approval. */
+  dropOperatorChecksOnReviewer?: boolean;
+  /** Adversarial fixture: kill A or remove the bridge after logged browser observations. */
+  breakBrowserAfterObservation?: "app" | "forward";
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   /** Overrides the default calculator scope (calcScope over the seed). */
   scope?: AutonomousRunOptions["sourceScope"];
@@ -345,6 +349,94 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: pageScope,
     options: { maxReviewRounds: 3 },
   },
+  // Positive control: the identical frontend and controller checks must approve,
+  // commit and deliver to the fixture's local bare remote.
+  "browser-trust-positive": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    options: { maxReviewRounds: 1, push: true },
+  },
+  // Trusted evidence must be replayed after a scripted browser approval.
+  // A second planner criterion without a corresponding operator check cannot
+  // be authorized by an otherwise clean browser screenshot.
+  "browser-trust-missing": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    dropOperatorChecksOnReviewer: true,
+    options: { maxReviewRounds: 1, push: true },
+  },
+  // The operator requires a token the candidate does not contain. The reviewer
+  // observes a functioning form but cannot override failed controller evidence.
+  "browser-trust-failed": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => {
+      const scope = pageScope(baseCommit, baseFiles, task);
+      scope.checks[0]!.cases.push({ argv: ["REQUIRED_BY_OPERATOR"], before: "no\n", expected: "yes\n" });
+      scope.checks[0]!.property!.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'REQUIRED_BY_OPERATOR') else 'no')\n";
+      return scope;
+    },
+    options: { maxReviewRounds: 1, push: true },
+  },
+  // The candidate-triggered operator observation exits nonzero. It is
+  // inconclusive evidence, never a success even if the reviewer approves.
+  "browser-trust-inconclusive": {
+    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n" },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => {
+      const scope = pageScope(baseCommit, baseFiles, task);
+      scope.checks[0]!.cases.push({ argv: ["RAISE_ON_CANDIDATE"], before: "no\n", expected: "yes\n" });
+      scope.checks[0]!.property!.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'RAISE_ON_CANDIDATE') else 'no')\n";
+      return scope;
+    },
+    options: { maxReviewRounds: 1, push: true },
+  },
+  "browser-health-app-died": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    breakBrowserAfterObservation: "app",
+    options: { maxReviewRounds: 1, push: true },
+  },
+  "browser-health-forward-died": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    breakBrowserAfterObservation: "forward",
+    options: { maxReviewRounds: 1, push: true },
+  },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
   "browser-review-off": {
     seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
@@ -591,9 +683,65 @@ if (!selected) throw new Error(`unknown scenario ${scenario}`);
 const remote = makeRemote(selected.seed);
 const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer], summarizer: [...(selected.scripts.summarizer ?? [])] };
 const seen: Role[] = [];
+let scopeDropped = false;
+let reviewerRequests = 0;
+let faultInjected: "app" | "forward" | undefined;
+let observationsConfirmed = false;
 const server = await startFakeOpenAIServer((request) => {
   const role = roleOf(request);
   seen.push(role);
+  if (role === "reviewer" && selected.dropOperatorChecksOnReviewer && !scopeDropped) {
+    scopeDropped = true;
+    // Simulate a lost trusted check after planning. The reviewer still sees and
+    // approves a working page, but no controller observation can be recorded.
+    (sourceScope as { checks: unknown[] }).checks.splice(0);
+  }
+  if (role === "reviewer" && selected.breakBrowserAfterObservation && ++reviewerRequests === 2) {
+    // Require a successful real broker tool result before breaking the transport:
+    // a crash before observation must never satisfy a post-observation test.
+    const toolReplies = (request.messages as Array<{ role: string; content?: string }>).filter((m) => m.role === "tool");
+    observationsConfirmed = toolReplies.some((message) => {
+      try {
+        const reply = JSON.parse(message.content ?? "{}") as { exit?: number };
+        return reply.exit === 0;
+      } catch { return false; }
+    });
+    if (!observationsConfirmed) throw new Error("post-observation fixture received no successful reviewer browser command");
+    /*
+    FNXC:AutonomousRunBrowser 2026-12-22-09:25:
+    Qualified-host run of 023a71e: the app relay serves an independent snapshot under the OS temp directory (/tmp/fusion-review-XXXXXX/app-run), never under this scenario's scratch, so matching config.appDir against the scratch prefix found nothing and the fault was never injected.
+    The app relay is identified instead as a descendant of this driver process whose relay config is the app side (start command and appDir present; the browser side carries agentBrowser instead).
+    Every matching process of that one relay is killed, and its single bridge path is removed, so the fault remains a post-observation failure of the app side only.
+    */
+    const parentOf = (pid: string): string | undefined => {
+      try { return /^\d+ \(.*\) \S+ (\d+)/s.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))?.[1]; } catch { return undefined; }
+    };
+    const descendsFromDriver = (pid: string): boolean => {
+      let current: string | undefined = pid;
+      for (let hops = 0; current && current !== "0" && hops < 64; hops++) {
+        if (current === String(process.pid)) return true;
+        current = parentOf(current);
+      }
+      return false;
+    };
+    const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name) && descendsFromDriver(name)).flatMap((name) => {
+      try {
+        const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
+        if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
+        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; start?: string; bridge?: string };
+        return config.appDir && config.start ? [{ pid: Number(name), bridge: config.bridge, configPath: argv.at(-1)! }] : [];
+      } catch { return []; }
+    });
+    if (!appRelays.length) throw new Error("adversarial fixture did not find its app relay");
+    if (new Set(appRelays.map((relay) => relay.configPath)).size !== 1) throw new Error("adversarial fixture found more than one app relay");
+    const target = appRelays[0]!;
+    if (selected.breakBrowserAfterObservation === "app") for (const relay of appRelays) process.kill(relay.pid, "SIGKILL");
+    else {
+      if (!target.bridge) throw new Error("adversarial fixture found no bridge path");
+      unlinkSync(target.bridge);
+    }
+    faultInjected = selected.breakBrowserAfterObservation;
+  }
   return queues[role].shift();
 });
 routeControllerToFake(server.baseUrl);
@@ -660,6 +808,8 @@ const read = (file: string) => (ws && existsSync(join(ws, file)) ? readFileSync(
 const result = {
   state,
   events,
+  faultInjection: { expected: selected.breakBrowserAfterObservation ?? null, actual: faultInjected ?? null, observationsConfirmed },
+  operatorEvidenceRemoved: scopeDropped,
   report: readFileSync(reportPath, "utf8"),
   remoteBranches,
   remoteBranchFiles: state.pushed && state.workspace ? sh(remote, "ls-tree", "--name-only", state.workspace.branch).split("\n") : [],

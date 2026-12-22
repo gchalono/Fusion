@@ -147,6 +147,23 @@ describe.skipIf(host.kind === "none")(`behavioral observation in the OS sandbox 
     expect(await verdict("2*x", DOUBLE, { secret: "policy", replay: {} })).toMatchObject({ accepted: false, reason: "missing post-freeze behavioral challenge" });
   });
 
+  /*
+  FNXC:AutonomousRunVerification 2026-12-22-09:25:
+  PR #45 resume audit: an approving reviewer must never stand in for missing mandatory operator evidence.
+  A correct candidate is refused when the operator checks were removed after planning, or when they no longer map to the criteria the review approved; the identical candidate with intact checks is accepted (positive control).
+  */
+  it("refuses a correct candidate when operator checks are missing or no longer map to the approved criteria, and accepts it with intact checks", async () => {
+    const removed = (baseCommit: string): SourceScope => ({ ...scopeWith(DOUBLE, baseCommit), checks: [] });
+    const renamed = (baseCommit: string): SourceScope => {
+      const scope = scopeWith(DOUBLE, baseCommit);
+      scope.checks![0]!.criterion = "double any integer, revised";
+      return scope;
+    };
+    expect(await verdict("2*x", DOUBLE, challenge(), removed)).toMatchObject({ accepted: false, reason: "missing or ambiguous behavioral criteria", counterexample: undefined });
+    expect(await verdict("2*x", DOUBLE, challenge(), renamed)).toMatchObject({ accepted: false, reason: "unmapped or changed behavioral criterion", counterexample: undefined });
+    expect(await verdict("2*x", DOUBLE, challenge())).toMatchObject({ accepted: true });
+  });
+
   it("binds the evidence to the challenge without disclosing the secret", async () => {
     const r = await verdict("2*x", DOUBLE, challenge([["7"]]));
     expect(r.accepted).toBe(true);

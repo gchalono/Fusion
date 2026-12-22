@@ -130,7 +130,7 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
   const writable = clean(spec.writable);
   for (const path of [...spec.writable, ...(spec.readOnly ?? []), spec.cwd]) {
     if (!isAbsolute(path) || real(path) !== path || /[\r\n]/.test(path) || path === "/" || /^\/(usr|bin|lib64?|dev|proc|etc|sys)(\/|$)/.test(path)) {
-      throw new Error("sandbox: unsafe or redirected mount point");
+      throw new Error(`sandbox: unsafe or redirected mount point ${JSON.stringify(path)}`);
     }
   }
   if (spec.venv && ![...writable, ...(spec.readOnly ?? [])].includes(spec.venv)) throw new Error("sandbox: venv must be an explicit mount");

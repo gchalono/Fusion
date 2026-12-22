@@ -4,9 +4,11 @@
  * pricing and exact UTF-8 body are fixed before sending. No SDK retries, plugin fallback or payload hooks.
  */
 import type { BudgetGuard, SettleUsage } from "./budget.js";
+import { recordedCompletion } from "./recorded-provider.js";
 import type { ModelRef } from "./agents.js";
 import { REFUSAL_LATCH } from "./provider-errors.js";
 import { authorizedModelIdentity } from "./model-authorization.js";
+import type { ExchangeRecorder } from "./exchange-recorder.js";
 
 const endpoint = "https://api.openai.com/v1/chat/completions";
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -65,12 +67,18 @@ function validateToolCalls(value: unknown): asserts value is ToolCall[] {
   }
 }
 
-export function controllerTransport(model: ModelRef, guard: BudgetGuard, record: (usage: SettleUsage | undefined, cost: number) => void) {
+/**
+ * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+ * `recorder` (fn run --record-exchanges) receives only the exact request body and the exact response body, before validation, so an invalid response replays to the same rejection.
+ * It never sees headers or the key. A non-2xx response or an unparseable body is recorded as a failure (status and digest only).
+ */
+export function controllerTransport(model: ModelRef, guard: BudgetGuard, record: (usage: SettleUsage | undefined, cost: number) => void, recorder?: ExchangeRecorder) {
   const identity = authorizedModelIdentity(model);
   const id = model.modelId;
-  if (model.provider !== "openai" || !id || guard.options.authorizedModel !== identity) throw new Error("unsupported or unpriced provider transport");
+  if (!["openai", "replay"].includes(model.provider) || !id || guard.options.authorizedModel !== identity) throw new Error("unsupported or unpriced provider transport");
+  if (recorder && recorder.model !== id) throw new Error(`--record-exchanges records one model per file; this run also uses ${JSON.stringify(id)}`);
   const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new Error("the controller requires an explicit OpenAI API key");
+  if (model.provider === "openai" && !key) throw new Error("the controller requires an explicit OpenAI API key");
   return async (messages: Message[], signal: AbortSignal, purpose: "turn" | "summary", thinking?: string): Promise<Message> => {
     signal.throwIfAborted();
     const { payload, reservationId } = guard.guardRequest({
@@ -82,12 +90,37 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
     try {
       const body = JSON.stringify(payload);
       guard.takeDispatch(reservationId, identity, body);
-      const response = await fetch(endpoint, {
-        method: "POST", redirect: "error", signal, body,
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
-      });
-      if (!response.ok) throw new Error(String(response.status) + ": " + (await response.text()).slice(0, 2000));
-      const data = await response.json() as Completion;
+      // Replay never obtains a network client, even when an API key is present.
+      // All following production response, usage and tool validation is shared.
+      let data: Completion;
+      if (model.provider === "replay") {
+        signal.throwIfAborted();
+        data = recordedCompletion(id, body) as Completion;
+        recorder?.exchange(body, 200, JSON.stringify(data), data);
+      } else {
+        let response: Response;
+        try {
+          response = await fetch(endpoint, {
+            method: "POST", redirect: "error", signal, body,
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+          });
+        } catch (error) {
+          recorder?.failure(body, null);
+          throw error;
+        }
+        const text = await response.text();
+        if (!response.ok) {
+          recorder?.failure(body, response.status, text);
+          throw new Error(String(response.status) + ": " + text.slice(0, 2000));
+        }
+        try {
+          data = JSON.parse(text) as Completion;
+        } catch (error) {
+          recorder?.failure(body, response.status, text);
+          throw error;
+        }
+        recorder?.exchange(body, response.status, text, data);
+      }
       if (!data || typeof data !== "object" || data.model !== id) throw new Error(modelMismatch(data, id));
       usage = usageOf(data);
       if (!usage) throw new Error("missing or invalid provider usage");

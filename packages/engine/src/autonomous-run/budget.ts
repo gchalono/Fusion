@@ -1,7 +1,11 @@
 /**
  * FNXC:AutonomousRunBudget 2026-12-20-22:05:
  * Application-level inference spending guard for `fn run` (operator requirement: never exceed an authorized dollar ceiling, accounting for requests still in flight).
- * - Every model request is intercepted before transport (Pi `agent.onPayload`). It reserves its worst case: estimated input tokens (request bytes / 3, deliberately high) at the input rate plus the capped `max_output_tokens` at the output rate. If committed + pending + this reservation would exceed the limit, the request is refused and never sent.
+ * - Every model request is intercepted before transport (Pi `agent.onPayload`). It reserves its worst case: input tokens bounded by the UTF-8 byte length of the serialized request at the input rate plus the capped `max_output_tokens` at the output rate. If committed + pending + this reservation would exceed the limit, the request is refused and never sent.
+ *
+ * FNXC:AutonomousRunBudget 2026-12-22-19:40:
+ * Operator M1 directive: keep conservative pre-request input and output reservations and replace the bytes/3 input estimate with a more conservative bound.
+ * Input tokens are bounded by request UTF-8 bytes (byte-level BPE tokenizers emit at most one token per byte), so every path now reserves the full byte count. Pre-dispatch refusal is unchanged.
  * - When the provider reports usage, the reservation is replaced by the actual cost at the configured prices. A request that ends without usage (error/abort) keeps its full reservation as spent, because the provider may still bill it.
  * - The output cap is written into the payload, so the reservation is a real upper bound on output (including reasoning tokens).
  * - A cumulative ledger file lets several runs (retries) share one authorization; it is rewritten on every change so a crash still leaves the spend recorded.
@@ -543,9 +547,12 @@ export class BudgetGuard {
     return { input, cached: cached * scale, cacheWrite: cacheWrite * scale, output };
   }
 
-  /** Conservative token estimate: real tokenizers average ~4 bytes/token for code and English. */
+  /**
+   * FNXC:AutonomousRunBudget 2026-12-22-19:40:
+   * Upper bound on input tokens: the UTF-8 byte length of the serialized request (at most one token per byte), replacing the former bytes/3 average that was not a proven bound.
+   */
   static estimateInputTokens(payload: unknown): number {
-    return Math.ceil(Buffer.byteLength(JSON.stringify(payload) ?? "", "utf8") / 3);
+    return Buffer.byteLength(JSON.stringify(payload) ?? "", "utf8");
   }
 
   /** Reserve worst-case cost for one request, or refuse it. */
@@ -685,7 +692,7 @@ export class BudgetGuard {
       }
     }
     const body = JSON.stringify(capped);
-    const reservation = this.reserve(this.options.authorizedModel ? Buffer.byteLength(body) : BudgetGuard.estimateInputTokens(capped), cap);
+    const reservation = this.reserve(Buffer.byteLength(body, "utf8"), cap);
     reservation.modelIdentity = modelIdentity;
     reservation.pricingIdentity = this.pricingIdentity;
     reservation.requestIdentity = createHash("sha256").update(JSON.stringify(capped)).digest("hex");

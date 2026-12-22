@@ -1,10 +1,12 @@
 /**
  * FNXC:AutonomousRunBrowser 2026-12-22-03:56:
- * D-G acceptance in the real OS sandbox: the planner's app server and the review browser run inside one sandboxed session.
+ * D-G acceptance in the real OS sandbox: the planner's app server and the review browser run sandboxed, never on the host.
  * - the server cannot read a host marker outside its mounts and cannot write to the review copy or the run directory;
  * - the browser cannot reach an HTTP server the test starts on the host's loopback, but reaches the app inside the session;
  * - after a round, and after an early failure, no process of the session and no cgroup it created remain;
  * - without a verified sandbox, or without Chromium, the session is refused before anything starts.
+ * FNXC:AutonomousRunBrowser 2026-12-22-06:11:
+ * Since the evidence-integrity remediation the app and the browser run in two sandboxes joined by the controller's forward; the cleanup checks cover both.
  * Skipped where the host has no verified sandbox with a cgroup delegation, no Chromium or no agent-browser binary.
  */
 import { createServer, type Server } from "node:http";
@@ -45,14 +47,59 @@ function processesIn(ns: string): number[] {
 
 /** Start-command prefix that prints the session's own cgroup and PID namespace, so leftovers are attributed to this session only. */
 const IDENTIFY = "cat /proc/self/cgroup; readlink /proc/self/ns/pid";
-function identity(output: string): { group: string; ns: string } {
-  const group = /\b(w-\d+-[0-9a-f]{12})\b/.exec(output)?.[1];
+function identity(output: string): { group?: string; ns: string } {
+  // cgroup v2 namespaces present 0::/ to the worker, not the host's worker
+  // group. Correlate host PIDs in the actual PID namespace to live host-side
+  // cgroup.procs entries. The isolated process cannot forge this observation.
   const ns = /pid:\[\d+\]/.exec(output)?.[0];
-  expect(group, output).toBeDefined();
   expect(ns, output).toBeDefined();
-  return { group: group!, ns: ns! };
+  const pids = new Set(processesIn(ns!));
+  const groups = workerGroups().filter(dir => /\/w-\d+-[0-9a-f]{12}$/.test(dir));
+  const group = groups.map(dir => {
+    let members = "";
+    try { members = readFileSync(join(dir, "cgroup.procs"), "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return { dir, matches: members.split(/\s+/).some(pid => pids.has(Number(pid))) };
+  }).find(item => item.matches)?.dir.split("/").at(-1);
+  return { group, ns: ns! };
 }
 const groupsNamed = (group: string) => workerGroups().filter((dir) => dir.endsWith(`/${group}`));
+
+/** A sandboxed PID 1 has exited, but Chrome children may briefly remain
+ * visible as host zombies while the kernel's ancestor reaps them. Require
+ * every namespace PID to disappear within a strict bounded teardown window;
+ * do not classify zombies as a passing exception or suppress cgroup checks.
+ */
+async function requireNamespaceReaped(ns: string): Promise<void> {
+  const deadline = Date.now() + 3000;
+  while (processesIn(ns).length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  expect(processesIn(ns)).toEqual([]);
+}
+
+/** Relay config (from the host command line) of a relay process. */
+function relayConfig(pid: number): Record<string, unknown> | undefined {
+  try {
+    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+    return argv.some((a) => a.endsWith("/relay.py")) ? JSON.parse(readFileSync(argv[argv.length - 1]!, "utf8")) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The browser sandbox joined to the app sandbox in PID namespace `ns` (by their shared forward socket): its PID namespace and per-command cgroup. */
+function browserPeer(ns: string): { group: string; ns: string } {
+  const bridge = processesIn(ns).map(relayConfig).find(Boolean)?.bridge;
+  expect(bridge).toBeDefined();
+  const pid = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map(Number).find((p) => { const c = relayConfig(p); return Boolean(c?.agentBrowser) && c?.bridge === bridge; });
+  expect(pid).toBeDefined();
+  const group = /\b(w-\d+-[0-9a-f]{12})\b/.exec(readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1];
+  expect(group).toBeDefined();
+  return { group: group!, ns: readlinkSync(`/proc/${pid}/ns/pid`) };
+}
 
 describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${host.limits ? `, cgroup v${host.limits.version}` : ""})`, () => {
   const session = async (start: string, extra: { appDir?: string; runDir?: string } = {}): Promise<{ box: BrowserSandbox; appDir: string; runDir: string }> => {
@@ -108,21 +155,32 @@ describe.skipIf(!ready)(`sandboxed browser-review session (host: ${host.kind}${h
     const started = await box.startApp(30_000);
     expect((await box.agentBrowser(["--session", "t", "open", started.url])).exit).toBe(0);
     const { group, ns } = identity(started.output);
-    expect(groupsNamed(group).length).toBeGreaterThan(0);
+    expect(group, started.output).toBeDefined();
+    expect(groupsNamed(group!).length).toBeGreaterThan(0);
+    const browser = browserPeer(ns);
+    expect(browser.ns).not.toBe(ns);
+    expect(groupsNamed(browser.group).length).toBeGreaterThan(0);
     expect(processesIn(ns).length).toBeGreaterThan(2);
+    expect(processesIn(browser.ns).length).toBeGreaterThan(2);
     await box.stop();
-    expect(processesIn(ns)).toEqual([]);
-    expect(groupsNamed(group)).toEqual([]);
+    await requireNamespaceReaped(ns);
+    expect(groupsNamed(group!)).toEqual([]);
+    await requireNamespaceReaped(browser.ns);
+    expect(groupsNamed(browser.group)).toEqual([]);
   });
 
   it("leaves no process and no cgroup behind after an early failure", async () => {
     const { box } = await session(`${IDENTIFY}; sleep 1000 & echo STARTING; exit 3`);
     const failure = await box.startApp(30_000).then(() => "", (error: Error) => error.message);
     expect(failure).toMatch(/the start command exited[\s\S]*STARTING/);
-    const { group, ns } = identity(failure);
+    const { ns } = identity(failure);
+    const browser = browserPeer(ns);
     await box.stop();
-    expect(processesIn(ns)).toEqual([]);
-    expect(groupsNamed(group)).toEqual([]);
+    await requireNamespaceReaped(ns);
+    await requireNamespaceReaped(browser.ns);
+    // The early-exiting sandbox may already have removed its cgroup before
+    // its error is observed. Demand no orphaned worker group (app or browser) on the host.
+    expect(workerGroups().filter(dir => /\/w-\d+-[0-9a-f]{12}$/.test(dir))).toEqual([]);
   });
 
   it("refuses without a verified sandbox and without Chromium before starting anything", async () => {
