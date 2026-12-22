@@ -91,10 +91,10 @@ interface Scenario {
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
 const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
-const webPlan = (): FakeTurn => ({
+const webPlan = (extraCriterion = false): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
-    acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
+    acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message", ...(extraCriterion ? ["An additional controller-observed proof is required"] : [])],
     verifyCommand: "test -f index.html", installCommand: null, differential: null,
     frontend: { start: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/index.html", criteria: [1] },
   }) + "\n```",
@@ -123,10 +123,10 @@ const browse = (): FakeTurn => worker([
 ].join(" && "));
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
 /** Approving review of the web plan; `count` is how many plan criteria it answers (the trailing frontend criterion exists only with browser review). */
-const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
+const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION, standard = WEB_FRONTEND_CRITERION): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
-    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
+    criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === standard) ? { browser: BROWSER_CITED } : {}) })),
     issues: [],
   }) + "\n```",
 });
@@ -316,6 +316,56 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3 },
+  },
+  // Trusted evidence must be replayed after a scripted browser approval.
+  // A second planner criterion without a corresponding operator check cannot
+  // be authorized by an otherwise clean browser screenshot.
+  "browser-trust-missing": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan(true)],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true, WEB_FRONTEND_CRITERION + 1, WEB_FRONTEND_CRITERION + 1)],
+    },
+    scopeFor: pageScope,
+    options: { maxReviewRounds: 1, push: true },
+  },
+  // The operator requires a token the candidate does not contain. The reviewer
+  // observes a functioning form but cannot override failed controller evidence.
+  "browser-trust-failed": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => {
+      const scope = pageScope(baseCommit, baseFiles, task);
+      scope.checks[0]!.cases.push({ argv: ["REQUIRED_BY_OPERATOR"], before: "no\n", expected: "yes\n" });
+      scope.checks[0]!.property.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'REQUIRED_BY_OPERATOR') else 'no')\n";
+      return scope;
+    },
+    options: { maxReviewRounds: 1, push: true },
+  },
+  // The candidate-triggered operator observation exits nonzero. It is
+  // inconclusive evidence, never a success even if the reviewer approves.
+  "browser-trust-inconclusive": {
+    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n" },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => {
+      const scope = pageScope(baseCommit, baseFiles, task);
+      scope.checks[0]!.cases.push({ argv: ["RAISE_ON_CANDIDATE"], before: "no\n", expected: "yes\n" });
+      scope.checks[0]!.property.reference = "import sys\nprint('yes' if sys.argv[1] in ('<form', '>Subtract</button>', 'RAISE_ON_CANDIDATE') else 'no')\n";
+      return scope;
+    },
+    options: { maxReviewRounds: 1, push: true },
   },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
   "browser-review-off": {
