@@ -147,7 +147,9 @@ jobs:
           print(json.dumps({"suite":sys.argv[3],"passed":n["passed"],"failed":n["failed"],"skipped":skipped,"vitestExit":rc,"ok":ok}))
           if not ok:
               for a in cases:
-                  if a.get("status")!="passed": print("  NOT PASSED:", a.get("status"), a.get("fullName"))
+                  if a.get("status")!="passed":
+                      print("  NOT PASSED:", a.get("status"), a.get("fullName"))
+                      for m in a.get("failureMessages") or []: print("    " + m[:3000].replace("\n", "\n    "))
               sys.exit(1)
           PY
           }
