@@ -39,10 +39,10 @@ function makeRemote(seed: Record<string, string> | null): string {
 const plan = (verifyCommand: string | null, differential: unknown = null) => ({
   text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
+// The coder prompt carries the plan while the planner prompt does not: a long plan step makes the first coder request's byte-sized reservation measurably larger than the planner's, so one prior spend can admit the planner and refuse the coder.
+const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); return { text: p.text.replace("Add tests", `Add tests covering ${Array.from({ length: 400 }, (_, i) => `case ${i}`).join(", ")}`) }; };
 // Planner-authored behavioral differential: add() must keep its original results.
 const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
-// Installs a dependency module into the active (run) venv's site-packages, standing in for pip install -r requirements.txt.
-const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
 // Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
@@ -75,6 +75,8 @@ interface Scenario {
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   /** Overrides the default calculator scope (calcScope over the seed). */
   scope?: AutonomousRunOptions["sourceScope"];
+  /** Builds the operator scope for a non-calculator seed once its base commit exists. */
+  scopeFor?: (baseCommit: string, baseFiles: string[], task: string) => NonNullable<AutonomousRunOptions["sourceScope"]>;
   resume?: { decision: unknown; scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
 }
 
@@ -92,6 +94,16 @@ const webPlan = (): FakeTurn => ({
 const PAGE = (extra: string) => `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Subtract</title></head><body>
 <form id="f"><input id="a" aria-label="a"><input id="b" aria-label="b"><button>Subtract</button></form><p id="out"></p>${extra}
 <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); const a = Number(document.getElementById("a").value), b = Number(document.getElementById("b").value); document.getElementById("out").textContent = Number.isNaN(a) || Number.isNaN(b) ? "Please enter numbers" : String(a - b); });</script></body></html>`;
+// Operator-trusted check for the page scenarios: does index.html contain the given text?
+const PAGE_CHECK = "import os, sys\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n";
+const pageScope = (baseCommit: string, baseFiles: string[], task: string) => ({
+  task, baseCommit, baseFiles: [...baseFiles].sort(), changes: { "index.html": "A" as const },
+  checks: [{
+    criterion: "index.html has a Subtract form", entry: "page_check.py",
+    cases: [{ argv: ["<form"], before: "no\n", expected: "yes\n" }, { argv: [">Subtract</button>"], before: "no\n", expected: "yes\n" }, { argv: ["NOT_ON_THE_PAGE"], before: "no\n", expected: "no\n" }],
+    property: { reference: "print('no')\n", args: [{ oneOf: Array.from({ length: 64 }, (_, i) => `absent-token-${i}`) }], count: 8 },
+  }],
+});
 // Broken: throws at load and is 900px wide, so it scrolls sideways on phones.
 const PAGE_BROKEN = PAGE(`<div style="width:900px">banner</div><script>setTimeout(() => { throw new Error("PAGE_BOOM"); }, 0);</script>`);
 const PAGE_FIXED = PAGE("");
@@ -161,6 +173,24 @@ const scenarios: Record<string, Scenario> = {
     options: { budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000 } },
   },
   // Empty remote (fresh GitHub repo); coder forgets the status line once (premature-stop nudge).
+  // A coder that stops once without a status line is nudged; the base has no tests and the planner names no verify command, so the controller detects the tests the coder created.
+  nudge: {
+    seed: Object.fromEntries(Object.entries(SEED).filter(([path]) => path !== "test_calc.py")),
+    scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), changes: { "calc.py": "M", "test_calc.py": "A", "README.md": "A" } }),
+    task: TASK,
+    scripts: {
+      planner: [plan(null)],
+      coder: [
+        writeFile("calc.py", CALC_FIXED),
+        writeFile("test_calc.py", TEST),
+        writeFile("README.md", "# Calculator\n\n```python\nfrom calc import subtract\nsubtract(5, 3)  # 2\n```\n"),
+        say("Implemented subtract."),
+        say("All done.\nSTATUS: DONE"),
+      ],
+      reviewer: [verdict("approve")],
+    },
+    options: { push: true },
+  },
   "empty-remote": {
     seed: null,
     task: "Create a tiny Python module greet.py with greet(name) returning 'Hello, <name>!' and unit tests.",
@@ -190,15 +220,16 @@ const scenarios: Record<string, Scenario> = {
     options: { repoMap: false },
   },
   // Spending guard: the run's earlier recorded spend leaves room for the planner's request but, after it, less than one worst-case coder reservation, so the coder request must be refused before transport.
+  // FNXC:AutonomousRunBudget 2026-12-22-01:32: the controller transport reserves body bytes as input tokens; measured bodies are ~4.6 KB (planner) and ~8.4 KB (first coder, long plan), i.e. reservations ~$0.00096 and ~$0.00134 at the 1000-token cap, so $0.0011 remaining admits only the planner.
   budget: {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v")],
+      planner: [longPlan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), say("STATUS: DONE")],
       reviewer: [],
     },
-    priorSpendUsd: 0.01065,
+    priorSpendUsd: 0.0104,
     options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
@@ -206,34 +237,32 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v")],
+      planner: [longPlan("python3 -m unittest discover -v")],
       // The first coder request is refused before it is sent, so no coder turn is scripted.
       coder: [],
       reviewer: [],
     },
-    priorSpendUsd: 0.04915,
+    priorSpendUsd: 0.0489,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
-  // A context-overflow error whose recovery compaction the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
-  // Six large tool outputs give Pi history to summarize. The run's earlier recorded spend ($0.04288, plus the planner's default $0.00002) is set so the overflowing coder request (~$0.0061 reserved: ~36.6k estimated input tokens plus the 3000-token output cap) still fits, then keeps its full reservation, leaving about $0.0009 against the ~$0.0018 summary reservation, so the recovery summary is refused before it is sent. The tolerance is the summary reservation, dominated by maxOutputTokensPerCall: if the overflow payload drifts by more than about ±$0.0009 (~9k tokens), requestCount or the failure reason changes and the test fails loudly.
+  // A context compaction whose summary the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
+  // FNXC:AutonomousRunBudget 2026-12-22-01:42: the controller compacts at the start of a prompt once the history passes 128 KB (no overflow recovery since Pi was removed). Two quote-heavy tool outputs (~160 KB turn bodies; each extra JSON layer doubles every quote) make the summary body ~314 KB, so its byte-sized reservation (measured $0.0407 at the 3000-token cap) is about twice the last turn's (~$0.018). The prior spend leaves $0.0329 at the repair prompt: every coder turn fits, the summary is refused before it is sent.
   "budget-overflow-compaction": {
     seed: SEED,
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [
-        worker("python3 -c \"print(chr(10).join(['a' * 30] * 1400))\""),
-        worker("python3 -c \"print(chr(10).join(['b' * 30] * 1400))\""),
-        worker("python3 -c \"print(chr(10).join(['c' * 30] * 1400))\""),
-        worker("python3 -c \"print(chr(10).join(['d' * 30] * 1400))\""),
-        worker("python3 -c \"print(chr(10).join(['e' * 30] * 1400))\""),
-        worker("python3 -c \"print(chr(10).join(['f' * 30] * 1400))\""),
-        { httpError: { status: 400, message: "Your input exceeds the context window of this model" } },
+        worker("python3 -c \"print(chr(10).join([chr(34) * 30] * 1000))\""),
+        worker("python3 -c \"print(chr(10).join([chr(39) + chr(34) * 29] * 1000))\""),
+        writeFile("calc.py", CALC_BUGGY),
+        writeFile("test_calc.py", TEST),
+        say("STATUS: DONE"),
       ],
       summarizer: [],
       reviewer: [],
     },
-    priorSpendUsd: 0.04288,
+    priorSpendUsd: 0.017,
     options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 3000 }, push: true },
   },
   // Stalled review (1 -> 1 finding at the round limit) earns one redesign round; coder and probing reviewer both read the unmodified base checkout.
@@ -254,7 +283,7 @@ const scenarios: Record<string, Scenario> = {
         say("Redesigned.\nSTATUS: DONE"),
       ],
       reviewer: [
-        worker("grep -c subtract ../base/calc.py || echo BASE_HAS_NO_$((1))SUBTRACT"),
+        worker("test -r ../base/calc.py && ! grep -q subtract ../base/calc.py && echo BASE_HAS_NO_$((1))SUBTRACT"),
         verdict("revise", ["README.md does not document subtract usage"]),
         verdict("revise", ["README.md still lacks subtract usage"]),
         verdict("approve"),
@@ -277,13 +306,14 @@ const scenarios: Record<string, Scenario> = {
   },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
   "browser-review-off": {
-    seed: { "README.md": "# Site\n" },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
       reviewer: [webVerdict(false)],
     },
+    scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },
   },
   // Tests pass but add() regressed: the controller's differential check catches it and the counterexample drives a repair.
@@ -305,17 +335,6 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { push: true, reviewMode: "static" },
   },
-  // Planner spec with a typo always raises (vacuous): one correction turn, the planner withdraws it, checking is disabled visibly.
-  "differential-vacuous": {
-    seed: SEED,
-    task: TASK,
-    scripts: {
-      planner: [plan("python3 -m unittest discover -v", { ...ADD_DIFFERENTIAL, call: "calc.addd(a, b)" }), say("```json\nnull\n```")],
-      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "subtract(5, 3) == 2\n"), say("STATUS: DONE")],
-      reviewer: [verdict("approve")],
-    },
-    options: { reviewMode: "static" },
-  },
   // An operator spec that cannot run is a run failure, never silently dropped.
   "differential-operator-invalid": {
     seed: SEED,
@@ -334,74 +353,12 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { differential: false, reviewMode: "static" },
   },
-  // The coder edits the controller's private base checkout: the comparison refuses to run.
-  "differential-tamper": {
-    seed: SEED,
-    task: TASK,
-    scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
-      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), worker("mkdir -p ../differential/base/__pycache__ && echo planted > ../differential/base/__pycache__/calc.cpython-313.pyc"), say("STATUS: DONE")],
-      reviewer: [],
-    },
-    options: { reviewMode: "static" },
-  },
-  // The coder never fixes the regression: the run fails once repairs are exhausted, without pushing.
-  "differential-exhausted": {
-    seed: SEED,
-    task: TASK,
-    scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
-      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("It is fine.\nSTATUS: DONE")],
-      reviewer: [],
-    },
-    options: { maxRepairIterations: 1, push: true, reviewMode: "static" },
-  },
-  // The project imports a dependency that only the install command provides (into the run venv): the self-check must run after installing.
-  "differential-deps": {
-    seed: { "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n", "test_calc.py": SEED["test_calc.py"] },
-    task: TASK,
-    scripts: {
-      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
-      coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
-      reviewer: [verdict("approve")],
-    },
-    options: { reviewMode: "static" },
-  },
-  // Coder claims a conflict; tests pass but the differential differs; the reviewer confirms it -> tradeoff_required (not pushed).
-  // Resumed with decision A plus an operator-permitted differential rule: a fresh coder accepts the preserved candidate, review approves, push.
-  tradeoff: {
-    seed: SEED,
-    task: TASK,
-    scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
-      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict()],
-      reviewer: [assess(true)],
-    },
-    options: { push: true, reviewMode: "static" },
-    resume: {
-      decision: { choice: "A", note: "OPERATOR_NOTE accept the sign rule", permitted: [{ id: "operator-sign-rule", reason: "operator decision A", when: "a < 0" }] },
-      scripts: { planner: [], coder: [say("The tree already implements A.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
-      // A conflicting --thinking on resume is reported and ignored: the run keeps its original (fixed, default) policy.
-      options: { push: true, reviewMode: "static", thinkingLevel: "high" },
-    },
-  },
-  // The reviewer approves (refuting the claim) while the controller's differential still fails: the approval becomes a revision, then the fix is approved.
-  "tradeoff-approve-override": {
-    seed: SEED,
-    task: TASK,
-    scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
-      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
-      reviewer: [assess(false, "approve"), verdict("approve")],
-    },
-    options: { push: true, reviewMode: "static", maxReviewRounds: 2 },
-  },
   // The conflict is confirmed but criterion 2 is also unmet: the coder must fix that first, then the re-raised conflict pauses the run.
   "tradeoff-other-defects": {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict(), writeFile("README.md", "# Calculator\n\nsubtract(5, 3) == 2\n"), claimConflict()],
       reviewer: [assess(true, "revise", [2]), assess(true)],
     },
@@ -434,7 +391,7 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_REGRESSED), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
       reviewer: [assess(false), verdict("approve")],
     },
@@ -467,7 +424,7 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED,
     task: TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
       reviewer: [assess(false), verdict("approve")],
     },
@@ -511,7 +468,9 @@ const server = await startFakeOpenAIServer((request) => {
 routeControllerToFake(server.baseUrl);
 // The operator scope binds the run to the seeded base commit and its exact files.
 const baseCommit = selected.seed ? sh(remote, "rev-parse", "main") : "";
-const sourceScope = selected.scope ?? (selected.seed && baseCommit ? calcScope(baseCommit, Object.keys(selected.seed), selected.task) : undefined);
+const sourceScope = selected.scope ?? (selected.seed && baseCommit
+  ? (selected.scopeFor ?? calcScope)(baseCommit, Object.keys(selected.seed), selected.task)
+  : undefined);
 
 const events: string[] = [];
 const common = {
@@ -580,14 +539,21 @@ const result = {
   files: { "calc.py": read("calc.py"), "README.md": read("README.md"), "greet.py": read("greet.py") },
   candidatePatchExists: existsSync(join(state.runDir, "candidate.patch")),
   leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length, ...(selected.scripts.summarizer ? { summarizer: queues.summarizer.length } : {}) },
-  coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("was compacted into a summary")),
+  // Per coder request: does it carry the controller's history summary, and does it still state the assignment?
+  coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("## Progress")),
+  coderKeptAssignment: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes(selected.task)),
   roleSequence: seen,
   requestCount: server.requests.length,
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
   pythonEnv: state.pythonEnv ?? null,
   verifyLog: existsSync(join(state.runDir, "verify-1.log")) ? readFileSync(join(state.runDir, "verify-1.log"), "utf8") : "",
   virtualEnvAfterRun: process.env.VIRTUAL_ENV ?? null,
-  reviewerProbeOutput: events.filter((e: string) => e.startsWith("agent-tool:") && e.includes("PROBE_MARKER")).length,
+  // Distinct reviewer probe calls (PROBE_MARKER) whose worker result came back with exit 0; controller tool events name only the tool, so the transcript is the evidence.
+  reviewerProbeOutput: new Set(server.requests.filter((r) => roleOf(r) === "reviewer").flatMap((r) => {
+    const messages = r.messages as Array<{ role: string; content?: string; tool_call_id?: string; tool_calls?: Array<{ id: string; function: { arguments: string } }> }>;
+    const calls = new Set(messages.flatMap((m) => (m.tool_calls ?? []).filter((c) => c.function.arguments.includes("PROBE_MARKER")).map((c) => c.id)));
+    return messages.filter((m) => m.role === "tool" && calls.has(m.tool_call_id ?? "") && (JSON.parse(m.content ?? "{}") as { exit?: number }).exit === 0).map((m) => m.tool_call_id);
+  })).size,
   reviewerSawCriteria: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("Acceptance criteria:")),
   reviewerSawPriorFinding: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify(r.messages).includes("README.md does not document subtract usage")),
   coderSawRedesign: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("NOT converging")),

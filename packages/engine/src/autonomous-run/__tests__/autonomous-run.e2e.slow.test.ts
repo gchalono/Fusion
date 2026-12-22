@@ -10,10 +10,14 @@ import { scenarioRunner } from "./fixtures/run-scenario.js";
 const { runScenario } = scenarioRunner();
 
 describe("fn run offline end-to-end (scripted model, real runtime)", () => {
-  it("continues truncated output, repairs failing verification, addresses review, commits and pushes", () => {
+  /*
+   * FNXC:AutonomousRunScenarios 2026-12-22-01:25:
+   * The controller transport replaced Pi sessions: a truncated response is an incomplete provider response (a turn error), never continued, so the truncation-continuation assertion was deleted with that runtime.
+   * The operator scope's trusted entry point (subtract_cli.py) is a base file, so it is part of every pushed tree.
+   */
+  it("repairs failing verification, addresses review, commits and pushes", () => {
     const r = runScenario("happy");
     expect(r.state.outcome).toBe("success");
-    expect(r.events.some((e: string) => e.startsWith("agent-continuation:"))).toBe(true);
     expect(r.state.verifications.map((v: any) => v.passed)).toEqual([false, true, true]);
     expect(r.state.reviews.map((v: any) => v.verdict)).toEqual(["revise", "approve"]);
     // Fresh reviewer each round, but the follow-up round is told what the first round asked for.
@@ -29,7 +33,7 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.files["calc.py"]).toContain("return a - b");
     expect(r.files["README.md"]).toContain("subtract");
     expect(r.remoteBranches).toContain(r.state.workspace.branch);
-    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "test_calc.py"]);
+    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "subtract_cli.py", "test_calc.py"]);
     // The pushed commit identifies the run, task and engine in machine-readable trailers that match provenance.json.
     const attempt = r.provenance.attempts[0];
     expect(r.remoteCommitTrailers).toContain(`Fusion-Run-ID: ${r.state.runId}\n`);
@@ -53,12 +57,14 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     const r = runScenario("compaction");
     expect(r.state.outcome).toBe("success");
     expect(r.state.compactions).toEqual({ coder: 1 });
-    expect(r.events.some((e: string) => e.startsWith("agent-compaction:context compacted (threshold)"))).toBe(true);
+    // The controller summarizes the history through the same priced transport once it exceeds its size bound, keeping the system prompt and the original assignment.
+    expect(r.events.some((e: string) => e.startsWith("agent-compaction:context compacted by the authorized model"))).toBe(true);
     expect(r.roleSequence).toContain("summarizer");
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0, summarizer: 0 });
-    // Only the coder prompt after the compaction carries the anchor.
+    // Only coder requests after the compaction carry the summary, and every coder request still states the assignment.
     expect(r.coderSawCompactionAnchor.filter(Boolean).length).toBeGreaterThan(0);
     expect(r.coderSawCompactionAnchor[0]).toBe(false);
+    expect(r.coderKeptAssignment.every(Boolean)).toBe(true);
     expect(r.report).toContain("Context compactions: coder 1");
     // The summary request went through the guard like every other request: reserved, capped and settled.
     expect(r.state.budget.reservations).toBe(r.requestCount);
@@ -71,8 +77,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("answers a stalled review with one redesign round and gives coder and reviewer the unmodified base checkout", () => {
     const r = runScenario("stall");
     expect(r.state.outcome).toBe("success");
-    // One scripted finding plus the unmet-criterion issues the criteria contract adds: a flat 3 -> 3 trend.
-    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([3, 3, 0]);
+    // One scripted finding plus one issue per unmet criterion (the scope's behavioral criterion and the two standard criteria): a flat 4 -> 4 trend.
+    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([4, 4, 0]);
     expect(r.events.some((e: string) => e.startsWith("review-grace:") && e.includes("redesign"))).toBe(true);
     expect(r.state.redesignRounds).toBe(1);
     // Only the revision after the stall is a redesign, and it carries every earlier finding.
@@ -82,50 +88,23 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.reviewerSawBase).toBe(true);
     expect(r.reviewerToldOfBase.every(Boolean)).toBe(true);
     // The base checkout lives outside the working tree: never committed or pushed.
-    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "test_calc.py"]);
+    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "subtract_cli.py", "test_calc.py"]);
     expect(r.workspaceStatus).toBe("");
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
-  it("runs the planner's behavioral differential after passing tests and repairs a regression the tests missed", () => {
-    const r = runScenario("differential");
-    expect(r.state.outcome).toBe("success");
-    expect(r.state.differential.source).toBe("planner");
-    expect(r.state.differential.selfCheck.passed).toBe(true);
-    // Unit tests passed both times; the differential failed once (add(-1, 1): 0 -> -2), then passed after the repair.
-    expect(r.state.verifications.map((v: any) => v.passed)).toEqual([true, true]);
-    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
-    expect(r.coderSawCounterexample).toBe(true);
-    // The coder gets a replay snippet for its own checkout, never the controller-private base path.
-    expect(r.coderSawReplaySnippet).toBe(true);
-    expect(r.coderSawPrivateBase).toBe(false);
-    expect(r.reviewerSawDifferential).toBe(true);
-    expect(r.state.plan.acceptanceCriteria.at(-1)).toMatch(/^Behavior preservation/);
-    expect(r.report).toContain("Behavioral differential");
-    expect(r.files["calc.py"]).toContain("return a + b\n");
-  });
-
-  it("asks the planner to fix a vacuous differential spec, then disables checking visibly when it is withdrawn", () => {
-    const r = runScenario("differential-vacuous");
-    expect(r.state.outcome).toBe("success");
-    expect(r.events.some((e: string) => e.startsWith("differential-fix:"))).toBe(true);
-    expect(r.state.differential.disabledReason).toMatch(/withdrew/);
-    expect(r.report).toContain("Disabled: planner withdrew");
-    expect(r.leftover.planner).toBe(0);
-  });
-
-  it("installs dependencies before the differential self-check", () => {
-    const r = runScenario("differential-deps");
-    expect(r.state.differential.selfCheck?.passed).toBe(true);
-    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([true]);
-    expect(r.state.outcome).toBe("success");
-  });
-
-  it("fails the run when an operator differential spec cannot run", () => {
-    const r = runScenario("differential-operator-invalid");
-    expect(r.state.outcome).toBe("failed");
-    expect(r.state.failureReason).toMatch(/operator differential spec unusable/);
-    expect(r.remoteBranches).toEqual(["main"]);
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-22-01:38:
+   * Differential execution is disabled until it has an isolated driver (284a89be2 refuses new and restored unsandboxed drivers), so a planner or operator spec fails the run closed before anything is pushed.
+   * The scenarios that exercised differential repair, vacuous-spec repair, dependency install before the self-check, base tampering, repair exhaustion, the approval override and the permitted-rule decision cycle were deleted with that change; restore them only with an isolated driver.
+   */
+  it("fails closed on a planner or operator differential spec while differential execution has no isolated driver", () => {
+    for (const name of ["differential", "differential-operator-invalid"]) {
+      const r = runScenario(name);
+      expect(r.state.outcome).toBe("failed");
+      expect(r.state.failureReason).toBe("differential execution requires an isolated driver");
+      expect(r.remoteBranches).toEqual(["main"]);
+    }
   });
 
   it("ignores planner specs with differential disabled (baseline comparison)", () => {
@@ -133,60 +112,6 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.outcome).toBe("success");
     expect(r.state.differential).toBeUndefined();
     expect(r.state.differentials ?? []).toEqual([]);
-  });
-
-  it("refuses to compare against a base checkout the coder modified", () => {
-    const r = runScenario("differential-tamper");
-    expect(r.state.outcome).toBe("failed");
-    expect(r.state.failureReason).toMatch(/differential base checkout was modified/);
-  });
-
-  it("fails without pushing when differential repairs are exhausted", () => {
-    const r = runScenario("differential-exhausted");
-    expect(r.state.outcome).toBe("failed");
-    expect(r.state.failureReason).toMatch(/behavioral differential still failing after 1 repair/);
-    expect(r.remoteBranches).toEqual(["main"]);
-    expect(r.candidatePatchExists).toBe(true);
-  });
-
-  it("pauses a confirmed requirement conflict as tradeoff_required, preserves the candidate, and resumes from a validated decision", () => {
-    const r = runScenario("tradeoff");
-    const p = r.paused;
-    expect(p.state.outcome).toBe("tradeoff_required");
-    expect(p.state.interrupt.payload.raisedBy).toBe("coder");
-    expect(p.state.interrupt.payload.confirmation).toContain("CONFIRMED_BY_REVIEWER");
-    expect(p.remoteBranches).toEqual(["main"]);
-    expect(p.candidateCommitInBranch).toBe(true);
-    expect(p.tradeoffMd).toContain("## Conflicting requirements");
-    expect(p.tradeoffMd).toContain("Differential check FAILED");
-    expect(p.tradeoffMd).toContain(`"interruptId":"${p.state.interrupt.id}"`);
-    expect(p.tradeoffMd).toContain(" --push --decision");
-    expect(p.tradeoffMd).toContain("\"permitted\"");
-    expect(p.resumeWithoutDecision).toMatch(/^DecisionError: .*waiting for an operator decision/);
-    expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
-    expect(p.stateUnchangedAfterInvalid).toBe(true);
-    expect(p.uncompilableRule).toMatch(/^DecisionError: .*does not compile/);
-    expect(r.events.some((e: string) => e.startsWith("reasoning-options-ignored:"))).toBe(true);
-    expect(r.state.reasoning.mode).toBe("fixed");
-    // The preserved candidate failed the differential, so keeping it needs permitted rules.
-    expect(p.choiceWithoutRules).toMatch(/^DecisionError: .*needs "permitted" rules/);
-    expect(p.candidateRef).toBe(p.state.interrupt.payload.candidateCommit);
-    expect(r.reviewerAskedToAssess[0]).toBe(true);
-    expect(r.state.outcome).toBe("success");
-    expect(r.state.pushed).toBe(true);
-    expect(r.state.interrupt).toBeUndefined();
-    expect(r.state.decisions.map((d: any) => d.choice)).toEqual(["A"]);
-    expect(r.state.differential.spec.permitted.map((rule: any) => rule.id)).toContain("operator-sign-rule");
-    expect(r.state.differentials.at(-1).passed).toBe(true);
-    expect(r.coderSawDecision).toBe(true);
-    expect(r.reviewerSawOperatorDecision).toBe(true);
-    expect(r.state.task).toContain("OPERATOR_NOTE");
-    expect(r.files["calc.py"]).toContain("a - b");
-    expect(r.report).toContain("## Requirement conflicts and operator decisions");
-    // The preserved "not approved" candidate commit is folded into one final commit before pushing.
-    expect(r.branchCommitsOnRemote).toBe(1);
-    expect(r.branchSubjectsOnRemote[0]).not.toMatch(/pending operator decision/);
-    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
   it("asks for the other findings to be fixed before a confirmed conflict pauses the run", () => {
@@ -253,22 +178,17 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.report).not.toContain("## Reasoning effort");
   });
 
-  it("keeps the no-browser baseline available (--no-browser-review)", () => {
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-22-01:41:
+   * Browser review is disabled until it has an isolated worker, and a plan with a frontend is refused at planning even under --no-browser-review, so the no-browser baseline (a broken page accepted) no longer exists.
+   * The run fails closed before any coder turn or push.
+   */
+  it("refuses a frontend plan while browser review has no isolated worker, even with --no-browser-review", () => {
     const r = runScenario("browser-review-off");
-    expect(r.state.frontend.disabledReason).toBe("--no-browser-review");
-    expect(r.state.plan.acceptanceCriteria.some((c: string) => c.startsWith("Frontend behavior"))).toBe(false);
-    expect(r.state.browserReviews).toBeUndefined();
-    // Without a browser the broken page is accepted: the comparison the feature is measured against.
-    expect(r.state.outcome).toBe("success");
-  });
-
-  it("never lets an approval stand while the controller's differential fails", () => {
-    const r = runScenario("tradeoff-approve-override");
-    expect(r.state.reviews[0].verdict).toBe("revise");
-    expect(r.state.reviews[0].issues.join(" ")).toMatch(/behavioral differential still fails/);
-    expect(r.state.outcome).toBe("success");
-    expect(r.state.differentials.at(-1).passed).toBe(true);
-    expect(r.files["calc.py"]).not.toContain("a - b if");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toBe("browser review disabled pending isolated worker support");
+    expect(r.leftover.coder).toBe(2);
+    expect(r.remoteBranches).toEqual(["main"]);
   });
 
   it("treats a CONFLICT status without a well-formed claim as done", () => {
@@ -288,7 +208,6 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.reasoning.escalations).toMatchObject([{ trigger: "conflict-claim", to: "medium", claimConfirmed: false, firstReviewAfter: 2, outcome: "approve" }]);
     expect(r.efforts.filter((e: string) => e.startsWith("reviewer:"))).toEqual(["reviewer:low", "reviewer:low"]);
     expect(r.efforts.filter((e: string) => e.startsWith("coder:")).at(-1)).toBe("coder:medium");
-    expect(r.state.differentials.at(-1).passed).toBe(true);
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
@@ -325,24 +244,41 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.remoteBranches).toEqual(["main"]);
   });
 
-  it("ends budget_exhausted when the spending guard refuses a context-overflow recovery compaction", () => {
+  /**
+   * FNXC:AutonomousRunBudget 2026-12-22-01:42:
+   * Pi's context-overflow recovery went with Pi; the controller compacts before a prompt once history passes 128 KB, and that summary is reserved like any request.
+   * Every scripted coder turn is consumed and nothing reaches the summarizer, so the one refusal is the compaction summary at the repair prompt.
+   */
+  it("ends budget_exhausted when the spending guard refuses a context-compaction summary", () => {
     const r = runScenario("budget-overflow-compaction");
     expect(r.state.outcome).toBe("budget_exhausted");
-    expect(r.state.failureReason).toMatch(/Context overflow recovery failed/);
     expect(r.state.failureReason).toMatch(/limit \$0\.0500/);
     expect(r.state.budget.refused).toBe(1);
-    expect(r.requestCount).toBe(8);
-    expect(r.events.some((e: string) => e.startsWith("agent-compaction:context compaction failed (overflow)"))).toBe(true);
+    expect(r.requestCount).toBe(6);
+    expect(r.leftover.coder).toBe(0);
+    expect(r.roleSequence).not.toContain("summarizer");
     expect(r.remoteBranches).toEqual(["main"]);
   });
 
-  it("handles an empty remote, nudges a coder that stops without a status, and detects tests it created", () => {
+  /**
+   * FNXC:AutonomousRunDelivery 2026-12-22-01:43:
+   * An operator source scope names a 40-hex base commit and every base file, so an empty remote has no scope a run can be admitted under: it is refused before planning, nothing is pushed.
+   * The nudge and created-test detection it used to cover now run on a base without tests (the nudge scenario).
+   */
+  it("refuses an empty remote, which no operator source scope can describe", () => {
     const r = runScenario("empty-remote");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toBe("missing or mismatched operator source scope");
+    expect(r.leftover.planner).toBe(1);
+    expect(r.remoteBranches).toEqual([]);
+  });
+
+  it("nudges a coder that stops without a status, and detects the tests it created", () => {
+    const r = runScenario("nudge");
     expect(r.state.outcome).toBe("success");
     expect(r.events.some((e: string) => e.startsWith("nudge:"))).toBe(true);
     expect(r.events).toContain("verify-detected:python3 -m unittest discover -v");
-    expect(r.remoteBranches.sort()).toEqual([r.state.workspace.branch, "main"].sort());
-    expect(r.state.workspace.remoteWasEmpty).toBe(true);
+    expect(r.remoteBranchFiles.sort()).toEqual(["README.md", "calc.py", "subtract_cli.py", "test_calc.py"]);
   });
 
   it("stops honestly when the coder is blocked", () => {
