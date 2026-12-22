@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 // runRunCommand exit codes are tested against a stubbed pipeline; argument parsing uses the real module.
@@ -264,6 +264,14 @@ describe("browser review flag", () => {
   it("keeps browser review on by default and turns it off with --no-browser-review", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.browserReview).toBeUndefined();
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-browser-review"]).options?.browserReview).toBe(false);
+  });
+});
+
+describe("dependency cache flag", () => {
+  it("passes an absolute offline dependency cache to the run and leaves it unset by default", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.dependencyCache).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--dependency-cache", "/srv/fusion-cache"]).options?.dependencyCache).toBe("/srv/fusion-cache");
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--dependency-cache", "rel/cache"]).options?.dependencyCache).toBe(resolve("rel/cache"));
   });
 });
 
