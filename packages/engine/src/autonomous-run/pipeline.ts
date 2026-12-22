@@ -38,6 +38,7 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
+import { detectUnchangedFailingRepair } from "./redundant-repair.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
@@ -1476,7 +1477,12 @@ class AutonomousRun {
         await this.emit("differential-conflict", "the behavioral differential still differs and the coder claims a requirement conflict; sending the claim to independent review", "coder");
         return record;
       }
-      const stall = (!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined;
+      // Require a fresh second verification on the unchanged binary patch
+      // before refusing another model repair; never re-use an old test result.
+      const redundant = failingTests
+        ? detectUnchangedFailingRepair(attempts, this.state.verifications, Boolean(this.conflictClaim))
+        : undefined;
+      const stall = redundant ?? ((!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined);
       if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
         throw new RunFailure(record && !record.passed
