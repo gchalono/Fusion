@@ -15,6 +15,45 @@ vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<
 import { DecisionError, SpendingPolicyError, defaultRunsRoot } from "@fusion/engine";
 import { parseRunArgs, resumeHint, runRunCommand } from "../run.js";
 
+describe("versioned fn run config", () => {
+  it("expands a local repository, trusted scope, three roles and price cap through the existing parser", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-"));
+    try {
+      const config = join(dir, "coding.json");
+      writeFileSync(join(dir, "operator-scope.json"), JSON.stringify({ task: "Add tests", baseCommit: "a".repeat(40), baseFiles: [], changes: {}, checks: [] }));
+      writeFileSync(config, JSON.stringify({
+        version: 1, repo: "./example", task: "Add tests",
+        sourceScope: "./operator-scope.json",
+        model: "openai/gpt-4.1", reviewerModel: "openai/gpt-4.1",
+        maxRepairs: 2,
+        budget: { maxCostUsd: 0.5, maxOutputTokens: 4000, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 } },
+      }));
+      const parsed = parseRunArgs(["--config", config, "--coder-model", "openai/gpt-4.1"]);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.options).toMatchObject({
+        repo: join(dir, "example"), task: "Add tests", maxRepairIterations: 2,
+        models: { planner: { provider: "openai", modelId: "gpt-4.1" }, coder: { provider: "openai", modelId: "gpt-4.1" } },
+        budget: { maxCostUsd: 0.5, maxOutputTokensPerCall: 4000 },
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("refuses malformed schemas, missing pricing and unknown keys rather than loosening spending gates", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-dx-config-bad-"));
+    try {
+      const p = join(dir, "config.json");
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", unknownFlag: true }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/unknown key/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: 2 } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/--price-input and --price-output/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: -1, pricing: { inputPer1M: 1, outputPer1M: 1 } } }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/nonnegative/);
+      writeFileSync(p, JSON.stringify({ version: 99, repo: ".", task: "Test" }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/version: 1/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {
     expect(parseRunArgs([]).error).toMatch(/--repo and --task/);

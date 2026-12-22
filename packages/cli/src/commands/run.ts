@@ -11,6 +11,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expandRunConfig } from "./run-config.js";
 import { engineBuildStamp, fusionPreflight, findPackageDir, type EngineBuildStamp, type InvokerIdentity, DEFAULT_THINKING_LADDER, DecisionError, ResumeRefusedError, SpendingPolicyError, defaultRunsRoot, paidModelReason, type ModelRef, type RunState, normalizeLadder, resumeDisposition, normalizeThinkingFlag, parseModelRef, resolveRunDir, runAutonomousTask, loadRunState, type AutonomousRunOptions, type RunEvent } from "@fusion/engine";
 
 export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<assignment>" [options]
@@ -18,6 +19,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
+  --config <file.json>      Optional versioned run settings; explicit CLI flags override config
   --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks (cases plus a trusted reference property)
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
@@ -77,6 +79,14 @@ const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file"
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
+  // A config never changes the runtime: expand strictly to the existing flags
+  // and apply their regular spending/scope/model/argument validation.
+  try {
+    const expanded = expandRunConfig(argv);
+    if (expanded !== argv) return parseRunArgs(expanded);
+  } catch (error) {
+    return { json: false, quiet: false, error: `invalid --config: ${error instanceof Error ? error.message : String(error)}` };
+  }
   const values = new Map<string, string>();
   const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
