@@ -53,7 +53,7 @@ export function expandRunConfig(argv: string[]): string[] {
   for (const [key, flag] of Object.entries(FLAG_VALUES)) {
     const value = data[key];
     if (value === undefined) continue;
-    if (typeof value !== "string" && typeof value !== "number") throw new Error(`${key} must be a string or number`);
+    if (typeof value !== "string" && !(["maxRepairs", "maxReviewRounds", "maxDurationMinutes"].includes(key) && typeof value === "number" && Number.isFinite(value) && value >= 0)) throw new Error(`${key} must be a valid ${["maxRepairs", "maxReviewRounds", "maxDurationMinutes"].includes(key) ? "nonnegative count" : "string"}`);
     const text = String(value);
     if (!text.trim()) throw new Error(`${key} cannot be blank`);
     flags.push(flag, key === "sourceScope" || key === "runsDir" || (key === "repo" && (text.startsWith(".") || text.startsWith("/")))
