@@ -6,7 +6,7 @@
  * Usage: tsx e2e-driver.ts <scenario> <scratchDir>; prints one line `E2E_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
@@ -82,6 +82,8 @@ interface Scenario {
   priorSpendUsd?: number;
   /** Adversarial fixture: remove trusted operator checks after planning, before browser approval. */
   dropOperatorChecksOnReviewer?: boolean;
+  /** Adversarial fixture: kill A or remove the bridge after logged browser observations. */
+  breakBrowserAfterObservation?: "app" | "forward";
   /** Second invocation: `fn run --resume <run> --decision <json>` with fresh scripted turns. */
   /** Overrides the default calculator scope (calcScope over the seed). */
   scope?: AutonomousRunOptions["sourceScope"];
@@ -370,6 +372,30 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { maxReviewRounds: 1, push: true },
   },
+  "browser-health-app-died": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    breakBrowserAfterObservation: "app",
+    options: { maxReviewRounds: 1, push: true },
+  },
+  "browser-health-forward-died": {
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    task: WEB_TASK,
+    scripts: {
+      planner: [webPlan()],
+      coder: [writeFile("index.html", PAGE_FIXED), say("STATUS: DONE")],
+      reviewer: [browse(), webVerdict(true)],
+    },
+    scopeFor: pageScope,
+    breakBrowserAfterObservation: "forward",
+    options: { maxReviewRounds: 1, push: true },
+  },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
   "browser-review-off": {
     seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
@@ -617,6 +643,7 @@ const remote = makeRemote(selected.seed);
 const queues: Record<Role, FakeTurn[]> = { planner: [...selected.scripts.planner], coder: [...selected.scripts.coder], reviewer: [...selected.scripts.reviewer], summarizer: [...(selected.scripts.summarizer ?? [])] };
 const seen: Role[] = [];
 let scopeDropped = false;
+let reviewerRequests = 0;
 const server = await startFakeOpenAIServer((request) => {
   const role = roleOf(request);
   seen.push(role);
@@ -625,6 +652,25 @@ const server = await startFakeOpenAIServer((request) => {
     // Simulate a lost trusted check after planning. The reviewer still sees and
     // approves a working page, but no controller observation can be recorded.
     (sourceScope as { checks: unknown[] }).checks.splice(0);
+  }
+  if (role === "reviewer" && selected.breakBrowserAfterObservation && ++reviewerRequests === 2) {
+    // The second reviewer request is after browse()'s tool results. Identify
+    // only this scenario's A relay from its controller-written config.
+    const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
+      try {
+        const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\\0").filter(Boolean);
+        if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
+        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string };
+        return config.appDir?.startsWith(scratch) ? [{ pid: Number(name), bridge: config.bridge }] : [];
+      } catch { return []; }
+    });
+    if (!appRelays.length) throw new Error("adversarial fixture did not find its app relay");
+    const target = appRelays[0]!;
+    if (selected.breakBrowserAfterObservation === "app") process.kill(target.pid, "SIGKILL");
+    else {
+      if (!target.bridge) throw new Error("adversarial fixture found no bridge path");
+      unlinkSync(target.bridge);
+    }
   }
   return queues[role].shift();
 });
