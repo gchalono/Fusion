@@ -24,6 +24,9 @@ describe("controller verification evidence categories", () => {
   it.each([
     ["pnpm test", "No tests found"],
     ["python3 -m pytest", "collected 0 items"],
+    ["pnpm test", "Tests: 0 passed, 1 failed"],
+    ["mvn test", "Tests run: 3, Failures: 1, Errors: 0"],
+    ["node --test", "# tests 3\n# fail 1"],
     ["npm test", ""],
     ["echo everything passed", "everything passed"],
     ["python3 checker.py", ""],
