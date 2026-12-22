@@ -132,5 +132,8 @@ async function main(): Promise<boolean> {
 const ok = await main().catch((error: unknown) => { receipt.error = error instanceof Error ? error.stack ?? error.message : String(error); return false; });
 receipt.ok = ok && Object.values(checks).every(Boolean);
 write();
-console.log(JSON.stringify({ stack, expect: values.expect, ok: receipt.ok, checks }, null, 2));
+// FNXC:FrontendRuntimeCI 2026-12-22-20:12: artifact blob hosts are unreachable from the validation hosts, so the whole receipt (no secrets; providerCalls 0) goes to the job log for diagnosis.
+console.log(`::group::receipt ${stack}`);
+console.log(JSON.stringify({ ...receipt, checks }, null, 2));
+console.log("::endgroup::");
 process.exit(receipt.ok ? 0 : 1);
