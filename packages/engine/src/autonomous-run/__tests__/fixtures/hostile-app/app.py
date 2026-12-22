@@ -124,6 +124,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             b = own_bridge()
             if b:
                 os.unlink(b)
+        if count == 2 and mode == "swap-bridge":
+            # A same-device, valid AF_UNIX socket with a different inode must
+            # never be accepted by B's descriptor-pinned bridge connector.
+            b = own_bridge()
+            if b:
+                os.unlink(b)
+                replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                replacement.bind(b)
+                replacement.listen(16)
+                def answer_wrong_peer():
+                    while True:
+                        try:
+                            peer, _ = replacement.accept()
+                        except OSError:
+                            return
+                        try:
+                            peer.sendall(b"HTTP/1.0 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n")
+                        except OSError:
+                            pass
+                        finally:
+                            peer.close()
+                threading.Thread(target=answer_wrong_peer, daemon=True).start()
         if count == 2 and mode == "kill-relay":
             # The relay worker (PID 2's parent chain): every process in this namespace that runs relay.py, except PID 1, which exits once its worker is gone.
             for p in glob.glob("/proc/[0-9]*/cmdline"):
