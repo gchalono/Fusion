@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DASHBOARD_RUNTIME_PLUGIN_PACKAGES,
+  desktopDeployArgs,
   requiredEmbeddedPostgresPackages,
+  workspaceInstallStoreDir,
   verifyEmbeddedPostgresPayloads,
 } from "../../scripts/workspace-tools";
 
@@ -132,6 +134,38 @@ describe("desktop embedded Postgres payload", () => {
       await expect(verifyEmbeddedPostgresPayloads(deployDir, "win32")).resolves.toBeUndefined();
     } finally {
       await rm(deployDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/*
+FNXC:DesktopPackaging 2026-12-22-06:19:
+RC3 remediation (DealSpec#23): the desktop stage must come from the workspace lockfile and the verified install store, never from registry metadata (`--legacy` re-resolved and failed offline with ERR_PNPM_NO_OFFLINE_META).
+*/
+describe("desktop deploy stage acquisition", () => {
+  it("deploys from the frozen lockfile with injected workspace packages, never the legacy resolver", () => {
+    const args = desktopDeployArgs("/stage", "/cache/store");
+    expect(args).not.toContain("--legacy");
+    expect(args).toEqual([
+      "--filter", "@fusion/desktop", "deploy", "--prod", "--frozen-lockfile",
+      "--config.inject-workspace-packages=true", "--config.node-linker=hoisted",
+      "--store-dir", "/cache/store", "/stage",
+    ]);
+    expect(desktopDeployArgs("/stage", undefined)).not.toContain("--store-dir");
+  });
+
+  it("reuses the store recorded by the workspace install, as JSON or YAML, with the layout version stripped", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "fusion-desktop-store-"));
+    try {
+      expect(workspaceInstallStoreDir(root)).toBeUndefined();
+      await mkdir(path.join(root, "node_modules"), { recursive: true });
+      const modules = path.join(root, "node_modules", ".modules.yaml");
+      await writeFile(modules, '{\n  "nodeLinker": "isolated",\n  "storeDir": "/srv/cache/store/v10",\n  "virtualStoreDir": ".pnpm"\n}\n');
+      expect(workspaceInstallStoreDir(root)).toBe("/srv/cache/store");
+      await writeFile(modules, "nodeLinker: isolated\nstoreDir: /srv/other store/v10\nvirtualStoreDir: .pnpm\n");
+      expect(workspaceInstallStoreDir(root)).toBe("/srv/other store");
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
