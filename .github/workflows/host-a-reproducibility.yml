@@ -300,13 +300,17 @@ jobs:
             cat "$OUT/host-b-receipt.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload public Host B receipt (no dependency cache)
+      - name: Upload Host B receipt or fail-closed diagnostic
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: host-b-${{ inputs.purpose }}-receipt-${{ inputs.sha }}
           path: |
+            ${{ runner.temp }}/host-b-receipt/job.log
             ${{ runner.temp }}/host-b-receipt/host-b-receipt.json
             ${{ runner.temp }}/host-b-receipt/host-b-tgz.sha256
+            ${{ runner.temp }}/host-b-receipt/host-b-package.tgz
+            ${{ runner.temp }}/host-b-receipt/package-comparison.json
             ${{ runner.temp }}/host-b-receipt/network-audit.txt
             ${{ runner.temp }}/host-b-receipt/SHA256SUMS
             ${{ runner.temp }}/host-b-receipt/fn-help.txt
