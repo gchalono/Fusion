@@ -1,0 +1,499 @@
+[... 359 earlier characters omitted ...]
+se_tracker`.
++
++## Commands
++
++The default data file is `expenses.json` in the current directory. Choose another file with `--file PATH` (or `--data-file PATH`), either before or after the command.
++
++### Add an expense
++
++```sh
++python -m expense_tracker add 12.50 Food "Lunch with coworkers" --date 2025-03-02
++```
++
++The date is optional and defaults to today. Amounts must be positive numbers and categories cannot be empty. The description is optional.
++
++### List expenses
++
++```sh
++python -m expense_tracker list
++python -m expense_tracker list --category Food
++```
++
++The category filter ignores capitalization. An empty file (or no matching expenses) is reported without an error.
++
++### Delete an expense
++
++```sh
++python -m expense_tracker delete 1
++```
++
++Use the id shown by `list`. An unknown id is an error.
++
++### Monthly summary
++
++```sh
++python -m expense_tracker summary 2025-03
++```
++
++Displays the month's overall total and totals grouped by category.
++
++Any command may select a different data file, for example `python -m expense_tracker --file data/household.json list`.
++
++## Data format
++
++The file contains a JSON array of expense objects. Each object has an integer `id`, positive numeric `amount`, string `category`, string `description`, and ISO date string `date` (`YYYY-MM-DD`). Example:
++
++```json
++[
++  {
++    "id": 1,
++    "amount": 12.5,
++    "category": "Food",
++    "description": "Lunch with coworkers",
++    "date": "2025-03-02"
++  }
++]
++```
++
++A missing or empty file starts as an empty expense list. Invalid or corrupt JSON is reported as a readable command error rather than a traceback.
++
++## Tests
++
++Run the standard-library unit tests from the repository root:
++
++```sh
++python -m unittest discover -s tests
++```
+diff --git a/expense_tracker/__init__.py b/expense_tracker/__init__.py
+new file mode 100644
+index 0000000..128ae5f
+--- /dev/null
++++ b/expense_tracker/__init__.py
+@@ -0,0 +1,5 @@
++"""A small JSON-backed command-line expense tracker."""
++
++from .expenses import Expense, ExpenseTracker, TrackerError
++
++__all__ = ["Expense", "ExpenseTracker", "TrackerError"]
+diff --git a/expense_tracker/__main__.py b/expense_tracker/__main__.py
+new file mode 100644
+index 0000000..bfdcd0c
+--- /dev/null
++++ b/expense_tracker/__main__.py
+@@ -0,0 +1,4 @@
++from .cli import main
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/expense_tracker/cli.py b/expense_tracker/cli.py
+new file mode 100644
+index 0000000..a5ad1c0
+--- /dev/null
++++ b/expense_tracker/cli.py
+@@ -0,0 +1,66 @@
++"""Command-line interface for the expense tracker."""
++
++import argparse
++import sys
++from typing import Sequence
++
++from .expenses import ExpenseTracker, TrackerError
++from .storage import JSONStorage
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(prog="expense-tracker", description="Track expenses in a JSON file.")
++    parser.add_argument("--file", "--data-file", default="expenses.json", help="JSON data file (default: expenses.json)")
++    commands = parser.add_subparsers(dest="command", required=True)
++
++    add = commands.add_parser("add", help="add an expense")
++    add.add_argument("amount", help="positive expense amount")
++    add.add_argument("category", help="expense category")
++    add.add_argument("description", nargs="?", default="", help="optional description")
++    add.add_argument("--date", dest="expense_date", help="date in YYYY-MM-DD (default: today)")
++    add.add_argument("--file", "--data-file", dest="command_file", help=argparse.SUPPRESS)
++
++    listing = commands.add_parser("list", help="list expenses")
++    listing.add_argument("--category", help="filter by category")
++    listing.add_argument("--file", "--data-file", dest="command_file", help=argparse.SUPPRESS)
++
++    delete = commands.add_parser("delete", help="delete an expense by id")
++    delete.add_argument("id", help="expense id")
++    delete.add_argument("--file", "--data-file", dest="command_file", help=argparse.SUPPRESS)
++
++    summary = commands.add_parser("summary", help="show totals for a month")
++    summary.add_argument("month", help="month in YYYY-MM format")
++    summary.add_argument("--file", "--data-file", dest="command_file", help=argparse.SUPPRESS)
++    return parser
++
++
++def main(argv: Sequence[str] | None = None) -> int:
++    parser = build_parser()
++    args = parser.parse_args(argv)
++    path = getattr(args, "command_file", None) or args.file
++    tracker = ExpenseTracker(JSONStorage(path))
++    try:
++        if args.command == "add":
++            expense = tracker.add(args.amount, args.category, args.description, args.expense_date)
++            print(f"Added expense #{expense.id}: {expense.amount:.2f} {expense.category} - {expense.description} ({expense.date})")
++        elif args.command == "list":
++            expenses = tracker.list_expenses(args.category)
++            if not expenses:
++                print("No expenses found.")
++            else:
++                print("ID  DATE        AMOUNT    CATEGORY        DESCRIPTION")
++                for expense in expenses:
++                    print(f"{expense.id:<3} {expense.date:<11} {expense.amount:>8.2f}  {expense.category:<15} {expense.description}")
++        elif args.command == "delete":
++            expense = tracker.delete(args.id)
++            print(f"Deleted expense #{expense.id}.")
++        elif args.command == "summary":
++            result = tracker.summary(args.month)
++            print(f"Summary for {result['month']}")
++            print(f"Total: {result['total']:.2f}")
++            for category, total in sorted(result["categories"].items()):
++                print(f"{category}: {total:.2f}")
++        return 0
++    except TrackerError as exc:
++        print(f"Error: {exc}", file=sys.stderr)
++        return 1
+diff --git a/expense_tracker/expenses.py b/expense_tracker/expenses.py
+new file mode 100644
+index 0000000..75afe0b
+--- /dev/null
++++ b/expense_tracker/expenses.py
+@@ -0,0 +1,120 @@
++"""Expense validation and business operations."""
++
++from dataclasses import asdict, dataclass
++from datetime import date
++import math
++from typing import Any
++
++from .storage import JSONStorage, StorageError
++
++
++class TrackerError(Exception):
++    """A user-correctable expense or storage error."""
++
++
++@dataclass(frozen=True)
++class Expense:
++    id: int
++    amount: float
++    category: str
++    description: str
++    date: str
++
++    @classmethod
++    def from_dict(cls, item: dict[str, Any]) -> "Expense":
++        try:
++            expense = cls(item["id"], item["amount"], item["category"], item["description"], item["date"])
++            if (isinstance(expense.id, bool) or not isinstance(expense.id, int) or expense.id < 1
++                    or isinstance(expense.amount, bool) or not isinstance(expense.amount, (int, float))
++                    or not math.isfinite(expense.amount) or expense.amount <= 0
++                    or not isinstance(expense.category, str) or not expense.category.strip()
++                    or not isinstance(expense.description, str) or not isinstance(expense.date, str)):
++                raise ValueError
++            validate_date(expense.date)
++            return expense
++        except (KeyError, TypeError, ValueError, OverflowError):
++            raise TrackerError("invalid expense record in data file") from None
++
++
++def validate_date(value: str) -> str:
++    if not isinstance(value, str):
++        raise TrackerError("date must be in YYYY-MM-DD format")
++    try:
++        parsed = date.fromisoformat(value)
++    except ValueError:
++        raise TrackerError("date must be a valid date in YYYY-MM-DD format") from None
++    if parsed.isoformat() != value:
++        raise TrackerError("date must be in YYYY-MM-DD format")
++    return value
++
++
++class ExpenseTracker:
++    def __init__(self, storage: JSONStorage | str = "expenses.json") -> None:
++        self.storage = storage if isinstance(storage, JSONStorage) else JSONStorage(storage)
++
++    def _expenses(self) -> list[Expense]:
++        try:
++            return [Expense.from_dict(item) for item in self.storage.load()]
++        except StorageError as exc:
++            raise TrackerError(str(exc)) from None
++
++    def add(self, amount: Any, category: str, description: str = "", expense_date: str | None = None) -> Expense:
++        try:
++            parsed_amount = float(amount)
++        except (TypeError, ValueError, OverflowError):
++            raise TrackerError("amount must be a positive number") from None
++        if not math.isfinite(parsed_amount) or parsed_amount <= 0:
++            raise TrackerError("amount must be a positive number")
++        if not isinstance(category, str) or not category.strip():
++            raise TrackerError("category cannot be empty")
++        if not isinstance(description, str):
++            raise TrackerError("description must be text")
++        selected_date = validate_date(expense_date if expense_date is not None else date.today().isoformat())
++        current = self._expenses()
++        new_id = max((expense.id for expense in current), default=0) + 1
++        expense = Expense(new_id, parsed_amount, category.strip(), description, selected_date)
++        records = [asdict(item) for item in current]
++        records.append(asdict(expense))
++        self._save(records)
++        return expense
++
++    def list_expenses(self, category: str | None = None) -> list[Expense]:
++        expenses = self._expenses()
++        if category is not None:
++            expenses = [item for item in expenses if item.category.casefold() == category.casefold()]
++        return sorted(expenses, key=lambda item: item.id)
++
++    def delete(self, expense_id: Any) -> Expense:
++        try:
++            target = int(expense_id)
++            if isinstance(expense_id, bool) or str(target) != str(expense_id):
++                raise ValueError
++        except (ValueError, TypeError, OverflowError):
++            raise TrackerError("id must be a positive integer") from None
++        if target < 1:
++            raise TrackerError("id must be a positive integer")
++        expenses = self._expenses()
++        remaining = [item for item in expenses if item.id != target]
++        if len(remaining) == len(expenses):
++            raise TrackerError(f"expense with id {target} not found")
++        self._save([asdict(item) for item in remaining])
++        return next(item for item in expenses if item.id == target)
++
++    def summary(self, month: str) -> dict[str, Any]:
++        if not isinstance(month, str) or len(month) != 7 or month[4:5] != "-":
++            raise TrackerError("month must be in YYYY-MM format")
++        try:
++            date.fromisoformat(month + "-01")
++        except ValueError:
++            raise TrackerError("month must be a valid month in YYYY-MM format") from None
++        matched = [item for item in self._expenses() if item.date.startswith(month)]
++        categories: dict[str, float] = {}
++        for item in matched:
++            categories[item.category] = categories.get(item.category, 0.0) + item.amount
++        return {"month": month, "total": sum(categories.values()), "categories": categories}
++
++    def _save(self, records: list[dict[str, Any]]) -> None:
++        try:
++            self.storage.save(records)
++        except StorageError as exc:
++            raise TrackerError(str(exc)) from None
+diff --git a/expense_tracker/storage.py b/expense_tracker/storage.py
+new file mode 100644
+index 0000000..ddb4b38
+--- /dev/null
++++ b/expense_tracker/storage.py
+@@ -0,0 +1,41 @@
++"""JSON persistence for expense records."""
++
++import json
++from pathlib import Path
++from typing import Any
++
++
++class StorageError(Exception):
++    """Raised when the expense file cannot be read or written safely."""
++
++
++def _reject_json_constant(value: str) -> None:
++    raise ValueError(f"non-standard JSON constant {value}")
++
++
++class JSONStorage:
++    """Store a list of expense dictionaries in a JSON file."""
++
++    def __init__(self, path: str | Path = "expenses.json") -> None:
++        self.path = Path(path)
++
++    def load(self) -> list[dict[str, Any]]:
++        if not self.path.exists():
++            return []
++        try:
++            text = self.path.read_text(encoding="utf-8")
++            if not text.strip():
++                return []
++            data = json.loads(text, parse_constant=_reject_json_constant)
++        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
++            raise StorageError(f"cannot read expense data from '{self.path}': {exc}") from None
++        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
++            raise StorageError(f"invalid expense data in '{self.path}': expected a JSON array of objects")
++        return data
++
++    def save(self, expenses: list[dict[str, Any]]) -> None:
++        try:
++            self.path.parent.mkdir(parents=True, exist_ok=True)
++            self.path.write_text(json.dumps(expenses, indent=2) + "\n", encoding="utf-8")
++        except (OSError, TypeError, ValueError) as exc:
++            raise StorageError(f"cannot write expense data to '{self.path}': {exc}") from None
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+new file mode 100644
+index 0000000..4720167
+--- /dev/null
++++ b/tests/test_cli.py
+@@ -0,0 +1,53 @@
++import contextlib
++import io
++import tempfile
++import unittest
++from pathlib import Path
++
++from expense_tracker.cli import main
++
++
++class CLITests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.path = str(Path(self.temp.name) / "expenses.json")
++
++    def tearDown(self):
++        self.temp.cleanup()
++
++    def invoke(self, *args):
++        output = io.StringIO()
++        errors = io.StringIO()
++        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
++            status = main([*args, "--file", self.path])
++        return status, output.getvalue(), errors.getvalue()
++
++    def test_commands_and_data_file_override(self):
++        status, output, _ = self.invoke("add", "5", "Food", "Lunch", "--date", "2025-01-01")
++        self.assertEqual(status, 0)
++        self.assertIn("Added expense #1", output)
++        self.assertEqual(self.invoke("list")[0], 0)
++        status, output, _ = self.invoke("summary", "2025-01")
++        self.assertIn("Total: 5.00", output)
++        self.assertEqual(self.invoke("delete", "1")[0], 0)
++
++    def test_nonstandard_json_numbers_are_reported_without_traceback(self):
++        Path(self.path).write_text(
++            '[{"id":1,"amount":NaN,"category":"Food","description":"","date":"2025-01-01"}]',
++            encoding="utf-8",
++        )
++        status, _, error = self.invoke("list")
++        self.assertNotEqual(status, 0)
++        self.assertIn("cannot read", error)
++        self.assertNotIn("Traceback", error)
++
++    def test_bad_input_and_corrupt_file_return_nonzero_without_traceback(self):
++        status, _, error = self.invoke("add", "nope", "Food")
++        self.assertEqual(status, 1)
++        self.assertIn("amount", error)
++        self.assertNotIn("Traceback", error)
++        Path(self.path).write_text("not json")
++        status, _, error = self.invoke("list")
++        self.assertEqual(status, 1)
++        self.assertIn("cannot read", error)
++        self.assertNotIn("Traceback", error)
+diff --git a/tests/test_expenses.py b/tests/test_expenses.py
+new file mode 100644
+index 0000000..398b6c5
+--- /dev/null
++++ b/tests/test_expenses.py
+@@ -0,0 +1,61 @@
++import tempfile
++import unittest
++from pathlib import Path
++
++from expense_tracker.expenses import ExpenseTracker, TrackerError
++
++
++class ExpenseTrackerTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.tracker = ExpenseTracker(Path(self.temp.name) / "expenses.json")
++
++    def tearDown(self):
++        self.temp.cleanup()
++
++    def test_add_list_delete_and_persistence(self):
++        first = self.tracker.add("12.50", "Food", "Lunch", "2025-03-02")
++        self.assertEqual(first.id, 1)
++        self.assertEqual(self.tracker.list_expenses(), [first])
++        self.assertEqual(self.tracker.list_expenses("food"), [first])
++        self.assertEqual(ExpenseTracker(self.tracker.storage).list_expenses(), [first])
++        self.assertEqual(self.tracker.delete("1"), first)
++        self.assertEqual(self.tracker.list_expenses(), [])
++
++    def test_add_defaults_date_and_ids_increase(self):
++        from datetime import date
++        first = self.tracker.add(1, "Other")
++        self.assertEqual(first.date, date.today().isoformat())
++        self.assertEqual(self.tracker.add(2, "Other").id, 2)
++
++    def test_summary(self):
++        self.tracker.add(10, "Food", expense_date="2025-02-01")
++        self.tracker.add(2.5, "Food", expense_date="2025-02-28")
++        self.tracker.add(4, "Travel", expense_date="2025-02-15")
++        self.tracker.add(99, "Food", expense_date="2025-03-01")
++        self.assertEqual(self.tracker.summary("2025-02"), {
++            "month": "2025-02", "total": 16.5, "categories": {"Food": 12.5, "Travel": 4.0}
++        })
++
++    def test_invalid_records_in_json_are_reported(self):
++        self.tracker.storage.path.write_text(
++            '[{"id":1,"amount":NaN,"category":"Food","description":"","date":"2025-01-01"}]',
++            encoding="utf-8",
++        )
++        with self.assertRaisesRegex(TrackerError, "cannot read.*non-standard JSON constant"):
++            self.tracker.list_expenses()
++
++    def test_rejects_invalid_input_and_unknown_id(self):
++        for amount in (0, -1, "abc", "nan", "inf"):
++            with self.subTest(amount=amount), self.assertRaisesRegex(TrackerError, "amount"):
++                self.tracker.add(amount, "Food")
++        for category in ("", "  "):
++            with self.subTest(category=category), self.assertRaisesRegex(TrackerError, "category"):
++                self.tracker.add(1, category)
++        for value in ("2025-02-30", "25-01-01"):
++            with self.subTest(value=value), self.assertRaisesRegex(TrackerError, "date"):
++                self.tracker.add(1, "Food", expense_date=value)
++        with self.assertRaisesRegex(TrackerError, "month"):
++            self.tracker.summary("2025-13")
++        with self.assertRaisesRegex(TrackerError, "not found"):
++            self.tracker.delete(99)
+diff --git a/tests/test_storage.py b/tests/test_storage.py
+new file mode 100644
+index 0000000..7b2d96a
+--- /dev/null
++++ b/tests/test_storage.py
+@@ -0,0 +1,34 @@
++import json
++import tempfile
++import unittest
++from pathlib import Path
++
++from expense_tracker.storage import JSONStorage, StorageError
++
++
++class StorageTests(unittest.TestCase):
++    def test_missing_and_empty_files_load_as_empty(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory) / "nested" / "expenses.json"
++            storage = JSONStorage(path)
++            self.assertEqual(storage.load(), [])
++            path.parent.mkdir()
++            path.write_text("  ", encoding="utf-8")
++            self.assertEqual(storage.load(), [])
++
++    def test_save_and_load(self):
++        with tempfile.TemporaryDirectory() as directory:
++            storage = JSONStorage(Path(directory) / "data.json")
++            records = [{"id": 1, "amount": 2.5}]
++            storage.save(records)
++            self.assertEqual(storage.load(), records)
++            self.assertEqual(json.loads(storage.path.read_text()), records)
++
++    def test_corrupt_and_wrong_shape_raise_clear_storage_error(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory) / "data.json"
++            storage = JSONStorage(path)
++            for text in ("{oops", "{}", "[1]"):
++                path.write_text(text, encoding="utf-8")
++                with self.subTest(text=text), self.assertRaises(StorageError):
++                    storage.load()

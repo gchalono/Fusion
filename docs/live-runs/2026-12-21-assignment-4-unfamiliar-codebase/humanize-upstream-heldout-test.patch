@@ -1,0 +1,33 @@
+commit 318888db38ac12e5aaf3144546a11b8ebe60555d
+Author: tamsk-91 <340929521+tamsk-91@users.noreply.github.com>
+Date:   Thu Nov 12 11:13:41 2026 +0200
+
+    Fix `OverflowError` in `naturaltime`/`precisedelta` for far-future dates (#479)
+    
+    Co-authored-by: Hugo van Kemenade <1324225+hugovk@users.noreply.github.com>
+
+diff --git a/tests/test_time.py b/tests/test_time.py
+index 887a3fc..1882acd 100644
+--- a/tests/test_time.py
++++ b/tests/test_time.py
+@@ -196,6 +196,8 @@ def test_naturaldelta_too_large_value_raises() -> None:
+         (NOW - dt.timedelta(days=365 + 35), "1 year, 1 month ago"),
+         (dt.timedelta(days=-10000), "27 years from now"),
+         (dt.timedelta(days=365 + 35), "1 year, 1 month ago"),
++        (dt.datetime(9999, 12, 31), "7,995 years from now"),
++        (dt.timedelta(days=-800_000), "2,192 years from now"),
+         (22.5, "22 seconds ago"),
+         (23.5, "24 seconds ago"),
+         (23.9, "24 seconds ago"),
+@@ -645,6 +647,11 @@ def test_precisedelta_one_unit_enough(
+         (dt.timedelta(days=32), "seconds", "1 month and 1 day"),
+         (dt.timedelta(days=62), "seconds", "2 months and 1 day"),
+         (dt.timedelta(days=92), "seconds", "3 months"),
++        (
++            dt.timedelta(days=-800_000),
++            "seconds",
++            "2,191 years, 9 months and 10 days",
++        ),
+         (dt.timedelta(days=31), "days", "1 month"),
+         (dt.timedelta(days=32), "days", "1 month and 1 day"),
+         (dt.timedelta(days=62), "days", "2 months and 1 day"),

@@ -1,0 +1,67 @@
+diff --git a/src/humanize/time.py b/src/humanize/time.py
+index 7c4a28e..c142edd 100644
+--- a/src/humanize/time.py
++++ b/src/humanize/time.py
+@@ -62,8 +62,7 @@ def _abs_timedelta(delta: dt.timedelta) -> dt.timedelta:
+         datetime.timedelta: Absolute timedelta.
+     """
+     if delta.days < 0:
+-        now = _now()
+-        return now - (now + delta)
++        return -delta
+     return delta
+ 
+ 
+@@ -82,7 +81,12 @@ def _date_and_delta(
+         date = value
+         delta = now - value
+     elif isinstance(value, dt.timedelta):
+-        date = now - value
++        # Keep the relative direction separately in naturaltime; representing this
++        # duration as a datetime can overflow for large timedeltas.
++        try:
++            date = now - value
++        except OverflowError:
++            date = now
+         delta = value
+     else:
+         try:
+@@ -299,8 +303,10 @@ def naturaltime(
+     if date is None:
+         return str(value)
+     # determine tense by value only if datetime/timedelta were passed
+-    if isinstance(value, (dt.datetime, dt.timedelta)):
++    if isinstance(value, dt.datetime):
+         future = date > now
++    elif isinstance(value, dt.timedelta):
++        future = value.days < 0
+ 
+     ago = _("%s from now") if future else _("%s ago")
+     delta = naturaldelta(delta, months, minimum_unit)
+diff --git a/tests/test_time.py b/tests/test_time.py
+index 887a3fc..e44ac2f 100644
+--- a/tests/test_time.py
++++ b/tests/test_time.py
+@@ -76,6 +76,22 @@ def test_date_and_delta() -> None:
+ # Tests for the public interface of humanize.time
+ 
+ 
++@freeze_time(FROZEN_DATE)
++def test_naturaltime_large_future_values() -> None:
++    assert humanize.naturaltime(dt.datetime(9999, 12, 31)) == "7,995 years from now"
++    assert (
++        humanize.naturaltime(dt.timedelta(days=-800_000))
++        == "2,192 years from now"
++    )
++
++
++def test_precisedelta_large_negative_timedelta() -> None:
++    assert (
++        humanize.precisedelta(dt.timedelta(days=-800_000))
++        == "2,191 years, 9 months and 10 days"
++    )
++
++
+ @pytest.mark.parametrize(
+     "test_input, expected",
+     [

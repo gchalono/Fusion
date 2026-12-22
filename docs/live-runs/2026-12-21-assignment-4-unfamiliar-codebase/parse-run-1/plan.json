@@ -1,0 +1,27 @@
+{
+  "title": "Fix backtracking in aligned fields",
+  "summary": "The aligned-field regex puts a repeatable padding expression beside a lazy value expression. When the rest of the format fails, the regex engine repeatedly repartitions a long padding run, causing excessive backtracking. Make the padding repetition possessive so failed matches do not retry equivalent splits, while preserving value capture and padding stripping for matches.",
+  "steps": [
+    "Update aligned-field regex generation in `parse/__init__.py` so padding repetitions cannot backtrack into the value expression; apply the change consistently to left, right, and center alignment.",
+    "Update `test_bird` in `tests/test_pattern.py` to expect the new generated regex pattern, explaining that the assertion covers the intentional internal change that prevents padding backtracking.",
+    "Add regression tests in `tests/test_bugs.py` for all three reported format/input pairs using 10,000 padding characters followed by a mismatch; assert each returns `None` promptly.",
+    "Add or retain matching-input coverage that verifies aligned values are still captured without surrounding padding, including right, left, and center alignment."
+  ],
+  "files": [
+    "parse/__init__.py",
+    "tests/test_pattern.py",
+    "tests/test_bugs.py"
+  ],
+  "verifyCommand": "python3 -m pytest -q",
+  "acceptanceCriteria": [
+    "The generated alignment regex prevents the padding quantifier from backtracking over alternate splits with the field value.",
+    "`parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+    "`parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+    "`parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returns `None` promptly.",
+    "Regression tests verify that matched aligned values are still returned with surrounding padding stripped.",
+    "The pattern-generation test expects the corrected regex and documents why the prior exact pattern changed.",
+    "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+    "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+  ],
+  "raw": "```json\n{\n  \"title\": \"Fix backtracking in aligned fields\",\n  \"summary\": \"The aligned-field regex puts a repeatable padding expression beside a lazy value expression. When the rest of the format fails, the regex engine repeatedly repartitions a long padding run, causing excessive backtracking. Make the padding repetition possessive so failed matches do not retry equivalent splits, while preserving value capture and padding stripping for matches.\",\n  \"steps\": [\n    \"Update aligned-field regex generation in `parse/__init__.py` so padding repetitions cannot backtrack into the value expression; apply the change consistently to left, right, and center alignment.\",\n    \"Update `test_bird` in `tests/test_pattern.py` to expect the new generated regex pattern, explaining that the assertion covers the intentional internal change that prevents padding backtracking.\",\n    \"Add regression tests in `tests/test_bugs.py` for all three reported format/input pairs using 10,000 padding characters followed by a mismatch; assert each returns `None` promptly.\",\n    \"Add or retain matching-input coverage that verifies aligned values are still captured without surrounding padding, including right, left, and center alignment.\"\n  ],\n  \"files\": [\n    \"parse/__init__.py\",\n    \"tests/test_pattern.py\",\n    \"tests/test_bugs.py\"\n  ],\n  \"acceptanceCriteria\": [\n    \"The generated alignment regex prevents the padding quantifier from backtracking over alternate splits with the field value.\",\n    \"`parse.parse(\\\"spam {:^} spam\\\", \\\"spam \\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"`parse.parse(\\\"with {:>} herring\\\", \\\"with \\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"`parse.parse(\\\"{:<} world\\\", \\\"hello\\\" + \\\" \\\" * 10000 + \\\"x\\\")` returns `None` promptly.\",\n    \"Regression tests verify that matched aligned values are still returned with surrounding padding stripped.\",\n    \"The pattern-generation test expects the corrected regex and documents why the prior exact pattern changed.\"\n  ],\n  \"verifyCommand\": \"python3 -m pytest -q\",\n  \"installCommand\": null\n}\n```"
+}

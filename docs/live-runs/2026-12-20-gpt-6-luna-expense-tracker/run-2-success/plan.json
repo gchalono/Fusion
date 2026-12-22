@@ -1,0 +1,25 @@
+{
+  "title": "Build a standard-library expense tracker",
+  "summary": "Create a Python 3.10+ command-line app with add, list, delete, and monthly-summary commands. Persist validated expenses as JSON, support a configurable data-file path, and report invalid input or corrupt data cleanly without tracebacks.",
+  "steps": [
+    "Create an `expense_tracker` package with an expense model and business logic for validation, adding, listing with optional category filtering, deleting by ID, and calculating monthly totals.",
+    "Implement JSON storage that handles missing and empty files, validates loaded data, and surfaces corrupt-file errors for the CLI to report cleanly.",
+    "Build an argparse CLI with commands for add, list, delete, and monthly summary; support a configurable data-file path, default expense dates to today, and return non-zero exit codes for errors.",
+    "Add standard-library unittest coverage for storage, business logic and validation, and CLI behavior, including bad input and corrupt data.",
+    "Document installation, all commands with examples, the JSON data format, and test execution in README.md."
+  ],
+  "files": [
+    "expense_tracker/__init__.py",
+    "expense_tracker/__main__.py",
+    "expense_tracker/models.py",
+    "expense_tracker/storage.py",
+    "expense_tracker/service.py",
+    "expense_tracker/cli.py",
+    "tests/test_storage.py",
+    "tests/test_service.py",
+    "tests/test_cli.py",
+    "README.md"
+  ],
+  "verifyCommand": "python -m unittest discover -s tests",
+  "raw": "```json\n{\n  \"title\": \"Build a standard-library expense tracker\",\n  \"summary\": \"Create a Python 3.10+ command-line app with add, list, delete, and monthly-summary commands. Persist validated expenses as JSON, support a configurable data-file path, and report invalid input or corrupt data cleanly without tracebacks.\",\n  \"steps\": [\n    \"Create an `expense_tracker` package with an expense model and business logic for validation, adding, listing with optional category filtering, deleting by ID, and calculating monthly totals.\",\n    \"Implement JSON storage that handles missing and empty files, validates loaded data, and surfaces corrupt-file errors for the CLI to report cleanly.\",\n    \"Build an argparse CLI with commands for add, list, delete, and monthly summary; support a configurable data-file path, default expense dates to today, and return non-zero exit codes for errors.\",\n    \"Add standard-library unittest coverage for storage, business logic and validation, and CLI behavior, including bad input and corrupt data.\",\n    \"Document installation, all commands with examples, the JSON data format, and test execution in README.md.\"\n  ],\n  \"files\": [\n    \"expense_tracker/__init__.py\",\n    \"expense_tracker/__main__.py\",\n    \"expense_tracker/models.py\",\n    \"expense_tracker/storage.py\",\n    \"expense_tracker/service.py\",\n    \"expense_tracker/cli.py\",\n    \"tests/test_storage.py\",\n    \"tests/test_service.py\",\n    \"tests/test_cli.py\",\n    \"README.md\"\n  ],\n  \"verifyCommand\": \"python -m unittest discover -s tests\",\n  \"installCommand\": null\n}\n```"
+}
