@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory() as root:
     good = socket.socket(socket.AF_UNIX)
     good.bind(str(path))
     good.listen(64)
+    bridge_identity = (os.stat(path).st_dev, os.stat(path).st_ino)
     peer = pinned_bridge()
     peer.close()
     print("PASS descriptor connect")
@@ -59,7 +60,17 @@ with tempfile.TemporaryDirectory() as root:
     except OSError:
         pass
     path.rmdir()
-    print("PASS symlink/regular/FIFO/directory refusal")
+    substituted = socket.socket(socket.AF_UNIX)
+    substituted.bind(str(path))
+    substituted.listen(4)
+    try:
+        pinned_bridge()
+        raise AssertionError("substituted same-filesystem socket was accepted")
+    except OSError:
+        pass
+    substituted.close()
+    path.unlink()
+    print("PASS symlink/regular/FIFO/directory/same-device socket substitution refusal")
     # A pinned inode cannot be redirected to a replacement socket.
     for _ in range(30):
         a = socket.socket(socket.AF_UNIX)
