@@ -19,6 +19,7 @@ jobs:
           set -euo pipefail
           pnpm --filter @fusion/engine typecheck
           pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/recorded-provider.test.ts src/autonomous-run/__tests__/progress.test.ts
+          pnpm --filter @runfusion/fusion exec vitest run src/__tests__/engine-build-stamp-reproducible.test.ts
   sandbox-capabilities:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
