@@ -851,6 +851,8 @@ class AutonomousRun {
     total.cachedInputTokens += now.cachedInputTokens - before.cachedInputTokens;
     total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (now.cacheWriteTokens ?? 0) - (before.cacheWriteTokens ?? 0);
     total.toolCalls += now.toolCalls - before.toolCalls;
+    if (now.toolExecutionMs !== undefined)
+      total.toolExecutionMs = (total.toolExecutionMs ?? 0) + now.toolExecutionMs - (before.toolExecutionMs ?? 0);
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
     if (now.runtimeReportedCostUsd !== undefined)
