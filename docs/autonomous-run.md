@@ -515,6 +515,20 @@ The last row is an upper bound for nested workers sharing the same delegation. C
 
 Planner, coder and reviewer agents have file tools only; their shell tool is removed. Installer, Python environment creation and verification shell commands use the verified OS sandbox with an allowlisted environment, no network and a single writable worktree plus an isolated Python environment. Differential execution, the frontend app server and agent-browser with Chromium run inside that same boundary; browser review adds only a private loopback interface. If the OS sandbox is unavailable, the run fails before inference.
 
+**Approved JavaScript runtime in the sandbox.** Install, verify, clean-verify, reviewer shell, finding reproduction, operator dependency-environment and frontend app commands find `node`, `npm` and `npx` first on `PATH`, plus `pnpm` and `yarn` when they are on the controller's `PATH`. Corepack is never exposed because it downloads package managers from the network.
+- **Which Node:** the Node that runs Fusion, or `FUSION_SANDBOX_NODE`.
+- **What is exposed:** only the Node executable, as a single read-only file, and each package manager's own package directory, read-only. Nothing else from the Node prefix is visible, including the unrelated tools in its `bin/`.
+- **How commands reach it:** through a controller-written wrapper directory placed first on `PATH`, with non-interactive package-manager settings (no update checks, telemetry, funding or audit requests).
+- **Name resolution:** every sandbox has an `/etc/hosts` that maps `localhost` to `127.0.0.1`.
+- **Opting out:** `sandboxRuntime: false` restores the system-directories-only sandbox.
+- **Network:** unchanged. Commands still have none, so dependencies must be installable offline.
+
+**Offline JavaScript dependencies.** Sandboxed commands never get network access, so lockfile-based JavaScript repositories install from a dependency cache prepared ahead of time.
+- **Prepare (trusted host with registry access):** `node scripts/fusion-prepare-dependency-cache.mjs --repo <repo> --cache <dir> [--registry <url>]`. It copies only `package.json`, the lockfile and `pnpm-workspace.yaml` (never `.npmrc` or sources), fetches lockfile-exact with lifecycle scripts disabled, proves the cache with a second offline install, and records the lockfile's sha256 in `fusion-dependency-cache.json`. Run it again for each lockfile change; one cache can serve several repositories.
+- **Use:** `fn run --dependency-cache <dir>` (or `FUSION_DEPENDENCY_CACHE`). The cache is bound read-only into install, verify, reviewer, reproduction and app sandboxes, with `npm_config_offline=true` and the cache and store locations set for npm, pnpm and yarn. The run refuses a cache that is missing or incomplete, or that overlaps the repository or runs directory.
+- **Layout:** `npm/` (npm cache), `pnpm-store/v10/` with an empty `projects/` directory (pnpm writes its project registry there; each sandbox covers it with a private tmpfs), `yarn/`.
+- **Install commands:** detection prefers frozen installs (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`). A dependency the cache does not hold fails the install with the package manager's offline error (npm `ENOTCACHED`, pnpm `ERR_PNPM_NO_OFFLINE_*`); it is never downloaded. Fetch retries are disabled in sandboxes, so the error arrives at once.
+
 This is an incomplete F6 integration. The sandbox self-test must pass on the target host, and the independent adversarial suite must demonstrate the effective boundary before any paid or unattended execution. Git commands and trusted controller setup still execute in the controller process; this change does not certify the whole application process tree as isolated.
 
 Previously, all other commands (the coder's and reviewer's shell calls through Pi's bash tool, install, verification, the differential driver, the frontend server, and agent-browser with the Chromium it starts) ran on the host with your permissions. That older implementation was **restricted, not sandboxed**:

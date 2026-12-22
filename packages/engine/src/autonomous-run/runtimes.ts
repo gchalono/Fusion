@@ -22,15 +22,23 @@ export interface SandboxRuntime {
   files: string[];
   /** Directories bound read-only at the same path (the wrapper directory and each package manager's package directory). */
   dirs: string[];
+  /**
+   * Existing directories inside `dirs` that a tool insists on writing (pnpm registers every project under `<store>/v10/projects`).
+   * Each is covered by a private, size-limited tmpfs mounted after the read-only bindings, so writes stay in the sandbox and vanish with it.
+   */
+  scratch?: string[];
   /** Environment for commands using the runtime; keys are limited by the sandbox to a fixed allowlist. */
   env: Record<string, string>;
   /** Tool name -> version, for events, provenance and diagnostics. */
   tools: Record<string, string>;
 }
 
-/** Non-interactive, offline-safe defaults for the package managers: no update checks, telemetry, funding or audit requests. */
+/**
+ * Non-interactive, offline-safe defaults for the package managers: no update checks, telemetry, funding or audit requests.
+ * FNXC:AutonomousRunDependencies 2026-12-22-18:45: sandboxes have no outside network, so a registry fetch can only fail; without `fetch-retries=0` npm and pnpm back off for over a minute before reporting it, which delays the actionable error and holds a worker slot.
+ */
 export const RUNTIME_ENV: Readonly<Record<string, string>> = {
-  npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false",
+  npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", npm_config_fetch_retries: "0",
   npm_config_manage_package_manager_versions: "false", COREPACK_ENABLE_STRICT: "0", NEXT_TELEMETRY_DISABLED: "1",
   YARN_ENABLE_TELEMETRY: "0", DISABLE_OPENCOLLECTIVE: "1", ADBLOCK: "1",
 };

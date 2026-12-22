@@ -10,6 +10,7 @@
  * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
 import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
+import { cacheOverlaps, loadDependencyCache, withDependencyCache } from "./dependency-cache.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -102,6 +103,12 @@ export interface AutonomousRunOptions {
   browserReview?: boolean;
   /** P-07: approved Node/package manager sandbox runtime, enabled by default. */
   sandboxRuntime?: boolean;
+  /**
+   * FNXC:AutonomousRunDependencies 2026-12-22-10:58:
+   * P-08: a prepared offline dependency cache (dependency-cache.ts; default FUSION_DEPENDENCY_CACHE), bound read-only into sandboxes with settings that force offline, lockfile-exact installs.
+   * Candidate code never gains network access; a lockfile the cache does not cover fails install with the package manager's offline error.
+   */
+  dependencyCache?: string;
   /** Ranked repository map for planner and coder (default true); false is the pre-map baseline (see repomap.ts). */
   repoMap?: boolean;
   /** Token budget for the repository map (default 1024, Aider's default). */
@@ -1115,6 +1122,16 @@ class AutonomousRun {
     if (this.options.sandboxRuntime !== false) {
       const prepared = await prepareNodeRuntime({ dir: join(this.runDir, "runtime") });
       this.runtime = prepared.runtime;
+      const cachePath = this.options.dependencyCache ?? process.env.FUSION_DEPENDENCY_CACHE;
+      if (cachePath && this.runtime) {
+        const loaded = await loadDependencyCache(cachePath);
+        const overlap = loaded.cache && cacheOverlaps(loaded.cache, [this.state.repo, dirname(this.runDir)]);
+        if (!loaded.cache || overlap) {
+          throw new RunFailure(`dependency cache refused: ${overlap ? `${loaded.cache!.dir} overlaps ${overlap}, which run commands can write` : loaded.problems.join("; ")}`, "failed", true);
+        }
+        this.runtime = withDependencyCache(this.runtime, loaded.cache);
+        await this.emit("dependency-cache", `offline dependency cache ${loaded.cache.dir} available read-only for ${loaded.cache.managers.join(", ")} installs${loaded.cache.manifest ? ` (prepared for ${loaded.cache.manifest.lockfiles.length} lockfile(s))` : ""}${loaded.problems.length ? `; ${loaded.problems.join("; ")}` : ""}`);
+      }
       await this.emit("sandbox-runtime", this.runtime
         ? `approved runtime in sandboxes: ${Object.entries(this.runtime.tools).map(([name, version]) => `${name} ${version}`).join(", ")}${prepared.problems.length ? `; unavailable: ${prepared.problems.join("; ")}` : ""}`
         : `no approved Node runtime: ${prepared.problems.join("; ")}; Node workloads will fail closed`);
