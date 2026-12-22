@@ -21,8 +21,14 @@ jobs:
           pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/recorded-provider.test.ts src/autonomous-run/__tests__/progress.test.ts
   sandbox-capabilities:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
+      - name: Checkout exact development candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked test toolchain
+        uses: ./.github/actions/setup-node-pnpm
       - name: Probe host isolation and browser capabilities without accepting skips
         run: |
           set -uo pipefail
@@ -62,7 +68,7 @@ jobs:
             else
               echo "scoped_bwrap_apparmor_profile=unavailable"
             fi
-            if bwrap --unshare-user --unshare-pid --unshare-net --ro-bind /usr /usr --proc /proc --dev /dev --tmpfs /tmp /usr/bin/true >/tmp/fusion-bwrap 2>&1; then
+            if bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true >/tmp/fusion-bwrap 2>&1; then
               echo "bwrap_namespace_selftest=pass"
             else
               echo "bwrap_namespace_selftest=fail: $(tail -n 2 /tmp/fusion-bwrap)"
@@ -74,3 +80,33 @@ jobs:
             echo "systemd_scope_delegation_probe=fail: $(tail -n 2 /tmp/fusion-scope)"
           fi
           echo "qualification_requires_engine_behavioral_selftest=true"
+
+      - name: Require actual engine namespace and cgroup enforcement
+        run: |
+          set -euo pipefail
+          # The standard hosted runner is disposable. All privileged setup
+          # is local to this one VM and does not alter a host-wide AppArmor policy.
+          test -x "$(command -v bwrap)"
+          test -f /sys/fs/cgroup/cgroup.controllers
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          # No weakened sandbox if delegation is unavailable.
+          if ! printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control; then
+            echo "::error::Cannot enable cpu, memory, and pids in fusion-workers"; exit 1
+          fi
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          test -w /sys/fs/cgroup/fusion-workers/cgroup.procs
+          for controller in cpu memory pids; do
+            grep -qw "$controller" /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          done
+          # Engine detection invokes the behavioral filesystem/namespace
+          # self-test AND actual memory/pid/cpu enforcement self-tests.
+          pnpm --filter @fusion/engine exec tsx -e '
+            import { detectSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const capability = await detectSandbox();
+              console.log(JSON.stringify({ kind: capability.kind, cgroup: capability.limits?.version ?? null, reason: capability.reason ?? null }));
+              if (capability.kind === "none" || !capability.limits) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+          pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/sandbox.test.ts src/autonomous-run/__tests__/worker-limits.test.ts
+          echo "engine_sandbox_and_cgroup_selftest=pass"
