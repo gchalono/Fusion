@@ -36,13 +36,13 @@ function quote(arg: string): string {
   return "'" + arg.replaceAll("'", "'\\''") + "'";
 }
 /** Render a fixed interpreter argv; the operator can supply inputs, never a shell. */
-export function behaviorCommand(runtime: BehaviorRuntime, entry: string, argv: readonly string[], pythonVenv?: string): string {
+export function behaviorCommand(runtime: BehaviorRuntime, entry: string, argv: readonly string[], pythonVenv?: string, nodePath = "/usr/bin/node"): string {
   const launcher = runtime === "python"
     ? pythonVenv
       ? `exec ${quote(pythonVenv + "/bin/python")} -I -B`
       : "exec /usr/bin/python3 -I -S -B"
     : runtime === "node"
-      ? "exec /usr/bin/node --no-warnings"
-      : "exec /usr/bin/node --no-warnings --experimental-strip-types";
+      ? `exec ${quote(nodePath)} --no-warnings`
+      : `exec ${quote(nodePath)} --no-warnings --experimental-strip-types`;
   return [launcher, quote("./" + entry), ...argv.map(quote)].join(" ");
 }
