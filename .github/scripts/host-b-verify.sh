@@ -108,6 +108,12 @@ offline npm "$NODE_BIN/npm" install --offline -g --prefix "$OUT/install" --cache
 offline help "$OUT/install/bin/fn" run --help > "$OUT/fn-help.txt" 2>&1
 grep -qi resume "$OUT/fn-help.txt"
 sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
+# strace proves no sandboxed package manager attempted an outbound TCP
+# connection even though the empty network namespace would have blocked it.
+# Emit only the number of attempts; never upload raw process traces.
+attempts="$(grep -hE 'connect\\(.*AF_INET(6)?' "$OUT"/strace-* 2>/dev/null | grep -Ev '127\\.0\\.0\\.1|::1' | wc -l || true)"
+test "$attempts" -eq 0 || { echo "::error::offline command attempted $attempts non-loopback network connections"; exit 1; }
+printf 'outbound_network_connect_attempts=%s\\n' "$attempts" > "$OUT/network-audit.txt"
 python3 - "$OUT" <<'PY'
 import datetime,json,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])
@@ -116,10 +122,11 @@ r={"schema":"fusion-host-b-v1","sha":os.environ["IN_SHA"],"tree":os.environ["TRE
    "networkIsolation":"sudo unshare -n; strace -ff network syscalls",
    "separateRunner":True,"sourceClean":True,"byteIdenticalTarball":True,
    "offlinePackageInstall":True,"installedCliHelp":True,
+   "outboundNetworkConnectAttempts":int((p/"network-audit.txt").read_text().split("=")[1].strip()),
    "tarballSha256":(p/"host-b-tgz.sha256").read_text().split()[0],
    "at":datetime.datetime.now(datetime.timezone.utc).isoformat()}
 (p/"host-b-receipt.json").write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
 print(json.dumps(r,sort_keys=True))
 PY
-(cd "$OUT" && sha256sum host-b-receipt.json host-b-tgz.sha256 > SHA256SUMS)
+(cd "$OUT" && sha256sum host-b-receipt.json host-b-tgz.sha256 network-audit.txt > SHA256SUMS)
 echo "PASS Host B purpose=$PURPOSE source=$IN_SHA tree=$TREE"
