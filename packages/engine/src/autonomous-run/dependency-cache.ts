@@ -110,3 +110,56 @@ const within = (path: string, dir: string) => path === dir || path.startsWith(di
 export function cacheOverlaps(cache: DependencyCache, dirs: ReadonlyArray<string | undefined>): string | undefined {
   return dirs.find((dir) => dir && (within(cache.dir, resolve(dir)) || within(resolve(dir), cache.dir)));
 }
+
+export interface DependencyPreflight {
+  /** Set when the detected install cannot succeed offline; the run is refused before any model request. */
+  refuse?: string;
+  /** Actionable warnings that do not block the run. */
+  notices: string[];
+}
+
+/**
+ * FNXC:AutonomousRunDependencies 2026-12-22-19:04:
+ * Operator requirement: actionable preflight diagnostics for unsupported runtime and dependency configurations, before planning spend.
+ * A JavaScript repository with dependencies is installed with the detected, lockfile-exact command in a no-network sandbox, and an install failure ends the run, so the cases below can only fail after planning and coding have been paid for:
+ * - dependencies without a lockfile (no reproducible offline install);
+ * - no dependency cache, or a cache without this package manager;
+ * - an approved runtime without this package manager.
+ * Each refusal names the fix. An operator-supplied install command (`--install`) is the operator's decision and only produces a notice.
+ * A cache whose manifest does not record this lockfile is a notice, not a refusal: one cache can serve several lockfiles that share packages, and the install's own offline error stays authoritative.
+ */
+export async function dependencyPreflight(input: {
+  repoDir: string; files: readonly string[]; manifests: Record<string, string>;
+  cache?: DependencyCache; runtimeTools?: Record<string, string>; operatorInstall?: string;
+}): Promise<DependencyPreflight> {
+  const notices: string[] = [];
+  const raw = input.manifests["package.json"];
+  if (!raw) return { notices };
+  let pkg: { dependencies?: object; devDependencies?: object; optionalDependencies?: object };
+  try {
+    pkg = JSON.parse(raw);
+  } catch {
+    return { notices: ["package.json is not valid JSON; JavaScript dependencies were not checked"] };
+  }
+  const count = Object.keys(pkg.dependencies ?? {}).length + Object.keys(pkg.devDependencies ?? {}).length + Object.keys(pkg.optionalDependencies ?? {}).length;
+  if (!count) return { notices };
+  const lock = findLockfile(input.files);
+  const manager: PackageManager = lock?.manager ?? "npm";
+  const problem = !input.runtimeTools?.node
+    ? "no approved Node runtime is available to the sandbox"
+    : !input.runtimeTools[manager]
+      ? `the repository uses ${manager} (${lock?.name ?? "package.json"}) but ${manager} is not in the approved sandbox runtime; put ${manager} on the controller's PATH`
+      : !lock
+        ? `package.json declares ${count} dependencies but there is no lockfile, so they cannot be installed reproducibly without network access; commit package-lock.json, pnpm-lock.yaml or yarn.lock`
+        : !input.cache
+          ? `${lock.name} declares dependencies but no dependency cache was given and sandboxed installs have no network; prepare one on a trusted host with \`node scripts/fusion-prepare-dependency-cache.mjs --repo <repo> --cache <dir>\` and pass --dependency-cache <dir>`
+          : !input.cache.managers.includes(manager)
+            ? `dependency cache ${input.cache.dir} has no ${manager} store; prepare it for ${lock.name} with scripts/fusion-prepare-dependency-cache.mjs`
+            : undefined;
+  if (lock && input.cache?.manifest && input.cache.managers.includes(manager) && !cacheCovers(input.cache, lock.name, await lockfileDigest(input.repoDir, lock.name))) {
+    notices.push(`dependency cache ${input.cache.dir} was not prepared for this ${lock.name}; packages it lacks will fail the install with the package manager's offline error`);
+  }
+  if (!problem) return { notices };
+  if (input.operatorInstall !== undefined) return { notices: [...notices, `operator install command \`${input.operatorInstall}\` is used as given, although ${problem}`] };
+  return { refuse: `JavaScript dependencies cannot be installed in the sandbox: ${problem}. Nothing was sent to a model provider.`, notices };
+}

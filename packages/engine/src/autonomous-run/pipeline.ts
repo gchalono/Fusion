@@ -10,7 +10,7 @@
  * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
 import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
-import { cacheOverlaps, loadDependencyCache, withDependencyCache } from "./dependency-cache.js";
+import { cacheOverlaps, dependencyPreflight, loadDependencyCache, withDependencyCache, type DependencyCache } from "./dependency-cache.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -1016,6 +1016,7 @@ class AutonomousRun {
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
       await this.isolateToolchain(ws);
       const inspection = await inspectRepository(ws.dir);
+      if (!this.done("planning")) await this.preflightDependencies(ws, inspection);
       await this.plan(ws, inspection);
       await this.implementVerifyReview(ws);
       await this.commit(ws);
@@ -1130,6 +1131,7 @@ class AutonomousRun {
           throw new RunFailure(`dependency cache refused: ${overlap ? `${loaded.cache!.dir} overlaps ${overlap}, which run commands can write` : loaded.problems.join("; ")}`, "failed", true);
         }
         this.runtime = withDependencyCache(this.runtime, loaded.cache);
+        this.dependencyCache = loaded.cache;
         await this.emit("dependency-cache", `offline dependency cache ${loaded.cache.dir} available read-only for ${loaded.cache.managers.join(", ")} installs${loaded.cache.manifest ? ` (prepared for ${loaded.cache.manifest.lockfiles.length} lockfile(s))` : ""}${loaded.problems.length ? `; ${loaded.problems.join("; ")}` : ""}`);
       }
       await this.emit("sandbox-runtime", this.runtime
@@ -1145,6 +1147,8 @@ class AutonomousRun {
 
   /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
   private runtime?: SandboxRuntime;
+  /** P-08: the validated offline dependency cache merged into `runtime` (undefined without one). */
+  private dependencyCache?: DependencyCache;
 
   /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
@@ -1307,6 +1311,17 @@ class AutonomousRun {
       await this.emit("repo-map-error", this.state.repoMap.disabledReason);
       return undefined;
     }
+  }
+
+  /** P-08 preflight: refuse, before any model request, a JavaScript install that cannot succeed offline (see dependencyPreflight). */
+  private async preflightDependencies(ws: Workspace, inspection: RepoInspection): Promise<void> {
+    const result = await dependencyPreflight({
+      repoDir: ws.dir, files: inspection.files, manifests: inspection.manifests,
+      ...(this.dependencyCache ? { cache: this.dependencyCache } : {}), ...(this.runtime ? { runtimeTools: this.runtime.tools } : {}),
+      ...(this.options.installCommand !== undefined ? { operatorInstall: this.options.installCommand } : {}),
+    });
+    for (const notice of result.notices) await this.emit("dependency-preflight", notice);
+    if (result.refuse) throw new RunFailure(result.refuse, "failed", false);
   }
 
   private async plan(ws: Workspace, inspection: RepoInspection): Promise<void> {

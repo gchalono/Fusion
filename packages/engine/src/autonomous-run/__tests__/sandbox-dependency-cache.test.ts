@@ -18,7 +18,7 @@ import { join, relative, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { detectSandbox, runSandboxed, sandboxEnv, sandboxOperations, type SandboxSpec } from "../sandbox.js";
 import { prepareNodeRuntime, type SandboxRuntime } from "../runtimes.js";
-import { cacheCovers, cacheOverlaps, findLockfile, loadDependencyCache, lockfileDigest, withDependencyCache } from "../dependency-cache.js";
+import { cacheCovers, cacheOverlaps, dependencyPreflight, findLockfile, loadDependencyCache, lockfileDigest, withDependencyCache } from "../dependency-cache.js";
 import { detectCommands } from "../inspect.js";
 
 const PREPARE = resolve(import.meta.dirname, "../../../../../scripts/fusion-prepare-dependency-cache.mjs");
@@ -159,6 +159,40 @@ describe("loadDependencyCache (no sandbox needed)", () => {
     const work = scratch();
     expect(() => sandboxOperations({ cwd: work, writable: [work], runtime: { ...runtime, scratch: [work] } })).toThrow(/scratch/);
     expect(() => sandboxOperations({ cwd: work, writable: [work], runtime: { ...runtime, scratch: [join(runtime.bin, "missing")] } })).toThrow(/scratch/);
+  });
+
+  it("preflight refuses installs that cannot succeed offline, names the fix, and defers to an operator install command", async () => {
+    const repo = scratch();
+    const deps = { "package.json": JSON.stringify({ dependencies: { a: "1.0.0" } }) };
+    const tools = { node: "v22.0.0", npm: "10.0.0" };
+    writeFileSync(join(repo, "package-lock.json"), "{}");
+    // No dependencies, or no package.json at all: nothing to check.
+    expect(await dependencyPreflight({ repoDir: repo, files: ["package.json"], manifests: { "package.json": "{}" }, runtimeTools: tools })).toEqual({ notices: [] });
+    expect(await dependencyPreflight({ repoDir: repo, files: ["calc.py"], manifests: {}, runtimeTools: tools })).toEqual({ notices: [] });
+    // Each unsupported configuration is refused with its fix.
+    expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps })).refuse).toMatch(/no approved Node runtime/);
+    expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "pnpm-lock.yaml"], manifests: deps, runtimeTools: tools })).refuse).toMatch(/uses pnpm .* not in the approved sandbox runtime/);
+    expect((await dependencyPreflight({ repoDir: repo, files: ["package.json"], manifests: deps, runtimeTools: tools })).refuse).toMatch(/no lockfile/);
+    const noCache = await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools });
+    expect(noCache.refuse).toMatch(/fusion-prepare-dependency-cache\.mjs .* --dependency-cache/);
+    const pnpmOnly = scratch();
+    mkdirSync(join(pnpmOnly, "pnpm-store", "v10", "projects"), { recursive: true });
+    const { cache: pnpmCache } = await loadDependencyCache(pnpmOnly);
+    expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools, cache: pnpmCache! })).refuse).toMatch(/has no npm store/);
+    // An operator install command is used as given: notice, never refusal.
+    const operator = await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools, operatorInstall: "true" });
+    expect(operator.refuse).toBeUndefined();
+    expect(operator.notices.join()).toMatch(/operator install command `true` is used as given/);
+    // A covering cache passes; a cache prepared for another lockfile is a notice.
+    const npmCacheDir = scratch();
+    mkdirSync(join(npmCacheDir, "npm"));
+    writeFileSync(join(npmCacheDir, "fusion-dependency-cache.json"), JSON.stringify({ version: 1, lockfiles: [{ name: "package-lock.json", sha256: await lockfileDigest(repo, "package-lock.json"), manager: "npm", preparedAt: "x" }] }));
+    const { cache: covering } = await loadDependencyCache(npmCacheDir);
+    expect(await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools, cache: covering! })).toEqual({ notices: [] });
+    writeFileSync(join(repo, "package-lock.json"), '{"changed":true}');
+    const stale = await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools, cache: covering! });
+    expect(stale.refuse).toBeUndefined();
+    expect(stale.notices.join()).toMatch(/not prepared for this package-lock\.json/);
   });
 
   it("detects frozen, lockfile-exact install commands", () => {
