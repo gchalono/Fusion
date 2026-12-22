@@ -1120,7 +1120,7 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
         // so any fault raised by that request is not missed.
         const finalA = await app.request({ op: "health" }, 10_000);
         const faults: Record<string, number> = {};
-        for (const side of [a, b, finalA]) {
+        for (const side of [finalA, b]) {
           const counts = side.faults;
           if (counts && typeof counts === "object") for (const [key, value] of Object.entries(counts)) faults[key] = (faults[key] ?? 0) + Number(value);
         }
