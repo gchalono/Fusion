@@ -19,6 +19,15 @@ const vitestMock = "data:text/javascript," + encodeURIComponent('export const { 
 registerHooks({ resolve(name, context, next) {
   if (name === "vitest") return { shortCircuit: true, url: vitestMock };
   if (name.endsWith("/sandbox.js") || name.endsWith("/sandbox.ts")) return next(mock.href, context);
+  if (name.endsWith("/worker-limits.js")) {
+    const original = new URL("../packages/engine/src/autonomous-run/worker-limits.ts?actual", self).href;
+    return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(
+      `export * from "${original}"; export {mockAdmitRun as admitRun,mockBindRunGroup as bindRunGroup,mockRetireRunGroup as retireRunGroup} from "${mock.href}";`) };
+  }
+  // The negative planner path needs these package exports but never calls their engines.
+  if (name === "typescript") return { shortCircuit: true, url: "data:text/javascript,export default {}" };
+  if (name === "@fusion/core") return { shortCircuit: true, url: "data:text/javascript,export function resolveGlobalDirForHome(h){return h+'/.fusion'}" };
+  if (name.endsWith("/auth/custom-providers.js")) return { shortCircuit: true, url: "data:text/javascript,export function readCustomProviders(){return []}" };
   return next(name, context);
 }});
 await import(pathToFileURL(resolve("packages/engine/src/autonomous-run/__tests__/controller-transport.test.ts")).href);

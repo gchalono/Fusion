@@ -1,5 +1,10 @@
 // FNXC:AutonomousRunBudget 2026-12-22-02:01: D-A direct controller contract, synthetic fetch and worker only.
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runAutonomousTask } from "../pipeline.js";
+import { valueFixture, VALUE_TASK } from "./value-cli-fixture.js";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { BudgetGuard, BudgetOverrunError, type SettleUsage } from "../budget.js";
 import { createRoleAgent, type CreateRoleAgentOptions, type RoleAgent } from "../agents.js";
@@ -8,7 +13,13 @@ import { workerState } from "./controller-test-state.js";
 
 vi.mock("../sandbox.js", async () => {
   const mock = await import("./controller-test-state.js");
-  return { commandSandbox: mock.commandSandbox, runSandboxed: mock.runSandboxed };
+  return { commandSandbox: mock.commandSandbox, runSandboxed: mock.runSandboxed, workerPython: mock.workerPython, sandboxEnv: mock.sandboxEnv };
+});
+
+vi.mock("../worker-limits.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../worker-limits.js")>();
+  const mock = await import("./controller-test-state.js");
+  return { ...actual, admitRun: mock.mockAdmitRun, bindRunGroup: mock.mockBindRunGroup, retireRunGroup: mock.mockRetireRunGroup };
 });
 
 const model = { provider: "openai", modelId: "controller-fixture" };
@@ -299,5 +310,42 @@ describe("controller compaction", () => {
     const turn = await session.prompt("next");
     assert.equal(turn.stopReason, "error"); assert.equal(turn.text, "");
     assert.equal(requests.length, count);
+  });
+});
+
+
+describe("errored planner integration", () => {
+  it("rejects a truncated response carrying a valid plan before completing planning", async () => {
+    const fixture = valueFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "controller-planner-"));
+    const validPlan = JSON.stringify({ title: "usable plan", steps: ["change value.txt"], acceptanceCriteria: ["value.txt contains 42"] });
+    const roles: string[] = [];
+    respond = () => completion({ role: "assistant", content: validPlan }, "length");
+    try {
+      const { state } = await runAutonomousTask({
+        repo: fixture.remote, task: VALUE_TASK, runsRoot, sourceScope: fixture.scope,
+        isolatePython: false, repoMap: false, browserReview: false, differential: false,
+        models: { planner: model, coder: model, reviewer: model }, budget: limits,
+        agentFactory: async options => {
+          assert.equal(options.role, "planner");
+          roles.push(options.role);
+          active = options.budget!;
+          return agent(options);
+        },
+      });
+      assert.equal(state.outcome, "failed");
+      assert.match(state.failureReason!, /planner|planning/);
+      assert.equal(state.plan, undefined);
+      assert.equal(state.approval, undefined);
+      assert.equal(state.completedPhases.includes("planning"), false);
+      assert.equal(existsSync(join(state.runDir, "plan.json")), false);
+      assert.equal(workerState.calls.length, 0);
+      assert.deepEqual(roles, ["planner"]);
+      assert.equal(requests.length, 1);
+      assert.equal(state.budget?.pendingUsd, 0);
+    } finally {
+      rmSync(runsRoot, { recursive: true, force: true });
+      rmSync(fixture.remote, { recursive: true, force: true });
+    }
   });
 });
