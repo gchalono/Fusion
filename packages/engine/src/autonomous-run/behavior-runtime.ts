@@ -32,19 +32,6 @@ export function validateBehaviorEntry(
   }
   return selected;
 }
-/** Mount the smallest complete trusted Node distribution, not the host HOME.
- * The bin directory alone is insufficient: npm resolves into sibling lib/.
- */
-export function nodeRuntimeMounts(nodePath: string): string[] {
-  if (nodePath === "/usr/bin/node") return [];
-  const trusted = /^\/opt\/(?:node[0-9.]*|nvm\/versions\/node\/v[0-9][^/]*)\/bin\/node$/.test(nodePath) ||
-    /^\/usr\/local\/bin\/node$/.test(nodePath) ||
-    /^\/home\/[^/]+\/\.nvm\/versions\/node\/v[0-9][^/]*\/bin\/node$/.test(nodePath);
-  if (!trusted || !nodePath.endsWith("/bin/node") || nodePath.split("/").includes("..")) {
-    throw new Error("controller Node executable is outside approved sandbox toolchain directories");
-  }
-  return [nodePath.slice(0, -"/bin/node".length)];
-}
 /** A controller-private evaluator program, never copied into a model workspace. */
 export interface OperatorBehaviorProbe {
   runtime: BehaviorRuntime;
