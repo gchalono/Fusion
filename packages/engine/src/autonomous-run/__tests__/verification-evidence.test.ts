@@ -4,6 +4,8 @@ import { classifyVerification, operatorVerifierAuthorized } from "../probes.js";
 describe("controller verification evidence categories", () => {
   it.each([
     ["pnpm test", "Tests: 3 passed, 3 total", "tests"],
+    ["pnpm -r test", "Tests: 4 passed, 4 total", "tests"],
+    ["pnpm --filter @fusion/engine test", "Tests: 2 passed, 2 total", "tests"],
     ["go test ./...", "ok  example.org/pkg 0.04s", "tests"],
     ["python3 -m pytest -q", "4 passed in 0.02s", "tests"],
     ["node --test", "# tests 2\n# pass 2", "tests"],
