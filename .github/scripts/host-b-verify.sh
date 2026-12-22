@@ -161,10 +161,14 @@ def stamps(path):
   for name in ("package/dist/bin.js","package/dist/extension.js"):
    try: text=archive.extractfile(name).read().decode("utf-8")
    except KeyError: continue
-   m=re.search(r"ENGINE_BUILD_STAMP_TEXT = (['\"`])(.*?)\1",text)
-   if not m: found[name]=None; continue
-   raw=m.group(2)
-   found[name]=json.loads(json.loads('"'+raw+'"') if m.group(1)=='"' else raw)
+   # Escape-aware literal match: esbuild may emit the stamp in ', " or ` quotes.
+   m=re.search(r"ENGINE_BUILD_STAMP_TEXT = (['\"`])((?:\\.|(?!\1).)*)\1",text)
+   try:
+    raw=m.group(2)
+    found[name]=json.loads(json.loads('"'+raw+'"') if m.group(1)=='"' else raw)
+   except Exception as error:
+    # Unparseable or absent stamp: recorded as None, which the dirty gate treats as not clean.
+    found[name]=None; print("stamp unreadable in",name,type(error).__name__)
  return found
 result["host_b_engine_build_stamps"]=stamps(host_b)
 if host_a: result["host_a_engine_build_stamps"]=stamps(host_a)
