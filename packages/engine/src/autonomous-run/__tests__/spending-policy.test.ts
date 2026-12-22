@@ -74,4 +74,11 @@ describe("spending policy", () => {
     await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models: all("openai") })).rejects.toThrow(/refusing a paid run without a spending ceiling/);
     expect(readdirSync(runsRoot)).toEqual([]);
   });
+
+  it("keeps a run directory it did not create when a refusal happens there", async () => {
+    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-spend-runs-"));
+    mkdirSync(join(runsRoot, "existing-run"));
+    await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, runId: "existing-run", models: all("openai") })).rejects.toThrow(/refusing a paid run without a spending ceiling/);
+    expect(readdirSync(runsRoot)).toEqual(["existing-run"]);
+  });
 });
