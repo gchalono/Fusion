@@ -57,6 +57,24 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   lines.push("");
 
+  /*
+  FNXC:AutonomousRunVerification 2026-12-22-02:07:
+  The operator behavioral check is what authorizes delivery, so the report states it: per criterion, how many operator cases and generated inputs the candidate tree matched, and the policy, tree and challenge digests that bind the evidence.
+  Inputs and outputs stay as digests (the challenge-derived inputs are private); a failed check never reaches approval and is reported as the run's failure reason.
+  */
+  if (state.behaviorEvidence) {
+    const evidence = state.behaviorEvidence;
+    lines.push("## Operator behavioral check (run by the controller on the approved tree)", "");
+    lines.push(`- tree \`${evidence.tree.slice(0, 12)}\`, base \`${evidence.baseCommit.slice(0, 12)}\`, operator policy \`${evidence.policyDigest.slice(0, 12)}\`, post-freeze challenge \`${evidence.challenge.secretDigest.slice(0, 12)}\` (${evidence.challenge.replayed} earlier failing input(s) replayed)`);
+    const criteria = [...new Set(evidence.observations.map((o) => o.criterion))];
+    for (const criterion of criteria) {
+      const observed = evidence.observations.filter((o) => o.criterion === criterion);
+      const generated = observed.filter((o) => o.procedure.startsWith("property:")).length;
+      lines.push(`- ${criterion}: ${observed.length - generated} operator case(s) and ${generated} generated input(s) matched the operator's expected output`);
+    }
+    lines.push("");
+  }
+
   if (state.differential) {
     lines.push("## Behavioral differential (base vs candidate, run by the controller)", "");
     if (state.differential.disabledReason) lines.push(`Disabled: ${state.differential.disabledReason}`);

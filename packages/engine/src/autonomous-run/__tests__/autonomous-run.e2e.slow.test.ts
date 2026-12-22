@@ -30,6 +30,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.verifyLog).toContain(`PREFIX=${r.state.runDir}/venv`);
     expect(r.virtualEnvAfterRun).toBeNull();
     expect(r.report).toContain("Acceptance criteria (final review, round 2)");
+    // The operator behavioral check that authorized delivery is reported: the scope's two cases and its eight generated inputs.
+    expect(r.report).toContain("- subtract(a, b) returns a - b: 2 operator case(s) and 8 generated input(s) matched the operator's expected output");
     expect(r.files["calc.py"]).toContain("return a - b");
     expect(r.files["README.md"]).toContain("subtract");
     expect(r.remoteBranches).toContain(r.state.workspace.branch);
