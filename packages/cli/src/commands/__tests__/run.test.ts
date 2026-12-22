@@ -276,6 +276,27 @@ describe("repository map flags", () => {
   });
 });
 
+describe("operational resume checkpoint errors", () => {
+  it("prints actionable status and exits 2 without exposing corrupt JSON or starting agents", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fusion-corrupt-resume-"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      writeFileSync(join(dir, "state.json"), '{"private":"super-secret-operator-credential",');
+      engine.loadRunState.mockRejectedValueOnce(new Error('Unexpected end near super-secret-operator-credential'));
+      const result = await runRunCommand(["--resume", dir, "--quiet"]);
+      expect(result).toBe(2);
+      const message = errors.mock.calls.flat().join("\\n");
+      expect(message).toContain("Cannot resume");
+      expect(message).toContain("budget ledger");
+      expect(message).not.toContain("super-secret-operator-credential");
+      expect(engine.runAutonomousTask).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("runRunCommand exit codes", () => {
   const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
   const quiet = ["--repo", "x", "--task", "y", "--quiet"];

@@ -36,10 +36,13 @@ import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { usageProgress } from "./progress.js";
+import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
+import { replaceCheckpoint } from "./checkpoint-store.js";
+import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
-import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
+import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
@@ -409,7 +412,7 @@ export class ResumeRefusedError extends Error {}
  * success, unapproved and blocked are terminal: resuming an unapproved run would grant review rounds beyond the limit. tradeoff_required resumes only with an operator decision (handled by the caller).
  * budget_exhausted resumes only once the operator raises the run's cap or ledger ceiling, because prior spend counts against it.
  */
-export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass">>): { resumable: boolean; reason: string } {
+export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass" | "failureEvidence">>): { resumable: boolean; reason: string } {
   switch (state.outcome) {
     case undefined:
       return state.phase === "done" ? { resumable: false, reason: "the run already finished" } : { resumable: true, reason: `interrupted during ${state.phase}` };
@@ -436,6 +439,9 @@ export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "f
     case "budget_exhausted":
       return { resumable: true, reason: "the spending limit was reached; prior spend counts against the run, so raise --max-cost-usd or the ledger ceiling to continue" };
     case "failed":
+      if (providerFailureNeedsCorrection(effectiveFailureClass(state), state.failureEvidence?.detail, state.failureReason)) {
+        return { resumable: false, reason: "provider credentials or the account quota need an explicit operator correction; do not resend the same request with unchanged authorization; retain the workspace and inspect provider billing before starting a new run" };
+      }
       if (effectiveFailureClass(state) === "policy_refusal") return { resumable: false, reason: `the model provider refused the request on policy grounds (${state.failureReason ?? "no detail"}); Fusion does not retry, rephrase or reroute a refused request: review the assignment with the operator and start a new run` };
       return state.failureRecoverable
         ? { resumable: true, reason: `recoverable failure: ${state.failureReason ?? "unknown"}` }
@@ -461,7 +467,15 @@ export function newRunId(task: string): string {
 }
 
 export async function loadRunState(runDir: string): Promise<RunState> {
-  return JSON.parse(await readFile(join(runDir, "state.json"), "utf8")) as RunState;
+  const path = join(runDir, "state.json");
+  try {
+    const record = JSON.parse(await readFile(path, "utf8")) as RunState;
+    if (!record || typeof record !== "object" || typeof record.runId !== "string" || typeof record.phase !== "string" ||
+        !Array.isArray(record.completedPhases)) throw new Error("invalid checkpoint schema");
+    return record;
+  } catch {
+    throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (the raw parse/error detail is intentionally withheld)`);
+  }
 }
 
 /**
@@ -592,10 +606,17 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   const runId = requested.runId ?? newRunId(requested.task);
   if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
   const runDir = join(runsRoot, runId);
+  if (requested.repo) validateRepositorySpec(requested.repo);
   if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
+  // Own the entire load/execute/save/reconcile lifecycle. Acquire BEFORE reading
+  // the checkpoint so a second process cannot race the first into paid work.
+  await mkdir(runDir, { recursive: true });
+  const lease = await acquireRunLease(runDir);
+  try {
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
   const prior = existing ? await loadRunState(runDir) : undefined;
+  if (prior) validateRepositorySpec(prior.repo);
   if (prior && (prior.runId !== runId || resolve(prior.runDir) !== resolve(runDir))) throw new Error("run directory identity changed");
   // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
   if (prior && !prior.interrupt && prior.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${prior.runId} was ended by the operator's rejection of requirement conflict ${prior.decisions.at(-1)!.interruptId}; start a new run instead`);
@@ -625,6 +646,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     }
   }
   await mkdir(runDir, { recursive: true });
+  assertOperationalSpace(runDir);
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
   const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
   const state: RunState = decided ?? prior
@@ -641,7 +663,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     state.delivery = recordedDelivery;
   }
   if (decision) {
-    await writeFile(join(runDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+    await replaceCheckpoint(join(runDir, "state.json"), state);
     await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
@@ -661,7 +683,10 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
     if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
   }
-  return new AutonomousRun(options, state, existing).execute();
+  return await new AutonomousRun(options, state, existing, lease).execute();
+  } finally {
+    await lease.release();
+  }
 }
 
 /** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
@@ -712,7 +737,7 @@ class AutonomousRun {
   private readonly budget?: BudgetGuard;
   private readonly deadline?: number;
 
-  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean) {
+  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
     this.factory = options.agentFactory ?? createRoleAgent;
     if (options.maxDurationMs) this.deadline = this.started + options.maxDurationMs;
     // The policy is fixed at the first start; a resumed run keeps it (and its rung) so its escalation record stays coherent.
@@ -745,8 +770,9 @@ class AutonomousRun {
   }
 
   private async save(): Promise<void> {
+    this.lease.assertHeld();
     this.state.updatedAt = new Date().toISOString();
-    await writeFile(join(this.runDir, "state.json"), `${JSON.stringify(this.state, null, 2)}\n`);
+    await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
   }
 
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
@@ -865,6 +891,7 @@ class AutonomousRun {
 
   /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
+    this.lease.assertHeld();
     this.clampToDeadline(1);
     const before = agent.usage();
     const result = await agent.prompt(prompt);
@@ -898,7 +925,7 @@ class AutonomousRun {
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
     if (result.error || result.stopReason === "error" || result.stopReason === "aborted") {
       recordEvidence();
-      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true, failureClass);
+      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", !providerFailureNeedsCorrection(failureClass, failure?.detail, result.error), failureClass);
     }
     return result;
   }
@@ -932,6 +959,7 @@ class AutonomousRun {
       this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
+      assertOperationalSpace(ws.dir);
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
       behavioralContract(scope);
@@ -2058,6 +2086,7 @@ class AutonomousRun {
   }
 
   private async commit(ws: Workspace): Promise<void> {
+    this.lease.assertHeld();
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
     await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
     await this.enter("committing");
@@ -2152,6 +2181,7 @@ class AutonomousRun {
   }
 
   private async deliver(ws: Workspace): Promise<void> {
+    this.lease.assertHeld();
     if (!this.options.push && !this.options.pr) return;
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
@@ -2172,6 +2202,7 @@ class AutonomousRun {
     await this.validateDeliveryTree(ws, this.state.commit);
     await this.releaseWorkers();
     if (!this.state.pushed) {
+      this.lease.assertHeld();
       await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
@@ -2192,6 +2223,7 @@ class AutonomousRun {
       }
       const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
+      this.lease.assertHeld();
       const pr = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
         body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
