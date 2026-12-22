@@ -210,7 +210,8 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       // Mount only the controller executable directory, read-only. The model
       // cannot choose a runtime binary or a host path.
       const nodeMount = runtime === "python" ? [] : [dirname(process.execPath)];
-      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: [...(env?.mounts ?? []), ...nodeMount], ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback" },
+      const readonly = [...(env?.mounts ?? []).filter(p => p !== cwd), ...nodeMount];
+      const result = await runSandboxed(sandbox, command, { cwd, writable: [cwd], readOnlyWorkspace: true, readOnly: readonly, ...(env ? { venv: env.venv } : {}), network: runtime === "python" ? "none" : "loopback" },
         { maxOutputChars: 8192, timeoutMs: timeout() });
       if (result.exitCode !== 0 || result.timedOut || result.output.length > 4096 || result.output.startsWith("[... ")) {
         throw new Error("inconclusive behavioral observation");
@@ -248,11 +249,23 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       const generated = [...replays[k]!, ...fresh.filter((a) => !replayKeys.has(JSON.stringify(a)))];
       const runtime = validateBehaviorEntry(check.runtime, check.entry, scope.baseFiles, scope.changes);
       const run = (argv: string[], env?: OperatorEnv) => behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined, process.execPath);
+      // Node dependency builds are kept outside the coder workspace. To use
+      // their node_modules we execute the independently built checkout only
+      // after confirming its tracked source is still exactly the pinned tree.
+      // A mutable postinstall script may otherwise replace what is tested.
+      if (runtime !== "python" && baseEnv && candidateEnv) {
+        if (!await treeMatchesBase(objectsDirOf(ws), baseEnv.checkout, ws.baseCommit) ||
+            !await treeMatchesBase(objectsDirOf(ws), candidateEnv.checkout, tree)) {
+          throw new Error("operator Node dependency install changed the tracked source; behavior not observed");
+        }
+      }
+      const baseObserved = runtime === "python" ? base : baseEnv?.checkout ?? base;
+      const candidateObserved = runtime === "python" ? candidate : candidateEnv?.checkout ?? candidate;
       // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
       const settled = await settleBounded<string | string[]>([
-        ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv, baseEnv), baseEnv, runtime), () => observeIn(candidate, run(test.argv, candidateEnv), candidateEnv, runtime)]),
+        ...check.cases.flatMap((test) => [() => observeIn(baseObserved, run(test.argv, baseEnv), baseEnv, runtime), () => observeIn(candidateObserved, run(test.argv, candidateEnv), candidateEnv, runtime)]),
         () => referenceOutputs(oracle, [...check.cases.map(c => c.argv), ...generated]),
-        ...generated.map((argv) => () => observeIn(candidate, run(argv, candidateEnv), candidateEnv, runtime)),
+        ...generated.map((argv) => () => observeIn(candidateObserved, run(argv, candidateEnv), candidateEnv, runtime)),
       ], OBSERVATION_CONCURRENCY);
       const value = <T>(i: number): T => {
         const result = settled[i]!;
