@@ -1295,8 +1295,16 @@ class AutonomousRun {
       let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
       if (problems.length) {
         await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
-        const corrected = await this.turn(planner, planCorrectionPrompt(problems, this.state.task));
+        const frontendBeforeCorrection = proposed.frontend;
+        const corrected = await this.turn(planner,
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined));
         proposed = parsePlan(corrected.text, this.state.task);
+        // P-10: an earlier frontend declaration cannot silently disappear in
+        // a structural correction; that would skip Claude-3's browser gate.
+        // Refuse rather than invent or retarget its operator criterion ids.
+        if (frontendBeforeCorrection && !proposed.frontend) {
+          throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
+        }
         problems = planDiagnostics(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length);
         if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
       }
