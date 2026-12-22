@@ -1,5 +1,5 @@
 /**
- * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+ * FNXC:AutonomousRunProvider 2026-12-22-20:09:
  * M1 requires authentic model recordings from the live run, and the controller transport kept none (Claude-1 assignment, DealSpec #23).
  * `fn run --record-exchanges <file>` captures every provider exchange the controller sends, in the order it sends them, as a `fusion-recorded-chat-v1` file that the recorded-provider replay consumes directly.
  *

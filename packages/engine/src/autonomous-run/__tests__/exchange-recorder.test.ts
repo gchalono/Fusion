@@ -1,5 +1,5 @@
 /*
-FNXC:AutonomousRunProvider 2026-12-22-20:10:
+FNXC:AutonomousRunProvider 2026-12-22-20:09:
 `fn run --record-exchanges` (M1 authentic recordings): the real controller transport with a synthetic fetch records bodies only, the file replays through the recorded-provider transport with no HTTP, and no credential value (environment key, Authorization header, error-body echo) ever reaches the file.
 No network and no provider spend.
 */

@@ -111,7 +111,7 @@ export interface AutonomousRunOptions {
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
   budget?: BudgetOptions;
-  /** FNXC:AutonomousRunProvider 2026-12-22-20:10: absolute file for `--record-exchanges` (controller-side provider body capture; exchange-recorder.ts). A resumed run continues the file stored in state. */
+  /** FNXC:AutonomousRunProvider 2026-12-22-20:09: absolute file for `--record-exchanges` (controller-side provider body capture; exchange-recorder.ts). A resumed run continues the file stored in state. */
   recordExchanges?: string;
   /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
   maxDurationMs?: number;
@@ -788,7 +788,7 @@ class AutonomousRun {
   }
 
   /**
-   * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+   * FNXC:AutonomousRunProvider 2026-12-22-20:09:
    * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
    * The provider key is passed as a secret that must never reach the file.
    */

@@ -351,7 +351,7 @@ describe("errored planner integration", () => {
   });
 });
 
-// FNXC:AutonomousRunProvider 2026-12-22-20:20: `fn run --record-exchanges` through the real pipeline: the controller records every request it sends, and a path inside the repository refuses the run before any provider request.
+// FNXC:AutonomousRunProvider 2026-12-22-20:09: `fn run --record-exchanges` through the real pipeline: the controller records every request it sends, and a path inside the repository refuses the run before any provider request.
 describe("run-level exchange recording", () => {
   function plannerRun(fixture: ReturnType<typeof valueFixture>, runsRoot: string, recordExchanges: string) {
     return runAutonomousTask({
