@@ -18,7 +18,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
-import { isTrivialCommand, ranNoTests, classifyVerification } from "./probes.js";
+import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -1462,7 +1462,7 @@ class AutonomousRun {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
     });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
-    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, this.state.verifySource === "operator" || (this.state.verifySource === undefined && this.options.verifyCommand !== undefined));
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, operatorVerifierAuthorized(this.state.verifySource, this.options.verifyCommand !== undefined));
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
