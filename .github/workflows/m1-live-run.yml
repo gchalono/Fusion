@@ -262,11 +262,10 @@ jobs:
     environment: m1-live
     permissions:
       contents: read
-    env:
-      EV: ${{ runner.temp }}/m1-evidence
-      PREFIX: ${{ runner.temp }}/fusion-installed
-      RUNS: ${{ runner.temp }}/m1-runs
     steps:
+      - name: Evidence, install and run directories
+        run: |
+          { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; } >> "$GITHUB_ENV"
       - name: Refuse re-run attempts of a live run
         if: ${{ needs.preflight.outputs.mode == 'live' && github.run_attempt != 1 }}
         run: |
