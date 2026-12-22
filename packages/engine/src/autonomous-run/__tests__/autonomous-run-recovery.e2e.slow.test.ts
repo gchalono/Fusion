@@ -69,6 +69,27 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expectSpendingIntact(r, 0);
   });
 
+  it("does not redispatch a completed initial coder instruction after SIGKILL at its atomic checkpoint", () => {
+    const { result: r } = recover("completed-coder-checkpoint");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify" });
+    expect(r.crashed.phase).toBe("coding");
+    expect(r.crashed.verifications).toBe(0);
+    expect(roles(r.resumed)).toEqual(["reviewer"]);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.verifications.at(-1).passed).toBe(true);
+    expectSpendingIntact(r, 0);
+  });
+
+  it("does not redispatch a completed repair after SIGKILL and preserves the repair count", () => {
+    const { result: r } = recover("completed-repair-checkpoint");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
+    expect(r.crashed.cursor.attempts).toHaveLength(1);
+    expect(roles(r.resumed)).toEqual(["reviewer"]);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.verifications.at(-1).passed).toBe(true);
+    expectSpendingIntact(r, 0);
+  });
+
   it("runs an interrupted verification again from scratch without replaying the finished coder turn", () => {
     const { result: r } = recover("verification");
     expect(r.crashed.cursor).toMatchObject({ step: "verify" });
@@ -112,7 +133,7 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     const { result: r } = recover("compaction");
     expect(roles(r.first).at(-1)).toBe("summarizer");
     // The controller compacts at the start of the repair prompt, so the interrupted step is the first repair.
-    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
+    expect(r.crashed.cursor).toMatchObject({ step: "code", kind: "repair", repairs: 1 });
     expect(r.resumed[0]).toMatchObject({ role: "coder", recovery: true, assignment: true });
     expect(r.state.compactions).toBeUndefined();
     expect(r.state.outcome).toBe("success");
