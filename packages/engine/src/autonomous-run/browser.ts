@@ -601,7 +601,7 @@ Connections are only ever initiated from the browser side; the app side can reac
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
 const RELAY_SOURCE = String.raw`
-import json, os, socket, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
     # PID 1 reaps orphans and ends the namespace when the relay ends.
@@ -641,40 +641,118 @@ def tail(limit=4000):
             return f.read()[-limit:].decode("utf-8", "replace")
     except OSError:
         return ""
-def pipe(a, b):
+
+faults = {"resolution": 0, "connect": 0, "capacity": 0, "pipe": 0}
+fault_lock = threading.Lock()
+active_lock = threading.Lock()
+active = 0
+MAX_ACTIVE = 64
+IDLE_S = 15
+def fault(kind):
+    with fault_lock:
+        faults[kind] += 1
+def status():
+    with fault_lock:
+        counts = dict(faults)
+    with active_lock:
+        n = active
+    return {"faults": counts, "active": n}
+def pinned_bridge():
+    # Never connect by a pathname controlled by the candidate.
+    directory, name = os.path.split(cfg["bridge"])
+    fd = None
+    dirfd = None
     try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
+        dirfd = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=dirfd)
+        di, si = os.fstat(dirfd), os.fstat(fd)
+        if name in ("", ".", "..") or not stat.S_ISSOCK(si.st_mode) or si.st_dev != di.st_dev:
+            raise OSError("invalid bridge socket")
+        peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        peer.settimeout(10)
+        try:
+            peer.connect("/proc/self/fd/%d" % fd)
+        except OSError:
+            peer.close()
+            raise
+        peer.settimeout(None)
+        return peer
     except OSError:
-        pass
+        fault("resolution")
+        raise
     finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        if fd is not None:
+            os.close(fd)
+        if dirfd is not None:
+            os.close(dirfd)
+def bridge_pipe(client, upstream):
+    last = [time.monotonic()]
+    done = threading.Event()
+    def move(a, b):
+        try:
+            a.settimeout(1)
+            while not done.is_set():
+                try:
+                    data = a.recv(65536)
+                except socket.timeout:
+                    if time.monotonic() - last[0] > IDLE_S:
+                        break
+                    continue
+                if not data:
+                    break
+                last[0] = time.monotonic()
+                b.sendall(data)
+                last[0] = time.monotonic()
+        except OSError:
+            if not done.is_set():
+                fault("pipe")
+        finally:
+            done.set()
+            for peer in (client, upstream):
+                try:
+                    peer.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+    t = threading.Thread(target=move, args=(upstream, client), daemon=True)
+    t.start()
+    try:
+        move(client, upstream)
+        t.join(timeout=2)
+    finally:
+        for peer in (client, upstream):
+            peer.close()
+        global active
+        with active_lock:
+            active -= 1
 def serve(server, connect):
-    # One thread per direction; the listening side is fixed by the role, so connections are only ever initiated from the browser side.
     def loop():
+        global active
         while True:
             try:
                 client, _ = server.accept()
             except OSError:
                 return
+            with active_lock:
+                admitted = active < MAX_ACTIVE
+                if admitted:
+                    active += 1
+            if not admitted:
+                fault("capacity")
+                client.close()
+                continue
             try:
                 upstream = connect()
             except OSError:
+                fault("connect")
                 client.close()
+                with active_lock:
+                    active -= 1
                 continue
-            threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
-            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+            threading.Thread(target=bridge_pipe, args=(client, upstream), daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
 def answers(url):
     try:
-        opener.open(url, timeout=2).close()
+        opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2).close()
         return True
     except urllib.error.HTTPError:
         return True
@@ -704,13 +782,9 @@ def forward():
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(("127.0.0.1", 0))
     server.listen(64)
-    def connect():
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(10)
-        s.connect(cfg["bridge"])
-        s.settimeout(None)
-        return s
-    serve(server, connect)
+    global forward_server
+    forward_server = server
+    serve(server, pinned_bridge)
     return {"port": server.getsockname()[1]}
 def agent_browser(args, timeout_s):
     try:
@@ -721,6 +795,7 @@ def agent_browser(args, timeout_s):
     except OSError as e:
         return {"exit": 127, "output": "cannot run agent-browser: %s" % e}
 forwarded = False
+forward_server = None
 while True:
     line = stream.readline(1 << 20)
     if not line:
@@ -735,6 +810,11 @@ while True:
             reply = forward()
         elif op == "probe" and cfg.get("agentBrowser") and isinstance(req.get("url"), str):
             reply = {"ok": answers(req["url"])}
+        elif op == "health":
+            healthy = (app is not None and app.poll() is None) if cfg.get("start") else (forwarded and forward_server is not None and forward_server.fileno() >= 0)
+            if healthy and isinstance(req.get("url"), str):
+                healthy = answers(req["url"])
+            reply = {"ok": bool(healthy), **status()}
         elif op == "ab" and cfg.get("agentBrowser") and isinstance(req.get("args"), list):
             reply = agent_browser([str(a) for a in req["args"]], float(req.get("timeoutS", 120)))
         elif op == "output" and cfg.get("start"):
@@ -819,6 +899,7 @@ export interface BrowserSandbox {
   startApp(timeoutMs?: number): Promise<{ url: string; port: number; output: string }>;
   /** The app's combined output so far (candidate-controlled text). */
   appOutput(): Promise<string>;
+  health(url: string): Promise<{ ok: boolean; faults: Record<string, number>; error?: string }>;
   /** Run one agent-browser command (arguments after the program) inside the browser sandbox. */
   agentBrowser(args: string[], timeoutMs?: number): Promise<{ exit: number | null; output: string }>;
   /** End both sessions and confirm that their processes and cgroups are gone; rejects when that cannot be confirmed. */
@@ -982,6 +1063,22 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
         if (!probe.ok) throw new Error(`the app answered inside its sandbox but not through the forward to the browser sandbox (${url}): ${String(probe.error ?? "no answer")}`);
       }
       return { url, port, output: String(reply.output ?? "") };
+    },
+    async health(url) {
+      if (!app) return { ok: false, faults: {}, error: "app sandbox absent" };
+      try {
+        const a = await app.request({ op: "health", url }, 10_000);
+        const b = browser ? await browser.request({ op: "health", url }, 10_000) : { ok: true, faults: {} };
+        const faults: Record<string, number> = {};
+        for (const side of [a, b]) {
+          const counts = side.faults;
+          if (counts && typeof counts === "object") for (const [key, value] of Object.entries(counts)) faults[key] = (faults[key] ?? 0) + Number(value);
+        }
+        return { ok: a.ok === true && b.ok === true && Object.values(faults).every((n) => n === 0), faults,
+          ...((a.error || b.error) ? { error: String(a.error ?? b.error) } : {}) };
+      } catch (error) {
+        return { ok: false, faults: {}, error: String(error) };
+      }
     },
     async appOutput() {
       if (!app) return "";
