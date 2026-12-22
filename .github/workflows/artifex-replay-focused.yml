@@ -1,0 +1,43 @@
+# Development-only focused tests. These tests do not qualify the OS sandbox.
+name: Artifex replay and capability preflight
+on:
+  pull_request:
+    branches: [codex/s04-s05-runtime-bridge]
+permissions:
+  contents: read
+jobs:
+  replay-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Verify replay type safety and focused regression behavior
+        run: |
+          set -euo pipefail
+          pnpm --filter @fusion/engine typecheck
+          pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/recorded-provider.test.ts src/autonomous-run/__tests__/progress.test.ts
+  sandbox-capabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Probe host isolation and browser capabilities without accepting skips
+        run: |
+          set -uo pipefail
+          echo "kernel=$(uname -r)"
+          echo "user=$(id -un)"
+          echo "bwrap=$(command -v bwrap || echo missing)"
+          echo "chrome=$(command -v chromium || command -v chromium-browser || command -v google-chrome || echo missing)"
+          echo "cgroup_controllers=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null || echo missing)"
+          echo "user_cgroup_delegate=$(test -w /sys/fs/cgroup/cgroup.subtree_control && echo yes || echo no)"
+          echo "sudo_cgroup_delegate=$(sudo -n test -w /sys/fs/cgroup/cgroup.subtree_control && echo yes || echo no)"
+          if unshare -Urnm true >/tmp/unshare-result 2>&1; then echo "unprivileged_user_mount_network_namespaces=pass"; else echo "unprivileged_user_mount_network_namespaces=fail: $(cat /tmp/unshare-result)"; fi
+          if sudo -n unshare -n true >/tmp/root-netns-result 2>&1; then echo "sudo_network_namespace=pass"; else echo "sudo_network_namespace=fail: $(cat /tmp/root-netns-result)"; fi
+          if sudo -n systemd-run --scope -p Delegate=yes --wait /bin/sh -c 'test -w /sys/fs/cgroup/cgroup.subtree_control' >/tmp/delegation 2>&1; then
+            echo "systemd_delegated_cgroup=pass"
+          else
+            echo "systemd_delegated_cgroup=fail: $(tail -n 2 /tmp/delegation)"
+          fi
+          echo "probe_only_not_qualification=true"
