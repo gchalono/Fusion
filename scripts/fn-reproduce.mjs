@@ -17,7 +17,8 @@ const manager = JSON.parse(readFileSync("package.json")).packageManager;
 assert.equal(manager, "pnpm@10.33.0", "review the acquisition procedure before changing pnpm");
 const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const lock = digest("pnpm-lock.yaml");
-assert.equal(lock, "73ec522d2921a18a7280ef74ccf21c186d1809de83b19f11abd1f01357b29263", "unexpected lockfile");
+// FNXC:ReleaseInstall 2026-12-22-03:49: lockfile pin updated after the WhatsApp Chat plugin left the workspace (DealSpec#23); every remaining resolution carries an integrity hash and none is a codeload.github.com tarball.
+assert.equal(lock, "b935023ee408d059c9304ab2ded54f1ab19720255498fdd73fe28cefe7c1d431", "unexpected lockfile");
 mkdirSync(folder, { recursive: true, mode: 0o700 });
 const cache = realpathSync(folder);
 assert(cache !== repo && !cache.startsWith(repo + sep), "cache must be outside checkout");
@@ -30,6 +31,24 @@ const env = {
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", npm_config_userconfig: "/dev/null",
   npm_config_offline: mode === "fetch" ? "false" : "true",
 };
+/*
+FNXC:ReleaseInstall 2026-12-22-03:52:
+Clean-host D-H: run inside a network namespace with no interfaces, `offline` failed because electron's allowed postinstall downloads its runtime binary from github.com (getaddrinfo EAI_AGAIN github.com).
+On a networked host the same step silently reached the network, so "offline" was not offline. The binary is not a pnpm store artifact and no release gate launches Electron.
+Every install mode skips that download so the reproducible install is exactly the lockfile closure; desktop packaging fetches its runtime separately.
+*/
+env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+/*
+FNXC:AutonomousRunSandbox 2026-12-22-03:41:
+Clean-host D-H: `fetch` failed on a host whose only egress is a TLS-re-terminating proxy, because the scrubbed environment dropped the operator's CA bundle (corepack: "Error when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-10.33.0.tgz").
+Only `fetch` may reach the network, so only `fetch` inherits this fixed allowlist of proxy and CA trust variables; `offline` and `verify` keep the fully scrubbed environment.
+None of these values enters the cache receipt, so cache identity is unchanged.
+*/
+const NETWORK_TRUST_VARS = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy",
+  "npm_config_https_proxy", "npm_config_noproxy", "npm_config_cafile"];
+if (mode === "fetch") {
+  for (const name of NETWORK_TRUST_VARS) if (process.env[name]) env[name] = process.env[name];
+}
 for (const p of [bin, env.HOME, env.TMPDIR]) mkdirSync(p, { recursive: true, mode: 0o700 });
 function run(command, args, capture = false) {
   console.log("+", command, ...args);

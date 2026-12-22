@@ -80,9 +80,8 @@ describe("GET /api/plugins/registry", () => {
     const res = await performGet(buildApp(pluginStore), "/api/plugins/registry?q=whatsapp");
 
     expect(res.status).toBe(200);
-    expect((res.body as { plugins: Array<{ id: string }> }).plugins.map((plugin) => plugin.id)).toEqual([
-      "fusion-plugin-whatsapp-chat",
-    ]);
+    // FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat is removed from the registry manifest with its distribution exclusion (DealSpec#23), so a query only it matched returns nothing; the linear query below keeps positive q-filter coverage.
+    expect((res.body as { plugins: Array<{ id: string }> }).plugins.map((plugin) => plugin.id)).toEqual([]);
 
     const linearRes = await performGet(buildApp(pluginStore), "/api/plugins/registry?q=linear");
     expect((linearRes.body as { plugins: Array<{ id: string }> }).plugins.map((plugin) => plugin.id)).toEqual([
