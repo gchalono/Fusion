@@ -27,7 +27,7 @@ import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, adm
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
-  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReviewVerdict,
 } from "./prompts.js";
@@ -1925,9 +1925,15 @@ class AutonomousRun {
     FNXC:AutonomousRunDifferential 2026-12-22-02:41:
     An active differential appends the controller's own behavior-preservation criterion after the standard criteria; the differential itself verifies it, so it is not an operator criterion to map.
     Any other trailing criterion still leaves the review unmapped (fail closed).
+
+    FNXC:AutonomousRunBrowserReview 2026-12-22-03:55:
+    An active browser review appends its controller-enforced frontend criterion last (setupFrontend runs after setupDifferential); the smoke check and logged browser evidence verify it, so it is stripped too.
+    Only these two exact controller-owned criteria, in that trailing order, are exempt; anything else still fails closed.
     */
-    const all = this.state.plan!.acceptanceCriteria;
-    const criteria = this.state.differential?.spec && all.at(-1)?.startsWith(DIFFERENTIAL_CRITERION) ? all.slice(0, -1) : all;
+    const frontend = this.state.frontend;
+    let criteria = this.state.plan!.acceptanceCriteria;
+    if (frontend?.standardCriterion !== undefined && !frontend.disabledReason && criteria.at(-1) === FRONTEND_CRITERION) criteria = criteria.slice(0, -1);
+    if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
     // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
