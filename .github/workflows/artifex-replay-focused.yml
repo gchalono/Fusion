@@ -98,6 +98,14 @@ jobs:
           for controller in cpu memory pids; do
             grep -qw "$controller" /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           done
+          # Cgroup v2 delegation only permits moving a worker from a source
+          # cgroup below the same writable delegate. Move the trusted test
+          # controller into its own leaf before it spawns limited workers.
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          echo "controller_delegated_cgroup=$(cat /proc/self/cgroup)"
           # Engine detection invokes the behavioral filesystem/namespace
           # self-test AND actual memory/pid/cpu enforcement self-tests.
           pnpm --filter @fusion/engine exec tsx -e '
