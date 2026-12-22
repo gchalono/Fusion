@@ -63,4 +63,19 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
     }, BROWSER_SCENARIO_BUDGET_MS);
   }
 
+  for (const scenario of ["browser-health-app-died", "browser-health-forward-died"] as const) {
+    it.skipIf(!findChromium())(`refuses cached browser approval after ${scenario}`, () => {
+      const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
+      expect(r.state.reviews.some((rev: { verdict: string }) => rev.verdict === "approve")).toBe(false);
+      expect(r.state.browserReviews.some((review: { error?: string; bridgeFaults?: Record<string, number> }) =>
+        Boolean(review.error) || Object.values(review.bridgeFaults ?? {}).some((n) => n > 0))).toBe(true);
+      expect(r.state.outcome).not.toBe("success");
+      expect(r.state.approval).toBeUndefined();
+      expect(r.state.commit).toBeUndefined();
+      expect(r.state.pushed).not.toBe(true);
+      expect(r.state.behaviorEvidence).toBeUndefined();
+      expect(r.remoteBranches).toEqual(["main"]);
+    }, BROWSER_SCENARIO_BUDGET_MS);
+  }
+
 });
