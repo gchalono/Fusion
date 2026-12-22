@@ -37,6 +37,7 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
+import { planDiagnostics, planCorrectionPrompt } from "./plan-quality.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
@@ -1274,7 +1275,16 @@ class AutonomousRun {
     try {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
-      this.state.plan = parsePlan(result.text, this.state.task);
+      let proposed = parsePlan(result.text, this.state.task);
+      let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
+      if (problems.length) {
+        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
+        const corrected = await this.turn(planner, planCorrectionPrompt(problems, this.state.task));
+        proposed = parsePlan(corrected.text, this.state.task);
+        problems = planDiagnostics(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length);
+        if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
+      }
+      this.state.plan = proposed;
       const criteria = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       this.state.plan.acceptanceCriteria = [...criteria, ...STANDARD_CRITERIA];
       // Operator flags win, then the planner's choice, then deterministic detection.
