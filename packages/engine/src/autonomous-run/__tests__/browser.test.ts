@@ -197,6 +197,13 @@ describe("browser evidence enforcement", () => {
     expect(result.verdict.verdict).toBe("approve");
   });
 
+  it("cannot approve the standard frontend criterion without controller smoke evidence", () => {
+    const result = enforceBrowserEvidence(approve(), frontend, { url: URL_, log: goodLog });
+    expect(result.downgraded).toEqual([3]);
+    expect(result.verdict.verdict).toBe("revise");
+    expect(result.issues.join(" ")).toMatch(/controller smoke evidence missing/);
+  });
+
   it("turns every frontend criterion unmet when the app could not be exercised, and approval into revision", () => {
     const result = enforceBrowserEvidence(approve(), frontend, { error: "the app did not answer", log: goodLog });
     expect(result.downgraded).toEqual([1, 3]);
