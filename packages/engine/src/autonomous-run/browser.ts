@@ -464,42 +464,63 @@ export async function browserSmoke(ab: BrowserCommand, url: string, evidenceDir:
     await ab("set", "viewport", "1280", "800");
     const open = await ab("open", url);
     if (open.exit !== 0) throw new Error(`could not open ${url}: ${tailText(open.output, 500)}`);
-    /*
-    FNXC:AutonomousRunBrowser 2026-12-22-06:11:
-    F2 (smoke laundering): the app could navigate itself to a clean page after load, so the checks below observed a page other than the one opened.
-    The page URL is read after open, after the load wait and after the last check; any change (or an unreadable URL) marks the smoke incomplete rather than clean.
-    */
-    const pageUrl = async () => { const r = await ab("get", "url"); return r.exit === 0 ? r.output.trim().split("\n").pop()?.trim() || undefined : undefined; };
-    const seen = [await pageUrl()];
-    // Best-effort: long-polling or streaming pages never reach network idle.
-    await ab("wait", "--load", "networkidle");
-    seen.push(await pageUrl());
+    // Keep every observation bound to the exact controller-authorized URL and
+    // the original document. A navigation with the same final URL is not safe.
+    const identity = async (): Promise<string | undefined> => {
+      const result = await ab("eval", "JSON.stringify({url:location.href,origin:performance.timeOrigin,history:history.length,navigation:performance.getEntriesByType('navigation').map(n=>({name:n.name,start:n.startTime,redirect:n.redirectCount,type:n.type}))})", "--json");
+      if (result.exit !== 0) return undefined;
+      const raw = jsonData(result.output)?.result;
+      if (typeof raw !== "string") return undefined;
+      try {
+        const value = JSON.parse(raw) as { url?: string; origin?: number; history?: number; navigation?: Array<{ name?: string; redirect?: number; type?: string }> };
+        if (value.url !== url || typeof value.origin !== "number" || !Number.isFinite(value.origin)
+          || !Array.isArray(value.navigation) || value.navigation.length !== 1
+          || value.navigation[0]?.name !== url || (value.navigation[0]?.redirect ?? -1) !== 0
+          || typeof value.history !== "number" || value.history < 1) return undefined;
+        return JSON.stringify(value);
+      } catch {
+        return undefined;
+      }
+    };
+    const initial = await identity();
+    if (!initial) smoke.incomplete.push("authorized initial URL, redirect or document identity");
+    const observe = async (label: string, ...args: string[]) => {
+      const before = await identity();
+      if (!initial || before !== initial) smoke.incomplete.push(`navigation or document changed before ${label}`);
+      return ab(...args);
+    };
+    // Best effort: long-polling pages may never reach network idle.
+    await observe("load wait", "wait", "--load", "networkidle");
     const desktop = join(evidenceDir, "smoke-desktop.png");
-    if ((await ab("screenshot", desktop)).exit === 0 && existsSync(desktop)) smoke.screenshots.push(desktop);
+    if ((await observe("desktop screenshot", "screenshot", desktop)).exit === 0 && existsSync(desktop)) smoke.screenshots.push(desktop);
     else smoke.incomplete.push("desktop screenshot");
-    await ab("set", "viewport", "375", "812");
+    await observe("mobile viewport", "set", "viewport", "375", "812");
     const phone = join(evidenceDir, "smoke-375px.png");
-    if ((await ab("screenshot", phone)).exit === 0 && existsSync(phone)) smoke.screenshots.push(phone);
+    if ((await observe("375px screenshot", "screenshot", phone)).exit === 0 && existsSync(phone)) smoke.screenshots.push(phone);
     else smoke.incomplete.push("375px screenshot");
-    // A check that fails is retried once before it is recorded as incomplete.
-    const query = async (...args: string[]) => jsonData((await ab(...args)).output) ?? jsonData((await ab(...args)).output);
-    const overflow = (await query("eval", "document.documentElement.scrollWidth > window.innerWidth + 1", "--json"))?.result;
+    const query = async (label: string, ...args: string[]) => {
+      let r = await observe(label, ...args);
+      let value = jsonData(r.output);
+      if (!value && r.exit !== 0) {
+        r = await observe(`${label} retry`, ...args);
+        value = jsonData(r.output);
+      }
+      return value;
+    };
+    const overflow = (await query("overflow", "eval", "document.documentElement.scrollWidth > window.innerWidth + 1", "--json"))?.result;
     if (typeof overflow === "boolean") smoke.mobileOverflow = overflow;
     else smoke.incomplete.push("375px overflow check");
-    const messages = (await query("console", "--json"))?.messages;
+    const messages = (await query("console", "console", "--json"))?.messages;
     if (Array.isArray(messages)) {
-      const errorsOnly = messages.filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\.ico/i.test(String(m.text ?? ""))).map((m: { text?: string }) => String(m.text ?? "").slice(0, 300));
-      // Requests the localhost-only allowlist blocked (CDNs, fonts) are the review sandbox's doing, not the coder's: reported, not enforced.
+      const errorsOnly = messages.filter((m: { type?: string; text?: string }) => m?.type === "error" && !/favicon\\.ico/i.test(String(m.text ?? ""))).map((m: { text?: string }) => String(m.text ?? "").slice(0, 300));
       const blocked = (text: string) => /ERR_BLOCKED_BY_CLIENT|ERR_ACCESS_DENIED|blocked by (the )?(domain )?allow/i.test(text);
       smoke.blockedRequests = errorsOnly.filter(blocked).slice(0, 20);
       smoke.consoleErrors = errorsOnly.filter((t) => !blocked(t)).slice(0, 20);
     } else smoke.incomplete.push("console error check");
-    const errors = (await query("errors", "--json"))?.errors;
-    if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\n")[0]!.slice(0, 300)).slice(0, 20);
+    const errors = (await query("errors", "errors", "--json"))?.errors;
+    if (Array.isArray(errors)) smoke.pageErrors = errors.map((e: { text?: string }) => String(e?.text ?? "").split("\\n")[0]!.slice(0, 300)).slice(0, 20);
     else smoke.incomplete.push("page error check");
-    seen.push(await pageUrl());
-    if (seen.some((u) => !u)) smoke.incomplete.push("navigation check");
-    else if (new Set(seen).size > 1) smoke.incomplete.push(`page navigated away during the smoke check (${[...new Set(seen)].join(" -> ").slice(0, 300)})`);
+    if (!initial || (await identity()) !== initial) smoke.incomplete.push("final document identity");
     smoke.ok = true;
   } catch (error) {
     smoke.error = error instanceof Error ? error.message : String(error);
