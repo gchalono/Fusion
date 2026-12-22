@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyVerification } from "../probes.js";
+import { classifyVerification, operatorVerifierAuthorized } from "../probes.js";
 
 describe("controller verification evidence categories", () => {
   it.each([
@@ -28,6 +28,14 @@ describe("controller verification evidence categories", () => {
   ])("refuses unsubstantiated %s", (command, output) => {
     const result = classifyVerification(command, output, 0, false);
     expect(result.passed).toBe(false);
+  });
+
+  it("persists operator verifier authorization across restart, but never guesses it for legacy/plan commands", () => {
+    expect(operatorVerifierAuthorized("operator", false)).toBe(true);
+    expect(operatorVerifierAuthorized("planner", true)).toBe(false);
+    expect(operatorVerifierAuthorized("detected", false)).toBe(false);
+    expect(operatorVerifierAuthorized(undefined, true)).toBe(true);
+    expect(operatorVerifierAuthorized(undefined, false)).toBe(false);
   });
 
   it("preserves authorized custom non-test verification without falsely calling it tests", () => {
