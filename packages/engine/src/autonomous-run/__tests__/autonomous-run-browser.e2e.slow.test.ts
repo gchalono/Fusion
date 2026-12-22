@@ -68,8 +68,13 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
       const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
       // An approving reviewer is never sufficient to authorize a commit,
       // and even a local candidate commit is not a delivered branch.
-      expect(r.state.reviews.some((review: { verdict: string }) => review.verdict === "approve")).toBe(true);
-      expect(r.state.browserReviews).toHaveLength(1);
+      /*
+      FNXC:AutonomousRunVerification 2026-12-22-10:10:
+      R-07: this assertion failed twice intermittently (no approving review recorded) and neither run kept its state, so a failure now reports the run's outcome, reviews, browser records and events; the asserted conditions are unchanged.
+      */
+      const diagnosis = JSON.stringify({ outcome: r.state.outcome, phase: r.state.phase, failureReason: r.state.failureReason, reviews: r.state.reviews, browserReviews: r.state.browserReviews, events: r.events }).slice(0, 20_000);
+      expect(r.state.reviews.some((review: { verdict: string }) => review.verdict === "approve"), diagnosis).toBe(true);
+      expect(r.state.browserReviews, diagnosis).toHaveLength(1);
       expect(r.state.browserReviews[0].downgraded).toEqual([]);
       expect(r.state.browserReviews[0].smoke.incomplete).toEqual([]);
       if (scenario === "browser-trust-missing") {
