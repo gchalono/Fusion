@@ -101,7 +101,7 @@ export function engineBuildStampText(sourceFile: string, now = new Date()): stri
     ...(commit ? { engineCommit: commit } : {}),
     ...(packagesTree ? { sourceTrees: { packages: packagesTree } } : {}),
     // Unknown classification is dirty, never a clean provenance assertion.
-    { engineDirty: status === undefined || status.length > 0 },
+    engineDirty: status === undefined || status.length > 0,
     builtAt: buildStampTime(now),
   });
 }
