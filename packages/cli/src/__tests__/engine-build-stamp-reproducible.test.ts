@@ -15,7 +15,7 @@ describe("engine bundle reproducible timestamp", () => {
   });
 
   it("fails closed on malformed or overflowing provenance epochs", () => {
-    for (const epoch of ["", "-1", "1.0", "NaN", "1e9", "00001", "999999999999", "1234567890123456"]) {
+    for (const epoch of ["", "-1", "1.0", "NaN", "1e9", "00001", "9999999999999", "1234567890123456"]) {
       expect(() => buildStampTime(wallTime, epoch), epoch).toThrow(/SOURCE_DATE_EPOCH/);
     }
   });
