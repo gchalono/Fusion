@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { executionMetrics, usageDelta } from "../execution-metrics.js";
+
+const blank = () => ({
+  modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0,
+  cacheWriteTokens: 0, outputTokens: 0, costUsd: 0,
+});
+
+describe("execution metrics (numeric-only, offline)", () => {
+  it("attributes cache tokens and prices without changing the spending guard", () => {
+    const before = blank();
+    const after = { ...blank(), modelCalls: 2, toolCalls: 3, inputTokens: 400, cachedInputTokens: 100, outputTokens: 60, costUsd: 0.012 };
+    expect(usageDelta(before, after)).toEqual(after);
+    expect(() => usageDelta(after, before)).toThrow(/decreasing/);
+  });
+
+  it("preserves role aggregates and differentiates reservations from attributed cost", () => {
+    const usage = { ...blank(), modelCalls: 2, toolCalls: 3, inputTokens: 400, cachedInputTokens: 100, outputTokens: 60, costUsd: 0.012 };
+    const result = executionMetrics({
+      outcome: "success", durationMs: 12000,
+      usage: { planner: usage, coder: blank(), reviewer: blank() },
+      turns: [{ ...usage, role: "planner", stage: "planning", wallMs: 700, error: false }],
+      verifications: [{ passed: false, durationMs: 500 }, { passed: true, durationMs: 400 }],
+      reviews: [{ verdict: "revise" }, { verdict: "approve" }],
+      budget: { committedUsd: 0.02, pendingUsd: 0.03, reservations: 3, settled: 2, refused: 1 },
+    });
+    expect(result.perStageAndRole).toHaveLength(1);
+    expect(result.perStageAndRole[0]).toMatchObject({ role: "planner", stage: "planning", modelCalls: 2, wallMs: 700 });
+    expect(result.totals.modelCalls).toBe(2);
+    expect(result.cost?.accountedVersusCommittedUsd).toBeCloseTo(-0.008);
+    expect(result.time.pureModelLatencyMs).toBeNull();
+    expect(result.verification.repairsAttempted).toBe(1);
+    expect(result.review.revisions).toBe(1);
+    expect(result.costPerAcceptedAssignmentUsd).toBeCloseTo(0.012);
+  });
+
+  it("abstention, old states, and failed outcomes cannot claim accepted cost or time", () => {
+    const result = executionMetrics({ outcome: "unapproved", usage: { planner: blank(), coder: blank(), reviewer: blank() }, verifications: [], reviews: [] });
+    expect(result.perStageAndRole).toEqual([]);
+    expect(result.cost).toBeNull();
+    expect(result.costPerAcceptedAssignmentUsd).toBeNull();
+    expect(result.timePerAcceptedAssignmentMs).toBeNull();
+  });
+
+  it("does not serialize task text, evidence, provider prompts or tool output", () => {
+    const state = { outcome: "failed", usage: { planner: blank(), coder: blank(), reviewer: blank() },
+      verifications: [], reviews: [], task: "PROTECTED TASK TEXT", hiddenFixture: { key: "SECRET" } };
+    const result = JSON.stringify(executionMetrics(state));
+    expect(result).not.toContain("PROTECTED");
+    expect(result).not.toContain("SECRET");
+    expect(result).not.toContain("task");
+  });
+});
