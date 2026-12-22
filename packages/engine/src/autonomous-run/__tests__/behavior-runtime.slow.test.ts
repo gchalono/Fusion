@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { behaviorCommand, nodeRuntimeMounts } from "../behavior-runtime.js";
+import { behaviorCommand } from "../behavior-runtime.js";
+import { prepareNodeRuntime } from "../runtimes.js";
 import { commandSandbox, runSandboxed } from "../sandbox.js";
 
 const qualified = process.env.FUSION_TEST_SANDBOX_NODE === "1";
@@ -11,6 +12,7 @@ describe.runIf(qualified)("Node acceptance in the actual worker sandbox", () => 
   it("allows internal HTTP loopback but blocks external network and host-secret reads", async () => {
     const root = mkdtempSync(join(tmpdir(), "fusion-node-sandbox-"));
     const secret = mkdtempSync(join(tmpdir(), "fusion-host-secret-"));
+    const toolRoot = mkdtempSync(join(tmpdir(), "fusion-approved-node-"));
     writeFileSync(join(secret, "oracle.json"), '{"hidden":true}');
     try {
       const script = `
@@ -30,10 +32,13 @@ describe.runIf(qualified)("Node acceptance in the actual worker sandbox", () => 
       writeFileSync(join(root, "check.mjs"), script);
       const sandbox = await commandSandbox();
       expect(sandbox.kind).not.toBe("none");
+      const prepared = await prepareNodeRuntime({ dir: toolRoot });
+      expect(prepared.runtime).toBeDefined();
+      const runtime = prepared.runtime!;
       const result = await runSandboxed(
         sandbox,
-        behaviorCommand("node", "check.mjs", [join(secret, "oracle.json")], undefined, process.execPath),
-        { cwd: root, writable: [root], readOnlyWorkspace: true, readOnly: nodeRuntimeMounts(process.execPath), network: "loopback" },
+        behaviorCommand("node", "check.mjs", [join(secret, "oracle.json")], undefined, runtime.files[0]!),
+        { cwd: root, writable: [root], readOnlyWorkspace: true, network: "loopback", runtime },
         { timeoutMs: 30_000, maxOutputChars: 4096 }
       );
       expect(result.exitCode).toBe(0);
@@ -42,6 +47,7 @@ describe.runIf(qualified)("Node acceptance in the actual worker sandbox", () => 
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(secret, { recursive: true, force: true });
+      rmSync(toolRoot, { recursive: true, force: true });
     }
   });
 });
