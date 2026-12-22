@@ -25,13 +25,24 @@ export type RefreshableModelRegistry = {
 
 export type RefreshFusionModelRegistryOptions = {
   timeoutMs?: number;
-  /** When runtime is available, pass through to ModelRuntime.refresh. Default true. */
+  /** When runtime is available, pass through to ModelRuntime.refresh. Default: true unless Pi offline mode (`PI_OFFLINE`) is on. */
   allowNetwork?: boolean;
   log?: (message: string) => void;
 };
 
 /** Options for bounding a refresh that has already been started. */
 export type BoundExistingModelRegistryRefreshOptions = Pick<RefreshFusionModelRegistryOptions, "timeoutMs" | "log">;
+
+/**
+ * FNXC:ModelRegistry 2026-12-21-05:02:
+ * Pi documents `PI_OFFLINE=1|true|yes` as "disable startup network operations", but this helper used to force `allowNetwork: true`, so every Fusion session still fetched the remote model catalog.
+ * Where that host is unreachable the failed fetch is never cached, so each session paid ~0.8 s of retries; offline `fn run` end-to-end tests made a real network request per session and their browser-review scenario hit its 30 s timeout.
+ * Offline mode now only changes the default; an explicit `allowNetwork` still wins, and nothing changes when `PI_OFFLINE` is unset.
+ */
+export function isPiOfflineMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.PI_OFFLINE?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
 
 function refreshTimeoutError(timeoutMs: number): Error {
   return new Error(`Model registry refresh timed out after ${timeoutMs}ms`);
@@ -91,7 +102,7 @@ export function startFusionModelRegistryRefresh(
   options: RefreshFusionModelRegistryOptions = {},
 ): { underlying: Promise<unknown>; bounded: Promise<ModelRegistryRefreshOutcome> } {
   const controller = new AbortController();
-  const allowNetwork = options.allowNetwork ?? true;
+  const allowNetwork = options.allowNetwork ?? !isPiOfflineMode();
   const runtime = modelRegistry.modelRuntime;
   const underlying = typeof runtime?.refresh === "function"
     ? Promise.resolve().then(() => runtime.refresh({ allowNetwork, signal: controller.signal }))

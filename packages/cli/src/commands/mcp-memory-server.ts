@@ -75,6 +75,7 @@ export async function runMcpMemoryServer(projectRoot: string): Promise<void> {
     graphQuery: async (args) => createMemoryMcpBackends(projectRoot, (await openStore())?.getAsyncLayer() ?? null).graphQuery(args),
     graphNeighbors: async (args) => createMemoryMcpBackends(projectRoot, (await openStore())?.getAsyncLayer() ?? null).graphNeighbors(args),
     graphShortestPath: async (args) => createMemoryMcpBackends(projectRoot, (await openStore())?.getAsyncLayer() ?? null).graphShortestPath(args),
+    graphRepositoryContext: async (args) => createMemoryMcpBackends(projectRoot, null).graphRepositoryContext(args),
     recallSearch: async (args) => createMemoryMcpBackends(projectRoot, (await openStore())?.getAsyncLayer() ?? null).recallSearch(args),
     recallAppend: async (args) => createMemoryMcpBackends(projectRoot, (await openStore())?.getAsyncLayer() ?? null).recallAppend(args),
   };

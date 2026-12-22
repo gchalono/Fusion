@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuildBuild } from "esbuild";
 import { ALL_STAGED_BUNDLED_IDS, RUNTIME_PLUGIN_IDS } from "./src/plugins/staged-bundled-plugin-ids";
+import { engineBuildStampPlugin } from "./build/engine-build-stamp";
 
 export { ALL_STAGED_BUNDLED_IDS };
 
@@ -425,6 +426,8 @@ const cliBuildConfig = {
   esbuildOptions(options: { conditions?: string[] }) {
     options.conditions = [...(options.conditions || []), "source"];
   },
+  // FNXC:AutonomousRunProvenance 2026-12-21-06:19: stamp the bundled engine with the checkout it was really resolved from (see build/engine-build-stamp.ts).
+  esbuildPlugins: [engineBuildStampPlugin()],
   /*
    * FNXC:PluginSdkDeclarations 2026-09-24-08:11:
    * Drizzle and its database drivers are published dependencies for SDK declaration resolution, but the CLI runtime must continue bundling them rather than turning existing runtime imports into new external package edges.

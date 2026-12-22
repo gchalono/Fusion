@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_TOOL_OUTPUT_MAX_CHARS } from "@fusion/core";
 import { runMemoryMcpServerLoop } from "../mcp-memory-server.js";
 
+// The transport tests inject backends and a budget provider; no project DB should open.
+vi.mock("../../project-context.js", () => ({ createLocalStore: vi.fn(), closeProjectStore: vi.fn(), asLocalProjectContext: vi.fn() }));
+vi.mock("../../lock-retry.js", () => ({ retryOnLock: vi.fn() }));
+vi.mock("../../../../core/src/memory/recall/index.js", () => ({ appendRecall: vi.fn(), searchRecall: vi.fn() }));
+
 const edge = { id: "edge:one", provenance: "inferred", from: "a", to: "b" };
 
 function createBackends() {
@@ -10,6 +15,7 @@ function createBackends() {
     graphQuery: vi.fn(async () => [{ id: "a", edge }]),
     graphNeighbors: vi.fn(async () => [{ node: { id: "b" }, edge }]),
     graphShortestPath: vi.fn(async () => [{ nodes: [{ id: "a" }, { id: "b" }], edges: [edge] }]),
+    graphRepositoryContext: vi.fn(async () => [{ files: [], omittedFiles: 0 }]),
     recallSearch: vi.fn(async () => [{ id: "recall-1", content: "remember this", source: { kind: "task" } }]),
     recallAppend: vi.fn(async () => [{ id: "recall-2", content: "saved", source: { kind: "task" } }]),
   };
@@ -17,7 +23,7 @@ function createBackends() {
 
 async function runTransport(
   lines: string[],
-  budgetProvider = vi.fn(async () => ({ settings: { agentToolOutputMaxChars: 300 } })),
+  budgetProvider = vi.fn(async () => ({ settings: { agentToolOutputMaxChars: 500 } })),
   backendOverrides: Partial<ReturnType<typeof createBackends>> = {},
 ) {
   const input = new PassThrough();
@@ -38,11 +44,12 @@ async function runTransport(
  * must cross the real stream framing layer rather than only exercising the handler.
  */
 describe("memory MCP JSON-RPC transport", () => {
-  it("round-trips all five tools, preserves provenance, and frames partial/batched input", async () => {
+  it("round-trips all six tools, preserves provenance, and frames partial/batched input", async () => {
     const calls = [
       ["graph_query", {}],
       ["graph_neighbors", { nodeId: "a" }],
       ["graph_shortest_path", { fromId: "a", toId: "b" }],
+      ["graph_repository_context", { query: "routing", scopes: ["src"] }],
       ["recall_search", { query: "remember" }],
       ["recall_append", { kind: "decision", content: "saved", source: { kind: "task", id: "T-1" } }],
     ] as const;
@@ -53,7 +60,7 @@ describe("memory MCP JSON-RPC transport", () => {
       `${requests[0]!.slice(28)}\n${requests.slice(1).join("\n")}\n`,
     ]);
 
-    expect(responses).toHaveLength(5);
+    expect(responses).toHaveLength(6);
     for (const response of responses) expect(response.result).toEqual({ content: [{ type: "text", text: expect.any(String) }] });
     expect(JSON.parse(responses[0]!.result.content[0].text).results[0].edge.provenance).toBe("inferred");
     expect(JSON.parse(responses[1]!.result.content[0].text).results[0].edge.provenance).toBe("inferred");
@@ -61,6 +68,8 @@ describe("memory MCP JSON-RPC transport", () => {
     expect(backends.graphQuery).toHaveBeenCalledOnce();
     expect(backends.graphNeighbors).toHaveBeenCalledOnce();
     expect(backends.graphShortestPath).toHaveBeenCalledOnce();
+    expect(backends.graphRepositoryContext).toHaveBeenCalledOnce();
+    expect(JSON.parse(responses[3]!.result.content[0].text).results).toEqual([{ files: [], omittedFiles: 0 }]);
     expect(backends.recallSearch).toHaveBeenCalledOnce();
     expect(backends.recallAppend).toHaveBeenCalledOnce();
     expect(budgetProvider).toHaveBeenCalledOnce();

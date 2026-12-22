@@ -1,0 +1,429 @@
+{
+  "version": 1,
+  "runId": "20261220-235123-extend-the-existing-expe-d531",
+  "runDir": "/home/user/fusion-live/runs/20261220-235123-extend-the-existing-expe-d531",
+  "task": "Extend the existing expense tracker in this repository. Read the current code, tests and README first; preserve all existing commands and behavior except where this assignment explicitly changes it.\n\n1. Integer-cent money: store amounts as integer cents (e.g. \"amount_cents\": 1250) instead of floats, and do all arithmetic in integer cents. Accept user input like 12, 12.5, 12.50; reject more than two decimal places, non-positive, non-numeric, NaN and infinite values. Display amounts with exactly two decimals.\n2. Backward-compatible migration: data files written by the current version (float \"amount\" field) must keep loading without user action and must be rewritten in the new format on the next write. Converting floats to cents must round correctly (e.g. 0.1 + 0.2 style artifacts, 19.99 -> 1999). Mixed or unknown formats must produce a clear error, not a traceback.\n3. Case-insensitive categories: categories that differ only by case are the same category everywhere (list filtering, summaries, budgets, import). Keep and display the first-seen spelling of a category.\n4. Per-category monthly budgets: `budget set <category> <amount>` (same monthly limit every month), `budget list`, and `budget delete <category>`. Persist budgets in the same JSON data file. The monthly `summary` must show, per category, the spent amount, the budget (if any) and the remaining or overspent amount.\n5. CSV export: `export <file.csv>` writes all expenses with a header row (id,date,amount,category,description); amounts in decimal form with two decimals. Properly quote commas, quotes and newlines.\n6. CSV import: `import <file.csv>` reads the same columns (id optional/ignored; new ids are assigned). Validate every row; if any row is invalid, import nothing and report every invalid row with its line number (header is line 1) and the reason, with a non-zero exit code.\n7. Atomic writes: every write of the data file must be atomic (write to a temporary file in the same directory, flush and fsync, then os.replace), so a crash mid-write can never leave a truncated or corrupt data file.\n8. Comprehensive regression tests: keep the existing tests passing unless they assert behavior this assignment changes (then update them). Add tests for cents parsing/formatting, migration of an old-format file, case-insensitive categories, budgets, CSV export/import round-trip, line-numbered import errors, and atomic writes (e.g. a simulated failure during write leaves the original file intact).\n9. Update README.md to document the new commands, the new data format and the migration behavior.\n\nUse only the Python standard library. Tests must run with `python -m unittest discover -s tests`.",
+  "repo": "https://github.com/gchalono/test-app",
+  "createdAt": "2026-12-20T23:51:23.247Z",
+  "updatedAt": "2026-12-20T23:53:37.090Z",
+  "phase": "done",
+  "completedPhases": [
+    "preparing",
+    "planning",
+    "coding",
+    "reviewing",
+    "committing"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 285,
+      "outputTail": "..........\n----------------------------------------------------------------------\nRan 10 tests in 0.019s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 376,
+      "outputTail": "..............\n----------------------------------------------------------------------\nRan 14 tests in 0.025s\n\nOK\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python -m unittest discover -s tests",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 432,
+      "outputTail": "................\n----------------------------------------------------------------------\nRan 16 tests in 0.033s\n\nOK\n"
+    }
+  ],
+  "reviews": [
+    {
+      "round": 1,
+      "verdict": "revise",
+      "summary": "The change implements the main cents, budget, category, and atomic-storage paths, and the reported unittest suite passes. However, legacy float migration fails on the specified binary-artifact case, and CSV import accepts malformed rows and does not reliably report physical line numbers.",
+      "issues": [
+        "Fix legacy float conversion to round to the nearest cent rather than applying the new-input fractional-digit rejection. Add a migration test for a value such as 0.30000000000000004 and verify it becomes 30 cents.",
+        "Validate every CSV row's required values and column count before accepting it. In particular, reject a missing description instead of saving `None`; add tests proving malformed input imports no rows.",
+        "Track physical CSV line numbers (including records with quoted newlines) and test that every invalid row is reported with its physical line number and the CLI returns nonzero.",
+        "Add the specifically required observable regression tests for CSV round-trip, line-numbered import failures, budget behavior/output, amount formatting and edge cases, and atomic-write failure preserving the original file.",
+        "Acceptance criterion 3 not met: A file in the previous float-`amount` format loads without user action, and the next successful write stores it in the new format with correct cents, including values affected by binary floating-point artifacts. — `storage.load` sends legacy floats through strict `validate_amount`. A legacy value such as `0.30000000000000004` is rejected for having more than two decimal places instead of being rounded to cents. The migration test covers 19.99 only.",
+        "Acceptance criterion 9 not met: `import <file.csv>` accepts the export columns with optional or ignored IDs, assigns new IDs, validates the entire file before saving, and imports nothing if any row is invalid. — `ExpenseService.import_csv` validates before saving, but does not validate that all required fields are present and textual or reject extra columns. A row with valid id/date/amount/category but no description yields `description=None` and is accepted and saved.",
+        "Acceptance criterion 10 not met: CSV import errors identify every invalid row by its physical line number with header line 1 and include a reason; the command exits non-zero. — `import_csv` reports `enumerate(reader, 2)` record numbers, not physical line numbers. Quoted fields containing newlines make those numbers incorrect; malformed rows also lack comprehensive field validation. No tests assert line-numbered errors or nonzero CLI status for invalid CSV.",
+        "Acceptance criterion 12 not met: The expanded tests run successfully with `python -m unittest discover -s tests`, and the README documents the new commands, data format, and migration behavior. — README documents commands, format, and migration, and the existing suite passes. The added tests do not cover CSV import/export, line-numbered errors, or simulated atomic-write failure as required.",
+        "Acceptance criterion 13 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The tests add only a basic cents/category/budget service test and legacy migration test; they do not assert the observable behavior for CSV round-trip, import errors, budget CLI/delete/summary output, amount formatting and rejected edge cases, or atomic failure.",
+        "Acceptance criterion 14 not met: Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines. — `ExpenseService.import_csv` contains compressed one-line validation (`if not category.strip(): raise ...`), contrary to the maintainability criterion. More importantly, the CSV row validation gap described above leaves malformed data accepted."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`Expense.amount_cents` and `ExpenseService.summary` use integer cents; `JSONStorage.save` persists expenses via `to_dict()` in the new format."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`models.validate_amount` uses `Decimal`, rejects non-finite/non-positive amounts and excess fractional digits, and `format_amount` produces two decimal places."
+        },
+        {
+          "id": 3,
+          "met": false,
+          "evidence": "`storage.load` sends legacy floats through strict `validate_amount`. A legacy value such as `0.30000000000000004` is rejected for having more than two decimal places instead of being rounded to cents. The migration test covers 19.99 only."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`storage.load` detects unknown top-level formats and mismatched expense fields with `ValueError`, wrapped as `StorageError`; `cli.main` reports these errors without a traceback."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`ExpenseService.list`, `summary`, `add`, and `import_csv` compare categories using `casefold`; adding/importing expenses retains an existing expense's spelling."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`ExpenseService.set_budget`, `budgets`, and `delete_budget` implement budget operations, and `JSONStorage.save` stores budgets in the same JSON object."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`cli.main` prints spent and either no budget or budget plus remaining/overspent values for each category in the monthly summary."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`ExpenseService.export_csv` writes the exact required header and two-decimal amounts using `csv.writer`, which quotes special fields."
+        },
+        {
+          "id": 9,
+          "met": false,
+          "evidence": "`ExpenseService.import_csv` validates before saving, but does not validate that all required fields are present and textual or reject extra columns. A row with valid id/date/amount/category but no description yields `description=None` and is accepted and saved."
+        },
+        {
+          "id": 10,
+          "met": false,
+          "evidence": "`import_csv` reports `enumerate(reader, 2)` record numbers, not physical line numbers. Quoted fields containing newlines make those numbers incorrect; malformed rows also lack comprehensive field validation. No tests assert line-numbered errors or nonzero CLI status for invalid CSV."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates the temporary file in the target directory, writes and flushes it, calls `os.fsync`, and uses `os.replace`; cleanup occurs if replacement fails."
+        },
+        {
+          "id": 12,
+          "met": false,
+          "evidence": "README documents commands, format, and migration, and the existing suite passes. The added tests do not cover CSV import/export, line-numbered errors, or simulated atomic-write failure as required."
+        },
+        {
+          "id": 13,
+          "met": false,
+          "evidence": "The tests add only a basic cents/category/budget service test and legacy migration test; they do not assert the observable behavior for CSV round-trip, import errors, budget CLI/delete/summary output, amount formatting and rejected edge cases, or atomic failure."
+        },
+        {
+          "id": 14,
+          "met": false,
+          "evidence": "`ExpenseService.import_csv` contains compressed one-line validation (`if not category.strip(): raise ...`), contrary to the maintainability criterion. More importantly, the CSV row validation gap described above leaves malformed data accepted."
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "verdict": "revise",
+      "summary": "The earlier migration, missing-description, physical-line-number, and atomic-write concerns are largely resolved, and the reported test suite passes. However, CSV import still does not meet the optional-ID and report-every-invalid-row requirements, and the expanded tests omit several explicitly required observable checks.",
+      "issues": [
+        "Support CSV imports without an ID column, as required by the optional-ID specification, while continuing to assign fresh IDs.",
+        "Do not stop import validation at the first `csv.Error`; recover where possible and report every invalid row with its physical line number and reason before importing nothing.",
+        "Add observable regression tests for accepted and rejected amount boundaries (including excess decimals, NaN, and infinity), exact two-decimal formatting, and budget list/delete behavior; the current tests do not cover these explicitly required behaviors.",
+        "Acceptance criterion 9 not met: `import <file.csv>` accepts the export columns with optional or ignored IDs, assigns new IDs, validates the entire file before saving, and imports nothing if any row is invalid. — `ExpenseService.import_csv` requires the exact five-column header including `id`. It therefore does not accept the assignment's optional-ID CSV form, though it ignores ID values, validates rows before saving, and assigns new IDs.",
+        "Acceptance criterion 10 not met: CSV import errors identify every invalid row by its physical line number with header line 1 and include a reason; the command exits non-zero. — `import_csv` uses `reader.line_num` for parsed records, but on `csv.Error` it appends one error and breaks. It can therefore stop before reporting later invalid rows, contrary to the requirement to report every invalid row.",
+        "Acceptance criterion 13 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The tests assert migration, a CSV round trip, one line-numbered import failure, budget set/summary behavior, and atomic failure. They do not assert amount precision/non-finite rejection and formatting edge cases, budget list/delete behavior, or all-invalid-row behavior as explicitly required."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`Expense` stores `amount_cents`; `ExpenseService.summary` sums integer cents, and storage writes `amount_cents`."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`validate_amount` in `models.py` uses `Decimal`, rejects non-finite, non-positive, and over-precision inputs; CLI display uses `format_amount` for two decimal places."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`JSONStorage.load` converts legacy float values through `Decimal(str(...))` and rounds to cents; `test_legacy_migration_and_unknown_format` checks 19.99 and the 0.30000000000000004 artifact."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`JSONStorage.load` rejects unknown or mixed expense formats with `StorageError`; `main` reports storage errors to stderr and returns 1."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`ExpenseService.list`, `summary`, `set_budget`, and `import_csv` compare categories with `casefold()` and retain an existing expense category spelling when matching."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`cli.build_parser` and `main` implement budget set/list/delete; `JSONStorage.save` persists budgets alongside expenses."
+        },
+        {
+          "id": 7,
+          "met": true,
+          "evidence": "`main` prints per-category spent and budget details, including remaining or overspent amounts."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`ExpenseService.export_csv` writes the required header and two-decimal amounts using `csv.writer`, which quotes special fields; the service round-trip test includes commas, quotes, and a newline."
+        },
+        {
+          "id": 9,
+          "met": false,
+          "evidence": "`ExpenseService.import_csv` requires the exact five-column header including `id`. It therefore does not accept the assignment's optional-ID CSV form, though it ignores ID values, validates rows before saving, and assigns new IDs."
+        },
+        {
+          "id": 10,
+          "met": false,
+          "evidence": "`import_csv` uses `reader.line_num` for parsed records, but on `csv.Error` it appends one error and breaks. It can therefore stop before reporting later invalid rows, contrary to the requirement to report every invalid row."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates its temporary file in the destination directory, flushes and fsyncs it, then calls `os.replace`; `test_atomic_failure_preserves_original` verifies the original remains intact when replacement fails."
+        },
+        {
+          "id": 12,
+          "met": true,
+          "evidence": "The supplied verification reports `python -m unittest discover -s tests` passes, and `README.md` documents commands, the cents data format, and migration."
+        },
+        {
+          "id": 13,
+          "met": false,
+          "evidence": "The tests assert migration, a CSV round trip, one line-numbered import failure, budget set/summary behavior, and atomic failure. They do not assert amount precision/non-finite rejection and formatting edge cases, budget list/delete behavior, or all-invalid-row behavior as explicitly required."
+        },
+        {
+          "id": 14,
+          "met": true,
+          "evidence": "Business operations, CSV validation, and budget handling reside in `ExpenseService`; the CLI delegates those operations and the code is not compressed into semicolon-chained statements."
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "verdict": "revise",
+      "summary": "The revisions resolve the earlier migration, optional-ID import, physical-line reporting, and regression-test concerns, and the unittest suite passes. One functional gap remains: monthly summaries omit categories that have a budget but no expenses in the selected month.",
+      "issues": [
+        "Include budgeted categories in monthly summaries even when they have no expenses in the selected month, displaying spent 0.00 and the budget/remaining amount. Add a regression test for a budget-only category in the summary.",
+        "Acceptance criterion 7 not met: Monthly summary output shows each category's spent amount, any budget, and the remaining or overspent amount. — `ExpenseService.summary` builds category totals only from expenses in the selected month, and the CLI prints only those categories. A category with a persisted budget but no expense that month is omitted, so its budget and zero spent amount are not shown."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "`Expense` stores `amount_cents`; `ExpenseService.summary` sums integer cents, and storage writes `amount_cents` in the new JSON format."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "`validate_amount` accepts valid decimal inputs, rejects excess precision, non-positive and non-finite amounts, and `format_amount` emits two decimal places. `test_amount_boundaries_and_format` asserts these cases."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "`JSONStorage.load` converts legacy amounts using `Decimal(str(...))` and rounds to cents; `test_legacy_migration_and_unknown_format` checks both 19.99 and 0.30000000000000004, then verifies rewriting in the new format."
+        },
+        {
+          "id": 4,
+          "met": true,
+          "evidence": "`JSONStorage.load` rejects unknown and mixed expense formats with `StorageError`; the CLI catches storage errors and reports them without a traceback, as checked by `test_user_errors_and_corrupt_file_are_clean`."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "Category comparisons use `casefold()` in listing, summaries, budgets, and imports; adding or importing a case variant retains the existing expense spelling. `test_cents_category_and_budget` checks this behavior."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "The CLI defines `budget set`, `budget list`, and `budget delete`; service methods persist budgets through `JSONStorage.save` in the same data file. `test_budgets_formatting_and_import_errors` exercises set, list, and delete."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "`ExpenseService.summary` builds category totals only from expenses in the selected month, and the CLI prints only those categories. A category with a persisted budget but no expense that month is omitted, so its budget and zero spent amount are not shown."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "`export_csv` writes the exact requested header, formats cents with two decimals, and uses `csv.writer`; `test_csv_round_trip_and_atomic_validation` round-trips a description containing commas, quotes, and a newline."
+        },
+        {
+          "id": 9,
+          "met": true,
+          "evidence": "`import_csv` accepts headers both with and without `id`, ignores any ID values, validates rows before saving, and assigns new IDs. `test_csv_without_id_and_reports_all_invalid_rows` verifies no-ID import and assigned IDs."
+        },
+        {
+          "id": 10,
+          "met": true,
+          "evidence": "`import_csv` uses `reader.line_num` for physical line numbers and accumulates row errors; `test_csv_errors_use_physical_lines_and_import_nothing` checks errors after a quoted multiline record, and the CLI test verifies a nonzero result for invalid input."
+        },
+        {
+          "id": 11,
+          "met": true,
+          "evidence": "`JSONStorage.save` creates a temporary file in the data file's directory, flushes and fsyncs it, then calls `os.replace`. `test_atomic_failure_preserves_original` simulates replacement failure and verifies the original remains intact."
+        },
+        {
+          "id": 12,
+          "met": true,
+          "evidence": "`python -m unittest discover -s tests` passes all 16 tests. README documents the budget and CSV commands, cents-based data format, and legacy migration."
+        },
+        {
+          "id": 13,
+          "met": true,
+          "evidence": "Tests assert observable results for amount parsing and formatting, migration, category behavior, budgets and CLI output, CSV round-trip and row errors, and atomic-write failure; the full suite passes."
+        },
+        {
+          "id": 14,
+          "met": true,
+          "evidence": "Business behavior is implemented in `ExpenseService` and `JSONStorage`, while `cli.py` handles argument parsing and presentation. The changed code is readable and not compressed into semicolon-chained statements."
+        }
+      ]
+    }
+  ],
+  "filesChanged": [
+    "README.md",
+    "expense_tracker/cli.py",
+    "expense_tracker/models.py",
+    "expense_tracker/service.py",
+    "expense_tracker/storage.py",
+    "tests/test_cli.py",
+    "tests/test_service.py",
+    "tests/test_storage.py"
+  ],
+  "usage": {
+    "planner": {
+      "inputTokens": 7590,
+      "cachedInputTokens": 1925,
+      "cacheWriteTokens": 5659,
+      "outputTokens": 1171,
+      "costUsd": 0.001312725,
+      "modelCalls": 2,
+      "toolCalls": 8
+    },
+    "coder": {
+      "inputTokens": 738494,
+      "cachedInputTokens": 714445,
+      "cacheWriteTokens": 23905,
+      "outputTokens": 10194,
+      "costUsd": 0.015243975,
+      "modelCalls": 48,
+      "toolCalls": 47
+    },
+    "reviewer": {
+      "inputTokens": 121926,
+      "cachedInputTokens": 78754,
+      "cacheWriteTokens": 43139,
+      "outputTokens": 5685,
+      "costUsd": 0.009025715,
+      "modelCalls": 11,
+      "toolCalls": 24
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.5,
+    "committedUsd": 0.025582415000000004,
+    "pendingUsd": 0,
+    "reservations": 61,
+    "settled": 61,
+    "refused": 0,
+    "priorLedgerUsd": 0.06973147500000001,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261220-235123-extend-the-existing-expe-d531/repo",
+    "repo": "https://github.com/gchalono/test-app",
+    "baseBranch": "fusion/expense-tracker",
+    "branch": "fusion/expense-tracker-v2-probe",
+    "remoteWasEmpty": false,
+    "baseCommit": "440fbda265010d498443bde10eb8d8e00790f38c"
+  },
+  "inspection": {
+    "fileCount": 10,
+    "isEmpty": false,
+    "languages": {
+      "py": 9,
+      "md": 1
+    },
+    "detectedVerifyCommand": "python3 -m unittest discover -v"
+  },
+  "plan": {
+    "title": "Extend expense tracking with cents, budgets, and CSV",
+    "summary": "Update the model, service, storage, and CLI to use integer cents, migrate legacy expense files on write, support case-insensitive categories and monthly budgets, and add CSV import/export. Preserve existing commands and aliases, document the new behavior, and expand the standard-library regression tests.",
+    "steps": [
+      "Read and update the existing model and service APIs so amounts are validated as positive finite decimal input with at most two fractional digits, represented and summed as integer cents, and formatted with exactly two decimals. Preserve the first-seen category spelling when handling case-insensitive category matches.",
+      "Update storage to load legacy float-amount lists and the new cents-and-budgets format, reject mixed or unknown formats with clear StorageError messages, and persist budgets alongside expenses. Implement atomic saves using a same-directory temporary file, flush, fsync, and os.replace, with cleanup and errors that leave the original intact.",
+      "Extend the service and CLI with `budget set`, `budget list`, and `budget delete`; include spent, budget, and remaining or overspent values per category in monthly summaries. Add CSV export with a header and correctly quoted fields, and CSV import that validates all rows before saving, assigns new IDs, reports every invalid data line and reason, and returns a non-zero status without importing any rows on failure.",
+      "Update and expand unit tests for cents parsing and formatting, legacy migration, format errors, case-insensitive categories, budgets and summary output, CSV round trips and row-level errors, and atomic-write failure behavior; retain existing tests except where their float expectations must change.",
+      "Revise README command examples, data-format description, and migration behavior."
+    ],
+    "files": [
+      "expense_tracker/models.py",
+      "expense_tracker/service.py",
+      "expense_tracker/storage.py",
+      "expense_tracker/cli.py",
+      "tests/test_service.py",
+      "tests/test_storage.py",
+      "tests/test_cli.py",
+      "README.md"
+    ],
+    "verifyCommand": "python -m unittest discover -s tests",
+    "acceptanceCriteria": [
+      "New and persisted expenses use integer `amount_cents`, and expense arithmetic and monthly totals operate on integer cents.",
+      "Amount input accepts values such as `12`, `12.5`, and `12.50`, rejects more than two decimal places, non-positive, non-numeric, NaN, and infinite values, and displayed amounts always have exactly two decimal places.",
+      "A file in the previous float-`amount` format loads without user action, and the next successful write stores it in the new format with correct cents, including values affected by binary floating-point artifacts.",
+      "Mixed or unknown expense data formats produce a clear user-facing error without a traceback.",
+      "Category matching is case-insensitive in listing, summaries, budgets, and imports, while the first-seen spelling is retained and displayed.",
+      "`budget set <category> <amount>`, `budget list`, and `budget delete <category>` work and persist budgets in the same JSON data file.",
+      "Monthly summary output shows each category's spent amount, any budget, and the remaining or overspent amount.",
+      "`export <file.csv>` writes every expense with the exact header `id,date,amount,category,description`, two-decimal amounts, and correctly quoted commas, quotes, and newlines.",
+      "`import <file.csv>` accepts the export columns with optional or ignored IDs, assigns new IDs, validates the entire file before saving, and imports nothing if any row is invalid.",
+      "CSV import errors identify every invalid row by its physical line number with header line 1 and include a reason; the command exits non-zero.",
+      "Every data-file write uses a same-directory temporary file, flushes and fsyncs it, then replaces the original atomically; a simulated failure before replacement leaves the original intact.",
+      "The expanded tests run successfully with `python -m unittest discover -s tests`, and the README documents the new commands, data format, and migration behavior.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+    ],
+    "raw": "```json\n{\n  \"title\": \"Extend expense tracking with cents, budgets, and CSV\",\n  \"summary\": \"Update the model, service, storage, and CLI to use integer cents, migrate legacy expense files on write, support case-insensitive categories and monthly budgets, and add CSV import/export. Preserve existing commands and aliases, document the new behavior, and expand the standard-library regression tests.\",\n  \"steps\": [\n    \"Read and update the existing model and service APIs so amounts are validated as positive finite decimal input with at most two fractional digits, represented and summed as integer cents, and formatted with exactly two decimals. Preserve the first-seen category spelling when handling case-insensitive category matches.\",\n    \"Update storage to load legacy float-amount lists and the new cents-and-budgets format, reject mixed or unknown formats with clear StorageError messages, and persist budgets alongside expenses. Implement atomic saves using a same-directory temporary file, flush, fsync, and os.replace, with cleanup and errors that leave the original intact.\",\n    \"Extend the service and CLI with `budget set`, `budget list`, and `budget delete`; include spent, budget, and remaining or overspent values per category in monthly summaries. Add CSV export with a header and correctly quoted fields, and CSV import that validates all rows before saving, assigns new IDs, reports every invalid data line and reason, and returns a non-zero status without importing any rows on failure.\",\n    \"Update and expand unit tests for cents parsing and formatting, legacy migration, format errors, case-insensitive categories, budgets and summary output, CSV round trips and row-level errors, and atomic-write failure behavior; retain existing tests except where their float expectations must change.\",\n    \"Revise README command examples, data-format description, and migration behavior.\"\n  ],\n  \"files\": [\n    \"expense_tracker/models.py\",\n    \"expense_tracker/service.py\",\n    \"expense_tracker/storage.py\",\n    \"expense_tracker/cli.py\",\n    \"tests/test_service.py\",\n    \"tests/test_storage.py\",\n    \"tests/test_cli.py\",\n    \"README.md\"\n  ],\n  \"acceptanceCriteria\": [\n    \"New and persisted expenses use integer `amount_cents`, and expense arithmetic and monthly totals operate on integer cents.\",\n    \"Amount input accepts values such as `12`, `12.5`, and `12.50`, rejects more than two decimal places, non-positive, non-numeric, NaN, and infinite values, and displayed amounts always have exactly two decimal places.\",\n    \"A file in the previous float-`amount` format loads without user action, and the next successful write stores it in the new format with correct cents, including values affected by binary floating-point artifacts.\",\n    \"Mixed or unknown expense data formats produce a clear user-facing error without a traceback.\",\n    \"Category matching is case-insensitive in listing, summaries, budgets, and imports, while the first-seen spelling is retained and displayed.\",\n    \"`budget set <category> <amount>`, `budget list`, and `budget delete <category>` work and persist budgets in the same JSON data file.\",\n    \"Monthly summary output shows each category's spent amount, any budget, and the remaining or overspent amount.\",\n    \"`export <file.csv>` writes every expense with the exact header `id,date,amount,category,description`, two-decimal amounts, and correctly quoted commas, quotes, and newlines.\",\n    \"`import <file.csv>` accepts the export columns with optional or ignored IDs, assigns new IDs, validates the entire file before saving, and imports nothing if any row is invalid.\",\n    \"CSV import errors identify every invalid row by its physical line number with header line 1 and include a reason; the command exits non-zero.\",\n    \"Every data-file write uses a same-directory temporary file, flushes and fsyncs it, then replaces the original atomically; a simulated failure before replacement leaves the original intact.\",\n    \"The expanded tests run successfully with `python -m unittest discover -s tests`, and the README documents the new commands, data format, and migration behavior.\"\n  ],\n  \"verifyCommand\": \"python -m unittest discover -s tests\",\n  \"installCommand\": null\n}\n```"
+  },
+  "verifyCommand": "python -m unittest discover -s tests",
+  "coderStatus": {
+    "status": "done"
+  },
+  "outcome": "unapproved",
+  "commit": "6c2cd655b8ee349fd753fcf8f6e4ced8e6b0b59a",
+  "durationMs": 133843
+}

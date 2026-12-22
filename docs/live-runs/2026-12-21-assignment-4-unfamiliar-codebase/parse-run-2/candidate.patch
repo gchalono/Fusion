@@ -1,0 +1,129 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..f55ae63 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,6 +622,7 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
++        trailing_aligned_fill = None
+         for part in PARSE_RE.split(self._format):
+             if not part:
+                 continue
+@@ -632,9 +633,27 @@ class Parser(object):
+             elif part[0] == "{" and part[-1] == "}":
+                 # this will be a braces-delimited field to handle
+                 e.append(self._handle_field(part))
++                field_format = part[1:-1].partition(":")[2]
++                if field_format:
++                    alignment = extract_format(field_format, self._extra_types)
++                    if not alignment.get("type") and alignment.get("align") == "<":
++                        trailing_aligned_fill = alignment.get("fill") or " "
++                    else:
++                        trailing_aligned_fill = None
++                else:
++                    trailing_aligned_fill = None
+             else:
+-                # just some text to match
+-                e.append(REGEX_SAFETY.sub(self._regex_replace, part))
++                # A trailing aligned field consumes its fill possessively.
++                # Match an adjacent literal fill by asserting it was consumed.
++                if trailing_aligned_fill and part.startswith(trailing_aligned_fill):
++                    part = "(?<=%s)%s" % (
++                        re.escape(trailing_aligned_fill),
++                        REGEX_SAFETY.sub(self._regex_replace, part[len(trailing_aligned_fill):]),
++                    )
++                else:
++                    part = REGEX_SAFETY.sub(self._regex_replace, part)
++                e.append(part)
++                trailing_aligned_fill = None
+         return "".join(e)
+ 
+     def _to_group_name(self, field):
+@@ -845,6 +864,12 @@ class Parser(object):
+         align = format["align"]
+         fill = format["fill"]
+ 
++        if align == "<" and not type:
++            # Consume the value greedily through its last non-fill character;
++            # padding can then be consumed once instead of retried per character.
++            fill_character = re.escape(fill or " ")
++            s = r"(?:.+[^%s]|.)" % fill_character
++
+         # handle some numeric-specific things like fill and sign
+         if is_numeric:
+             # prefix with something (align "=" trumps zero)
+@@ -880,11 +905,17 @@ class Parser(object):
+ 
+         # align "=" has been handled
+         if align == "<":
+-            s = "%s%s*" % (s, fill)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            # Possessive trailing padding avoids repartitioning with the lazy value.
++            s = "%s%s" % (s, padding)
+         elif align == ">":
+-            s = "%s*%s" % (fill, s)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            # Possessive padding avoids repartitioning long fill runs against
++            # the lazy untyped value on failed matches.
++            s = "%s%s" % (padding, s)
+         elif align == "^":
+-            s = "%s*%s%s*" % (fill, s, fill)
++            padding = "%s*+" % fill if not type else "%s*" % fill
++            s = "%s%s%s*" % (padding, s, fill)
+ 
+         return s
+ 
+diff --git a/tests/test_bugs.py b/tests/test_bugs.py
+index 5711585..fa8f3a5 100644
+--- a/tests/test_bugs.py
++++ b/tests/test_bugs.py
+@@ -1,5 +1,6 @@
+ import pickle
+ import sys
++import time as time_module
+ from copy import deepcopy
+ from datetime import datetime
+ from datetime import time
+@@ -122,6 +123,26 @@ def test_copying_datetime_results(format, string, protocol):
+     assert restored[0].tzname() == result[0].tzname()
+ 
+ 
++def test_untyped_aligned_fields_preserve_all_fill_values():
++    for align in "<>^":
++        result = parse.parse("{:%s}" % align, "   ")
++        assert result.fixed == (" ",)
++
++
++def test_untyped_aligned_fields_reject_long_padding_quickly():
++    padding = " " * 10000
++    cases = [
++        ("spam {:^} spam", "spam " + padding + "x"),
++        ("with {:>} herring", "with " + padding + "x"),
++        ("{:<} world", "hello" + padding + "x"),
++    ]
++
++    started = time_module.perf_counter()
++    for format, text in cases:
++        assert parse.parse(format, text) is None
++    assert time_module.perf_counter() - started < 1.0
++
++
+ def test_unused_centered_alignment_bug():
+     r = parse.parse("{:^2S}", "foo")
+     assert r[0] == "foo"
+diff --git a/tests/test_pattern.py b/tests/test_pattern.py
+index 039ebde..3332e40 100644
+--- a/tests/test_pattern.py
++++ b/tests/test_pattern.py
+@@ -40,8 +40,8 @@ def test_numbered():
+ 
+ 
+ def test_bird():
+-    # skip some trailing whitespace
+-    _test_expression("{:>}", r" *(.+?)")
++    # Untyped aligned padding is possessive to avoid pathological backtracking.
++    _test_expression("{:>}", r" *+(.+?)")
+ 
+ 
+ def test_format_variety():

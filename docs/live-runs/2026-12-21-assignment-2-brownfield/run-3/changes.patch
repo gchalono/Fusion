@@ -1,0 +1,365 @@
+[... 10926 earlier characters omitted ...]
+       expense = Expense(max((item.id for item in expenses), default=0) + 1, amount, category.strip(), description, expense_date)
++        spelling = next((e.category for e in expenses if e.category.casefold() == category.strip().casefold()), category.strip())
++        expense = Expense(max((item.id for item in expenses), default=0) + 1, cents, spelling, description, expense_date)
+         expenses.append(expense)
+         self.storage.save(expenses)
+         return expense
+@@ -49,7 +55,7 @@ class ExpenseService:
+         self.storage.save(remaining)
+         return deleted
+ 
+-    def summary(self, month: str) -> tuple[float, dict[str, float]]:
++    def summary(self, month: str) -> tuple[int, dict[str, int]]:
+         if not isinstance(month, str) or len(month) != 7:
+             raise ValidationError("month must be in YYYY-MM format")
+         try:
+@@ -58,8 +64,91 @@ class ExpenseService:
+                 raise ValueError()
+         except ValueError as exc:
+             raise ValidationError("month must be a valid month in YYYY-MM format") from exc
+-        totals: dict[str, float] = {}
++        totals: dict[str, int] = {}
+         for expense in self.storage.load():
+             if expense.date[:7] == month:
+-                totals[expense.category] = totals.get(expense.category, 0.0) + expense.amount
++                existing = next((key for key in totals if key.casefold() == expense.category.casefold()), expense.category)
++                totals[existing] = totals.get(existing, 0) + expense.amount_cents
+         return sum(totals.values()), totals
++
++    def set_budget(self, category: str, amount) -> None:
++        try:
++            cents = validate_amount(amount)
++            if not category.strip():
++                raise ValueError("category must not be empty")
++        except (ValueError, AttributeError) as exc:
++            raise ValidationError(str(exc)) from exc
++        expenses = self.storage.load()
++        existing = self.storage.budgets.get(category.casefold())
++        first_spelling = next((expense.category for expense in expenses if expense.category.casefold() == category.casefold()), category.strip())
++        self.storage.budgets[category.casefold()] = (existing[0] if existing else first_spelling, cents)
++        self.storage.save(expenses)
++
++    def budgets(self):
++        self.storage.load()
++        return dict(self.storage.budgets)
++
++    def delete_budget(self, category: str) -> None:
++        expenses = self.storage.load()
++        if category.casefold() not in self.storage.budgets:
++            raise ValidationError(f"budget for {category} was not found")
++        del self.storage.budgets[category.casefold()]
++        self.storage.save(expenses)
++
++    def export_csv(self, path) -> None:
++        with open(path, "w", newline="", encoding="utf-8") as stream:
++            writer = csv.writer(stream)
++            writer.writerow(["id", "date", "amount", "category", "description"])
++            for e in self.storage.load():
++                writer.writerow([e.id, e.date, f"{e.amount_cents // 100}.{e.amount_cents % 100:02d}", e.category, e.description])
++
++    def import_csv(self, path) -> None:
++        errors, valid = [], []
++        try:
++            with open(path, newline="", encoding="utf-8") as stream:
++                reader = csv.reader(stream, strict=True)
++                try:
++                    header = next(reader)
++                except StopIteration:
++                    raise ValidationError("CSV header must be id,date,amount,category,description, or date,amount,category,description")
++                has_id = header == ["id", "date", "amount", "category", "description"]
++                if not has_id and header != ["date", "amount", "category", "description"]:
++                    raise ValidationError("CSV header must be id,date,amount,category,description or date,amount,category,description")
++                while True:
++                    try:
++                        row = next(reader)
++                    except StopIteration:
++                        break
++                    except csv.Error as exc:
++                        errors.append(f"line {reader.line_num}: malformed CSV: {exc}")
++                        continue
++                    line = reader.line_num
++                    try:
++                        expected_columns = 5 if has_id else 4
++                        if len(row) != expected_columns:
++                            raise ValueError(f"expected exactly {expected_columns} columns")
++                        if has_id:
++                            _, expense_date, raw_amount, category, description = row
++                        else:
++                            expense_date, raw_amount, category, description = row
++                        if not all(isinstance(value, str) for value in row):
++                            raise ValueError("all columns must contain text")
++                        if not category.strip():
++                            raise ValueError("category must not be empty")
++                        if description is None:
++                            raise ValueError("description must be text")
++                        amount = validate_amount(raw_amount)
++                        valid.append(Expense(0, amount, category.strip(), description, validate_date(expense_date)))
++                    except (ValueError, AttributeError, TypeError) as exc:
++                        errors.append(f"line {line}: {exc}")
++        except (OSError, UnicodeError) as exc:
++            raise ValidationError(f"cannot read CSV: {exc}") from exc
++        if errors:
++            raise ImportValidationError("invalid CSV rows: " + "; ".join(errors))
++        existing = self.storage.load()
++        next_id = max((e.id for e in existing), default=0) + 1
++        for incoming in valid:
++            spelling = next((e.category for e in existing if e.category.casefold() == incoming.category.casefold()), incoming.category)
++            existing.append(Expense(next_id, incoming.amount_cents, spelling, incoming.description, incoming.date))
++            next_id += 1
++        self.storage.save(existing)
+diff --git a/expense_tracker/storage.py b/expense_tracker/storage.py
+index 02d057f..0232366 100644
+--- a/expense_tracker/storage.py
++++ b/expense_tracker/storage.py
+@@ -1,5 +1,8 @@
+ """JSON file persistence for expenses."""
+ import json
++import os
++import tempfile
++from decimal import Decimal, InvalidOperation
+ from pathlib import Path
+ from typing import Iterable
+ 
+@@ -13,8 +16,10 @@ class StorageError(Exception):
+ class JSONStorage:
+     def __init__(self, path: str | Path = "expenses.json") -> None:
+         self.path = Path(path)
++        self.budgets: dict[str, tuple[str, int]] = {}
+ 
+     def load(self) -> list[Expense]:
++        self.budgets = {}
+         if not self.path.exists():
+             return []
+         try:
+@@ -22,29 +27,62 @@ class JSONStorage:
+             if not text.strip():
+                 return []
+             data = json.loads(text)
+-            if not isinstance(data, list):
+-                raise ValueError("top-level JSON value must be a list")
+-            expenses = []
+-            ids = set()
+-            for item in data:
+-                if not isinstance(item, dict) or set(item) != {"id", "amount", "category", "description", "date"}:
+-                    raise ValueError("each expense must contain id, amount, category, description, and date")
++            legacy = isinstance(data, list)
++            if legacy:
++                rows = data
++            elif isinstance(data, dict) and set(data) == {"expenses", "budgets"} and isinstance(data["expenses"], list) and isinstance(data["budgets"], list):
++                rows = data["expenses"]
++                for budget in data["budgets"]:
++                    if not isinstance(budget, dict) or set(budget) != {"category", "amount_cents"}:
++                        raise ValueError("invalid budget format")
++                    key = budget["category"].casefold()
++                    if key not in self.budgets:
++                        self.budgets[key] = (budget["category"], validate_amount(Decimal(budget["amount_cents"]) / 100))
++            else:
++                raise ValueError("unknown data format; expected legacy expense list or expenses/budgets object")
++            expenses, ids = [], set()
++            for item in rows:
++                if not isinstance(item, dict):
++                    raise ValueError("expense must be an object")
++                expected = {"id", "amount", "category", "description", "date"} if legacy else {"id", "amount_cents", "category", "description", "date"}
++                if set(item) != expected:
++                    raise ValueError("mixed or unknown expense format; expected amount_cents expenses")
+                 identifier = item["id"]
+                 if isinstance(identifier, bool) or not isinstance(identifier, int) or identifier <= 0 or identifier in ids:
+                     raise ValueError("expense IDs must be unique positive integers")
+-                if not isinstance(item["category"], str) or not item["category"].strip():
+-                    raise ValueError("expense category must not be empty")
+-                if not isinstance(item["description"], str):
+-                    raise ValueError("expense description must be a string")
+-                expenses.append(Expense(identifier, validate_amount(item["amount"]), item["category"], item["description"], validate_date(item["date"])))
++                if legacy:
++                    legacy_amount = Decimal(str(item["amount"]))
++                    if not legacy_amount.is_finite() or legacy_amount <= 0:
++                        raise ValueError("legacy amount must be positive and finite")
++                    amount = int((legacy_amount * 100).quantize(Decimal("1")))
++                else:
++                    amount = item["amount_cents"]
++                if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
++                    raise ValueError("amount_cents must be a positive integer")
++                category = item["category"]
++                if not isinstance(category, str) or not category.strip() or not isinstance(item["description"], str):
++                    raise ValueError("invalid category or description")
++                expenses.append(Expense(identifier, amount, category, item["description"], validate_date(item["date"])))
+                 ids.add(identifier)
+             return expenses
+-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
++        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, InvalidOperation) as exc:
+             raise StorageError(f"cannot read expense data from '{self.path}': {exc}") from exc
+ 
+     def save(self, expenses: Iterable[Expense]) -> None:
+         try:
+             self.path.parent.mkdir(parents=True, exist_ok=True)
+-            self.path.write_text(json.dumps([expense.to_dict() for expense in expenses], indent=2) + "\n", encoding="utf-8")
++            data = {"expenses": [expense.to_dict() for expense in expenses],
++                    "budgets": [{"category": name, "amount_cents": cents} for name, cents in self.budgets.values()]}
++            payload = json.dumps(data, indent=2) + "\n"
++            fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
++            try:
++                with os.fdopen(fd, "w", encoding="utf-8") as stream:
++                    stream.write(payload)
++                    stream.flush()
++                    os.fsync(stream.fileno())
++                os.replace(temporary, self.path)
++            finally:
++                if os.path.exists(temporary):
++                    os.unlink(temporary)
+         except (OSError, TypeError, ValueError) as exc:
+             raise StorageError(f"cannot write expense data to '{self.path}': {exc}") from exc
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 6d3674d..1c274e1 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -24,6 +24,30 @@ class CLITests(unittest.TestCase):
+             self.assertEqual(self.run_cli(["--file", path, "summary", "2024-01"])[0], 0)
+             self.assertEqual(self.run_cli(["--file", path, "delete", "1"])[0], 0)
+ 
++    def test_budgets_formatting_and_import_errors(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = str(Path(directory) / "data.json")
++            code, output, _ = self.run_cli(["--file", path, "add", "12", "Food", "x", "--date", "2024-01-01"])
++            self.assertEqual(code, 0)
++            self.assertIn("12.00", output)
++            self.assertEqual(self.run_cli(["--file", path, "budget", "set", "food", "10"])[0], 0)
++            code, output, _ = self.run_cli(["--file", path, "summary", "2024-01"])
++            self.assertEqual(code, 0)
++            self.assertIn("overspent 2.00", output)
++            code, output, _ = self.run_cli(["--file", path, "budget", "list"])
++            self.assertEqual(code, 0)
++            self.assertIn("Food: 10.00", output)
++            code, output, _ = self.run_cli(["--file", path, "budget", "delete", "FOOD"])
++            self.assertEqual(code, 0)
++            code, output, _ = self.run_cli(["--file", path, "budget", "list"])
++            self.assertEqual(code, 0)
++            self.assertEqual(output.strip(), "")
++            bad = Path(directory) / "bad.csv"
++            bad.write_text("id,date,amount,category,description\n1,2024-01-01,NaN,food,x\n")
++            code, _, error = self.run_cli(["--file", path, "import", str(bad)])
++            self.assertNotEqual(code, 0)
++            self.assertIn("line 2:", error)
++
+     def test_user_errors_and_corrupt_file_are_clean(self):
+         with tempfile.TemporaryDirectory() as directory:
+             path = str(Path(directory) / "data.json")
+diff --git a/tests/test_service.py b/tests/test_service.py
+index 53f520c..1368474 100644
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -1,9 +1,11 @@
+ import tempfile
++import csv
+ import unittest
+ from pathlib import Path
+ 
+ from expense_tracker.service import ExpenseService, ValidationError, ExpenseNotFoundError
+ from expense_tracker.storage import JSONStorage
++from expense_tracker.models import validate_amount, format_amount
+ 
+ 
+ class ServiceTests(unittest.TestCase):
+@@ -30,8 +32,53 @@ class ServiceTests(unittest.TestCase):
+         self.service.add(2.5, "food", "", "2024-03-03")
+         self.service.add(7, "rent", "", "2024-04-01")
+         total, categories = self.service.summary("2024-03")
+-        self.assertEqual(total, 12.5)
+-        self.assertEqual(categories, {"food": 12.5})
++        self.assertEqual(total, 1250)
++        self.assertEqual(categories, {"food": 1250})
++
++    def test_cents_category_and_budget(self):
++        a = self.service.add("12.50", "Food", expense_date="2024-03-02")
++        b = self.service.add("0.1", "FOOD", expense_date="2024-03-03")
++        self.assertEqual((a.amount_cents, b.amount_cents, b.category), (1250, 10, "Food"))
++        self.service.set_budget("food", "20")
++        total, categories = self.service.summary("2024-03")
++        self.assertEqual((total, categories), (1260, {"Food": 1260}))
++        self.assertEqual(self.service.budgets()["food"], ("Food", 2000))
++
++    def test_csv_round_trip_and_atomic_validation(self):
++        self.service.add("12.5", "Food", 'lunch, "special"\nline', "2024-03-02")
++        csv_path = Path(self.directory.name) / "out.csv"
++        self.service.export_csv(csv_path)
++        before = csv_path.read_text()
++        self.assertIn('12.50', before)
++        self.service.delete(1)
++        self.service.import_csv(csv_path)
++        imported = self.service.list()[0]
++        self.assertEqual((imported.id, imported.amount_cents, imported.description), (1, 1250, 'lunch, "special"\nline'))
++
++    def test_csv_errors_use_physical_lines_and_import_nothing(self):
++        path = Path(self.directory.name) / "bad.csv"
++        path.write_text('id,date,amount,category,description\n1,2024-03-01,1,food,"quoted\nline"\n2,2024-03-02,nope,food,x\n3,2024-03-03,2,food\n')
++        with self.assertRaisesRegex(ValidationError, r"line 4:.*line 5:"):
++            self.service.import_csv(path)
++        self.assertEqual(self.service.list(), [])
++
++    def test_amount_boundaries_and_format(self):
++        self.assertEqual([validate_amount(v) for v in ("12", "12.5", "12.50", "0.01")], [1200, 1250, 1250, 1])
++        self.assertEqual(format_amount(1), "0.01")
++        self.assertEqual(format_amount(1200), "12.00")
++        for value in ("1.001", "NaN", "Infinity", "-Infinity", "0", "-0.01", "abc"):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                validate_amount(value)
++
++    def test_csv_without_id_and_reports_all_invalid_rows(self):
++        path = Path(self.directory.name) / "no-id.csv"
++        path.write_text("date,amount,category,description\n2024-01-01,1,food,ok\n2024-01-02,NaN,food,bad\n2024-01-03,2,,bad\n")
++        with self.assertRaisesRegex(ValidationError, r"line 3:.*line 4:"):
++            self.service.import_csv(path)
++        self.assertEqual(self.service.list(), [])
++        path.write_text("date,amount,category,description\n2024-01-01,1,food,ok\n")
++        self.service.import_csv(path)
++        self.assertEqual([(e.id, e.amount_cents) for e in self.service.list()], [(1, 100)])
+ 
+     def test_validation(self):
+         for amount in (0, -1, "abc"):
+diff --git a/tests/test_storage.py b/tests/test_storage.py
+index 543f4e5..af02ecd 100644
+--- a/tests/test_storage.py
++++ b/tests/test_storage.py
+@@ -1,4 +1,5 @@
+ import json
++from unittest.mock import patch
+ import tempfile
+ import unittest
+ from pathlib import Path
+@@ -19,10 +20,34 @@ class StorageTests(unittest.TestCase):
+     def test_round_trip(self):
+         with tempfile.TemporaryDirectory() as directory:
+             storage = JSONStorage(Path(directory) / "expenses.json")
+-            expenses = [Expense(1, 2.5, "food", "lunch", "2024-01-02")]
++            expenses = [Expense(1, 250, "food", "lunch", "2024-01-02")]
+             storage.save(expenses)
+             self.assertEqual(storage.load(), expenses)
+-            self.assertIsInstance(json.loads(storage.path.read_text()), list)
++            self.assertIsInstance(json.loads(storage.path.read_text()), dict)
++
++    def test_legacy_migration_and_unknown_format(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory) / "expenses.json"
++            path.write_text('[{"id":1,"amount":19.99,"category":"food","description":"x","date":"2024-01-02"}]')
++            storage = JSONStorage(path)
++            self.assertEqual(storage.load()[0].amount_cents, 1999)
++            storage.save(storage.load())
++            self.assertEqual(json.loads(path.read_text())["expenses"][0]["amount_cents"], 1999)
++            path.write_text('[{"id":1,"amount":0.30000000000000004,"category":"food","description":"x","date":"2024-01-02"}]')
++            self.assertEqual(storage.load()[0].amount_cents, 30)
++            path.write_text('{"unknown": []}')
++            with self.assertRaisesRegex(StorageError, "unknown data format"):
++                storage.load()
++
++    def test_atomic_failure_preserves_original(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory) / "data.json"
++            path.write_text("original")
++            storage = JSONStorage(path)
++            with patch("expense_tracker.storage.os.replace", side_effect=OSError("simulated")):
++                with self.assertRaises(StorageError):
++                    storage.save([Expense(1, 100, "food", "x", "2024-01-01")])
++            self.assertEqual(path.read_text(), "original")
+ 
+     def test_corrupt_or_invalid_file(self):
+         with tempfile.TemporaryDirectory() as directory:

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,9 +17,9 @@ type BuiltCliResult = {
   stderr: string;
 };
 
-function runBuiltCli(args: string[], cwd = cliRoot): Promise<BuiltCliResult> {
+function runBuiltCli(args: string[], cwd = cliRoot, entry = builtCli): Promise<BuiltCliResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [builtCli, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [entry, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -74,13 +74,19 @@ describe("fn skills get", () => {
     expect(branch).not.toMatch(/\b(?:readFile|readFileSync|fetch|spawn|exec)\s*\(/);
   });
 
-  it("prints a guide and version from the same built CLI entry point", async () => {
+  /*
+   * FNXC:ComputerUseSkill 2026-12-21-12:59:
+   * Quarantine rescue (FN-9425): these built-entry tests timed out under full-suite load because each spawned the FULL CLI bundle (`--version`, `--help`, flag validation) several times, about 1 s warm and 3 s cold per process, against vitest's 5 s default.
+   * What they guard is unchanged: plain guide requests take the fast entry and print the guide of the exact installed version; global terminal flags and invalid global flag forms fall through to full CLI parsing.
+   * The guide is still rendered by the real built fast entry (tens of ms). Routing is checked by running a verbatim copy of the shipped bin.mjs whose two dist entries are stubs that report which one was selected, so no test cold-starts the full CLI.
+   * Full-CLI behavior of those flags stays covered where it lives: `--version` (cli-version.test.ts), `--help` (boot smoke), duplicate/missing --project (bin.test.ts).
+   */
+  it("prints a guide for the installed CLI version from the built fast entry", async () => {
+    const pkgVersion = (JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8")) as { version: string }).version;
     const guide = await runBuiltCli(["skills", "get", "computer-use"]);
-    const version = await runBuiltCli(["--version"]);
     expect(guide).toMatchObject({ code: 0, signal: null });
-    expect(version).toMatchObject({ code: 0, signal: null });
     for (const heading of COMPUTER_USE_GUIDE_HEADINGS) expect(guide.stdout).toContain(heading);
-    expect(guide.stdout).toContain(`# Fusion computer-use guide (v${version.stdout.trim()})`);
+    expect(guide.stdout).toContain(`# Fusion computer-use guide (v${pkgVersion})`);
 
     const unknown = await runBuiltCli(["skills", "get", "definitely-not-a-skill"]);
     const missing = await runBuiltCli(["skills", "get"]);
@@ -88,23 +94,36 @@ describe("fn skills get", () => {
     expect(missing).toMatchObject({ code: 1, signal: null, stderr: expect.stringContaining("computer-use") });
   });
 
-  it("preserves global flag precedence and validation for built guide requests", async () => {
-    const version = await runBuiltCli(["skills", "get", "computer-use", "--version"]);
-    expect(version).toMatchObject({ code: 0, signal: null });
-    expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
-
-    const help = await runBuiltCli(["skills", "get", "computer-use", "--help"]);
-    expect(help).toMatchObject({ code: 0, signal: null });
-    expect(help.stdout).toContain("fn — AI-orchestrated task board");
-
-    const duplicateProject = await runBuiltCli([
-      "skills", "get", "computer-use", "--project", "one", "-P", "two",
-    ]);
-    expect(duplicateProject).toMatchObject({
-      code: 1,
-      signal: null,
-      stderr: expect.stringContaining("Duplicate --project flag"),
-    });
+  it("routes only plain guide requests to the fast entry; global terminal and invalid global flags get full CLI parsing", async () => {
+    const pkg = mkdtempSync(join(tmpdir(), "fn-bin-route-"));
+    try {
+      copyFileSync(builtCli, join(pkg, "bin.mjs"));
+      mkdirSync(join(pkg, "dist"));
+      writeFileSync(join(pkg, "dist", "bin.js"), "console.log('full');\n");
+      writeFileSync(join(pkg, "dist", "skills-get-bin.js"), "console.log('fast');\n");
+      const route = async (args: string[]) => (await runBuiltCli(args, pkg, join(pkg, "bin.mjs"))).stdout.trim();
+      for (const args of [
+        ["skills", "get", "computer-use"],
+        ["skills", "get"],
+        ["--quiet", "skills", "get", "computer-use"],
+        ["skills", "get", "computer-use", "-q", "--skip-onboarding"],
+        ["-P", "one", "skills", "get", "computer-use"],
+      ]) expect(await route(args), args.join(" ")).toBe("fast");
+      for (const args of [
+        ["skills", "get", "computer-use", "--version"],
+        ["skills", "get", "computer-use", "-v"],
+        ["skills", "get", "computer-use", "--help"],
+        ["-h", "skills", "get"],
+        ["skills", "get", "computer-use", "--project", "one", "-P", "two"],
+        ["skills", "get", "computer-use", "--project"],
+        ["skills", "get", "computer-use", "--project", "--quiet"],
+        ["skills", "list"],
+        ["task", "list"],
+        [],
+      ]) expect(await route(args), args.join(" ")).toBe("full");
+    } finally {
+      rmSync(pkg, { recursive: true, force: true });
+    }
   });
 
   it("finishes the built guide before cwd bootstrap configuration", async () => {
