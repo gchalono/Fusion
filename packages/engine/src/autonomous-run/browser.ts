@@ -16,6 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { tailText, type CommandResult } from "./process.js";
 import { commandSandbox, runSandboxed, type SandboxCapability } from "./sandbox.js";
+import type { SandboxRuntime } from "./runtimes.js";
 
 /** Planner-declared frontend: how to start the app and which acceptance criteria need browser evidence. */
 export interface FrontendSpec {
@@ -968,6 +969,8 @@ export interface BrowserSandboxOptions {
   capability?: SandboxCapability;
   /** Hard lifetime of each sandbox session (default 60 minutes). */
   maxLifetimeMs?: number;
+  /** FNXC:AutonomousRunBrowser 2026-12-22-10:47: P-07 approved Node/package-manager runtime, exposed read-only to the app sandbox only (never to the browser sandbox). */
+  runtime?: SandboxRuntime;
   /** Test seam: the controller directory holding the app forward socket (default: a fresh private directory, removed on stop). */
   bridgeDir?: string;
 }
@@ -991,7 +994,7 @@ interface RelaySession {
 
 /** One runSandboxed launch whose PID 1 is RELAY_SOURCE, connected over a single-accept unix socket (see the FNXC block above RELAY_SOURCE). */
 async function startRelaySession(capability: SandboxCapability, configure: (ro: string) => Promise<Record<string, unknown>>,
-  mounts: { writable: string[]; readOnly: string[]; hide: string[] }, maxLifetimeMs: number): Promise<RelaySession> {
+  mounts: { writable: string[]; readOnly: string[]; hide: string[]; runtime?: SandboxRuntime }, maxLifetimeMs: number): Promise<RelaySession> {
   const control = await shortSocketDir();
   const ro = join(control, "ro");
   const sock = join(control, "sock");
@@ -1019,7 +1022,7 @@ async function startRelaySession(capability: SandboxCapability, configure: (ro: 
     await writeFile(configPath, `${JSON.stringify(config)}\n`);
     await writeFile(join(ro, "relay.py"), RELAY_SOURCE);
     exited = runSandboxed(capability, `exec /usr/bin/python3 -I -S ${shellQuote(join(ro, "relay.py"))} ${shellQuote(configPath)}`, {
-      cwd: sock, writable: [sock, ...mounts.writable], readOnly: [ro, ...mounts.readOnly], hide: mounts.hide, network: "loopback",
+      cwd: sock, writable: [sock, ...mounts.writable], readOnly: [ro, ...mounts.readOnly], hide: mounts.hide, network: "loopback", ...(mounts.runtime ? { runtime: mounts.runtime } : {}),
     }, { timeoutMs: maxLifetimeMs, maxOutputChars: 8000 });
     void exited.then((result) => { settled = { result }; }, (error: unknown) => { settled = { error }; });
     const deadline = Date.now() + 30_000;
@@ -1081,13 +1084,15 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
   const lifetime = options.maxLifetimeMs ?? 60 * 60_000;
   const hide = (options.hide ?? []).filter((p) => existsSync(p)).map((p) => realpathSync(p));
   const appDir = options.appDir ? realpathSync(options.appDir) : undefined;
-  const appEnv = { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" };
+  const baseEnv = { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" };
+  // The app's start command (run by the relay with exactly this environment) finds the approved runtime first on PATH.
+  const appEnv = options.runtime ? { ...baseEnv, ...options.runtime.env, PATH: `${options.runtime.bin}:${baseEnv.PATH}` } : baseEnv;
   // The bridge directory holds only the app side's socket: writable in the app sandbox, read-only in the browser sandbox.
   const bridge = options.spec && binary ? (options.bridgeDir ? realpathSync(options.bridgeDir) : await shortSocketDir()) : undefined;
   const bridgeSocket = bridge ? join(bridge, "app.sock") : undefined;
   const starts: Array<Promise<RelaySession> | undefined> = [
     options.spec ? startRelaySession(capability, async () => ({ start: options.spec!.start, url: options.spec!.url, appDir: appDir ?? "/tmp", appEnv, bridge: bridgeSocket }),
-      { writable: bridge ? [bridge] : [], readOnly: appDir ? [appDir] : [], hide }, lifetime) : undefined,
+      { writable: bridge ? [bridge] : [], readOnly: appDir ? [appDir] : [], hide, ...(options.runtime ? { runtime: options.runtime } : {}) }, lifetime) : undefined,
     binary && chromium ? startRelaySession(capability, async (ro) => {
       await writeFile(join(ro, "agent-browser.config.json"), "{}\n");
       await writeFile(join(ro, "fonts.conf"), `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/fusion-home/.cache/fontconfig</cachedir></fontconfig>\n`);
@@ -1095,7 +1100,7 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
       return {
         agentBrowser: binary, bridge: bridgeSocket,
         abEnv: {
-          ...appEnv, ...env, AGENT_BROWSER_CONFIG: join(ro, "agent-browser.config.json"), FONTCONFIG_FILE: join(ro, "fonts.conf"),
+          ...baseEnv, ...env, AGENT_BROWSER_CONFIG: join(ro, "agent-browser.config.json"), FONTCONFIG_FILE: join(ro, "fonts.conf"),
           // Chromium's own sandbox cannot start inside the worker policy (no new namespaces); the OS sandbox around it is the boundary.
           AGENT_BROWSER_ARGS: `--no-sandbox,${env.AGENT_BROWSER_ARGS}`,
           XDG_CONFIG_HOME: "/tmp/fusion-home/.config", XDG_CACHE_HOME: "/tmp/fusion-home/.cache",

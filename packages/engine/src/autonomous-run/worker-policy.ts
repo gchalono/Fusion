@@ -41,6 +41,6 @@ lib.seccomp_release(ctx)
 os.chdir(sys.argv[1])
 if sys.argv[3]:
     os.environ["VIRTUAL_ENV"] = sys.argv[3]
-    os.environ["PATH"] = sys.argv[3]+"/bin:/usr/bin:/bin"
+    os.environ["PATH"] = sys.argv[3]+"/bin:"+os.environ.get("PATH","/usr/bin:/bin")
 os.execv("/bin/sh", ["sh","-c",sys.argv[2]])
 `;

@@ -17,6 +17,7 @@ Independent review fixes:
 - every resource (broker, both browser sessions, app server, socket directory) is released by stop(), which pipeline calls in a finally block that also covers reviewer start-up failures.
 `--no-browser-review` (browserReview: false) is the baseline: no frontend criterion, no browser; static review cannot run a browser, so it is recorded as disabled too.
 */
+import type { SandboxRuntime } from "./runtimes.js";
 import { createReadStream, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readlink, rm, writeFile } from "node:fs/promises";
@@ -194,6 +195,8 @@ export async function runBrowserReview(options: {
   serverEnv?: NodeJS.ProcessEnv;
   /** Test seam: the verified sandbox (default commandSandbox()). */
   capability?: SandboxCapability;
+  /** P-07: approved Node/package-manager runtime for the app sandbox. */
+  runtime?: SandboxRuntime;
 }): Promise<BrowserReviewSession> {
   const { frontend, probeRoot, probeDir, round } = options;
   if (!frontend?.spec) throw new Error("browser review needs the planner's frontend declaration");
@@ -224,7 +227,7 @@ export async function runBrowserReview(options: {
   try {
     await snapshotForApp(probeDir, appRun);
     if (!(await snapshotMatches(probeDir, appRun))) throw new Error("the application snapshot does not match the review copy");
-    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability });
+    session = await startBrowserSandbox({ spec: frontend.spec, appDir: appRun, agentBrowser: ab, writable: [screenshotDir, smokeDir], hide: [options.runDir], capability: options.capability, ...(options.runtime ? { runtime: options.runtime } : {}) });
     url = (await session.startApp(90_000)).url;
     // Also as ../bin/app-url next to the review copy, for scripts the reviewer writes.
     await writeFile(join(binDir, "app-url"), `${url}\n`);

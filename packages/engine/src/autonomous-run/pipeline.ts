@@ -9,6 +9,7 @@
  * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
  * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
+import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -90,6 +91,12 @@ export interface AutonomousRunOptions {
   reviewMode?: "probe" | "static";
   /** Browser-enabled review of planner-declared frontends (default true); false is the no-browser baseline (see browser-review.ts). */
   browserReview?: boolean;
+  /**
+   * FNXC:AutonomousRunSandbox 2026-12-22-10:47:
+   * P-07: expose the approved Node/package-manager runtime (runtimes.ts) to install, verify, reviewer, reproduction and app sandboxes (default true).
+   * false restores the previous system-directories-only sandbox.
+   */
+  sandboxRuntime?: boolean;
   /** Ranked repository map for planner and coder (default true); false is the pre-map baseline (see repomap.ts). */
   repoMap?: boolean;
   /** Token budget for the repository map (default 1024, Aider's default). */
@@ -831,6 +838,7 @@ class AutonomousRun {
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
       readOnly,
+      ...(this.runtime ? { runtime: this.runtime } : {}),
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
         void this.emit(`agent-${event.type}`, event.detail, event.role);
@@ -1039,8 +1047,18 @@ class AutonomousRun {
     }
     bindRunGroup(this.runGroup);
     this.state.commandSandbox.limits = { ...this.state.commandSandbox.limits!, run: RUN_LIMITS, maxConcurrentRuns: MAX_CONCURRENT_RUNS };
+    if (this.options.sandboxRuntime !== false) {
+      const prepared = await prepareNodeRuntime({ dir: join(this.runDir, "runtime") });
+      this.runtime = prepared.runtime;
+      await this.emit("sandbox-runtime", this.runtime
+        ? `approved runtime available read-only in sandboxes: ${Object.entries(this.runtime.tools).map(([tool, v]) => `${tool} ${v}`).join(", ")}${prepared.problems.length ? `; not available: ${prepared.problems.join("; ")}` : ""}`
+        : `no approved Node runtime: ${prepared.problems.join("; ")}; JavaScript install, test and app commands will not find node`);
+    }
     await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs) inside this run's group (${RUN_LIMITS.memoryBytes / 1024 / 1024} MiB, ${RUN_LIMITS.pids} processes, ${RUN_LIMITS.cpuQuotaUs / RUN_LIMITS.cpuPeriodUs} CPUs in total; at most ${MAX_CONCURRENT_RUNS} runs per host)`);
   }
+
+  /** P-07: approved Node/package-manager runtime for sandboxed commands (undefined when disabled or unavailable). */
+  private runtime?: SandboxRuntime;
 
   /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
@@ -1057,7 +1075,7 @@ class AutonomousRun {
       cwd: resolvedCwd,
       writable: [resolvedCwd, ...(this.state.pythonEnv ? [this.state.pythonEnv] : []), ...(options.writable ?? [])],
       readOnly: options.readOnly, venv: this.state.pythonEnv,
-      hide: hidden,
+      hide: hidden, ...(this.runtime ? { runtime: this.runtime } : {}),
     }, {
       timeoutMs: options.timeoutMs,
       maxOutputChars: options.maxOutputChars,
@@ -1849,7 +1867,7 @@ class AutonomousRun {
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
-        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), emit: (type, message) => this.emit(type, message, "reviewer") })
+        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), ...(this.runtime ? { runtime: this.runtime } : {}), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])]);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
@@ -1961,7 +1979,7 @@ class AutonomousRun {
     const check = async (v: ReviewVerdict) => {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
       const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
-        sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [] });
+        sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
       return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
@@ -2045,7 +2063,7 @@ class AutonomousRun {
     return operatorEnvironments({
       root: join(this.runDir, "operator-env"), installCommand,
       env: untrustedChildEnv({ filter: this.egress, home: this.childHome }),
-      hide: [this.runDir], sandbox: this.sandbox,
+      hide: [this.runDir], sandbox: this.sandbox, ...(this.runtime ? { runtime: this.runtime } : {}),
       timeoutMs: () => this.clampToDeadline(15 * 60_000),
       onBuild: (revision, record) => this.emit("operator-env", `dependency environment for ${revision.slice(0, 12)} built with the install command (manifest ${record.manifestDigest.slice(0, 12)})`),
     });

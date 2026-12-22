@@ -12,6 +12,7 @@ import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promise
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WORKER_POLICY } from "./worker-policy.js";
+import type { SandboxRuntime } from "./runtimes.js";
 import { toolchainHomes } from "./child-network.js";
 import { runProcess, type CommandResult, type RunCommandOptions } from "./process.js";
 import { admitRun, bindRunGroup, createWorkerGroup, findDelegation, RUN_LIMITS, withRunScope, WORKER_LIMITS, type CgroupDelegation, type WorkerLimits } from "./worker-limits.js";
@@ -50,7 +51,37 @@ export interface SandboxSpec {
    * Default "none": socket creation is denied.
    */
   network?: "none" | "loopback";
+  /**
+   * FNXC:AutonomousRunSandbox 2026-12-22-10:47:
+   * P-07: an approved Node/package-manager runtime (runtimes.ts prepareNodeRuntime).
+   * Its Node executable is bound as a single read-only file, its wrapper directory and package directories read-only; the wrapper directory goes first on PATH and its environment (a fixed allowlist of package-manager settings) is added.
+   * Without it nothing changes: PATH stays /usr/bin:/bin.
+   */
+  runtime?: SandboxRuntime;
 }
+
+/** Runtime environment keys a sandbox accepts: package-manager settings only, never loader, interpreter or proxy variables. */
+const RUNTIME_ENV_KEY = /^(npm_config_[a-z_]+|COREPACK_[A-Z_]+|NEXT_TELEMETRY_DISABLED|YARN_ENABLE_TELEMETRY|YARN_ENABLE_OFFLINE_MODE|YARN_CACHE_FOLDER|DISABLE_OPENCOLLECTIVE|ADBLOCK|NODE_ENV)$/;
+/** Already visible in every sandbox (bound by the backends themselves), so a runtime path there needs no extra binding. */
+const SYSTEM_RUNTIME = /^\/(usr\/bin|usr\/lib|usr\/lib64|bin|lib|lib64|usr\/share\/nodejs)(\/|$)/;
+const RUNTIME_FORBIDDEN = /^\/(etc|proc|dev|sys|run)(\/|$)/;
+
+/** Validate a runtime and return the files and directories that need their own read-only binding. */
+function runtimeBindings(runtime: SandboxRuntime | undefined): { files: string[]; dirs: string[] } {
+  if (!runtime) return { files: [], dirs: [] };
+  for (const path of [runtime.bin, ...runtime.files, ...runtime.dirs]) {
+    if (typeof path !== "string" || !isAbsolute(path) || /[\r\n]/.test(path) || isRootLike(resolve(path)) || real(path) !== path || RUNTIME_FORBIDDEN.test(path)) {
+      throw new Error(`sandbox: unsafe runtime path ${JSON.stringify(path)}`);
+    }
+  }
+  if (!runtime.dirs.includes(runtime.bin)) throw new Error("sandbox: runtime wrapper directory must be one of its bound directories");
+  for (const key of Object.keys(runtime.env)) if (!RUNTIME_ENV_KEY.test(key)) throw new Error(`sandbox: runtime environment variable ${key} is not allowed`);
+  const own = (paths: readonly string[]) => [...new Set(paths)].filter((p) => !SYSTEM_RUNTIME.test(p));
+  return { files: own(runtime.files), dirs: own(runtime.dirs) };
+}
+
+/** Loopback-only name resolution: glibc and Node read /etc/hosts, which the empty sandbox root otherwise lacks, so `localhost` failed to resolve (P-09/FA-4). */
+export const SANDBOX_HOSTS = "127.0.0.1\tlocalhost\n";
 
 /** Files a command may write inside the sandbox are capped (bytes); tmpfs mounts are capped too. */
 export const SANDBOX_MAX_FILE_BYTES = 1024 * 1024 * 1024;
@@ -93,7 +124,8 @@ function real(path: string): string {
  * h = empty read-only tmpfs (hidden), t = private writable tmpfs, w = read-write bind, r = read-only bind, m = /dev/null over a file.
  * Hidden and tmpfs directories come first, shallow before deep, so a binding inside a hidden directory is mounted on top of it.
  */
-export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = process.env): Array<[op: "h" | "t" | "w" | "r" | "m", path: string]> {
+export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = process.env): Array<[op: "h" | "t" | "w" | "r" | "m" | "f", path: string]> {
+  const runtime = runtimeBindings(spec.runtime);
   const clean = (paths: readonly string[] | undefined) => [...new Set((paths ?? []).filter((p) => isAbsolute(p) && !/[\n\r]/.test(p)).map(real))].filter((p) => !isRootLike(p));
   const writable = clean(spec.writable);
   for (const path of [...spec.writable, ...(spec.readOnly ?? []), spec.cwd]) {
@@ -114,7 +146,7 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
   Left writable, those parents let a command create files at controller path names (`../ledger`, a symlink's absolute target) inside the sandbox; the host stayed intact, but the worker audit's contract is that every write outside the writable directories fails.
   So the first directory below the tmpfs root on the way to each binding is covered by an empty tmpfs that is remounted read-only after the bindings, exactly like a hidden directory.
   */
-  const bound = [...writable, ...clean(spec.readOnly)];
+  const bound = [...writable, ...clean(spec.readOnly), ...runtime.dirs, ...runtime.files];
   const ancestryCovers = bound.flatMap((p) => {
     const tmp = tmpPaths.find((t) => p !== t && within(p, t));
     if (!tmp) return [];
@@ -130,6 +162,8 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
     ...covers.map(([op, p]) => [op, p] as ["h" | "t", string]),
     ...writable.map((p) => [spec.readOnlyWorkspace && p === spec.cwd ? "r" : "w", p] as ["w" | "r", string]),
     ...clean(spec.readOnly).map((p) => ["r", p] as ["r", string]),
+    ...runtime.dirs.map((p) => ["r", p] as ["r", string]),
+    ...runtime.files.map((p) => ["f", p] as ["f", string]),
     ...clean(spec.mask).map((p) => ["m", p] as ["m", string]),
   ];
 }
@@ -168,6 +202,7 @@ while [ "$#" -gt 0 ]; do
     g:*) p="$N$<op#g:}"; mount -t tmpfs -o size=1m,nosuid,nodev,ro fusion-git "$p" ;;
     w:*) p="$N$<op#w:}"; mkdir -p "$p"; mount --bind "$<op#w:}" "$p"; mount -o remount,bind,nosuid,nodev "$p" ;;
     r:*) p="$N$<op#r:}"; mkdir -p "$p"; mount --bind "$<op#r:}" "$p"; mount -o remount,bind,ro,nosuid,nodev "$p" ;;
+    f:*) s="$<op#f:}"; p="$N$s"; mkdir -p "$<p%/*}"; [ -e "$p" ] || : > "$p"; mount --bind "$s" "$p"; mount -o remount,bind,ro,nosuid,nodev "$p" ;;
     m:*) p="$N$<op#m:}"; if [ -e "$p" ]; then mount --bind /dev/null "$p"; fi ;;
     *) echo "fusion sandbox: unknown operation $op" >&2; exit 125 ;;
   esac
@@ -181,6 +216,8 @@ mount -t tmpfs -o mode=1777,size=@TMPFS_SIZE@,nosuid,nodev fusion-shm "$N/dev/sh
 ln -s /proc/self/fd "$N/dev/fd"; ln -s /proc/self/fd/0 "$N/dev/stdin"; ln -s /proc/self/fd/1 "$N/dev/stdout"; ln -s /proc/self/fd/2 "$N/dev/stderr"
 mount -o remount,ro,bind "$N/dev"
 mount -t proc -o nosuid,nodev,noexec proc "$N/proc"
+mkdir -p "$N/etc"
+printf '@HOSTS@' > "$N/etc/hosts"
 mount -o remount,bind,ro,nosuid,nodev "$N"
 @LOOPBACK@mkdir "$N/tmp/.fusion-oldroot"
 cd "$N"
@@ -194,7 +231,7 @@ ulimit -f @FILE_BLOCKS@
 exec "$SETPRIV" --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- /usr/bin/python3 -I -S -c "$2" "$CWD" "$1" "$3"@LOOPBACK_ARG@
 `
   // "$<" stands for the shell's "${" (a template literal cannot hold it).
-  .replaceAll("$<", "${").replaceAll("@TMPFS_SIZE@", SANDBOX_TMPFS_SIZE).replaceAll("@DEVICES@", DEVICES.join(" ")).replaceAll("@FILE_BLOCKS@", String(SANDBOX_MAX_FILE_BYTES / 512));
+  .replaceAll("$<", "${").replaceAll("@TMPFS_SIZE@", SANDBOX_TMPFS_SIZE).replaceAll("@DEVICES@", DEVICES.join(" ")).replaceAll("@FILE_BLOCKS@", String(SANDBOX_MAX_FILE_BYTES / 512)).replaceAll("@HOSTS@", SANDBOX_HOSTS.replaceAll("\t", "\\t").replaceAll("\n", "\\n"));
 
 /** The loopback variant raises lo (a fixed ioctl, while the namespace root still holds CAP_NET_ADMIN in its own netns) and passes "loopback" to the worker policy; the default script is unchanged. */
 const UNSHARE_LOOPBACK = `/usr/bin/python3 -I -S -c 'import fcntl,socket,struct
@@ -230,13 +267,14 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
       args.push("--tmpfs", p);
       if (op === "h") { remount.push(p); hidden.push(p); }
     }
-    else if (op === "w" || op === "r") {
+    else if (op === "w" || op === "r" || op === "f") {
       // A worktree can be re-exposed below a hidden parent. Recreate only
       // empty mount-point directories inside that tmpfs before binding it.
       const parent = hidden.filter((h) => p.startsWith(`${h}${sep}`)).sort((a, b) => b.length - a.length)[0];
       if (parent) {
         let current = parent;
-        for (const part of relative(parent, p).split(sep)) {
+        const parts = relative(parent, p).split(sep);
+        for (const part of op === "f" ? parts.slice(0, -1) : parts) {
           current = join(current, part);
           args.push("--dir", current);
         }
@@ -246,6 +284,8 @@ export function sandboxInvocation(capability: SandboxCapability, command: string
     else args.push("--ro-bind-try", "/dev/null", p);
   }
   if (entry) args.push("--tmpfs", metadata, "--remount-ro", metadata);
+  // runSandboxed writes SANDBOX_HOSTS to <stage>/hosts before launching; this function stays a pure argv builder.
+  args.push("--ro-bind", join(stageDir, "hosts"), "/etc/hosts");
   for (const p of remount) args.push("--remount-ro", p);
   args.push("--remount-ro", "/", "--chdir", "/", "--", "/bin/sh", "-c", `ulimit -f ${SANDBOX_MAX_FILE_BYTES / 512} || exit 125; exec /usr/bin/python3 -I -S -c "$1" "$2" "$3" "$4"${spec.network === "loopback" ? ' "$5"' : ""}`, "fusion-sandbox", WORKER_POLICY, real(spec.cwd), command, spec.venv ?? "", ...(spec.network === "loopback" ? ["loopback"] : []));
   return { file: capability.executable, args };
@@ -256,8 +296,9 @@ export async function runSandboxed(capability: SandboxCapability, command: strin
   const stage = await mkdtemp(join(tmpdir(), "fusion-sandbox-stage-"));
   try {
     const invocation = sandboxInvocation(capability, command, spec, stage);
+    await writeFile(join(stage, "hosts"), SANDBOX_HOSTS);
     const env = sandboxEnv({}, "/tmp");
-    Object.assign(env, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", CI: "1" });
+    Object.assign(env, { PATH: [...(spec.runtime ? [spec.runtime.bin] : []), "/usr/bin", "/bin"].join(":"), LANG: "C.UTF-8", CI: "1" }, spec.runtime?.env ?? {});
     // FNXC:AutonomousRunSandbox 2026-12-21-23:47: with a verified delegation, each command gets its own limited cgroup; a failure to create or clean it refuses the command.
     const group = capability.limits ? await createWorkerGroup(capability.limits, limits) : undefined;
     try {
