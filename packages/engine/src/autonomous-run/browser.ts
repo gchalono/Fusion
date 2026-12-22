@@ -16,6 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { tailText, type CommandResult } from "./process.js";
 import { commandSandbox, runSandboxed, type SandboxCapability } from "./sandbox.js";
+import type { SandboxRuntime } from "./runtimes.js";
 
 /** Planner-declared frontend: how to start the app and which acceptance criteria need browser evidence. */
 export interface FrontendSpec {
@@ -741,6 +742,8 @@ export interface BrowserSandboxOptions {
   capability?: SandboxCapability;
   /** Hard lifetime of the whole session (default 60 minutes). */
   maxLifetimeMs?: number;
+  /** P-07 approved runtime binds only for the sandboxed app relay, never browser agent. */
+  runtime?: SandboxRuntime;
 }
 
 export interface BrowserSandbox {
@@ -788,7 +791,9 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
     const config: Record<string, unknown> = {
       socket: socketPath, acceptTimeoutS: 30,
       start: options.spec?.start, url: options.spec?.url, appDir: appDir ?? sock,
-      appEnv: { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" },
+      appEnv: options.runtime
+        ? { PATH: `${options.runtime.bin}:/usr/bin:/bin`, ...options.runtime.env, HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" }
+        : { PATH: "/usr/bin:/bin", HOME: "/tmp/fusion-home", TMPDIR: "/tmp", LANG: "C.UTF-8", CI: "1" },
     };
     if (binary && chromium) {
       if (!SYSTEM_VISIBLE.test(dirname(binary))) readOnly.add(dirname(binary));
@@ -811,6 +816,7 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
     await writeFile(join(ro, "relay.py"), RELAY_SOURCE);
     exited = runSandboxed(capability, `exec /usr/bin/python3 -I -S ${shellQuote(join(ro, "relay.py"))} ${shellQuote(configPath)}`, {
       cwd: sock, writable: [sock, ...writable], readOnly: [...readOnly], hide: (options.hide ?? []).filter((p) => existsSync(p)).map((p) => realpathSync(p)), network: "loopback",
+      ...(options.runtime && options.spec ? { runtime: options.runtime } : {}),
     }, { timeoutMs: options.maxLifetimeMs ?? 60 * 60_000, maxOutputChars: 8000 });
     void exited.then((result) => { settled = { result }; }, (error: unknown) => { settled = { error }; });
     const deadline = Date.now() + 30_000;
