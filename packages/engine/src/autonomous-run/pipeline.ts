@@ -875,13 +875,18 @@ class AutonomousRun {
     this.clampToDeadline(1);
     const before = agent.usage();
     const startedAt = Date.now();
-    const result = await agent.prompt(prompt);
-    this.addUsage(agent, before);
-    // Controller-owned phase and numeric counters only; never serialize prompts or model text.
-    (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
-      wallMs: Math.max(0, Date.now() - startedAt), error: Boolean(result.error),
-      ...usageDelta(before, agent.usage()), });
-    await this.save();
+    let result!: AgentTurnResult;
+    try {
+      result = await agent.prompt(prompt);
+    } finally {
+      // Rejected provider promises can still have committed inference charges.
+      // Recording the delta must not depend on obtaining a valid model answer.
+      this.addUsage(agent, before);
+      (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
+        wallMs: Math.max(0, Date.now() - startedAt), error: !result || Boolean(result.error),
+        ...usageDelta(before, agent.usage()), });
+      await this.save();
+    }
     // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
     // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
     const failure = result.failure ?? (result.error && result.stopReason === "error" ? { failureClass: classifyProviderError(result.error), basis: "message_text" as const } : undefined);
