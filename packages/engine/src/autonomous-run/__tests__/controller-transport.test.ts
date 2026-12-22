@@ -284,7 +284,7 @@ describe("controller compaction", () => {
     assert.equal((await session.prompt("next")).stopReason, "stop");
     const expected = bytes > 128000;
     assert.equal(requests.length - before, expected ? 2 : 1);
-    assert.equal(session.compactions(), expected ? 1 : 0);
+    assert.equal(session.compactions?.(), expected ? 1 : 0);
     if (expected) {
       const summary = requests[before].body;
       assert.equal(summary.tools, undefined);

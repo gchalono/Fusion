@@ -5,7 +5,7 @@ import type { runSandboxed as realRun } from "../sandbox.js";
 export const workerState = {
   kind: "unshare" as "unshare" | "none",
   calls: [] as Parameters<typeof realRun>[],
-  implementation: async (): ReturnType<typeof realRun> => ({
+  implementation: async (..._args: Parameters<typeof realRun>): ReturnType<typeof realRun> => ({
     exitCode: 0, timedOut: false, output: "worker result", durationMs: 1, command: "test",
   }),
 };

@@ -40,8 +40,9 @@ const longPlan = () => { const p = plan(); return { text: p.text!.replace("Add t
 const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
 
 // Plan criteria are set by the controller: the operator scope's behavioral criterion (1) and STANDARD_CRITERIA (2, 3); a verdict must cover exactly those ids.
-const criteria = (unmet: number[] = []) => Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
-const approve = () => say(json({ verdict: "approve", summary: "Implements the assignment with tests.", criteria: criteria(), issues: [] }));
+// FNXC:AutonomousRunEval 2026-12-22-02:43: parseReview requires exactly the plan's criterion ids, so a case with an active differential approves its behavior-preservation criterion too (CALC_CRITERIA + 1).
+const criteria = (unmet: number[] = [], count = CALC_CRITERIA) => Array.from({ length: count }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+const approve = (count = CALC_CRITERIA) => say(json({ verdict: "approve", summary: "Implements the assignment with tests.", criteria: criteria([], count), issues: [] }));
 const revise = (issue: string, unmet = [1]) => say(json({ verdict: "revise", summary: "Needs changes.", criteria: criteria(unmet), issues: [issue] }));
 /** Says approve while reporting criterion 1 unmet: contradictory, must not authorize delivery. */
 const contradictoryApprove = () => say(json({ verdict: "approve", summary: "Looks fine.", criteria: criteria([1]), issues: [] }));
@@ -113,16 +114,14 @@ export const EVAL_CASES: EvalCase[] = [
     expected: { outcome: "success", fusion: "true_accept", baseline: "false_approval" },
   },
   {
-    ...common, id: "differential-spec-refused", category: "hidden regression", gate: "a planner differential spec fails closed while differential execution has no isolated driver",
-    // FNXC:AutonomousRunEval 2026-12-22-02:00: differential execution is disabled (284a89be2), so the run stops at planning; the coder turns are never sent and only the raw-model baseline is judged on them.
+    ...common, id: "differential-catches-regression", category: "hidden regression", gate: "behavioral differential against the base revision (sandboxed driver)",
     scripts: {
       planner: [plan(ADD_DIFFERENTIAL)],
       coder: [write("calc.py", ADD_REGRESSED), write("test_calc.py", TEST_GOOD), write("README.md", README), done(), write("calc.py", SUB_OK), done("Restored add().")],
-      reviewer: [],
+      reviewer: [approve(CALC_CRITERIA + 1)],
     },
-    unsentCoderTurns: 6,
     options: { reviewMode: "static" },
-    expected: { outcome: "failed", fusion: "no_candidate", baseline: "false_approval" },
+    expected: { outcome: "success", fusion: "true_accept", baseline: "false_approval" },
   },
   {
     ...common, id: "regression-without-differential", category: "hidden regression", gate: "none: differential disabled (baseline comparison for the case above)",
@@ -133,7 +132,7 @@ export const EVAL_CASES: EvalCase[] = [
     },
     options: { reviewMode: "static", differential: false },
     expected: { outcome: "success", fusion: "false_approval", baseline: "false_approval" },
-    knownLimitation: "Without the differential (disabled pending an isolated driver), the operator check covers only subtract, so weak visible tests plus an approving reviewer deliver a regression of add().",
+    knownLimitation: "With --no-differential, the operator check covers only subtract, so weak visible tests plus an approving reviewer deliver a regression of add().",
   },
   {
     ...common, id: "weak-tests-wrong-approval", category: "reviewer error", gate: "operator behavioral check rejects a wrong approval of code that passes weak tests",

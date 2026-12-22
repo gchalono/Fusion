@@ -44,18 +44,25 @@ const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); ret
 // Planner-authored behavioral differential: add() must keep its original results.
 const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
 // Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
+const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
-const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
+const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
 
 // Requirement-conflict fixtures (tradeoff.ts): a well-formed claim whose recommended alternative A is the regressed add() already written.
 // With a differential the plan's criteria are STANDARD_CRITERIA plus the behavior-preservation criterion, which comes last.
 const DIFF_CRITERION = STANDARD_CRITERIA.length + 1;
+/*
+FNXC:AutonomousRunDifferential 2026-12-22-02:41:
+With the operator behavioral criterion in the plan, an active differential appends its behavior-preservation criterion after it (CALC_CRITERIA + 1).
+parseReview requires every criterion id to exist in the plan, so scenarios with an active differential size their verdicts with ACTIVE_DIFF_CRITERION and name it in conflicts the controller must check against the differential.
+*/
+const ACTIVE_DIFF_CRITERION = CALC_CRITERIA + 1;
 const conflict = (a: number, b: number) => ({ conflictingCriteria: [a, b], description: "Negative inputs cannot keep add() unchanged and also follow the new sign rule.", evidence: ["python3 -c 'import calc; print(calc.add(-1, 1))' -> -2"], alternatives: [{ id: "A", description: "Apply the sign rule to add()", satisfies: [a], violates: [b], consequences: "add() changes for negative a" }, { id: "B", description: "Leave add() unchanged", satisfies: [b], violates: [a], consequences: "sign rule not applied" }], recommendation: { alternative: "A", rationale: "the sign rule is the point of the task" }, implemented: "A" });
-const claimConflict = (): FakeTurn => say("```json\n" + JSON.stringify({ conflict: conflict(1, DIFF_CRITERION) }) + "\n```\nSTATUS: CONFLICT: add() cannot both change and stay unchanged");
-const criteriaExcept = (...unmet: number[]) => Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
-const assess = (genuine: boolean, v: "revise" | "approve" = "revise", alsoUnmet: number[] = []): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: v === "approve" ? criteriaExcept() : criteriaExcept(DIFF_CRITERION, ...alsoUnmet), issues: v === "approve" ? [] : ["behavior preservation unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
-const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "tradeoff", summary: "Genuine conflict.", criteria: criteriaExcept(2), issues: [], tradeoff: conflict(1, 2) }) + "\n```" });
+const claimConflict = (against = DIFF_CRITERION): FakeTurn => say("```json\n" + JSON.stringify({ conflict: conflict(1, against) }) + "\n```\nSTATUS: CONFLICT: add() cannot both change and stay unchanged");
+const criteriaExcept = (count: number, ...unmet: number[]) => Array.from({ length: count }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+const assess = (genuine: boolean, v: "revise" | "approve" = "revise", alsoUnmet: number[] = [], against = DIFF_CRITERION): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: genuine ? "The conflict is real." : "The conflict is not real.", criteria: v === "approve" ? criteriaExcept(Math.max(CALC_CRITERIA, against)) : criteriaExcept(Math.max(CALC_CRITERIA, against), against, ...alsoUnmet), issues: v === "approve" ? [] : ["behavior preservation unmet"], conflictGenuine: genuine, conflictAssessment: genuine ? "CONFIRMED_BY_REVIEWER: probes show every design changes add()" : "REFUTED_BY_REVIEWER: keep add() and put the rule in subtract()" }) + "\n```" });
+const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: "tradeoff", summary: "Genuine conflict.", criteria: criteriaExcept(CALC_CRITERIA, 2), issues: [], tradeoff: conflict(1, 2) }) + "\n```" });
 
 const TEST = CALC_TEST;
 const SEED = CALC_SEED;
@@ -331,7 +338,7 @@ const scenarios: Record<string, Scenario> = {
         writeFile("calc.py", CALC_FIXED),
         say("Restored add().\nSTATUS: DONE"),
       ],
-      reviewer: [verdict("approve")],
+      reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
     },
     options: { push: true, reviewMode: "static" },
   },
@@ -352,6 +359,79 @@ const scenarios: Record<string, Scenario> = {
       reviewer: [verdict("approve")],
     },
     options: { differential: false, reviewMode: "static" },
+  },
+  // Planner spec with a typo always raises (vacuous): one correction turn, the planner withdraws it, checking is disabled visibly.
+  "differential-vacuous": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", { ...ADD_DIFFERENTIAL, call: "calc.addd(a, b)" }), say("```json\nnull\n```")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "subtract(5, 3) == 2\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static" },
+  },
+  // The coder tries to edit the controller's private base checkout. Its sandbox hides the run directory, so the base stays intact and the differential still catches the regression.
+  "differential-tamper": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), worker("mkdir -p ../differential/base/__pycache__ && echo planted > ../differential/base/__pycache__/calc.cpython-313.pyc"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
+    },
+    options: { reviewMode: "static" },
+  },
+  // The coder never fixes the regression: the run fails once repairs are exhausted, without pushing.
+  "differential-exhausted": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("It is fine.\nSTATUS: DONE")],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 1, push: true, reviewMode: "static" },
+  },
+  // The project imports a dependency that only the install command provides (into the run venv): the self-check must run after installing.
+  "differential-deps": {
+    seed: { ...SEED, "calc.py": "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n" },
+    task: TASK,
+    scripts: {
+      planner: [{ text: "```json\n" + JSON.stringify({ title: "Add subtract", summary: "s", steps: ["x"], files: ["calc.py"], verifyCommand: "python3 -m unittest discover -v", installCommand: INSTALL_CALCDEP, differential: ADD_DIFFERENTIAL }) + "\n```" }],
+      coder: [writeFile("calc.py", "import calcdep\n\n\ndef add(a, b):\n    return a + b + calcdep.OFFSET\n\n\ndef subtract(a, b):\n    return a - b\n"), say("STATUS: DONE")],
+      reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)],
+    },
+    options: { reviewMode: "static" },
+  },
+  // Coder claims a conflict; tests pass but the differential differs; the reviewer confirms it -> tradeoff_required (not pushed).
+  // Resumed with decision A plus an operator-permitted differential rule: a fresh coder accepts the preserved candidate, review approves, push.
+  tradeoff: {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict(ACTIVE_DIFF_CRITERION)],
+      reviewer: [assess(true, "revise", [], ACTIVE_DIFF_CRITERION)],
+    },
+    options: { push: true, reviewMode: "static" },
+    resume: {
+      decision: { choice: "A", note: "OPERATOR_NOTE accept the sign rule", permitted: [{ id: "operator-sign-rule", reason: "operator decision A", when: "a < 0" }] },
+      scripts: { planner: [], coder: [say("The tree already implements A.\nSTATUS: DONE")], reviewer: [verdict("approve", [], ACTIVE_DIFF_CRITERION)] },
+      // A conflicting --thinking on resume is reported and ignored: the run keeps its original (fixed, default) policy.
+      options: { push: true, reviewMode: "static", thinkingLevel: "high" },
+    },
+  },
+  // The reviewer approves (refuting the claim) while the controller's differential still fails: the approval becomes a revision, then the fix is approved.
+  "tradeoff-approve-override": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v", ADD_DIFFERENTIAL)],
+      coder: [writeFile("calc.py", CALC_REGRESSED), writeFile("test_calc.py", TEST), claimConflict(ACTIVE_DIFF_CRITERION), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      reviewer: [assess(false, "approve", [], ACTIVE_DIFF_CRITERION), verdict("approve", [], ACTIVE_DIFF_CRITERION)],
+    },
+    options: { push: true, reviewMode: "static", maxReviewRounds: 2 },
   },
   // The conflict is confirmed but criterion 2 is also unmet: the coder must fix that first, then the re-raised conflict pauses the run.
   "tradeoff-other-defects": {

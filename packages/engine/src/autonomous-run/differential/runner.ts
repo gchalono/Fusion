@@ -5,13 +5,15 @@ Motivation (Assignment 4b, parse): three candidates passed the full suite and th
 
 Design:
 - The spec comes from the operator (--differential) or the planner, never from the coder, so the coder cannot permit its own regressions.
-- Hypothesis generates and shrinks inputs (deterministic seed, no example database); it is installed into a run-local tool venv, never the host or the project venv.
+- Hypothesis generates and shrinks inputs (deterministic seed, no example database) when the caller supplies an interpreter that has it; nothing is installed (see ensureDriverPython).
 - Each revision runs in its own worker process using the project's interpreter; a call over the timeout becomes a "timeout" outcome.
 - Explicit examples always run and every difference is reported; fuzzing reports the minimal (shrunk) counterexample.
 - Python only for now; the worker protocol (JSON lines) is language-neutral so other workers can be added.
 */
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { commandSandbox, runSandboxed } from "../sandbox.js";
 import { DIFFERENTIAL_DRIVER_SOURCE } from "./driver-source.js";
 
 /** Declarative input generator; one key per node (see build_strategy in the driver). */
@@ -179,8 +181,6 @@ export interface DifferentialRunOptions {
   /** Report file name inside workDir. */
   reportName?: string;
   timeoutMs?: number;
-  /** Overrides for the driver process, which executes candidate code (untrusted-child environment, child-network.ts). */
-  env?: NodeJS.ProcessEnv;
 }
 
 export async function writeDriver(workDir: string): Promise<string> {
@@ -190,14 +190,46 @@ export async function writeDriver(workDir: string): Promise<string> {
   return path;
 }
 
-// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
-export async function ensureDriverPython(spec: DifferentialSpec, workDir: string, projectPython: string, hostPython = "python3"): Promise<{ python: string; installLog?: string }> {
-  throw new Error("ensureDriverPython disabled pending isolated worker support");
+/*
+FNXC:AutonomousRunDifferential 2026-12-22-02:30:
+Release requirement: the differential driver executes candidate code, so it runs only inside the verified OS sandbox with its per-command cgroup (sandbox.ts), never on the host.
+Example-only specs need nothing beyond the worker system interpreter.
+Generated inputs need Hypothesis, and the sandbox has no network to install it: such a spec is refused unless the caller names an interpreter that already has Hypothesis, which is then mounted read-only.
+*/
+export async function ensureDriverPython(spec: DifferentialSpec, _workDir: string, projectPython: string, driverPython?: string): Promise<{ python: string }> {
+  if (Object.keys(spec.inputs ?? {}).length === 0) return { python: projectPython };
+  if (driverPython) return { python: driverPython };
+  throw new Error(`generated differential inputs need ${HYPOTHESIS_REQUIREMENT}, which the isolated driver cannot install (no network); use explicit examples only`);
 }
 
-// FNXC:AutonomousRunSandbox 2026-12-21-22:02: Refuse direct calls as well as pipeline starts.
+/** Directory of an absolute interpreter outside the system prefixes that must be mounted for it to start (its virtual environment or installation root). */
+function interpreterMount(python: string): string | undefined {
+  if (!isAbsolute(python) || /^\/(usr|bin)\//.test(python)) return undefined;
+  return realpathSync(dirname(dirname(python)));
+}
+
+/** Run base vs candidate inside the OS sandbox. Never throws for behavioral failures; infrastructure errors come back as report.error. */
 export async function runDifferential(options: DifferentialRunOptions): Promise<DifferentialReport> {
-  throw new Error("runDifferential disabled pending isolated worker support");
+  const sandbox = await commandSandbox();
+  if (sandbox.kind === "none") return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver refused: no verified OS sandbox (${sandbox.reason ?? "unavailable"})` };
+  const workDir = realpathSync(resolve(await mkdir(options.workDir, { recursive: true }).then(() => options.workDir)));
+  const driverPython = (await ensureDriverPython(options.spec, workDir, options.projectPython, options.driverPython)).python;
+  const driver = await writeDriver(workDir);
+  const specPath = join(workDir, "spec.json");
+  await writeFile(specPath, `${JSON.stringify(options.spec, null, 2)}\n`);
+  const reportPath = join(workDir, options.reportName ?? "report.json");
+  const baseDir = realpathSync(options.baseDir);
+  const candidateDir = realpathSync(options.candidateDir);
+  const interpreters = [options.projectPython, driverPython].map(interpreterMount).filter((p): p is string => Boolean(p));
+  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const command = ["exec", driverPython, driver, "run", "--spec", specPath, "--base", baseDir, "--candidate", candidateDir, "--out", reportPath, "--python", options.projectPython].map((a, i) => (i ? quote(a) : a)).join(" ");
+  const result = await runSandboxed(sandbox, command, { cwd: workDir, writable: [workDir], readOnly: [...new Set([baseDir, candidateDir, ...interpreters])] }, {
+    timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000,
+  });
+  if (!existsSync(reportPath)) {
+    return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver produced no report (exit ${result.exitCode}${result.timedOut ? ", timed out" : ""}): ${result.output.slice(-2000)}` };
+  }
+  return JSON.parse(await readFile(reportPath, "utf8")) as DifferentialReport;
 }
 
 /** Shell command that replays one input against both revisions (reproducible counterexample). */

@@ -145,6 +145,24 @@ describe("differential driver robustness (independent review findings)", () => {
     expect(report.passed).toBe(false);
     expect(report.examples!.differing[0]!.candidate.value).toBe("6");
   });
+
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-02:30:
+  The driver executes candidate code, so it runs in the OS sandbox: the candidate cannot write outside the driver work directory, including into its own revision or the base.
+  */
+  it("runs candidate code in the sandbox: writes to the host, the base and its own revision fail", async () => {
+    const target = join(scratch, "escape.txt");
+    const writer = `import os\ndef f(x):\n    for p in [${JSON.stringify(target)}, os.path.join(os.path.dirname(__file__), 'own.txt'), ${JSON.stringify(join(scratch, "rb-sandbox-base", "base.txt"))}]:\n        try:\n            open(p, 'w').write('x')\n            return 'wrote ' + p\n        except OSError:\n            pass\n    return 'confined'\n`;
+    const report = await compare("sandbox", "def f(x):\n    return 'confined'\n", writer, one("mod.f(x)", [{ x: 1 }]));
+    expect(report.error).toBeUndefined();
+    expect(report.passed).toBe(true);
+    for (const path of [target, join(scratch, "rb-sandbox-cand", "own.txt"), join(scratch, "rb-sandbox-base", "base.txt")]) expect(() => statSync(path)).toThrow();
+  });
+
+  it("refuses generated inputs when no interpreter with Hypothesis is supplied (nothing is installed)", async () => {
+    const fuzz = normalizeDifferentialSpec({ setup: "import mod", importCheck: "mod", call: "mod.f(x)", inputs: { x: { integers: { min: 0, max: 9 } } }, timeoutMs: 1500 });
+    await expect(compare("nohyp", "def f(x):\n    return x\n", "def f(x):\n    return x\n", fuzz)).rejects.toThrow(/cannot install \(no network\); use explicit examples only/);
+  });
 });
 
 describe.skipIf(!hypothesisPython)("differential fuzzing with Hypothesis", () => {

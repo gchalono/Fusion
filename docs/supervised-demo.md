@@ -44,5 +44,7 @@ The same scenarios run as regression tests: `autonomous-run.e2e.slow.test.ts` an
 ## Limits
 
 - The model is scripted, so the demonstration shows the controller's supervision, not model quality.
-- Browser review and the behavioral differential are disabled pending isolated workers; plans that need them are refused.
+- Browser review is disabled pending a sandboxed browser worker; plans with a frontend are refused.
+- The behavioral differential runs in the sandbox with explicit examples only; generated inputs need Hypothesis, which the sandbox cannot install.
+- The operator behavioral check runs without the coder-writable venv, so a project that needs an installed dependency abstains from approval.
 - Kernel quota enforcement under cgroup v2 still needs `scripts/fn-cgroup-acceptance.mjs` on a delegated v2 host.

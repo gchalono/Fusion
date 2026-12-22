@@ -4,6 +4,8 @@
  * Each scenario runs in a child process so it can own HOME (the provider registry reads ~/.fusion/settings.json; worker threads cannot redirect homedir()).
  * Slow lane: spawns tsx subprocesses and git.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scenarioRunner } from "./fixtures/run-scenario.js";
 
@@ -95,18 +97,120 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
   });
 
-  /**
-   * FNXC:AutonomousRunIsolation 2026-12-22-01:38:
-   * Differential execution is disabled until it has an isolated driver (284a89be2 refuses new and restored unsandboxed drivers), so a planner or operator spec fails the run closed before anything is pushed.
-   * The scenarios that exercised differential repair, vacuous-spec repair, dependency install before the self-check, base tampering, repair exhaustion, the approval override and the permitted-rule decision cycle were deleted with that change; restore them only with an isolated driver.
-   */
-  it("fails closed on a planner or operator differential spec while differential execution has no isolated driver", () => {
-    for (const name of ["differential", "differential-operator-invalid"]) {
-      const r = runScenario(name);
-      expect(r.state.outcome).toBe("failed");
-      expect(r.state.failureReason).toBe("differential execution requires an isolated driver");
-      expect(r.remoteBranches).toEqual(["main"]);
-    }
+  it("runs the planner's behavioral differential after passing tests and repairs a regression the tests missed", () => {
+    const r = runScenario("differential");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differential.source).toBe("planner");
+    expect(r.state.differential.selfCheck.passed).toBe(true);
+    // Unit tests passed both times; the differential failed once (add(-1, 1): 0 -> -2), then passed after the repair.
+    expect(r.state.verifications.map((v: any) => v.passed)).toEqual([true, true]);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
+    expect(r.coderSawCounterexample).toBe(true);
+    // The coder gets a replay snippet for its own checkout, never the controller-private base path.
+    expect(r.coderSawReplaySnippet).toBe(true);
+    expect(r.coderSawPrivateBase).toBe(false);
+    expect(r.reviewerSawDifferential).toBe(true);
+    expect(r.state.plan.acceptanceCriteria.at(-1)).toMatch(/^Behavior preservation/);
+    expect(r.report).toContain("Behavioral differential");
+    expect(r.files["calc.py"]).toContain("return a + b\n");
+  });
+
+  it("asks the planner to fix a vacuous differential spec, then disables checking visibly when it is withdrawn", () => {
+    const r = runScenario("differential-vacuous");
+    expect(r.state.outcome).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("differential-fix:"))).toBe(true);
+    expect(r.state.differential.disabledReason).toMatch(/withdrew/);
+    expect(r.report).toContain("Disabled: planner withdrew");
+    expect(r.leftover.planner).toBe(0);
+  });
+
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-02:43:
+  The install command runs before the self-check, so a project dependency the install provides is importable by the differential workers.
+  The operator's behavioral check deliberately runs base and candidate without the coder-writable venv, so a project that needs an installed dependency cannot be observed there: approval abstains (fail closed).
+  */
+  it("installs dependencies before the differential self-check", () => {
+    const r = runScenario("differential-deps");
+    expect(r.state.differential.selfCheck?.passed).toBe(true);
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([true]);
+    expect(r.state.outcome).toBe("unapproved");
+    expect(r.state.failureReason).toBe("abstaining from approval: inconclusive behavioral observation");
+  });
+
+  it("fails the run when an operator differential spec cannot run", () => {
+    const r = runScenario("differential-operator-invalid");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/operator differential spec unusable/);
+    expect(r.remoteBranches).toEqual(["main"]);
+  });
+
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-02:31:
+  The coder's commands run in the OS sandbox with the run directory hidden, so its attempt to plant a file in the private base cannot reach it: the base stays intact and the differential still catches the regression.
+  The earlier contract (the controller detects a modified base) is still enforced by assertDifferentialBaseIntact, but the coder can no longer produce that state.
+  */
+  it("keeps the private differential base out of the coder's reach", () => {
+    const r = runScenario("differential-tamper");
+    expect(r.state.differentials.map((d: any) => d.passed)).toEqual([false, true]);
+    expect(r.state.outcome).toBe("success");
+    expect(existsSync(join(r.state.runDir, "differential", "base", "__pycache__"))).toBe(false);
+  });
+
+  it("fails without pushing when differential repairs are exhausted", () => {
+    const r = runScenario("differential-exhausted");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toMatch(/behavioral differential still failing after 1 repair/);
+    expect(r.remoteBranches).toEqual(["main"]);
+    expect(r.candidatePatchExists).toBe(true);
+  });
+
+  it("pauses a confirmed requirement conflict as tradeoff_required, preserves the candidate, and resumes from a validated decision", () => {
+    const r = runScenario("tradeoff");
+    const p = r.paused;
+    expect(p.state.outcome).toBe("tradeoff_required");
+    expect(p.state.interrupt.payload.raisedBy).toBe("coder");
+    expect(p.state.interrupt.payload.confirmation).toContain("CONFIRMED_BY_REVIEWER");
+    expect(p.remoteBranches).toEqual(["main"]);
+    expect(p.candidateCommitInBranch).toBe(true);
+    expect(p.tradeoffMd).toContain("## Conflicting requirements");
+    expect(p.tradeoffMd).toContain("Differential check FAILED");
+    expect(p.tradeoffMd).toContain(`"interruptId":"${p.state.interrupt.id}"`);
+    expect(p.tradeoffMd).toContain(" --push --decision");
+    expect(p.tradeoffMd).toContain("\"permitted\"");
+    expect(p.resumeWithoutDecision).toMatch(/^DecisionError: .*waiting for an operator decision/);
+    expect(p.invalidDecision).toMatch(/^DecisionError: .*"choice" must be one of: A, B, reject/);
+    expect(p.stateUnchangedAfterInvalid).toBe(true);
+    expect(p.uncompilableRule).toMatch(/^DecisionError: .*does not compile/);
+    expect(r.events.some((e: string) => e.startsWith("reasoning-options-ignored:"))).toBe(true);
+    expect(r.state.reasoning.mode).toBe("fixed");
+    // The preserved candidate failed the differential, so keeping it needs permitted rules.
+    expect(p.choiceWithoutRules).toMatch(/^DecisionError: .*needs "permitted" rules/);
+    expect(p.candidateRef).toBe(p.state.interrupt.payload.candidateCommit);
+    expect(r.reviewerAskedToAssess[0]).toBe(true);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.pushed).toBe(true);
+    expect(r.state.interrupt).toBeUndefined();
+    expect(r.state.decisions.map((d: any) => d.choice)).toEqual(["A"]);
+    expect(r.state.differential.spec.permitted.map((rule: any) => rule.id)).toContain("operator-sign-rule");
+    expect(r.state.differentials.at(-1).passed).toBe(true);
+    expect(r.coderSawDecision).toBe(true);
+    expect(r.reviewerSawOperatorDecision).toBe(true);
+    expect(r.state.task).toContain("OPERATOR_NOTE");
+    expect(r.files["calc.py"]).toContain("a - b");
+    expect(r.report).toContain("## Requirement conflicts and operator decisions");
+    // The preserved "not approved" candidate commit is folded into one final commit before pushing.
+    expect(r.branchCommitsOnRemote).toBe(1);
+    expect(r.branchSubjectsOnRemote[0]).not.toMatch(/pending operator decision/);
+    expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("never lets an approval stand while the controller's differential fails", () => {
+    const r = runScenario("tradeoff-approve-override");
+    expect(r.state.reviews[0].verdict).toBe("revise");
+    expect(r.state.reviews[0].issues.join(" ")).toMatch(/behavioral differential still fails/);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.differentials.at(-1).passed).toBe(true);
+    expect(r.files["calc.py"]).not.toContain("a - b if");
   });
 
   it("ignores planner specs with differential disabled (baseline comparison)", () => {
@@ -184,6 +288,9 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
    * FNXC:AutonomousRunIsolation 2026-12-22-01:41:
    * Browser review is disabled until it has an isolated worker, and a plan with a frontend is refused at planning even under --no-browser-review, so the no-browser baseline (a broken page accepted) no longer exists.
    * The run fails closed before any coder turn or push.
+   *
+   * FNXC:AutonomousRunIsolation 2026-12-22-02:44:
+   * autonomous-run-browser.e2e.slow.test.ts asserted the browser-review delivery (smoke check, evidence requests, downgrades, screenshots) and was deleted with that feature's suspension (08bb74016); restore it together with a sandboxed browser worker.
    */
   it("refuses a frontend plan while browser review has no isolated worker, even with --no-browser-review", () => {
     const r = runScenario("browser-review-off");
