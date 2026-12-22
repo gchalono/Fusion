@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { objectsDirOf, snapshotBase, treeMatchesBase, type Workspace } from "./workspace.js";
 import { commandSandbox, runSandboxed } from "./sandbox.js";
 import type { SourceScope } from "./source-scope.js";
+import { behaviorCommand, validateBehaviorEntry, type BehaviorRuntime } from "./behavior-runtime.js";
 import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
 import type { OperatorEnv, OperatorEnvironments, OperatorEnvRecord } from "./operator-env.js";
 
@@ -40,6 +41,8 @@ export interface BehaviorProperty {
 export interface BehaviorCheck {
   criterion: string;
   entry: string;
+  /** Omitted means legacy Python; runtime only selects a fixed interpreter. */
+  runtime?: BehaviorRuntime;
   cases: { argv: string[]; before: string; expected: string }[];
   property?: BehaviorProperty;
 }
@@ -81,9 +84,10 @@ export function behavioralContract(scope: SourceScope): BehaviorCheck[] {
       new Set(checks.map(c => c.criterion)).size !== checks.length) throw new Error("missing or ambiguous behavioral criteria");
   for (const check of checks) {
     if (typeof check.criterion !== "string" || !check.criterion.trim() || !scope.baseFiles.includes(check.entry)
-        || !check.entry.endsWith(".py") || !Array.isArray(check.cases) || check.cases.length < 2 || check.cases.length > 16) {
+        || !Array.isArray(check.cases) || check.cases.length < 2 || check.cases.length > 16) {
       throw new Error("unsupported or underspecified behavioral procedure");
     }
+    validateBehaviorEntry(check.runtime, check.entry, scope.baseFiles, scope.changes);
     for (const test of check.cases) {
       if (!Array.isArray(test.argv) || !test.argv.every(a => typeof a === "string" && !a.includes("\0")) ||
           ![test.before, test.expected].every(v => typeof v === "string" && v.length <= 4096 && !v.includes("\uFFFD"))) {
@@ -238,8 +242,8 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
       const fresh = propertyInputs(property, policyDigest, tree, check.criterion, challenge.secret);
       const replayKeys = new Set(replays[k]!.map((a) => JSON.stringify(a)));
       const generated = [...replays[k]!, ...fresh.filter((a) => !replayKeys.has(JSON.stringify(a)))];
-      const interpreter = (env?: OperatorEnv) => (env ? `exec ${quote(join(env.venv, "bin", "python"))} -I -B` : "exec /usr/bin/python3 -I -S -B");
-      const run = (argv: string[], env?: OperatorEnv) => [interpreter(env), quote("./" + check.entry), ...argv.map(quote)].join(" ");
+      const runtime = validateBehaviorEntry(check.runtime, check.entry, scope.baseFiles, scope.changes);
+      const run = (argv: string[], env?: OperatorEnv) => behaviorCommand(runtime, check.entry, argv, runtime === "python" ? env?.venv : undefined);
       // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
       const settled = await settleBounded<string | string[]>([
         ...check.cases.flatMap((test) => [() => observeIn(base, run(test.argv, baseEnv), baseEnv), () => observeIn(candidate, run(test.argv, candidateEnv), candidateEnv)]),
