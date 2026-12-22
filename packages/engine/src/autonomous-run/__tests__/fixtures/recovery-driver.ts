@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { createRoleAgent } from "../../agents.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
-import { CALC, CALC_CRITERIA, CALC_FIXED, CALC_README, CALC_SEED, CALC_TASK, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
+import { CALC, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_FIXED, CALC_README, CALC_SEED, CALC_TASK, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 type Step = FakeTurn | "CRASH";
 type Scripts = Partial<Record<Role, Step[]>>;
@@ -21,12 +21,15 @@ const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.com", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.com" } }).trim();
 
 
+// One planner-derived obligation is reviewed in addition to the unchanged operator
+// criterion and mandatory standard criteria. The release-owned driver is untouched.
+const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
 const TEST = CALC_TEST;
 const README = CALC_README;
 const TASK = CALC_TASK;
 const FINDING = "README.md does not document subtract usage";
 const done = say("Implemented subtract with tests and docs.\nSTATUS: DONE");
-const plan = (verifyCommand: string): FakeTurn => say("```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract", "Add tests", "Document usage"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential: null }) + "\n```");
+const plan = (verifyCommand: string): FakeTurn => say("```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract", "Add tests", "Document usage"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: ["Preserve add and implement subtract with tests and README documentation"], verifyCommand, installCommand: null, differential: null }) + "\n```");
 const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => say("```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```");
 const UNITTEST = "python3 -m unittest discover -v";
 const writeAll = [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", README)];
@@ -217,7 +220,7 @@ const requests = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON
 const ws = state.workspace?.dir;
 const ledger = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, "utf8")) : null;
 console.log(`E2E_RESULT ${JSON.stringify({
-  crashed: { phase: crashed.phase, outcome: crashed.outcome ?? null, cursor: crashed.cursor ?? null, completedPhases: crashed.completedPhases, verifications: crashed.verifications.length, reviews: crashed.reviews.length, reasoning: crashed.reasoning ?? null },
+  crashed: { phase: crashed.phase, outcome: crashed.outcome ?? null, cursor: crashed.cursor ?? null, completedPhases: crashed.completedPhases, verifications: crashed.verifications.length, reviews: crashed.reviews.length, reasoning: crashed.reasoning ?? null, requirements: crashed.requirements ?? null, verifySource: crashed.verifySource ?? null },
   state,
   events,
   again,
