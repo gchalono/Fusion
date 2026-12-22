@@ -52,6 +52,7 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
       const r = runScenario(scenario, BROWSER_SCENARIO_BUDGET_MS);
       // An approving reviewer is never sufficient to authorize a commit,
       // and even a local candidate commit is not a delivered branch.
+      expect(r.state.reviews.some((review: { verdict: string }) => review.verdict === "approve")).toBe(true);
       expect(["unapproved", "failed"]).toContain(r.state.outcome);
       expect(r.state.approval).toBeUndefined();
       expect(r.state.commit).toBeUndefined();
