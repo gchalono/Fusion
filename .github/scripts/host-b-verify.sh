@@ -65,7 +65,9 @@ tar -C /srv -xf "/srv/fusion-cache-$IN_SHA.tar"
 tar -C "$CACHE" -xf "/srv/fusion-cache-$IN_SHA.npm.tar"
 cmp "$CACHE/inputs.json" "$RECEIPT/inputs.json"
 mkdir -p "$CACHE/home/tmp" "$OUT/install"
-SOURCE="/srv/fusion-offline-$IN_SHA"
+# Match Host A build checkout path byte-for-byte: source provenance stamps
+# otherwise embed different absolute paths despite identical Git commits.
+SOURCE="/srv/fusion-pack-$IN_SHA"
 git clone --quiet "$FUSION_REPO" "$SOURCE"
 git -C "$SOURCE" checkout --quiet --detach "$IN_SHA"
 git -C "$SOURCE" lfs install --local
@@ -75,6 +77,9 @@ export TREE
 test -z "$IN_TREE" || test "$TREE" = "$IN_TREE"
 source_status="$(cd "$SOURCE" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain)"
 test -z "$source_status"
+# The exact commit's Git author/committer-independent epoch is stable across runners.
+export SOURCE_DATE_EPOCH="$(git -C "$SOURCE" show -s --format=%ct "$IN_SHA")"
+[[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || exit 1
 # Host B's package managers and installed CLI are run ONLY under unshare -n.
 # Neither a missing namespace nor missing strace has a host-network fallback.
 offline() {
@@ -85,7 +90,7 @@ offline() {
    CI=true LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
    GIT_TERMINAL_PROMPT=0 npm_config_userconfig=/dev/null npm_config_offline=true \
    ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_OFFLINE=1 NODE_OPTIONS=--max-old-space-size=8192 \
-   FUSION_CLI_FULL_PACKAGE=1 \
+   FUSION_CLI_FULL_PACKAGE=1 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
    strace -ff -e trace=network -o "$OUT/strace-$label" "$@"
 }
 cd "$SOURCE"
