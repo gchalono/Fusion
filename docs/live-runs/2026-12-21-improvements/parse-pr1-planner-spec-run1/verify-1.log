@@ -1,0 +1,60 @@
+$ python3 -m pytest -q
+F....................................................................... [ 39%]
+.....................F..............F..........................s........ [ 79%]
+......................................                                   [100%]
+=================================== FAILURES ===================================
+_____________________________ [doctest] README.rst _____________________________
+236     >>> parse('Meet at {:tg}', 'Meet at 1/2/2011 11:00 PM')
+237     <Result (datetime.datetime(2011, 2, 1, 23, 0),) {}>
+238 
+239 And messing about with alignment:
+240 
+241 .. code-block:: pycon
+242 
+243     >>> parse('with {:>} herring', 'with     a herring')
+244     <Result ('a',) {}>
+245     >>> parse('spam {:^} spam', 'spam    lovely     spam')
+Expected:
+    <Result ('lovely',) {}>
+Got nothing
+
+/home/user/fusion-live/runs/20261221-012253-bug-report-from-a-user-o-4e0b/repo/README.rst:245: DocTestFailure
+_________________________________ test_center __________________________________
+
+    def test_center():
+        # pull center-aligned text out of string
+        r = parse.parse("hello {:^} world", "hello  there     world")
+>       assert r.fixed == ("there",)
+               ^^^^^^^
+E       AttributeError: 'NoneType' object has no attribute 'fixed'
+
+tests/test_parse.py:89: AttributeError
+___________________________ test_named_aligned_typed ___________________________
+
+    def test_named_aligned_typed():
+        # pull a named, typed values out of string
+        r = parse.parse("hello {number:<d} {things}", "hello 12      people")
+        assert r.named == {"number": 12, "things": "people"}
+        r = parse.parse("hello {number:>d} {things}", "hello      12 people")
+        assert r.named == {"number": 12, "things": "people"}
+        r = parse.parse("hello {number:^d} {things}", "hello      12      people")
+>       assert r.named == {"number": 12, "things": "people"}
+               ^^^^^^^
+E       AttributeError: 'NoneType' object has no attribute 'named'
+
+tests/test_parse.py:218: AttributeError
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.13.18-final-0 _______________
+
+Name                Stmts   Miss Branch BrPart  Cover   Missing
+---------------------------------------------------------------
+parse/__init__.py     556     18    246     10    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 653-656, 866->870, 879
+---------------------------------------------------------------
+TOTAL                 556     18    246     10    96%
+=========================== short test summary info ============================
+FAILED README.rst::README.rst
+FAILED tests/test_parse.py::test_center - AttributeError: 'NoneType' object has no attribute 'fixed'
+FAILED tests/test_parse.py::test_named_aligned_typed - AttributeError: 'NoneType' object has no attribute 'named'
+3 failed, 178 passed, 1 skipped in 0.75s
+
+exit=1 timedOut=false

@@ -877,3 +877,59 @@ The second-sighting timing artifact [`11358593242`](https://github.com/Runfusion
 | FN-9510: documented six-file engine-default arrangement | **passed** in 8.6s |
 
 The assertion counts `createFnAgent` calls after a resume and observed zero only in broad shard/multi-file execution. FN-9510 traced the production `task:updated` listener through its synchronous single-flight claim, pause/dependency admission, active session/graph re-check, resume log, and graph-owned execution handoff; no reachable resume invariant violation was found. No timeout was widened, no retry added, and no assertion relaxed. This is therefore a file-level quarantine rather than a product repair, with healthy coverage intentionally excluded until the 14-day deletion deadline.
+
+---
+
+## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
+
+- **Status:** **Rescued 2026-12-21 with a root-cause fix; quarantine removed.** The test is unchanged and its assertions are untouched; it runs again in `engine-slow`. See "Root cause and rescue" at the end of this entry.
+- **Post-rescue sighting (2026-12-21, branch `fn-run/provider-failure-class` on `f0cbc1d6` plus uncommitted provider-failure classification, which does not touch browser review):** timed out at 30427 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 240 passed). That run overlapped other vitest processes on the same machine: a concurrent review run of two test files and the tail of an earlier suite run.
+  - The next full directory run on the same tree, with no concurrent processes: **passed** (251/251).
+  - **Not quarantined.** The operator explicitly asked to preserve this restored test, and this is the first sighting since the rescue. The decision is left to the operator. No timeout was widened, no retry added, and no assertion relaxed.
+- **Second post-rescue sighting (2026-12-21 07:13 UTC, branch `fn-run/execution-provenance` at `57851e9e` plus an uncommitted test-only edit; the changes add run provenance and do not touch browser review):** timed out at 33268 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 261 passed, 238.6 s). It again overlapped other vitest processes: an independent review agent was running two test files, one of which builds esbuild bundles.
+  - **Contention data (4 CPUs, machine otherwise idle, load average 0.3–0.8):** run alone four times right afterwards, it passed every time. Its test body took 22.4 s, leaving about 25% headroom under the 30 s timeout; the post-rescue margin is too thin for concurrent load on this machine.
+  - Chromium still tried to reach `www.google.com` (16 refused connections) and `redirector.gvt1.com` (4) during the isolated passes, despite the background-networking flags in `browser.ts`. This is still a candidate cause of extra wall-clock time.
+  - **Network-dependency investigation (2026-12-21 08:30 UTC, on the provider-refusal branch's tree):** a logging proxy recorded every outbound connection Chromium (playwright chromium-1243) made in 20 s windows. Results:
+    - Launched directly on a local URL with the five `browser.ts` flags: no external connection. Without the flags: one to `redirector.gvt1.com` (component updater), so the flags work.
+    - Through `agent-browser` 0.26.0 with the same environment: 2 connections to `www.google.com:443`.
+    - Direct Chromium launched without a URL: 3 connections to `www.google.com:443`. Launched with `about:blank`: none.
+    - So the traffic comes from Chromium's default new-tab page, which `agent-browser` opens before navigating. The traffic is not the daemon's own: with Chromium's proxy pinned elsewhere, the daemon made no connection.
+    - Additional quieting flags did not change it: `--disable-domain-reliability`, `--disable-client-side-phishing-detection`, `--no-pings`, `--metrics-recording-only`, single-feature `--disable-features`. Neither did `--homepage=about:blank`.
+    - `AGENT_BROWSER_ARGS` is split on commas, so a multi-value `--disable-features=A,B` breaks the launch.
+    - In this sandbox the proxy refuses these connections at once, so they are an offline-hygiene defect rather than a demonstrated time cost.
+    - **Correction (2026-12-21 08:46 UTC, independent review):** the measurements above used the sandbox image's Chromium, `/opt/pw-browsers/chromium`. It is a wrapper script that already adds `--disable-features=…NetworkTimeServiceQuerying,PreconnectToSearch…`, `--component-updater=url-source=https://127.0.0.1:9/` and `--gcm-mcs-endpoint=…` to every headless launch. With the wrapper turned off (`CHROMIUM_FULL_AS_SHIPPED=1`), stock Chromium on `about:blank` still made a network-time query to `clients2.google.com` and 2–3 connections to `www.google.com:443`. `agent-browser` 0.26 also already passes `--disable-background-networking`, `--disable-component-update` and `--disable-default-apps` itself, so the "flags work" result above comes from a direct launch.
+    - **Repaired (2026-12-21 08:46 UTC, branch `fn-run/browser-network-isolation`):**
+      - `agentBrowserEnv` ends `AGENT_BROWSER_ARGS` with a positional `about:blank`.
+      - Each review round runs Chromium through a launcher script (`writeChromiumLauncher`). The launcher merges every `--disable-features` it receives with the offline feature list into a single switch, because Chromium honours only the last one and `AGENT_BROWSER_ARGS` is comma-split. It also points the component updater and the Google push service at a closed local port.
+      - Stock Chromium needs both measures. With the launcher and `about:blank`, 0 connections (2 probes, 20 s idle each). Without `about:blank`, 2 × `www.google.com:443`.
+      - `packages/engine/src/autonomous-run/__tests__/browser-network-isolation.slow.test.ts` runs stock Chromium (`CHROMIUM_FULL_AS_SHIPPED=1`) through the launcher. Traffic goes through a recording proxy, with a 5 s idle window. The test asserts no outbound connection.
+      - It fails when the launcher, `about:blank` or the offline features are removed. Unit tests in `browser.test.ts` pin the launcher's argument merge.
+      - Not covered: Windows (no shell launcher), and traffic that ignores the proxy (direct UDP).
+  - **Resource contention:** both post-rescue failures happened only while other vitest processes overlapped the suite. Every run of the suite alone has passed, including 303/303 on the provider-refusal branch with the test active; the test body was 22.4 s alone, about 25% headroom on 4 CPUs. The evidence points to CPU contention from concurrent test processes, not a product defect.
+  - **Still not quarantined, overriding the second-sighting rule by explicit operator instruction (2026-12-21):** "Keep the browser-review test active. Record additional failures and investigate resource contention rather than weakening assertions, increasing timeouts, or prematurely quarantining it." No timeout was widened, no retry added, and no assertion relaxed.
+  - **Next investigation:** profile the scenario's phases (app server start, Chromium launches per probe round, Pi session creation) and remove per-round costs. Keep suite runs from overlapping other vitest processes when measuring.
+- **Former status:** Quarantined 2026-12-21 on the second sighting. The first sighting was recorded rather than quarantined, because the file held 27 end-to-end `fn run` scenarios. To quarantine only this test, it was moved unchanged into `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`. That file is listed in `scripts/lib/test-quarantine.json` and excluded from `engine-slow`. The deletion clock runs to 2027-01-04 unless the test is rescued with a root-cause fix.
+- **Second sighting:** branch `fn-run/context-condenser` (based on `299fdf08`) with uncommitted context-compaction changes, which do not touch browser review.
+  - The test timed out at 30278 ms in a full `npx vitest run src/autonomous-run/__tests__/` run: 1 failed / 143 passed, 337 s.
+  - Run alone twice afterwards, it passed both times.
+- **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts`
+- **Exact test:** `fn run offline end-to-end (scripted model, real runtime) > requires browser evidence for frontend criteria and treats the controller smoke check as authoritative`
+- **Observed tree/SHA:** local worktree of branch `fn-run/repo-map` at `693ecb59` plus uncommitted repo-map changes. Those changes do not touch browser review.
+- **Observed failure:** timed out at 30304 ms during `npx vitest run src/autonomous-run/__tests__/` (7 files, 135 tests, about 5.5 minutes).
+- **Reproduction data:**
+  - Full directory run: **failed** (1 failed / 134 passed).
+  - The same directory run 15 minutes earlier, without the round-2 repo-map changes: **passed** (133/133).
+  - The test alone with `-t "requires browser evidence"`: **passed**.
+
+The scenario starts a real app server and real headless Chromium through `agent-browser` for each probe review round, so its wall-clock time depends on machine load. During the isolated pass, Chromium still attempted connections to `www.google.com` and `redirector.gvt1.com`, which the sandbox proxy refused, even though its background networking is disabled. Making Chromium fully offline is a candidate root-cause repair for the browser-review owner. No timeout was widened, no retry added, and no assertion relaxed.
+
+**Root cause and rescue (2026-12-21, branch `fn-run/lazy-extension-providers`).** The scenario normally took 28–31 s against the 30 s `engine-slow` test timeout, so any load pushed it over. It creates about eight Pi sessions, and two per-session costs had nothing to do with browser review:
+
+| Per-session cost | Cause | Fix |
+|---|---|---|
+| ~0.9 s | Every session discovered and loaded host Pi extensions again, although `fn run` creates all its sessions in one short-lived process. | `fn run` role sessions pass `extensionProviders: "process-cached"`. Discovery runs once per process and project root, and the cached provider registrations are replayed into each new registry in the original order (extensions, then custom providers), so the winning provider for each id is unchanged. A failed discovery is not cached. |
+| ~0.83 s | `refreshFusionModelRegistry` forced `allowNetwork: true`, so each session fetched the remote pi.dev model catalog. Where that host is unreachable, the failed fetch is never cached, and every session paid for the retries again. Pi's documented `PI_OFFLINE` switch had no effect. | The helper defaults `allowNetwork` to `false` when `PI_OFFLINE` is `1`, `true` or `yes`. An explicit value still wins. The offline scenario runner sets `PI_OFFLINE=1`, so the offline tests no longer make real network calls. |
+
+Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, which runs discovery). The scenario's test time dropped to 20–22 s. Before both fixes, the driver alone took 30.3 s. No timeout was widened, no retry added, and no assertion relaxed. The remaining time is real work: the app server, Chromium smoke checks and the reviewer's browser commands. Regression tests:
+- `pi-create-fn-agent.test.ts` covers "extensionProviders: process-cached".
+- `model-registry-refresh.test.ts` covers the offline default.

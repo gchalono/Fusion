@@ -1,0 +1,177 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Final report for an autonomous run, written to `<runDir>/report.md` and reused as the pull-request body.
+ * It states measured facts only: verification commands and exit codes the controller observed, reviewer verdicts, files changed, provider-reported usage. It never claims success the controller did not verify.
+ */
+import type { RunState } from "./pipeline.js";
+import { effectiveEscalations } from "./reasoning.js";
+
+function usd(value: number): string {
+  return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
+}
+
+export function renderReport(state: RunState, options: { forPullRequest?: boolean } = {}): string {
+  const lines: string[] = [];
+  const title = state.plan?.title ?? state.task.split("\n")[0];
+  if (!options.forPullRequest) lines.push(`# Fusion run report: ${title}`, "");
+  const outcome = state.outcome ?? "in progress";
+  lines.push(
+    `- **Outcome:** ${outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`,
+    ...(state.provenance ? [`- **Provenance:** engine ${state.provenance.engineVersion ?? "unknown"} @ ${state.provenance.engineRevision}; task sha256 ${state.provenance.taskSha256.slice(0, 16)}…${state.provenance.parentRunId ? `; parent run ${state.provenance.parentRunId}` : ""}${options.forPullRequest ? "" : `; manifest ${state.provenance.manifest}`}`] : []),
+    ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}${evidenceNote(state.failureEvidence)}`] : []),
+    `- **Run:** \`${state.runId}\``,
+    `- **Repository:** ${state.repo}`,
+  );
+  if (state.workspace) lines.push(`- **Branch:** \`${state.workspace.branch}\` (base \`${state.workspace.baseBranch}\`)${state.commit ? `, commit \`${state.commit.slice(0, 12)}\`` : ""}`);
+  if (state.prUrl) lines.push(`- **Pull request:** ${state.prUrl}`);
+  else if (state.pushed) lines.push("- **Pushed:** yes");
+  if (state.durationMs) lines.push(`- **Duration:** ${Math.round(state.durationMs / 1000)}s`);
+  lines.push("", "## Assignment", "", state.task, "");
+
+  if (state.plan) {
+    lines.push("## Plan", "", state.plan.summary || "(no summary)", "");
+    state.plan.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
+    lines.push("");
+  }
+
+  lines.push("## Files changed", "");
+  if (state.filesChanged.length === 0) lines.push("(none)");
+  else state.filesChanged.forEach((file) => lines.push(`- \`${file}\``));
+  lines.push("");
+
+  lines.push("## Verification (run by the controller, not the coding agent)", "");
+  if (state.verifications.length === 0) lines.push("No automated verification command was available.");
+  for (const v of state.verifications) {
+    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s`);
+  }
+  lines.push("");
+
+  if (state.differential) {
+    lines.push("## Behavioral differential (base vs candidate, run by the controller)", "");
+    if (state.differential.disabledReason) lines.push(`Disabled: ${state.differential.disabledReason}`);
+    else {
+      lines.push(`Spec source: ${state.differential.source}. Self-check (base vs base): ${state.differential.selfCheck?.checked ?? 0} inputs, ${state.differential.selfCheck?.passed ? "clean" : "FAILED"}.`);
+      for (const [i, d] of (state.differentials ?? []).entries()) lines.push(`- run ${i + 1}: ${d.passed ? "PASSED" : "FAILED"}, ${d.checked} inputs in ${d.seconds}s${d.error ? ` (${d.error.slice(0, 160)})` : ""}`);
+      const last = state.differentials?.at(-1);
+      if (last) lines.push("", "```", last.text, "```");
+    }
+    lines.push("");
+  }
+
+  lines.push("## Independent review", "");
+  if (state.reviews.length === 0) lines.push("No review was performed.");
+  for (const r of state.reviews) {
+    lines.push(`- round ${r.round}: **${r.verdict}** — ${r.summary || "(no summary)"}`);
+    if (r.conflictGenuine !== undefined) lines.push(`  - coder's conflict claim ${r.conflictGenuine ? "CONFIRMED" : "refuted"}: ${r.conflictAssessment ?? "(no assessment)"}`);
+    r.issues.forEach((issue) => lines.push(`  - ${issue}`));
+  }
+  const criteria = state.plan?.acceptanceCriteria ?? [];
+  const last = state.reviews[state.reviews.length - 1];
+  if (criteria.length > 0 && last) {
+    lines.push("", `### Acceptance criteria (final review, round ${last.round})`, "", "| # | Criterion | Met | Evidence |", "|---|---|---|---|");
+    const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+    criteria.forEach((criterion, i) => {
+      const result = last.criteria?.find((c) => c.id === i + 1);
+      lines.push(`| ${i + 1} | ${cell(criterion)} | ${result ? (result.met ? "yes" : "**no**") : "not assessed"} | ${cell(result?.evidence ?? "")} |`);
+    });
+  }
+  lines.push("");
+
+  // FNXC:AutonomousRunTradeoff 2026-12-21-01:26: requirement conflicts and operator decisions are part of the run record, distinct from failures.
+  if (state.tradeoffs?.length) {
+    lines.push("## Requirement conflicts and operator decisions", "");
+    for (const t of state.tradeoffs) {
+      const decision = state.decisions?.find((d) => d.interruptId === t.id);
+      lines.push(`- \`${t.id}\` raised by the ${t.raisedBy}${t.confirmation ? " (independently confirmed)" : ""}: criteria ${t.conflictingCriteria.join(" vs ")} — ${t.description}`);
+      lines.push(`  - alternatives: ${t.alternatives.map((a) => `${a.id}${a.id === t.implemented ? "*" : ""}`).join(", ")}; recommended ${t.recommendation.alternative}; candidate ${t.candidateCommit ? `commit ${t.candidateCommit.slice(0, 12)} (refs/fusion/candidates/${t.id})` : "not committed"}`);
+      lines.push(`  - decision: ${decision ? `**${decision.choice}** at ${decision.decidedAt}${decision.note ? ` — ${decision.note}` : ""}${decision.permitted?.length ? ` (+${decision.permitted.length} permitted differential rule(s))` : ""}` : state.interrupt?.id === t.id ? "**pending** — see tradeoff.md" : "none"}`);
+    }
+    lines.push("");
+  }
+
+  // FNXC:AutonomousRunReasoning 2026-12-21-02:00: the report shows the reasoning policy, each escalation with its trigger and cost at that moment, and usage per level, so escalation's incremental cost can be weighed against the outcome.
+  const reasoning = state.reasoning;
+  if (reasoning && (reasoning.mode === "adaptive" || Object.keys(reasoning.usageByLevel).length > 1)) {
+    const total = Object.values(state.usage).reduce((sum, u) => sum + u.costUsd, 0);
+    const effective = effectiveEscalations(reasoning);
+    const noops = reasoning.escalations.length - effective.length;
+    const first = effective[0];
+    lines.push("## Reasoning effort", "", `- **Mode:** ${reasoning.mode}${reasoning.mode === "adaptive" ? ` (ladder ${reasoning.ladder.join(" → ")}, final ${reasoning.ladder[reasoning.rung]})` : ""}`);
+    // Spend after the first escalation includes work the first rung would also have done; it bounds, not measures, the incremental cost.
+    if (reasoning.mode === "adaptive") lines.push(`- **Escalations (coder only; planner and reviewer stay at the first rung):** ${effective.length}${noops ? ` (plus ${noops} with no effect on the coder)` : ""}${reasoning.suppressed?.length ? `; ${reasoning.suppressed.length} trigger(s) suppressed while an escalation awaited review` : ""}${first ? `; spent after the first escalation $${(total - first.costUsdBefore).toFixed(4)} of $${total.toFixed(4)} total (an upper bound on its incremental cost)` : ""}`);
+    for (const e of reasoning.escalations) {
+      const effect = e.noop ? ` (no effect: coder stays at ${e.effectiveCoderLevel ?? "its level"})` : e.effectiveCoderLevel && e.effectiveCoderLevel !== e.to ? ` (coder clamped to ${e.effectiveCoderLevel})` : "";
+      const result = [e.claimConfirmed === undefined ? "" : `claim ${e.claimConfirmed ? "confirmed" : "refuted"}`, e.outcome ? `next review of escalated work (round ${e.firstReviewAfter}): ${e.outcome}` : "no review of escalated work"].filter(Boolean).join("; ");
+      lines.push(`  - ${e.at.slice(11, 19)} ${e.from} → ${e.to}${effect}: ${e.trigger} — ${e.detail} (run cost so far $${e.costUsdBefore.toFixed(4)}; ${result})`);
+    }
+    lines.push("", "| Role @ thinking level | Model calls | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|");
+    for (const [key, u] of Object.entries(reasoning.usageByRoleLevel ?? reasoning.usageByLevel)) lines.push(`| ${key} | ${u.modelCalls} | ${u.inputTokens} | ${u.outputTokens} | $${u.costUsd.toFixed(4)} |`);
+    lines.push("");
+  }
+
+  // FNXC:AutonomousRunRepoMap 2026-12-21-02:48: report what the ranked repository map cost (tokens, build time) and which files it ranked first, so its effect can be compared with --no-repo-map runs.
+  if (state.repoMap) {
+    lines.push("## Repository map", "");
+    if ("disabledReason" in state.repoMap) lines.push(`No repository map: ${state.repoMap.disabledReason}.`, "");
+    else lines.push(`- ${state.repoMap.tokens} tokens (estimated) from ${state.repoMap.tagCount} symbol tags over ${state.repoMap.files}${state.repoMap.truncated ? "+ (only the first 5000 paths were mapped)" : ""} files, built in ${state.repoMap.seconds.toFixed(2)}s; given to planner and coder${options.forPullRequest ? "" : " (`repo-map.txt`)"}.`, `- Top-ranked files: ${state.repoMap.topFiles.join(", ")}`, "");
+  }
+
+  // FNXC:AutonomousRunBrowserReview 2026-12-21-02:26: frontend runs report the controller smoke results, the reviewer's browser commands and every criterion the controller turned unmet for missing or contradicting browser evidence.
+  if (state.frontend) {
+    lines.push("## Browser review", "");
+    if (state.frontend.disabledReason) lines.push(`Browser review was off: ${state.frontend.disabledReason}.`, "");
+    else lines.push(`- **App:** \`${state.frontend.spec?.start}\` → ${state.frontend.spec?.url}`, `- **Criteria needing browser evidence:** ${state.frontend.criteria.join(", ")}`, "");
+    for (const b of state.browserReviews ?? []) {
+      const smoke = b.smoke;
+      lines.push(`- Round ${b.round}: ${b.error ? `app not exercisable (${b.error.slice(0, 200)})` : `smoke: ${smoke?.pageErrors.length ?? 0} page error(s), ${smoke?.consoleErrors.length ?? 0} console error(s), overflow at 375px ${smoke?.mobileOverflow === undefined ? "unknown" : smoke.mobileOverflow ? "yes" : "no"}${smoke?.incomplete?.length ? `, incomplete checks: ${smoke.incomplete.join(", ")}` : ""}`}; reviewer browser commands ${b.succeeded}/${b.commands} succeeded; ${b.evidenceRequested?.length ? `evidence requested again for criteria ${b.evidenceRequested.join(", ")}; ` : ""}${b.downgraded.length ? `criteria ${b.downgraded.join(", ")} turned unmet by the controller` : "no criteria overridden"}; ${b.screenshots.length} screenshot(s) in \`${b.evidenceDir}\``);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Model usage (provider-reported tokens)", "", "| Role | Model | Model calls | Tool calls | Input tokens | of which cached | of which cache-write | Output tokens | Cost |", "|---|---|---|---|---|---|---|---|---|");
+  const total = { modelCalls: 0, toolCalls: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 };
+  for (const role of ["planner", "coder", "reviewer"] as const) {
+    const u = state.usage[role];
+    for (const key of Object.keys(total) as Array<keyof typeof total>) total[key] += u[key] ?? 0;
+    lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.cacheWriteTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
+  }
+  lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.cacheWriteTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
+  const compacted = (["planner", "coder", "reviewer"] as const).filter((role) => state.compactions?.[role] || state.compactionFailures?.[role]);
+  if (compacted.length) lines.push(`Context compactions: ${compacted.map((role) => `${role} ${state.compactions?.[role] ?? 0}${state.compactionFailures?.[role] ? ` (${state.compactionFailures[role]} failed)` : ""}`).join(", ")}`, "");
+  const repairs = state.verifications.filter((v) => !v.passed).length;
+  lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
+  // FNXC:AutonomousRunRecovery 2026-12-21-04:07: every resume is reported, so an operator can tell an uninterrupted result from a recovered one.
+  if (state.resumes?.length) {
+    lines.push(`Resumed ${state.resumes.length} time${state.resumes.length === 1 ? "" : "s"} (usage above counts completed turns only; interrupted requests are charged in the spending guard):`);
+    for (const entry of state.resumes) {
+      const step = entry.step ? `, continued at the ${entry.step} step` : "";
+      const why = entry.reason ? ` — ${entry.reason.slice(0, 200)}` : "";
+      lines.push(`- ${entry.at}: after ${entry.previous} in ${entry.phase}${step}${why}`);
+    }
+    lines.push("");
+  }
+  if (state.budget) {
+    const b = state.budget;
+    lines.push(
+      "## Spending guard",
+      "",
+      `- Limit for this run: $${b.limitUsd.toFixed(4)} (prior ledger spend $${b.priorLedgerUsd.toFixed(4)})`,
+      `- Committed: $${b.committedUsd.toFixed(6)}; still reserved (unsettled): $${b.pendingUsd.toFixed(6)}`,
+      `- Requests reserved: ${b.reservations}, settled: ${b.settled}, refused: ${b.refused}${b.abandoned ? `; ${b.abandoned} left open by interrupted attempts, charged at their worst case ($${(b.abandonedUsd ?? 0).toFixed(6)})` : ""}`,
+      `- Prices (USD / 1M tokens): input ${b.pricing.inputPer1M}, cached ${b.pricing.cachedInputPer1M ?? b.pricing.inputPer1M}, output ${b.pricing.outputPer1M}; output cap ${b.maxOutputTokensPerCall} tokens/call`,
+      "- Costs are computed from provider-reported tokens at these prices; they are not a billing statement.",
+      "",
+    );
+  }
+  if (options.forPullRequest) lines.push("_Generated autonomously by `fn run`. Review before merging._");
+  return `${lines.join("\n")}\n`;
+}
+
+/** Report suffix naming the signal behind a provider failure class and what the refusal guard did. */
+function evidenceNote(evidence: RunState["failureEvidence"]): string {
+  if (!evidence) return "";
+  const parts = [`evidence: ${evidence.basis.replace("_", " ")}${evidence.detail ? ` \`${evidence.detail}\`` : ""}`];
+  if (evidence.retriesSuppressed) parts.push(`runtime retries suppressed: ${evidence.retriesSuppressed}`);
+  if (evidence.requestsBlocked) parts.push(`requests blocked before transport: ${evidence.requestsBlocked}`);
+  return `; ${parts.join("; ")}`;
+}

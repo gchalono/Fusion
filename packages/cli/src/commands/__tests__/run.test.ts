@@ -1,0 +1,150 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Argument contract for `fn run`: required repo+task (or --resume), per-role model overrides, --pr implies --push.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+// runRunCommand exit codes are tested against a stubbed pipeline; argument parsing uses the real module.
+const engine = vi.hoisted(() => ({ runAutonomousTask: vi.fn(), loadRunState: vi.fn() }));
+vi.mock("@fusion/engine", async (importOriginal) => ({ ...(await importOriginal<typeof import("@fusion/engine")>()), runAutonomousTask: engine.runAutonomousTask, loadRunState: engine.loadRunState }));
+
+import { DecisionError } from "@fusion/engine";
+import { parseRunArgs, runRunCommand } from "../run.js";
+
+describe("parseRunArgs", () => {
+  it("requires --repo and --task unless resuming", () => {
+    expect(parseRunArgs([]).error).toMatch(/--repo and --task/);
+    expect(parseRunArgs(["--repo", "o/r"]).error).toMatch(/--repo and --task/);
+    expect(parseRunArgs(["--resume", "abc"]).error).toBeUndefined();
+  });
+
+  it("maps flags to pipeline options", () => {
+    const parsed = parseRunArgs(["--repo", "gchalono/test-app", "--task=Add a CLI", "--model", "openai/gpt-4.1", "--reviewer-model", "anthropic/claude-sonnet-4-5", "--verify", "pytest -q", "--max-repairs", "5", "--pr", "--draft", "--no-review"]);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options).toMatchObject({
+      repo: "gchalono/test-app",
+      task: "Add a CLI",
+      verifyCommand: "pytest -q",
+      maxRepairIterations: 5,
+      push: true,
+      pr: true,
+      draftPr: true,
+      skipReview: true,
+      models: {
+        planner: { provider: "openai", modelId: "gpt-4.1" },
+        coder: { provider: "openai", modelId: "gpt-4.1" },
+        reviewer: { provider: "anthropic", modelId: "claude-sonnet-4-5" },
+      },
+    });
+  });
+
+  it("rejects unknown flags, bad numbers and bad model refs", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--bogus"]).error).toMatch(/Unknown option/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--max-repairs", "-1"]).error).toMatch(/non-negative/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--model", "gpt-4.1"]).error).toMatch(/provider\/model/);
+    expect(parseRunArgs(["--help"]).help).toBe(true);
+  });
+
+  it("builds the spending guard and duration limit, requiring prices", () => {
+    const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1.5", "--price-input", "0.1", "--price-output", "0.5", "--price-cached", "0.01", "--price-cache-write", "0.125", "--long-context-threshold", "272000", "--price-long-input", "0.2", "--price-long-output", "0.75", "--max-output-tokens", "8000", "--budget-ledger", "/tmp/l.json", "--budget-ceiling", "2", "--max-duration-minutes", "30"]);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options?.budget).toEqual({ maxCostUsd: 1.5, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01, cacheWritePer1M: 0.125, longContextThreshold: 272000, longInputPer1M: 0.2, longOutputPer1M: 0.75 }, maxOutputTokensPerCall: 8000, ledgerPath: "/tmp/l.json", ledgerCeilingUsd: 2 });
+    expect(parsed.options?.maxDurationMs).toBe(30 * 60_000);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--max-cost-usd", "1"]).error).toMatch(/--price-input/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);
+  });
+
+  // Regression: --differential was handled but missing from the value-flag set, so every use was rejected as an unknown option (found by the first operator-spec benchmark run).
+  it("reads an operator differential spec file and disables planner specs with --no-differential", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-run-args-"));
+    try {
+      const specPath = join(dir, "spec.json");
+      writeFileSync(specPath, JSON.stringify({ setup: "import m", call: "m.f(x)", examples: [{ x: 1 }] }));
+      const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--differential", specPath]);
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.options?.differentialSpec).toEqual({ setup: "import m", call: "m.f(x)", examples: [{ x: 1 }] });
+      expect(parseRunArgs(["--repo", "x", "--task", "y", `--differential=${specPath}`]).options?.differentialSpec).toMatchObject({ call: "m.f(x)" });
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-differential"]).options?.differential).toBe(false);
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--differential", join(dir, "missing.json")]).error).toMatch(/ENOENT/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts --decision / --decision-file only with --resume and as valid JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-run-decision-"));
+    try {
+      expect(parseRunArgs(["--repo", "x", "--task", "y", "--decision", "{\"choice\":\"A\"}"]).error).toMatch(/require --resume/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{choice: A}"]).error).toMatch(/valid JSON/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{\"choice\":\"A\"}"]).options?.decision).toEqual({ choice: "A" });
+      const file = join(dir, "decision.json");
+      writeFileSync(file, "{\"choice\":\"B\",\"note\":\"n\"}");
+      expect(parseRunArgs(["--resume", "r", "--decision-file", file]).options?.decision).toEqual({ choice: "B", note: "n" });
+      expect(parseRunArgs(["--resume", "r", "--decision-file", join(dir, "missing.json")]).error).toMatch(/cannot read --decision-file/);
+      expect(parseRunArgs(["--resume", "r", "--decision", "{}", "--decision-file", file]).error).toMatch(/not both/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("adaptive reasoning flags", () => {
+  it("maps --thinking auto to the default ladder and --thinking-ladder to an explicit one", () => {
+    const auto = parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "auto"]).options!;
+    expect([auto.thinkingLevel, auto.thinkingLadder]).toEqual([undefined, ["low", "medium", "high"]]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "minimal,high"]).options?.thinkingLadder).toEqual(["minimal", "high"]);
+    const fixed = parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "low"]).options!;
+    expect([fixed.thinkingLevel, fixed.thinkingLadder]).toEqual(["low", undefined]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking-ladder", "high,low"]).error).toMatch(/^--thinking-ladder: .*increase/);
+  });
+
+  it("validates --thinking and rejects a fixed level combined with a ladder", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "AUTO"]).options?.thinkingLadder).toEqual(["low", "medium", "high"]);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "High"]).options?.thinkingLevel).toBe("high");
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "turbo"]).error).toMatch(/unknown thinking level "turbo"/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "high", "--thinking-ladder", "low,medium"]).error).toMatch(/cannot be combined/);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--thinking", "auto", "--thinking-ladder", "low,medium"]).options?.thinkingLadder).toEqual(["low", "medium"]);
+  });
+});
+
+describe("browser review flag", () => {
+  it("keeps browser review on by default and turns it off with --no-browser-review", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.browserReview).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-browser-review"]).options?.browserReview).toBe(false);
+  });
+});
+
+describe("repository map flags", () => {
+  it("keeps the map on by default, turns it off with --no-repo-map and sets its budget", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.repoMap).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--no-repo-map"]).options?.repoMap).toBe(false);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--repo-map-tokens", "2048"]).options?.repoMapTokens).toBe(2048);
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--repo-map-tokens", "-1"]).error).toMatch(/--repo-map-tokens/);
+  });
+});
+
+describe("runRunCommand exit codes", () => {
+  const state = (outcome: string) => ({ runId: "r", runDir: "/tmp/runs/r", repo: "x", task: "y", outcome });
+  const quiet = ["--repo", "x", "--task", "y", "--quiet"];
+
+  it("returns 3 when the run pauses for an operator decision and 0 on success", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: state("tradeoff_required"), reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(quiet)).toBe(3);
+    expect(log.mock.calls.flat().join("\n")).toContain("Decision required: /tmp/runs/r/tradeoff.md");
+    engine.runAutonomousTask.mockResolvedValueOnce({ state: state("success"), reportPath: "/tmp/runs/r/report.md" });
+    expect(await runRunCommand(quiet)).toBe(0);
+    log.mockRestore();
+  });
+
+  it("returns 2 for an invalid or missing decision without running anything", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    engine.runAutonomousTask.mockRejectedValueOnce(new DecisionError("invalid decision for abc: \"choice\" must be one of: A, B, reject"));
+    expect(await runRunCommand(quiet)).toBe(2);
+    expect(error.mock.calls.flat().join("\n")).toContain("must be one of");
+    error.mockRestore();
+  });
+});

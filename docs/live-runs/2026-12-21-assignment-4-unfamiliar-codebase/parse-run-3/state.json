@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "runId": "20261221-003700-bug-report-from-a-user-o-6577",
+  "runDir": "/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577",
+  "task": "Bug report (from a user of this library):\n\nParsing becomes extremely slow, effectively hanging, when a format uses an aligned field without a type and the input contains a long run of padding but does not match.\n\nReproduction (Python 3.13):\n\n    >>> import parse, time\n    >>> t = time.time(); parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 1000 + \"x\"); time.time() - t\n    1.5   # seconds; with 2,000 spaces it is ~12 s, with 10,000 it effectively never returns\n    >>> parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")    # also slow (grows quadratically)\n    >>> parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")          # also slow\n\nExpected: these calls return None quickly (well under a second even for 10,000 characters of padding), and parsing results for inputs that DO match must not change (for example, padding around an aligned value is still stripped).\n\nPlease find the root cause, fix it in the library, and add regression tests to the existing test suite. Keep the existing test suite passing and follow the project's conventions; if an existing test encodes the exact internal pattern that your fix must change, update it to the new correct behavior and explain why.",
+  "repo": "/home/user/fusion-live/a4/parse-fork.git",
+  "createdAt": "2026-12-21T00:37:00.949Z",
+  "updatedAt": "2026-12-21T00:46:52.445Z",
+  "phase": "done",
+  "completedPhases": [
+    "preparing",
+    "planning",
+    "coding",
+    "reviewing",
+    "committing"
+  ],
+  "verifications": [
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 1,
+      "timedOut": false,
+      "passed": false,
+      "durationMs": 22,
+      "outputTail": "/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577/venv/bin/python3: No module named pytest\n"
+    },
+    {
+      "iteration": 1,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1391,
+      "outputTail": "........................................................................ [ 38%]\n..................................................................s..... [ 77%]\n.........................................                                [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     579     21    262     15    95%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 653-656, 870->899, 876, 883, 889, 892->893, 899->903, 912\n---------------------------------------------------------------\nTOTAL                 579     21    262     15    95%\n184 passed, 1 skipped in 0.53s\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1392,
+      "outputTail": "........................................................................ [ 38%]\n...................................................................s.... [ 77%]\n..........................................                               [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     580     17    262     11    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 653-656, 872->904, 891->894, 904->908\n---------------------------------------------------------------\nTOTAL                 580     17    262     11    96%\n185 passed, 1 skipped in 0.52s\n"
+    },
+    {
+      "iteration": 0,
+      "command": "python3 -m pytest -q",
+      "exitCode": 0,
+      "timedOut": false,
+      "passed": true,
+      "durationMs": 1435,
+      "outputTail": "........................................................................ [ 38%]\n...................................................................s.... [ 77%]\n..........................................                               [100%]\n================================ tests coverage ================================\n_______________ coverage: platform linux, python 3.13.18-final-0 _______________\n\nName                Stmts   Miss Branch BrPart  Cover   Missing\n---------------------------------------------------------------\nparse/__init__.py     563     17    252      9    96%   139, 144, 253, 303, 417, 461, 469-473, 486-488, 504, 536->538, 559->561, 653-656, 884->888\n---------------------------------------------------------------\nTOTAL                 563     17    252      9    96%\n185 passed, 1 skipped in 0.55s\n"
+    }
+  ],
+  "reviews": [
+    {
+      "round": 1,
+      "verdict": "revise",
+      "summary": "The three reported 10,000-character mismatch cases now return None in under a millisecond, and the full test suite passes. However, the new boundary restriction changes results for inputs that matched before, contrary to the assignment’s requirement to preserve matching results.",
+      "issues": [
+        "Preserve previously successful untyped aligned-field parses while preventing pathological backtracking. The generated value pattern in `parse/__init__.py` currently forbids the fill character at both ends for all alignments, so right alignment rejects significant trailing spaces and left alignment rejects significant leading spaces. Adjust the boundary rule to distinguish padding-side ambiguity from field content, and add regression tests asserting these prior results as well as the reported fast mismatches.",
+        "Acceptance criterion 4 not met: Regression tests verify that inputs which match aligned untyped fields still produce the same field values with padding stripped. — `tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` checks several successful examples, but comparison against the base checkout shows matching results change: `parse.parse(\"{:>}\", \"a \")` returned `('a ',)` before and now returns None; `parse.parse(\"{:<}\", \" a\")` returned `(' a',)` before and now returns None. The new regex excludes the fill character at both field boundaries for every alignment, including the boundary that is not padding for `<` or `>`.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The new tests assert observable results for the reported mismatches and selected successful values, but do not cover the changed successful results for `{:>}` with a trailing space or `{:<}` with a leading space."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "Probed `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")`; it returned None in about 0.0002 seconds."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "Probed `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")`; it returned None in about 0.0001 seconds."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "Probed `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")`; it returned None in about 0.0002 seconds."
+        },
+        {
+          "id": 4,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` checks several successful examples, but comparison against the base checkout shows matching results change: `parse.parse(\"{:>}\", \"a \")` returned `('a ',)` before and now returns None; `parse.parse(\"{:<}\", \" a\")` returned `(' a',)` before and now returns None. The new regex excludes the fill character at both field boundaries for every alignment, including the boundary that is not padding for `<` or `>`."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` updates the exact generated-regex expectation and comments that excluding fill characters from value boundaries prevents ambiguous backtracking."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "Ran `python -m pytest -q`: 184 passed, 1 skipped."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "The new tests assert observable results for the reported mismatches and selected successful values, but do not cover the changed successful results for `{:>}` with a trailing space or `{:<}` with a leading space."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The implementation stays in `parse/__init__.py` and is formatted as readable conditional logic; regression coverage is added in the existing test modules."
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "verdict": "revise",
+      "summary": "The three reported 10,000-space mismatches now return None in about 0.1–0.2 ms, and the full suite passes. However, the new width handling changes successful aligned parses: inputs accepted by the base revision can now return None, contrary to the requirement to preserve matching results.",
+      "issues": [
+        "Preserve width-constrained aligned parse results while fixing the backtracking. The new `minimum`/`maximum` boundary-pattern construction can reject inputs the base parser accepted, including `{:>5}` with `    x` and `{:>2.4}` with `  x`. Add regression tests for these cases and adjust the generated pattern so the fix does not turn previously successful aligned parses into None.",
+        "Acceptance criterion 4 not met: Regression tests verify that inputs which match aligned untyped fields still produce the same field values with padding stripped. — `tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` and `test_untyped_alignment_preserves_fill_characters_on_content_side` cover successful cases, and the prior review's leading/trailing fill-character cases now pass. But a base-versus-change probe shows width-constrained aligned successes are lost: `parse.parse(\"{:>5}\", \"    x\")` returned `('    x',)` on base and returns None now; `parse.parse(\"{:>2.4}\", \"  x\")` returned `(' x',)` on base and returns None now.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The added tests assert observable results for the reported mismatches and selected successful parses, but do not cover the changed width-constrained aligned results demonstrated by the base-versus-change probe."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "A runtime probe of `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")` returned None in about 0.00016 s."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "A runtime probe of `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")` returned None in about 0.00012 s."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "A runtime probe of `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")` returned None in about 0.00019 s."
+        },
+        {
+          "id": 4,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` and `test_untyped_alignment_preserves_fill_characters_on_content_side` cover successful cases, and the prior review's leading/trailing fill-character cases now pass. But a base-versus-change probe shows width-constrained aligned successes are lost: `parse.parse(\"{:>5}\", \"    x\")` returned `('    x',)` on base and returns None now; `parse.parse(\"{:>2.4}\", \"  x\")` returned `(' x',)` on base and returns None now."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` updates the exact generated-expression expectation and explains that the padding-side boundary excludes the fill character while the other boundary remains content."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "`python -m pytest -q` passed: 185 passed, 1 skipped."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "The added tests assert observable results for the reported mismatches and selected successful parses, but do not cover the changed width-constrained aligned results demonstrated by the base-versus-change probe."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The implementation is in the library's pattern-generation code in `parse/__init__.py`; changes are limited to the planned library and test files, and the code is formatted as ordinary multi-line Python."
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "verdict": "revise",
+      "summary": "The reported 10,000-character mismatches now return None in about 0.1–0.2 ms, and the earlier boundary and width-constrained regressions are resolved. However, the fix still changes previously successful parses when a field consists entirely of its fill character, contrary to the requirement to preserve matching results.",
+      "issues": [
+        "Preserve previously successful aligned parses whose field consists entirely of the fill character while retaining the fast mismatch behavior. For example, the base revision returns `(' ',)` for `parse.parse(\"{:>}\", \" \")` and `(' ',)` for `parse.parse(\"{:^}\", \" \")`, whereas this revision returns None; custom-fill equivalents such as `parse.parse(\"{:_>}\", \"_\")` also regress. Add regression assertions for these cases and adjust the generated pattern so they remain accepted.",
+        "Acceptance criterion 4 not met: Regression tests verify that inputs which match aligned untyped fields still produce the same field values with padding stripped. — `tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` covers several successful values, and the earlier reported boundary and width examples now match the base behavior. But a base-versus-work probe found that `parse.parse(\"{:>}\", \" \")` returned `(' ',)` on base and returns None now; likewise `{:^}` with `\" \"` and `{: _>}`-style custom-fill fields consisting only of fill characters lose prior successful results.",
+        "Acceptance criterion 7 not met: Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior. — The new tests assert observable results for the reported mismatches and selected matching inputs, but do not cover the changed all-fill successful cases; the current implementation returns None where the base implementation returned a field value."
+      ],
+      "criteria": [
+        {
+          "id": 1,
+          "met": true,
+          "evidence": "Ran `parse.parse(\"spam {:^} spam\", \"spam \" + \" \" * 10000 + \"x\")`; it returned None in about 0.00017 seconds."
+        },
+        {
+          "id": 2,
+          "met": true,
+          "evidence": "Ran `parse.parse(\"with {:>} herring\", \"with \" + \" \" * 10000 + \"x\")`; it returned None in about 0.00011 seconds."
+        },
+        {
+          "id": 3,
+          "met": true,
+          "evidence": "Ran `parse.parse(\"{:<} world\", \"hello\" + \" \" * 10000 + \"x\")`; it returned None in about 0.00015 seconds."
+        },
+        {
+          "id": 4,
+          "met": false,
+          "evidence": "`tests/test_bugs.py::test_untyped_aligned_values_keep_padding_stripped` covers several successful values, and the earlier reported boundary and width examples now match the base behavior. But a base-versus-work probe found that `parse.parse(\"{:>}\", \" \")` returned `(' ',)` on base and returns None now; likewise `{:^}` with `\" \"` and `{: _>}`-style custom-fill fields consisting only of fill characters lose prior successful results."
+        },
+        {
+          "id": 5,
+          "met": true,
+          "evidence": "`tests/test_pattern.py::test_bird` updates the exact regex expectation and explains that the padding-side boundary excludes the fill character while the other boundary remains field content."
+        },
+        {
+          "id": 6,
+          "met": true,
+          "evidence": "Ran `python3 -m pytest -q`: 185 passed, 1 skipped."
+        },
+        {
+          "id": 7,
+          "met": false,
+          "evidence": "The new tests assert observable results for the reported mismatches and selected matching inputs, but do not cover the changed all-fill successful cases; the current implementation returns None where the base implementation returned a field value."
+        },
+        {
+          "id": 8,
+          "met": true,
+          "evidence": "The implementation is localized to aligned-field regex generation in `parse/__init__.py`, uses readable conditional logic, and the tests follow the existing pytest structure."
+        }
+      ]
+    }
+  ],
+  "filesChanged": [
+    "parse/__init__.py",
+    "tests/test_bugs.py",
+    "tests/test_pattern.py"
+  ],
+  "usage": {
+    "planner": {
+      "inputTokens": 90534,
+      "cachedInputTokens": 71978,
+      "cacheWriteTokens": 18535,
+      "outputTokens": 1996,
+      "costUsd": 0.0040367549999999995,
+      "modelCalls": 7,
+      "toolCalls": 12
+    },
+    "coder": {
+      "inputTokens": 3341851,
+      "cachedInputTokens": 3260557,
+      "cacheWriteTokens": 81072,
+      "outputTokens": 46284,
+      "costUsd": 0.06590377000000001,
+      "modelCalls": 74,
+      "toolCalls": 92
+    },
+    "reviewer": {
+      "inputTokens": 202049,
+      "cachedInputTokens": 157733,
+      "cacheWriteTokens": 44256,
+      "outputTokens": 19728,
+      "costUsd": 0.01697933,
+      "modelCalls": 20,
+      "toolCalls": 33
+    }
+  },
+  "models": {
+    "planner": "openai/gpt-6-luna",
+    "coder": "openai/gpt-6-luna",
+    "reviewer": "openai/gpt-6-luna"
+  },
+  "budget": {
+    "limitUsd": 0.4,
+    "committedUsd": 0.08691985499999999,
+    "pendingUsd": 0,
+    "reservations": 101,
+    "settled": 101,
+    "refused": 0,
+    "priorLedgerUsd": 0.26534993000000007,
+    "maxOutputTokensPerCall": 16000,
+    "pricing": {
+      "inputPer1M": 0.1,
+      "outputPer1M": 0.5,
+      "cachedInputPer1M": 0.01,
+      "cacheWritePer1M": 0.125,
+      "longContextThreshold": 272000,
+      "longInputPer1M": 0.2,
+      "longOutputPer1M": 0.75
+    }
+  },
+  "workspace": {
+    "dir": "/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577/repo",
+    "repo": "/home/user/fusion-live/a4/parse-fork.git",
+    "baseBranch": "main",
+    "branch": "fusion/fix-aligned-backtracking-r3",
+    "remoteWasEmpty": false,
+    "baseCommit": "cf27a9bb66f68a42a467484693b5343be8242197"
+  },
+  "pythonEnv": "/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577/venv",
+  "inspection": {
+    "fileCount": 18,
+    "isEmpty": false,
+    "languages": {
+      "git-blame-ignore-revs": 1,
+      "yml": 2,
+      "md": 1,
+      "(none)": 1,
+      "py": 9,
+      "pyi": 1,
+      "toml": 1,
+      "rst": 1,
+      "txt": 1
+    },
+    "detectedVerifyCommand": "python3 -m pytest -q"
+  },
+  "plan": {
+    "title": "Prevent pathological aligned-field backtracking",
+    "summary": "Unaligned typed parsing is unaffected; the slowdown comes from ambiguous overlap between padding quantifiers and the wildcard used for untyped aligned fields. Make the generated regex distinguish padding from the field value, preserving the existing stripping behavior for successful matches, and add regression coverage for the reported mismatches.",
+    "steps": [
+      "Adjust untyped aligned-field regex generation in parse/__init__.py so padding cannot be repeatedly reinterpreted as part of the field value during a failed match.",
+      "Add regression tests for the reported center-, right-, and left-aligned mismatches with 10,000 padding characters, and verify matching aligned values are still returned with padding stripped.",
+      "Update the exact generated-regex expectation in tests/test_pattern.py if the corrected field-boundary pattern changes it; explain in the test comment that the new pattern prevents ambiguity between padding and field content.",
+      "Run the full existing test suite."
+    ],
+    "files": [
+      "parse/__init__.py",
+      "tests/test_bugs.py",
+      "tests/test_pattern.py"
+    ],
+    "verifyCommand": "python3 -m pytest -q",
+    "acceptanceCriteria": [
+      "The center-aligned format `spam {:^} spam` returns None for an input containing 10,000 spaces followed by `x` in well under one second.",
+      "The right-aligned format `with {:>} herring` returns None for an input containing 10,000 spaces followed by `x` in well under one second.",
+      "The left-aligned format `{:<} world` returns None for an input containing 10,000 spaces followed by `x` in well under one second.",
+      "Regression tests verify that inputs which match aligned untyped fields still produce the same field values with padding stripped.",
+      "Any exact generated-regex expectation changed by the fix is updated and explains why the corrected pattern differs.",
+      "The full existing test suite passes.",
+      "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+      "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+    ],
+    "raw": "```json\n{\n  \"title\": \"Prevent pathological aligned-field backtracking\",\n  \"summary\": \"Unaligned typed parsing is unaffected; the slowdown comes from ambiguous overlap between padding quantifiers and the wildcard used for untyped aligned fields. Make the generated regex distinguish padding from the field value, preserving the existing stripping behavior for successful matches, and add regression coverage for the reported mismatches.\",\n  \"steps\": [\n    \"Adjust untyped aligned-field regex generation in parse/__init__.py so padding cannot be repeatedly reinterpreted as part of the field value during a failed match.\",\n    \"Add regression tests for the reported center-, right-, and left-aligned mismatches with 10,000 padding characters, and verify matching aligned values are still returned with padding stripped.\",\n    \"Update the exact generated-regex expectation in tests/test_pattern.py if the corrected field-boundary pattern changes it; explain in the test comment that the new pattern prevents ambiguity between padding and field content.\",\n    \"Run the full existing test suite.\"\n  ],\n  \"files\": [\n    \"parse/__init__.py\",\n    \"tests/test_bugs.py\",\n    \"tests/test_pattern.py\"\n  ],\n  \"acceptanceCriteria\": [\n    \"The center-aligned format `spam {:^} spam` returns None for an input containing 10,000 spaces followed by `x` in well under one second.\",\n    \"The right-aligned format `with {:>} herring` returns None for an input containing 10,000 spaces followed by `x` in well under one second.\",\n    \"The left-aligned format `{:<} world` returns None for an input containing 10,000 spaces followed by `x` in well under one second.\",\n    \"Regression tests verify that inputs which match aligned untyped fields still produce the same field values with padding stripped.\",\n    \"Any exact generated-regex expectation changed by the fix is updated and explains why the corrected pattern differs.\",\n    \"The full existing test suite passes.\"\n  ],\n  \"verifyCommand\": \"python3 -m pytest -q\",\n  \"installCommand\": null\n}\n```"
+  },
+  "verifyCommand": "python3 -m pytest -q",
+  "baseSnapshot": "/home/user/fusion-live/runs/20261221-003700-bug-report-from-a-user-o-6577/base",
+  "coderStatus": {
+    "status": "done"
+  },
+  "redesignRounds": 1,
+  "outcome": "unapproved",
+  "commit": "2e33488a658a6138f9622272a013a68fbdb3aa43",
+  "durationMs": 591496
+}

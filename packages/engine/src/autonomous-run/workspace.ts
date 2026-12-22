@@ -1,0 +1,123 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Repository workspace for `fn run`: clone (or copy-clone a local path) into an isolated per-run directory, create a dedicated `fusion/...` branch, and expose the git operations the pipeline needs (diff, commit, push).
+ * Requirements: work on a disposable clone so the user's checkout is never mutated; support genuinely empty GitHub repositories (fresh test repos) by initializing a base branch; never force-push.
+ */
+import { existsSync } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { runProcess, type CommandResult } from "./process.js";
+
+export interface Workspace {
+  dir: string;
+  repo: string;
+  baseBranch: string;
+  branch: string;
+  /** True when the remote had no commits; the base branch was created locally. */
+  remoteWasEmpty: boolean;
+  /** Commit the branch started from (the base). */
+  baseCommit: string;
+}
+
+export class GitError extends Error {
+  constructor(message: string, readonly result?: CommandResult) {
+    super(result ? `${message}\n${result.output.trim()}` : message);
+    this.name = "GitError";
+  }
+}
+
+export async function git(dir: string, args: string[], timeoutMs = 120_000): Promise<CommandResult> {
+  return runProcess("git", args, { cwd: dir, timeoutMs });
+}
+
+export async function gitOk(dir: string, args: string[], timeoutMs?: number): Promise<string> {
+  const result = await git(dir, args, timeoutMs);
+  if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
+  return result.output.trim();
+}
+
+/** GitHub https URL, ssh URL, or `owner/repo` shorthand; anything else is treated as a local path or git URL. */
+export function normalizeRepoSpec(spec: string): string {
+  const trimmed = spec.trim();
+  if (/^[\w.-]+\/[\w.-]+$/.test(trimmed) && !existsSync(trimmed)) return `https://github.com/${trimmed}`;
+  return trimmed;
+}
+
+/** Parse owner/repo from a GitHub remote URL, if it is one. */
+export function parseGitHubRepo(url: string): { owner: string; repo: string } | undefined {
+  const match = url.match(/github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  return match ? { owner: match[1]!, repo: match[2]! } : undefined;
+}
+
+/** Untracked build/cache output that must never land in an autonomous commit. */
+export const GENERATED_ARTIFACTS = ["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "node_modules/", ".venv/", "venv/", ".coverage", "coverage/", ".DS_Store", ".pi/", ".fusion/"];
+
+const IDENTITY = ["-c", "user.name=Fusion", "-c", "user.email=fusion@users.noreply.github.com"];
+
+/** Commit with the repo's configured identity, falling back to a Fusion identity when none is configured. */
+export async function commitAll(dir: string, message: string, allowEmpty = false): Promise<string> {
+  await gitOk(dir, ["add", "-A"]);
+  const hasName = (await git(dir, ["config", "user.name"])).exitCode === 0;
+  const args = [...(hasName ? [] : IDENTITY), "commit", "-q", "-m", message, ...(allowEmpty ? ["--allow-empty"] : [])];
+  await gitOk(dir, args);
+  return gitOk(dir, ["rev-parse", "HEAD"]);
+}
+
+export interface PrepareWorkspaceOptions {
+  repo: string;
+  dir: string;
+  branch: string;
+  baseBranch?: string;
+}
+
+export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promise<Workspace> {
+  const repo = normalizeRepoSpec(options.repo);
+  await mkdir(options.dir, { recursive: true });
+  const clone = await runProcess("git", ["clone", "--quiet", ...(options.baseBranch ? ["--branch", options.baseBranch] : []), repo, options.dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000 });
+  if (clone.exitCode !== 0) throw new GitError(`could not clone ${repo}`, clone);
+
+  const hasHead = (await git(options.dir, ["rev-parse", "--verify", "HEAD"])).exitCode === 0;
+  let baseBranch = options.baseBranch ?? "";
+  if (!hasHead) {
+    // Empty remote: create the base branch with an empty root commit so the feature branch (and a PR) has something to target.
+    baseBranch ||= "main";
+    await gitOk(options.dir, ["checkout", "-q", "-b", baseBranch]);
+    await commitAll(options.dir, "Initial commit", true);
+  } else if (!baseBranch) {
+    baseBranch = await gitOk(options.dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  }
+  // Keep generated artifacts out of the agent's commit without touching the repo's own .gitignore (info/exclude is local-only).
+  await appendFile(join(options.dir, ".git", "info", "exclude"), `\n# fusion run: generated artifacts\n${GENERATED_ARTIFACTS.join("\n")}\n`);
+  const baseCommit = await gitOk(options.dir, ["rev-parse", "HEAD"]);
+  await gitOk(options.dir, ["checkout", "-q", "-b", options.branch]);
+  return { dir: options.dir, repo, baseBranch, branch: options.branch, remoteWasEmpty: !hasHead, baseCommit };
+}
+
+/*
+FNXC:AutonomousRunReview 2026-12-21-00:29:
+In Assignment 4b (parse catastrophic backtracking) every revision passed the suite and the upstream held-out test, yet silently broke inputs that used to match (single-character left-aligned values, multi-space separators, a crash on custom fill); nobody could cheaply run the original code side by side.
+A detached checkout of the base commit gives the coder and the reviewer an unmodified reference implementation for differential checks of behavior that must be preserved.
+*/
+/** Create (or reuse) a detached checkout of the workspace's base commit at `dest`, outside the working tree so it is never committed. */
+export async function snapshotBase(repoDir: string, baseCommit: string, dest: string): Promise<string> {
+  if (existsSync(join(dest, ".git"))) return dest;
+  await gitOk(repoDir, ["worktree", "add", "-q", "--detach", dest, baseCommit], 120_000);
+  return dest;
+}
+
+/** Full diff of the working tree (including untracked files) against the base commit. */
+export async function diffAgainstBase(ws: Workspace): Promise<string> {
+  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
+  return (await git(ws.dir, ["diff", ws.baseCommit], 60_000)).output;
+}
+
+export async function changedFiles(ws: Workspace): Promise<string[]> {
+  await gitOk(ws.dir, ["add", "-A", "--intent-to-add"]);
+  const out = await gitOk(ws.dir, ["diff", "--name-only", ws.baseCommit]);
+  return out ? out.split("\n").filter(Boolean) : [];
+}
+
+export async function pushBranch(ws: Workspace, includeBase: boolean): Promise<void> {
+  if (includeBase) await gitOk(ws.dir, ["push", "-q", "origin", `${ws.baseBranch}:refs/heads/${ws.baseBranch}`], 5 * 60_000);
+  await gitOk(ws.dir, ["push", "-q", "-u", "origin", ws.branch], 5 * 60_000);
+}
