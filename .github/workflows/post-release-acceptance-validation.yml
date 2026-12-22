@@ -1,0 +1,35 @@
+# Development-only targeted integration validation for P-06/P-07/P-10.
+# This file lives on the codex CI validation base, not restricted release/main.
+name: Post-release acceptance integration unit checks
+on:
+  pull_request:
+    branches: [codex/s01-ci-validation-base]
+permissions:
+  contents: read
+concurrency:
+  group: post-release-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  acceptance-unit:
+    name: Acceptance unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout PR merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pinned workspace dependencies
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Run behavioral, sandbox runtime and frontend correction tests
+        run: |
+          pnpm --filter @fusion/engine exec vitest run \
+            src/autonomous-run/__tests__/behavior-runtime.test.ts \
+            src/autonomous-run/__tests__/behavior-probe.test.ts \
+            src/autonomous-run/__tests__/sandbox-runtime.test.ts \
+            src/autonomous-run/__tests__/plan-correction-frontend.test.ts
+      - name: Validate recovery unit controls
+        run: |
+          pnpm --filter @fusion/engine exec vitest run \
+            src/autonomous-run/__tests__/recovery.test.ts \
+            src/autonomous-run/__tests__/checkpoint.test.ts
