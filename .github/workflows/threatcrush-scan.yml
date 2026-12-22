@@ -198,6 +198,31 @@ jobs:
               ;;
           esac
 
+      # FNXC:SecurityDisposition 2026-12-22-20:10:
+      # Every HIGH/CRITICAL result must be dispositioned alert by alert (production security register, DealSpec#23),
+      # but the PR comment lists only the first 50 results in scanner order and Claude sessions cannot download the
+      # SARIF artifact. Print each error-level result (rule, location, scanner message) to the job log and summary.
+      # Read-only reporting: it does not filter, suppress or change the uploaded SARIF or the scan outcome.
+      - name: List every HIGH/CRITICAL result
+        if: always() && hashFiles('threatcrush.sarif') != ''
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          results = json.load(open("threatcrush.sarif"))["runs"][0].get("results", [])
+          high = [r for r in results if r.get("level") == "error"]
+          rows = []
+          for n, r in enumerate(high, 1):
+              loc = ((r.get("locations") or [{}])[0]).get("physicalLocation", {})
+              uri = loc.get("artifactLocation", {}).get("uri", "(no location)")
+              line = loc.get("region", {}).get("startLine", "?")
+              msg = " ".join(str((r.get("message") or {}).get("text", "")).split())[:300]
+              rows.append(f"{n:03d} | {r.get('ruleId', '?')} | {uri}:{line} | {msg}")
+          print(f"HIGH/CRITICAL results: {len(high)} of {len(results)}")
+          for row in rows: print(row)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(f"### HIGH/CRITICAL results ({len(high)})\n\n```\n" + "\n".join(rows) + "\n```\n")
+          PYEOF
+
       # Uploaded only when a scan actually produced results. Never on failure,
       # and never as a synthesised empty file.
       #
