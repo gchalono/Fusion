@@ -147,6 +147,10 @@ describe("versioned fn run config", () => {
       expect(parseRunArgs(["--config", p]).error).toMatch(/--price-input and --price-output/);
       writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", budget: { maxCostUsd: -1, pricing: { inputPer1M: 1, outputPer1M: 1 } } }));
       expect(parseRunArgs(["--config", p]).error).toMatch(/nonnegative/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: 123, task: "Test" }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/repo must be a valid string/);
+      writeFileSync(p, JSON.stringify({ version: 1, repo: ".", task: "Test", plannerModel: 77 }));
+      expect(parseRunArgs(["--config", p]).error).toMatch(/plannerModel must be a valid string/);
       writeFileSync(p, JSON.stringify({ version: 99, repo: ".", task: "Test" }));
       expect(parseRunArgs(["--config", p]).error).toMatch(/version: 1/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
