@@ -100,7 +100,7 @@ export function formatRunSummary(r: RunSummary): string {
     `${r.id} | ${r.outcome} | ${r.phase} | ${r.updatedAt}`,
     `  task: ${r.task}`,
     `  repo: ${r.repo}${r.branch ? ` | branch: ${r.branch}` : ""}`,
-    `  tokens: ${r.inputTokens} in / ${r.outputTokens} out | tools: ${r.toolCalls} | spent: ${usd(r.spentUsd)} + reserved ${usd(r.reservedUsd)} | remaining: ${budget}`,
+    `  tokens: ${r.inputTokens} in / ${r.outputTokens} out | tools: ${r.toolCalls} | spent: ${usd(r.spentUsd)} + reserved ${usd(r.reservedUsd)} | remaining run cap: ${budget} (shared ledger may bind)`,
     `  tests: ${r.checks.passed} passed / ${r.checks.failed} failed | repair-triggering checks: ${r.repairs} | reviews: ${r.reviews}`,
     ...(r.prUrl ? [`  PR: ${r.prUrl}`] : []),
     ...(r.failureReason ? [`  failure: ${r.failureReason}`] : []),
