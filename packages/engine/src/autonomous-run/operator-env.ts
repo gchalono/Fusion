@@ -8,6 +8,7 @@
  * - a failed or timed-out build throws OperatorEnvError, which the pipeline turns into an abstention; it is never a candidate failure (BehaviorFailure).
  * Evidence carries only non-secret identifiers: the install command digest and the manifest digest, never the path or the challenge secret.
  */
+import type { SandboxRuntime } from "./runtimes.js";
 import { createHash } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, mkdir, open, opendir, readFile, readlink, rm, writeFile } from "node:fs/promises";
@@ -50,6 +51,8 @@ export interface OperatorEnvOptions {
   hide: string[];
   timeoutMs: () => number;
   sandbox?: SandboxCapability;
+  /** P-07: approved Node/package-manager runtime for the install command. */
+  runtime?: SandboxRuntime;
   /** Called after each fresh build (not on a verified reuse). */
   onBuild?: (revision: string, record: OperatorEnvRecord) => void | Promise<void>;
 }
@@ -123,7 +126,7 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
       const sandbox = options.sandbox ?? await commandSandbox();
       if (sandbox.kind === "none") throw new OperatorEnvError("dependency environment needs the verified OS sandbox");
       const result = await runSandboxed(sandbox, options.installCommand,
-        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide },
+        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, ...(options.runtime ? { runtime: options.runtime } : {}) },
         { timeoutMs: options.timeoutMs(), maxOutputChars: 4000, env: sandboxEnv({ ...options.env, VIRTUAL_ENV: venv }, "/tmp") });
       if (result.timedOut) throw new OperatorEnvError(`dependency environment install timed out: ${options.installCommand}`);
       if (result.exitCode !== 0) throw new OperatorEnvError(`dependency environment install exited ${result.exitCode ?? "abnormally"}: ${result.output.slice(-400)}`);

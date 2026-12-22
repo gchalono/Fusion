@@ -11,6 +11,7 @@
  * With no working sandbox (macOS, no user namespaces) a reproduction is not run and stays "unverified" (fail closed).
  * Fail-closed rules: a reproduction that times out or cannot run is "unverified" and still counts; a malformed blocking finding still counts (labelled unvalidated); only a reproduction that exits 0 on the candidate refutes a finding. The controller never turns a rejection into an approval.
  */
+import type { SandboxRuntime } from "./runtimes.js";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,6 +163,8 @@ export interface ValidateFindingsOptions {
   hide?: readonly string[];
   /** Directories re-exposed read-only inside the sandbox (the run's Python environment, which lives in the hidden run directory). */
   readOnly?: readonly string[];
+  /** P-07: approved Node/package-manager runtime for reproductions. */
+  runtime?: SandboxRuntime;
   /** Test seam: replaces execution entirely (no sandbox is detected or used). */
   run?: (command: string, options: RunCommandOptions) => Promise<CommandResult>;
 }
@@ -225,6 +228,7 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
         await mkdir(home);
         result = await runSandboxed(sandbox, finding.reproduction, {
           cwd: copy, writable: [copy, home], hide: options.hide, readOnly: options.readOnly, venv: options.env?.VIRTUAL_ENV,
+          ...(options.runtime ? { runtime: options.runtime } : {}),
         }, { ...limits, env: sandboxEnv({}, home) });
       } else {
         throw new Error(NO_SANDBOX_NOTE);
