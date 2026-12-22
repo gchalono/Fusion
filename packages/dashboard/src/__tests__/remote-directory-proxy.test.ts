@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
-import { AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { remoteDirectoryProxyFetchOptions, remoteDirectoryProxyUrl } from "../remote-directory-proxy.js";
 
 describe("configured remote-node directory proxy security", () => {
