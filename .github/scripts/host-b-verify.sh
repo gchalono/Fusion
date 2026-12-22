@@ -189,7 +189,12 @@ vals={k:(v or {}).get("engineDirty") for k,v in s.items()}
 print("false" if vals and all(v is False for v in vals.values()) else "not-false:"+json.dumps(vals,sort_keys=True))
 PY
 )"
-offline npm "$NODE_BIN/npm" install --offline -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
+# FNXC:ReleaseReproducibility 2026-12-22-19:20:
+# Optional native dependencies run node-gyp during the global install. Without local headers node-gyp fetches them
+# from nodejs.org: 8 refused DNS attempts in run 51071019863, and the failed builds left 390 packages against
+# Host A's 393. Headers come from the sha256-verified Node tarball already extracted here, never from the network.
+test -f /opt/fusion-node/include/node/node.h
+offline npm "$NODE_BIN/npm" install --offline --nodedir=/opt/fusion-node -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
 offline help "$OUT/install/bin/fn" run --help > "$OUT/fn-help.txt" 2>&1
 grep -qi resume "$OUT/fn-help.txt"
 sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"

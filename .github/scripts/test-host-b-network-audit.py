@@ -61,6 +61,8 @@ class HostBAuditControls(unittest.TestCase):
         self.assertNotIn("grep -hE 'connect\\\\('", source)
         self.assertIn("for stage in install build pack npm help; do", source)
         self.assertIn("Missing $stage network trace", source)
+        # Native optional dependencies must find Node headers locally, not on nodejs.org.
+        self.assertIn('install --offline --nodedir=/opt/fusion-node -g', source)
 
 
 if __name__ == "__main__":
