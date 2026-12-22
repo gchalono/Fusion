@@ -69,7 +69,13 @@ export function executionMetrics(state: MetricsState) {
     current.error ||= turn.error;
     stages.set(key, current);
   }
-  const roleUsage = Object.fromEntries(roles.map((r) => [r, { ...state.usage[r] }]));
+  // Explicit allowlists, not object spreads: even a malformed or legacy state must
+  // never turn prompt/tool/evidence fields into the machine-readable export.
+  const roleUsage = Object.fromEntries(roles.map((r) => [r, {
+    ...Object.fromEntries(keys.map((key) => [key, state.usage[r]?.[key] ?? 0])),
+    ...(state.usage[r]?.runtimeReportedCostUsd !== undefined ? { runtimeReportedCostUsd: state.usage[r].runtimeReportedCostUsd } : {}),
+    ...(state.usage[r]?.toolExecutionMs !== undefined ? { toolExecutionMs: state.usage[r].toolExecutionMs } : {}),
+  }]));
   const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))]));
   const accountedCost = total.costUsd as number;
   const toolExecutionMs = roles.some((r) => state.usage[r].toolExecutionMs !== undefined)
@@ -77,7 +83,15 @@ export function executionMetrics(state: MetricsState) {
   const runtimeReportedCostUsd = roles.some((r) => state.usage[r].runtimeReportedCostUsd !== undefined)
     ? sum(roles.map((r) => state.usage[r].runtimeReportedCostUsd ?? 0)) : null;
   const cost = state.budget ? {
-    ...state.budget,
+    committedUsd: state.budget.committedUsd,
+    pendingUsd: state.budget.pendingUsd,
+    reservations: state.budget.reservations,
+    settled: state.budget.settled,
+    refused: state.budget.refused,
+    abandoned: state.budget.abandoned ?? 0,
+    abandonedUsd: state.budget.abandonedUsd ?? 0,
+    overruns: state.budget.overruns ?? 0,
+    overrunUsd: state.budget.overrunUsd ?? 0,
     /** Reservations aren't invoices; interrupted requests can be conservatively charged by the budget guard. */
     accountedVersusCommittedUsd: accountedCost - state.budget.committedUsd,
     runtimeReportedVersusCommittedUsd: runtimeReportedCostUsd === null ? null : runtimeReportedCostUsd - state.budget.committedUsd,
