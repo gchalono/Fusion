@@ -45,8 +45,41 @@ export function nodeRuntimeMounts(nodePath: string): string[] {
   }
   return [nodePath.slice(0, -"/bin/node".length)];
 }
+/** A controller-private evaluator program, never copied into a model workspace. */
+export interface OperatorBehaviorProbe {
+  runtime: BehaviorRuntime;
+  source: string;
+}
+export function validateOperatorProbe(probe: OperatorBehaviorProbe, target: string,
+  baseFiles: readonly string[], changes: Readonly<Record<string, "A" | "M">>): BehaviorRuntime {
+  const runtime = probe?.runtime;
+  if (!runtime || !Object.hasOwn(SUFFIX, runtime) ||
+      typeof probe.source !== "string" || !probe.source.trim() || probe.source.length > 65536 ||
+      probe.source.includes("\0") ||
+      typeof target !== "string" || !SAFE_ENTRY.test(target) || target.startsWith("/") ||
+      target.split("/").some(p => !p || p === "." || p === ".." || p.toLowerCase() === ".git") ||
+      !(baseFiles.includes(target) || changes[target] === "A")) {
+    throw new Error("operator probe requires a supported fixed runtime, bounded private program, and an authorized source target");
+  }
+  return runtime;
+}
+export function probeFilename(runtime: BehaviorRuntime): string {
+  return runtime === "python" ? "probe.py" : runtime === "node" ? "probe.mjs" : "probe.mts";
+}
 function quote(arg: string): string {
   return "'" + arg.replaceAll("'", "'\\''") + "'";
+}
+/** External programs are selected only from controller-created directories. */
+export function behaviorProbeCommand(runtime: BehaviorRuntime, absoluteProbePath: string, argv: readonly string[],
+  pythonVenv?: string, nodePath = "/usr/bin/node"): string {
+  if (!absoluteProbePath.startsWith("/") || absoluteProbePath.includes("\0")) {
+    throw new Error("invalid controller-private probe path");
+  }
+  const launcher = runtime === "python"
+    ? pythonVenv ? `exec ${quote(pythonVenv + "/bin/python")} -I -B` : "exec /usr/bin/python3 -I -S -B"
+    : runtime === "node" ? `exec ${quote(nodePath)} --no-warnings`
+    : `exec ${quote(nodePath)} --no-warnings --experimental-strip-types`;
+  return [launcher, quote(absoluteProbePath), ...argv.map(quote)].join(" ");
 }
 /** Render a fixed interpreter argv; the operator can supply inputs, never a shell. */
 export function behaviorCommand(runtime: BehaviorRuntime, entry: string, argv: readonly string[], pythonVenv?: string, nodePath = "/usr/bin/node"): string {
