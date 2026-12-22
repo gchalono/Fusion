@@ -243,20 +243,63 @@ const alive = (pid: number) => {
 
 // FNXC:AutonomousRunSandbox 2026-12-22-01:33: flock locks the shared open file description.
 // The controller holds the directory FD across the callback. A crash releases it without age-based theft.
-export async function withAdmissionLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+async function acquireDirectoryLock(root: string, wait: boolean) {
   const handle = await open(root, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("/usr/bin/flock", ["--exclusive", "--timeout", "20", "3"], {
+    const locked = await new Promise<boolean>((resolve, reject) => {
+      const mode = wait ? ["--timeout", "20"] : ["--nonblock"];
+      const child = spawn("/usr/bin/flock", ["--exclusive", "--conflict-exit-code", "75", ...mode, "3"], {
         cwd: "/", env: {}, stdio: ["ignore", "ignore", "ignore", handle.fd],
       });
       child.once("error", reject);
-      child.once("exit", code => code === 0 ? resolve() : reject(new AdmissionError("cannot acquire delegation admission lock")));
+      child.once("exit", code => {
+        if (code === 0) resolve(true);
+        else if (code === 75) resolve(false);
+        else reject(new AdmissionError("cannot lock cgroup directory " + root));
+      });
     });
+    if (locked) return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+  await handle.close();
+  return undefined;
+}
+
+export async function withAdmissionLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  const handle = await acquireDirectoryLock(root, true);
+  if (!handle) throw new AdmissionError("cannot acquire delegation admission lock");
+  try {
     return await fn();
   } finally {
     await handle.close();
   }
+}
+
+// FNXC:AutonomousRunSandbox 2026-12-22-01:45: a controller outside our PID namespace
+// can look dead. Require an uncontested run lock as well as ESRCH before reclaiming.
+async function reclaimOrCountLive(delegation: CgroupDelegation, name: string): Promise<boolean> {
+  if (alive(Number(name.split("-")[1]))) return true;
+  const dirs = groupDirs(delegation).map(root => join(root, name));
+  for (const path of dirs) {
+    let lock;
+    try {
+      lock = await acquireDirectoryLock(path, false);
+    } catch (error) {
+      // A v1 crash during creation or disposal may leave only some controllers.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (!lock) return true;
+    try {
+      await disposeGroups(dirs, delegation.version);
+      return false;
+    } finally {
+      await lock.close();
+    }
+  }
+  return false;
 }
 
 /**
@@ -286,10 +329,7 @@ export async function admitRun(delegation: CgroupDelegation, options: { limits?:
         }
       }
       let live = 0;
-      for (const name of names) {
-        if (alive(Number(name.split("-")[1]))) { live++; continue; }
-        await disposeGroups(groupDirs(delegation).map(root => join(root, name)), delegation.version);
-      }
+      for (const name of names) if (await reclaimOrCountLive(delegation, name)) live++;
       if (live >= maxRuns) return live;
       const name = `r-${process.pid}-${randomBytes(6).toString("hex")}`;
       const group = await createGroup(delegation, name, limits, true);
@@ -297,7 +337,20 @@ export async function admitRun(delegation: CgroupDelegation, options: { limits?:
       const nested: CgroupDelegation = delegation.version === 2
         ? { version: 2, roots: { unified: dirs[0]! } }
         : { version: 1, roots: { memory: dirs[0]!, pids: dirs[1]!, cpu: dirs[2]! } };
-      return { delegation: nested, dirs, dispose: group.dispose } satisfies RunGroup;
+      try {
+        const lease = await acquireDirectoryLock(dirs[0]!, false);
+        if (!lease) throw new AdmissionError("cannot retain run directory lock");
+        return {
+          delegation: nested,
+          dirs,
+          async dispose() {
+            try { await group.dispose(); } finally { await lease.close(); }
+          },
+        } satisfies RunGroup;
+      } catch (error) {
+        await group.dispose();
+        throw error;
+      }
     });
     if (typeof admitted !== "number") return admitted;
     if (Date.now() >= deadline) throw new AdmissionError(`refusing to start: ${admitted} Fusion runs already hold worker capacity on this host (limit ${maxRuns})`);

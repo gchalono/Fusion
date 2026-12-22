@@ -62,6 +62,12 @@ if(mode){
       writeFileSync(join(path,orphan,"cgroup.procs"),"");
       writeFileSync(join(path,orphan,"cannot-remove"),"synthetic");
     }
+    // The numeric PID is invisible, but a controller in another PID namespace
+    // may still hold the run directory. Reclamation must not even be attempted.
+    await withAdmissionLock(join(roots.memory,orphan),async()=>{
+      await assert.rejects(admitRun({version:1,roots},{maxRuns:1,waitMs:0}),/already hold worker capacity/);
+    });
+    console.log("PASS contested run directory prevents reclamation even when owner PID is invisible");
     // Regular directories deliberately simulate a failed rmdir. They do not prove kernel limits.
     await assert.rejects(admitRun({version:1,roots},{waitMs:0}),/cleanup|ENOTEMPTY/);
     for(const root of Object.values(roots))assert.deepEqual(readdirSync(root),[orphan]);
