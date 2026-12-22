@@ -259,6 +259,16 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
     await round.session.stop();
   });
 
+  it("2f. edits to the reviewer tree after app snapshot cannot authorize cached approval", async () => {
+    const round = await reviewRound({ op: "-", afterObserved: (_root, work) => {
+      writeFileSync(join(work, "index.html"), "<html>replaced after the screenshot</html>");
+    } });
+    expect(round.claimedApprove).toBe(true);
+    expect(round.verdict.verdict).toBe("revise");
+    expect(round.record.downgraded).toEqual([1, 2]);
+    expect(round.record.error).toMatch(/snapshot differs/);
+  });
+
   describe("3. forwarding failures fail closed and leave nothing behind", () => {
     const expectFailedClosed = (round: Awaited<ReturnType<typeof reviewRound>>) => {
       expect(Boolean(round.record.error) || Boolean(round.record.smoke?.incomplete.length) || round.record.smoke?.ok === false).toBe(true);
