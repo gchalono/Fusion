@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EVAL_CASES } from "./fixtures/offline-eval/cases.js";
 import { baselineTree, classify, runOracle, workspaceChanged } from "./fixtures/offline-eval/grade.js";
+import { worker, writeFile } from "./fixtures/scenario-kit.js";
 
 const oracle = { files: { "check.py": "import sys, value\nsys.exit(0 if value.V == 42 else 1)\n" }, command: ["python3", "check.py"] };
 
@@ -30,6 +31,8 @@ describe("offline eval grader", () => {
     ]);
     expect(tree).toEqual({ "value.py": "V = 41\n", "keep.txt": "k" });
     expect(baselineTree(null, [{ text: "STATUS: BLOCKED: no" }])).toBeNull();
+    // Controller sessions write through the worker: the scenario kit's heredoc is replayed exactly; other commands change nothing.
+    expect(baselineTree({ "value.py": "V = 1\n" }, [writeFile("value.py", "V = 7\n"), worker("echo V = 9 > value.py"), { text: "STATUS: DONE" }])).toEqual({ "value.py": "V = 7\n" });
   });
 
   it("runs the oracle on a private copy and reports pass and fail", () => {

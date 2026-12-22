@@ -2,7 +2,7 @@
  * FNXC:AutonomousRunEval 2026-12-21-13:17:
  * Regression baseline for the offline evaluation suite: every case must reproduce its pinned outcome and classification for Fusion and for the raw-model baseline.
  * A change that makes a known limitation stop false-approving is an improvement and must update the pin (and drop `knownLimitation`); a change that adds a false approval or false rejection fails here.
- * Slow lane: one child process per case with real git, Pi sessions and python3.
+ * Slow lane: one child process per case with real git, controller sessions, the sandboxed worker and python3.
  */
 import { describe, expect, it } from "vitest";
 import { EVAL_CASES } from "./fixtures/offline-eval/cases.js";

@@ -27,6 +27,9 @@ export function baselineTree(seed: Record<string, string> | null, coderTurns: re
     for (const call of turn.toolCalls ?? []) {
       const args = call.arguments as { path?: string; content?: string; edits?: Array<{ oldText: string; newText: string }> };
       if (call.name === "write" && args.path !== undefined) files[args.path] = String(args.content ?? "");
+      // FNXC:AutonomousRunEval 2026-12-22-01:58: the controller's only tool is `worker`; scripted file writes are the scenario kit's heredoc (writeFile), replayed exactly.
+      const heredoc = call.name === "worker" && /^cat > '([^'\n]+)' <<'FUSION_EOF'\n([\s\S]*)FUSION_EOF$/.exec(String((call.arguments as { command?: unknown }).command ?? ""));
+      if (heredoc) files[heredoc[1]!] = heredoc[2]!;
       if (call.name === "edit" && args.path !== undefined && files[args.path] !== undefined) {
         // Like the edit tool: an exact, unique match is replaced literally; a missing or ambiguous oldText fails and leaves the file unchanged.
         for (const edit of args.edits ?? []) {

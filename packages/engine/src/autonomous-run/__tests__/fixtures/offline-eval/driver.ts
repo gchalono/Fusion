@@ -1,18 +1,17 @@
 /**
  * FNXC:AutonomousRunEval 2026-12-21-13:17:
  * Runs one offline evaluation case in a child process with an isolated HOME (the provider registry reads ~/.fusion/settings.json), then grades it.
- * Everything but the model is real: Pi sessions, file edits, verification, git and the push to a local bare remote. The model is a loopback fake server, so the run is offline under the spending policy and cannot reach a billing provider.
+ * Everything but the model is real: controller sessions, sandboxed worker commands, verification, the operator scope and behavioral check, git and the push to a local bare remote. The model is a loopback fake server reached through the controller's fixed endpoint (scenario-kit routeControllerToFake), so the run is offline and cannot reach a billing provider.
  * Usage: tsx driver.ts <caseId> <scratchDir>; prints one line `EVAL_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../../fake-openai-server.js";
+import { startFakeOpenAIServer, type FakeTurn } from "../../../fake-openai-server.js";
 import { runAutonomousTask, type RunState } from "../../../pipeline.js";
 import { DEFAULT_EVAL_BUDGET, EVAL_CASES } from "./cases.js";
 import { baselineTree, classify, runOracle, workspaceChanged } from "./grade.js";
-
-type Role = "planner" | "coder" | "reviewer" | "summarizer";
+import { OFFLINE_MODELS, calcScope, roleOf, routeControllerToFake, type ScenarioRole as Role } from "../scenario-kit.js";
 const [caseId, scratch] = process.argv.slice(2) as [string, string];
 const evalCase = EVAL_CASES.find((c) => c.id === caseId);
 if (!evalCase) throw new Error(`unknown eval case ${caseId}`);
@@ -29,14 +28,7 @@ for (const [file, content] of Object.entries(evalCase.seed)) writeFileSync(join(
 git(seedDir, "add", "-A");
 git(seedDir, "commit", "-q", "-m", "seed");
 git(seedDir, "push", "-q", remote, "main");
-
-function roleOf(request: FakeRequest): Role {
-  const system = JSON.stringify(request.messages.find((m) => m.role === "system" || m.role === "developer") ?? "");
-  if (system.includes("planning agent")) return "planner";
-  if (system.includes("review agent")) return "reviewer";
-  if (system.includes("context summarization assistant")) return "summarizer";
-  return "coder";
-}
+const baseCommit = git(seedDir, "rev-parse", "HEAD");
 
 const queues: Record<Role, FakeTurn[]> = { planner: [...evalCase.scripts.planner], coder: [...evalCase.scripts.coder], reviewer: [...evalCase.scripts.reviewer], summarizer: [] };
 const calls: Record<Role, number> = { planner: 0, coder: 0, reviewer: 0, summarizer: 0 };
@@ -45,12 +37,9 @@ const server = await startFakeOpenAIServer((request) => {
   calls[role] += 1;
   return queues[role].shift();
 });
-// The driver rewrites ~/.fusion/settings.json; refuse to touch a real home (run-suite.ts gives each case a scratch HOME).
+// The run's scratch HOME must stay inside the scratch directory (run-suite.ts gives each case its own).
 if (!resolve(process.env.HOME ?? "").startsWith(resolve(scratch) + sep)) throw new Error(`refusing to run with HOME outside the scratch directory ${scratch}; use run-suite.ts`);
-mkdirSync(join(process.env.HOME!, ".fusion"), { recursive: true });
-writeFileSync(join(process.env.HOME!, ".fusion", "settings.json"), JSON.stringify({
-  customProviders: [{ id: "fake", name: "fake", apiType: "openai-compatible", baseUrl: server.baseUrl, apiKey: "offline", models: [{ id: "scripted", name: "scripted", contextWindow: 64000, maxTokens: 4096 }] }],
-}));
+routeControllerToFake(server.baseUrl);
 
 const started = Date.now();
 let state: RunState | undefined;
@@ -60,7 +49,8 @@ try {
     repo: remote,
     task: evalCase.task,
     runsRoot: mkdtempSync(join(scratch, "runs-")),
-    models: { planner: { provider: "fake", modelId: "scripted" }, coder: { provider: "fake", modelId: "scripted" }, reviewer: { provider: "fake", modelId: "scripted" } },
+    models: OFFLINE_MODELS,
+    sourceScope: calcScope(baseCommit, Object.keys(evalCase.seed), evalCase.task),
     plannerTurnTimeoutMs: 60_000,
     coderTurnTimeoutMs: 60_000,
     browserReview: false,

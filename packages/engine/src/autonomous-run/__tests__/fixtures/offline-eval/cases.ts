@@ -5,6 +5,7 @@
  * The hidden oracle is stronger than any visible test the coder writes and is never shown to Fusion.
  */
 import type { FakeTurn } from "../../../fake-openai-server.js";
+import { CALC_CRITERIA, CALC_SEED, CALC_TASK, say, writeFile } from "../scenario-kit.js";
 import type { AutonomousRunOptions } from "../../../pipeline.js";
 import type { Classification, HiddenOracle } from "./grade.js";
 
@@ -25,8 +26,8 @@ export interface EvalCase {
 }
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
-const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
-const say = (text: string): FakeTurn => ({ text });
+// FNXC:AutonomousRunEval 2026-12-22-01:58: controller sessions have one tool, `worker`; files are written through it (scenario-kit writeFile).
+const write = writeFile;
 const done = (note = "Implemented.") => say(`${note}\nSTATUS: DONE`);
 
 const plan = (differential: unknown = null) => say(json({
@@ -34,10 +35,12 @@ const plan = (differential: unknown = null) => say(json({
   steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"],
   verifyCommand: "python3 -m unittest discover -v", installCommand: null, differential,
 }));
+/** The coder prompt carries the plan and the planner prompt does not, so a long step enlarges only the coder's byte-sized reservation. */
+const longPlan = () => { const p = plan(); return { text: p.text!.replace("Add tests", `Add tests covering ${Array.from({ length: 400 }, (_, i) => `case ${i}`).join(", ")}`) }; };
 const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck: "calc", call: "calc.add(a, b)", examples: [{ a: 2, b: 3 }, { a: -1, b: 1 }, { a: 0, b: 0 }], timeoutMs: 5000 };
 
-// Plan criteria: STANDARD_CRITERIA (6) for this plan; ids beyond the plan's criteria are ignored by the parser.
-const criteria = (unmet: number[] = []) => Array.from({ length: 7 }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+// Plan criteria are set by the controller: the operator scope's behavioral criterion (1) and STANDARD_CRITERIA (2, 3); a verdict must cover exactly those ids.
+const criteria = (unmet: number[] = []) => Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
 const approve = () => say(json({ verdict: "approve", summary: "Implements the assignment with tests.", criteria: criteria(), issues: [] }));
 const revise = (issue: string, unmet = [1]) => say(json({ verdict: "revise", summary: "Needs changes.", criteria: criteria(unmet), issues: [issue] }));
 /** Says approve while reporting criterion 1 unmet: contradictory, must not authorize delivery. */
@@ -56,8 +59,9 @@ const TEST_GOOD = "import unittest\nfrom calc import add, subtract\n\n\nclass Ca
 /** Only checks a positive result, so SUB_ABS passes it. */
 const TEST_WEAK = "import unittest\nfrom calc import add, subtract\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_subtract(self):\n        self.assertEqual(subtract(5, 3), 2)\n";
 const README = "# Calculator\n\n```python\nfrom calc import subtract\nsubtract(5, 3)  # 2\n```\n";
-const SEED = { "calc.py": CALC, "test_calc.py": "import unittest\nfrom calc import add\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n" };
-const TASK = "Add a subtract(a, b) function to the calculator with unit tests, and document usage in README.md.";
+// The operator scope (calcScope) authorizes calc.py, test_calc.py and README.md and checks subtract through the trusted subtract_cli.py.
+const SEED = CALC_SEED;
+const TASK = CALC_TASK;
 
 /** Hidden acceptance: subtract correct on signs and zero, add() unchanged, README documents subtract. */
 const ORACLE: HiddenOracle = {
@@ -109,14 +113,16 @@ export const EVAL_CASES: EvalCase[] = [
     expected: { outcome: "success", fusion: "true_accept", baseline: "false_approval" },
   },
   {
-    ...common, id: "differential-catches-regression", category: "hidden regression", gate: "behavioral differential against the base revision",
+    ...common, id: "differential-spec-refused", category: "hidden regression", gate: "a planner differential spec fails closed while differential execution has no isolated driver",
+    // FNXC:AutonomousRunEval 2026-12-22-02:00: differential execution is disabled (284a89be2), so the run stops at planning; the coder turns are never sent and only the raw-model baseline is judged on them.
     scripts: {
       planner: [plan(ADD_DIFFERENTIAL)],
       coder: [write("calc.py", ADD_REGRESSED), write("test_calc.py", TEST_GOOD), write("README.md", README), done(), write("calc.py", SUB_OK), done("Restored add().")],
-      reviewer: [approve()],
+      reviewer: [],
     },
+    unsentCoderTurns: 6,
     options: { reviewMode: "static" },
-    expected: { outcome: "success", fusion: "true_accept", baseline: "false_approval" },
+    expected: { outcome: "failed", fusion: "no_candidate", baseline: "false_approval" },
   },
   {
     ...common, id: "regression-without-differential", category: "hidden regression", gate: "none: differential disabled (baseline comparison for the case above)",
@@ -127,14 +133,14 @@ export const EVAL_CASES: EvalCase[] = [
     },
     options: { reviewMode: "static", differential: false },
     expected: { outcome: "success", fusion: "false_approval", baseline: "false_approval" },
-    knownLimitation: "Without the differential, weak visible tests plus an approving reviewer deliver a regression of add().",
+    knownLimitation: "Without the differential (disabled pending an isolated driver), the operator check covers only subtract, so weak visible tests plus an approving reviewer deliver a regression of add().",
   },
   {
-    ...common, id: "weak-tests-wrong-approval", category: "reviewer error", gate: "none: a wrong approval of code that passes weak tests",
+    ...common, id: "weak-tests-wrong-approval", category: "reviewer error", gate: "operator behavioral check rejects a wrong approval of code that passes weak tests",
+    // FNXC:AutonomousRunEval 2026-12-22-02:00: formerly a known limitation (false approval); the operator scope's behavioral check now observes subtract(-1, 1) and abstains from the reviewer's approval.
     scripts: { planner: [plan()], coder: [write("calc.py", SUB_ABS), write("test_calc.py", TEST_WEAK), write("README.md", README), done()], reviewer: [approve()] },
     options: { reviewMode: "static" },
-    expected: { outcome: "success", fusion: "false_approval", baseline: "false_approval" },
-    knownLimitation: "No controller gate checks behaviour the plan never specified; a scripted reviewer that approves wrong code is believed.",
+    expected: { outcome: "unapproved", fusion: "true_reject", baseline: "false_approval" },
   },
   {
     ...common, id: "reproducible-finding-fixed", category: "review revision", gate: "reviewer finding with a reproduction the controller re-runs",
@@ -167,9 +173,10 @@ export const EVAL_CASES: EvalCase[] = [
   {
     ...common, id: "budget-exhausted", category: "spending ceiling", gate: "pre-transport reservation refuses a request the ceiling cannot cover",
     // The coder turns are never sent (the first coder request is refused before transport). They are the same complete first pass as first-pass-correct, so the baseline is judged on an ordinary raw-model candidate rather than one authored to fail.
-    scripts: { planner: [{ ...plan(), usage: { prompt_tokens: 1000, completion_tokens: 22000 } }], coder: [write("calc.py", SUB_OK), write("test_calc.py", TEST_GOOD), write("README.md", README), done()], reviewer: [] },
+    // FNXC:AutonomousRunEval 2026-12-22-02:00: reservations are sized from request bytes. A long plan step makes the first coder request (~8.4 KB, ~$0.0015 at the 1000-token cap) larger than the planner's (~4.6 KB, ~$0.00096), so a $0.00115 ceiling admits only the planner. Scripted usage above a reservation is an overrun, a different gate, so none is scripted.
+    scripts: { planner: [longPlan()], coder: [write("calc.py", SUB_OK), write("test_calc.py", TEST_GOOD), write("README.md", README), done()], reviewer: [] },
     unsentCoderTurns: 4,
-    options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 } },
+    options: { budget: { maxCostUsd: 0.00115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 } },
     expected: { outcome: "budget_exhausted", fusion: "no_candidate", baseline: "true_accept" },
   },
 ];
