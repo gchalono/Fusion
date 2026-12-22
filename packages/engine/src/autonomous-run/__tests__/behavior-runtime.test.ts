@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { behaviorCommand, requiresBehaviorNodeRuntime, validateBehaviorEntry } from "../behavior-runtime.js";
+import { behaviorCommand, behaviorRuntimePreflight, requiresBehaviorNodeRuntime, validateBehaviorEntry } from "../behavior-runtime.js";
 import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
@@ -56,6 +56,28 @@ describe("operator-owned executable behavioral checks", () => {
     // A private evaluator probe's runtime is authoritative over a legacy
     // entry default, never chosen by candidate-controlled source.
     expect(requiresBehaviorNodeRuntime([{ runtime: "python", probe: { runtime: "node" } }])).toBe(true);
+  });
+
+  it("fail-closes a missing, forged or unsupported Node runtime before mandatory behavior execution", () => {
+    const node = [{ runtime: "node" as const }];
+    const ts = [{ runtime: "node-typescript" as const }];
+    const runtime = (version: string) => ({
+      bin: "/controller/runtime/bin",
+      dirs: ["/controller/runtime/bin"],
+      tools: { node: version },
+    });
+    expect(behaviorRuntimePreflight(undefined, undefined)).toBeUndefined();
+    expect(behaviorRuntimePreflight([{ runtime: "python" }], undefined)).toBeUndefined();
+    expect(behaviorRuntimePreflight(node, undefined)).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, { ...runtime("v22.24.0"), dirs: [] })).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, { ...runtime("v22.24.0"), tools: {} })).toMatch(/no approved/);
+    expect(behaviorRuntimePreflight(node, runtime("v20.19.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight(ts, runtime("v20.19.0"))).toMatch(/v22.6.0/);
+    expect(behaviorRuntimePreflight(ts, runtime("v22.5.9"))).toMatch(/v22.6.0/);
+    expect(behaviorRuntimePreflight(ts, runtime("unparseable"))).toMatch(/cannot be verified/);
+    expect(behaviorRuntimePreflight(ts, runtime("v22.6.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight(ts, runtime("v24.1.0"))).toBeUndefined();
+    expect(behaviorRuntimePreflight([{ runtime: "python", probe: { runtime: "node-typescript" } }], runtime("v20.19.0"))).toMatch(/v22.6.0/);
   });
 
   it("refuses even an approved check when the candidate is permitted to edit it", () => {
