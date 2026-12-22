@@ -61,11 +61,38 @@ export function buildStampTime(now: Date, sourceDateEpoch = process.env.SOURCE_D
   return new Date(millis).toISOString();
 }
 
+/**
+ * The reproducible builder attests a clean checkout before dependency install,
+ * then creates build outputs which may be untracked but not inputs. During a
+ * pinned SOURCE_DATE_EPOCH build, keep tracking ALL tracked modifications and
+ * untracked authored source, but not unrelated generated output directories.
+ * Ordinary developer builds retain the historical full untracked status.
+ * If Git cannot classify the paths, fail closed as dirty.
+ */
+export function engineBuildDirtyStatus(sourceFile: string, reproducible = process.env.SOURCE_DATE_EPOCH !== undefined): string | undefined {
+  const dir = dirname(sourceFile);
+  if (!reproducible) return gitOutput(dir, ["status", "--porcelain", "--untracked-files=normal"]);
+  const tracked = gitOutput(dir, ["status", "--porcelain", "--untracked-files=no"]);
+  const top = gitOutput(dir, ["rev-parse", "--show-toplevel"]);
+  if (tracked === undefined || !top) return undefined;
+  const untrackedSource = gitOutput(top, [
+    "ls-files", "--others", "--exclude-standard", "--",
+    ":(glob)packages/*/src/**",
+    ":(glob)packages/*/build/**",
+    ":(glob)packages/*/scripts/**",
+    ":(glob)packages/**/package.json",
+    ":(glob)plugins/**",
+    ":(glob)scripts/**",
+  ]);
+  if (untrackedSource === undefined) return undefined;
+  return [tracked, untrackedSource].filter(Boolean).join("\\n");
+}
+
 export function engineBuildStampText(sourceFile: string, now = new Date()): string {
   const dir = dirname(sourceFile);
   const head = gitOutput(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const commit = head && /^[0-9a-f]{40}$/.test(head) ? head : undefined;
-  const status = gitOutput(dir, ["status", "--porcelain", "--untracked-files=normal"]);
+  const status = engineBuildDirtyStatus(sourceFile);
   const top = gitOutput(dir, ["rev-parse", "--show-toplevel"]);
   const packagesTree = top && commit ? gitOutput(top, ["rev-parse", "--verify", commit + ":packages"]) : undefined;
   return JSON.stringify({
@@ -73,7 +100,8 @@ export function engineBuildStampText(sourceFile: string, now = new Date()): stri
     engineVersion: packageVersion(sourceFile),
     ...(commit ? { engineCommit: commit } : {}),
     ...(packagesTree ? { sourceTrees: { packages: packagesTree } } : {}),
-    ...(status !== undefined ? { engineDirty: status.length > 0 } : {}),
+    // Unknown classification is dirty, never a clean provenance assertion.
+    { engineDirty: status === undefined || status.length > 0 },
     builtAt: buildStampTime(now),
   });
 }
