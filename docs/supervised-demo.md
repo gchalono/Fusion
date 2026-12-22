@@ -38,6 +38,10 @@ bash src/autonomous-run/__tests__/fixtures/supervised-demo.sh /tmp/fusion-demo
    - The coder writes `abs(a - b)`, which passes its own weak tests, and the scripted reviewer approves.
    - The controller's operator check observes `subtract(-1, 1)`, abstains from the approval (`unapproved`) and pushes nothing.
    - The raw-model baseline would have shipped the defect (`false_approval`).
+3. **Behavioral differential** (scripted scenario `differential`):
+   - The planner's spec compares `add()` on the base and the candidate; its base-against-base self-check passes before coding.
+   - The coder's change passes the visible tests but regresses `add(-1, 1)`. The sandboxed driver reports the counterexample, and the coder repairs it from a replay snippet for its own checkout.
+   - Printed: the differential events and the report's "Behavioral differential" section.
 
 The same scenarios run as regression tests: `autonomous-run.e2e.slow.test.ts` and `offline-eval.slow.test.ts`.
 
