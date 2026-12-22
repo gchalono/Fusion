@@ -655,7 +655,10 @@ for d in ("/tmp/fusion-home", "/tmp/fusion-ab", "/tmp/fusion-ab-cwd") if cfg.get
     os.makedirs(d, exist_ok=True)
 app = None
 log_path = "/tmp/fusion-app.log"
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirect())
 def tail(limit=4000):
     try:
         with open(log_path, "rb") as f:
@@ -770,7 +773,9 @@ def serve(server, connect):
                     active -= 1
                 continue
             threading.Thread(target=bridge_pipe, args=(client, upstream), daemon=True).start()
-    threading.Thread(target=loop, daemon=True).start()
+    worker = threading.Thread(target=loop, daemon=True)
+    worker.start()
+    return worker
 def answers(url):
     try:
         with opener.open(urllib.request.Request(url, headers={"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}), timeout=2) as response:
@@ -789,7 +794,7 @@ def start(port, timeout_s):
         bridge = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         bridge.bind(cfg["bridge"])
         bridge.listen(64)
-        serve(bridge, lambda: socket.create_connection(("127.0.0.1", port), timeout=10))
+        app_bridge_thread = serve(bridge, lambda: socket.create_connection(("127.0.0.1", port), timeout=10))
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if answers(url):
@@ -805,7 +810,8 @@ def forward():
     server.listen(64)
     global forward_server
     forward_server = server
-    serve(server, pinned_bridge)
+    global forward_thread
+    forward_thread = serve(server, pinned_bridge)
     return {"port": server.getsockname()[1]}
 def agent_browser(args, timeout_s):
     try:
@@ -817,6 +823,8 @@ def agent_browser(args, timeout_s):
         return {"exit": 127, "output": "cannot run agent-browser: %s" % e}
 forwarded = False
 forward_server = None
+forward_thread = None
+app_bridge_thread = None
 while True:
     line = stream.readline(1 << 20)
     if not line:
@@ -832,7 +840,7 @@ while True:
         elif op == "probe" and cfg.get("agentBrowser") and isinstance(req.get("url"), str):
             reply = {"ok": answers(req["url"])}
         elif op == "health":
-            healthy = (app is not None and app.poll() is None) if cfg.get("start") else (forwarded and forward_server is not None and forward_server.fileno() >= 0)
+            healthy = (app is not None and app.poll() is None and (not cfg.get("bridge") or (app_bridge_thread is not None and app_bridge_thread.is_alive()))) if cfg.get("start") else (forwarded and forward_server is not None and forward_server.fileno() >= 0 and forward_thread is not None and forward_thread.is_alive())
             if healthy and isinstance(req.get("url"), str):
                 healthy = answers(req["url"])
             reply = {"ok": bool(healthy), **status()}
