@@ -145,3 +145,22 @@ export function executionMetrics(state: MetricsState) {
     ],
   };
 }
+
+
+// Always account a turn even if the provider promise rejects after spending
+// tokens. No model text or request payload is inspected or persisted here.
+export async function observeTurn<T>(
+  invoke: () => Promise<T>,
+  after: (result: T | undefined, rejected: boolean, wallMs: number) => Promise<void>,
+): Promise<T> {
+  const started = Date.now();
+  let result: T | undefined;
+  let completed = false;
+  try {
+    result = await invoke();
+    completed = true;
+    return result;
+  } finally {
+    await after(result, !completed, Math.max(0, Date.now() - started));
+  }
+}
