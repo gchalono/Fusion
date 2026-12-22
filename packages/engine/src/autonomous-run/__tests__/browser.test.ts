@@ -16,7 +16,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
-import { FRONTEND_CRITERION, parsePlan, parseReview, type ReviewVerdict } from "../prompts.js";
+import { FRONTEND_CRITERION, parsePlan, parseReview, STANDARD_CRITERIA, type ReviewVerdict } from "../prompts.js";
 
 const entry = (args: string[], exit: number | null = 0): BrowserLogEntry => ({ at: "t", args, exit, output: "" });
 const URL_ = "http://127.0.0.1:4555/index.html";
@@ -53,6 +53,39 @@ describe("frontend declaration", () => {
     const invalid = parsePlan("```json\n" + JSON.stringify({ title: "t", frontend: { start: "x", url: "https://example.com" } }) + "\n```", "task");
     expect(setupFrontend(invalid, {})?.disabledReason).toMatch(/invalid/);
     expect(setupFrontend(parsePlan("```json\n{\"title\":\"t\",\"frontend\":null}\n```", "task"), {})).toBeUndefined();
+  });
+
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-10:01:
+  R-06 (release blocker, DealSpec #23 register): pipeline.plan() replaces the planner's acceptance criteria with the operator's behavioral criteria followed by STANDARD_CRITERIA, then applied the planner's frontend criterion ids to that replaced list.
+  Out-of-range ids were silently dropped and in-range ids pointed at other criteria (e.g. a standard criterion), so the browser-evidence requirement for frontend operator criteria was lost or misattached.
+  Invariant: frontend criteria are operator criteria or the standard frontend criterion, never a standard criterion, and an operator criterion is never silently dropped.
+  */
+  describe("R-06: frontend criteria after the operator criteria replace the planner's list", () => {
+    const operator = ["index.html subtracts two numbers and shows the result", "non-numeric input shows an error message"];
+    /** The plan exactly as pipeline.plan() builds it before setupFrontend. */
+    const planned = (frontend: Record<string, unknown>, plannerCriteria = ["Shows the difference", "Shows an error", "The page renders"]) => {
+      const plan = parsePlan("```json\n" + JSON.stringify({ title: "t", acceptanceCriteria: plannerCriteria, frontend: { start: "serve {port}", url: "http://127.0.0.1:{port}/", ...frontend } }) + "\n```", "task");
+      plan.acceptanceCriteria = [...operator, ...STANDARD_CRITERIA];
+      return plan;
+    };
+    const standardIds = STANDARD_CRITERIA.map((_, i) => operator.length + i + 1);
+
+    it("never attaches browser evidence to a standard criterion and never drops an operator criterion for an id from the planner's own list", () => {
+      // The planner's own criterion 3 ("The page renders") is the frontend one; after replacement id 3 is the Tests criterion.
+      const plan = planned({ criteria: [3] });
+      const state = setupFrontend(plan, {})!;
+      expect(state.criteria.filter((id) => standardIds.includes(id))).toEqual([]);
+      expect(state.criteria).toEqual([1, 2, plan.acceptanceCriteria.length]);
+      expect(plan.acceptanceCriteria.at(-1)).toBe(FRONTEND_CRITERION);
+    });
+
+    it("fails closed to every operator criterion when the declared ids are missing, empty, out of range or malformed", () => {
+      for (const frontend of [{}, { criteria: [] }, { criteria: [9] }, { criteria: [1, 0] }, { criteria: [1, "x"] }, { criteria: [1.5] }, { criteria: "1" }]) {
+        const plan = planned(frontend);
+        expect(setupFrontend(plan, {})!.criteria, JSON.stringify(frontend)).toEqual([1, 2, plan.acceptanceCriteria.length]);
+      }
+    });
   });
 
   /*
