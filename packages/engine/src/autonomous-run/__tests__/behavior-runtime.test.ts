@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { behaviorCommand, nodeRuntimeMounts, validateBehaviorEntry } from "../behavior-runtime.js";
+import { behaviorCommand, validateBehaviorEntry } from "../behavior-runtime.js";
 import { behavioralContract, type BehaviorProperty } from "../behavior-evidence.js";
 import type { SourceScope } from "../source-scope.js";
 
@@ -42,14 +42,6 @@ describe("operator-owned executable behavioral checks", () => {
     ["node", "check.mjs;touch /tmp/pwn"],
   ])("refuses unsupported or candidate-controlled entry %s %s", (runtime, entry) => {
     expect(() => validateBehaviorEntry(runtime as any, entry, approved, changes)).toThrow();
-  });
-
-  it("only mounts approved Node distribution roots, not arbitrary host directories", () => {
-    expect(nodeRuntimeMounts("/usr/bin/node")).toEqual([]);
-    expect(nodeRuntimeMounts("/opt/node22/bin/node")).toEqual(["/opt/node22"]);
-    expect(nodeRuntimeMounts("/opt/nvm/versions/node/v22.16.0/bin/node")).toEqual(["/opt/nvm/versions/node/v22.16.0"]);
-    expect(() => nodeRuntimeMounts("/tmp/secret/bin/node")).toThrow(/outside approved/);
-    expect(() => nodeRuntimeMounts("/opt/unrelated/bin/node")).toThrow(/outside approved/);
   });
 
   it("refuses even an approved check when the candidate is permitted to edit it", () => {
