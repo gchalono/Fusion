@@ -104,9 +104,19 @@ jobs:
           set -eu
           git clone --quiet "$FUSION_REPO" "$FETCH_CO"
           git -C "$FETCH_CO" checkout --quiet --detach "$SHA"
+          # fn-reproduce deliberately ignores global/system git config. Git
+          # LFS clean filters installed globally by the runner must therefore
+          # be pinned into this disposable checkout's local config, otherwise
+          # status under the scrubbed environment misclassifies smudged LFS
+          # screenshots as changes. No tracked content is modified.
+          command -v git-lfs >/dev/null
+          git -C "$FETCH_CO" lfs install --local
           test "$(git -C "$FETCH_CO" rev-parse HEAD)" = "$SHA"
           [ -z "$TREE" ] || test "$(git -C "$FETCH_CO" rev-parse 'HEAD^{tree}')" = "$TREE"
           test -z "$(git -C "$FETCH_CO" status --porcelain)"
+          # This is the exact Git config boundary fn-reproduce uses; preserve
+          # strict clean-tree integrity instead of weakening or skipping it.
+          test -z "$(cd "$FETCH_CO" && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=normal)"
           git -C "$FETCH_CO" rev-parse 'HEAD^{tree}' > "$OUT/tree.txt"
           echo "clean checkout at $SHA"
 
