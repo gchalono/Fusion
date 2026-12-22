@@ -226,7 +226,7 @@ jobs:
       # FNXC:SecurityDisposition 2026-12-22-20:14:
       # MEDIUM/LOW triage is risk-based (group by rule, root cause and production reachability), so the log must carry the grouping.
       # Prints a per-rule count split into test/fixture/doc paths vs production source, then every location for rules in the
-      # priority families (command execution, path/filesystem, SSRF, credentials, code evaluation, deserialization, SQL).
+      # priority families (command execution, path/filesystem, SSRF, credentials, timing-unsafe compares, code evaluation, HTML/redirect sinks, ReDoS, deserialization, SQL).
       # Read-only reporting: it does not filter, suppress or change the uploaded SARIF or the scan outcome.
       - name: Group MEDIUM/LOW results by rule and reachability
         if: always() && hashFiles('threatcrush.sarif') != ''
@@ -235,7 +235,7 @@ jobs:
           import json, re, collections
           results = json.load(open("threatcrush.sarif"))["runs"][0].get("results", [])
           NONPROD = re.compile(r"(^|/)(__tests__|test|tests|fixtures?|__mocks__|e2e|docs|examples?)(/|$)|\.(test|spec)\.[cm]?[jt]sx?$|\.md$|^\.github/|^scripts/")
-          PRIORITY = re.compile(r"exec|shell|command|spawn|path|travers|file|ssrf|request|secret|credential|token|password|eval|function-constructor|deserial|sql|prototype", re.I)
+          PRIORITY = re.compile(r"exec|shell|command|spawn|path|travers|file|ssrf|request|secret|credential|token|password|eval|function-constructor|deserial|sql|prototype|timing|mac|html|redirect|random|redos|code|xpath", re.I)
           def where(r):
               loc = ((r.get("locations") or [{}])[0]).get("physicalLocation", {})
               return loc.get("artifactLocation", {}).get("uri", "?"), loc.get("region", {}).get("startLine", "?")
