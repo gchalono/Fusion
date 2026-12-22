@@ -1,0 +1,10 @@
+{
+  "mode": "build-only",
+  "candidate_sha": "8ae15b24319ee953fe1ab2080bbf3756e17adbbc",
+  "candidate_tree": "f2dcb727857024a2ddd1a06fd42a1d6a1757c9f5",
+  "source_scope_sha256": "597f930b61431da0c9c0fb80b63d2d8ab352f836ae2ef30a228e94f55beea110",
+  "confirm": "",
+  "supersede_run_id": "",
+  "interrupt_after_minutes": 0,
+  "note": "Non-billable build, install-receipt and sandbox-canary validation by Claude-5. The protected environment is not referenced in build-only mode."
+}
