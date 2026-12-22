@@ -38,6 +38,8 @@ export interface UsageTotals {
   outputTokens: number;
   /** Cost: budget-guard pricing when a guard is active, else provider/registry-reported cost. */
   costUsd: number;
+  /** Provider-reported cost only when explicitly supplied; separate from guard accounting. */
+  providerReportedCostUsd?: number;
   modelCalls: number;
   toolCalls: number;
 }
@@ -168,6 +170,8 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       totals.cachedInputTokens += usage.cacheRead ?? 0;
       totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + (usage.cacheWrite ?? 0);
       totals.outputTokens += usage.output ?? 0;
+      if (typeof usage.cost?.total === "number" && Number.isFinite(usage.cost.total) && usage.cost.total >= 0)
+        totals.providerReportedCostUsd = (totals.providerReportedCostUsd ?? 0) + usage.cost.total;
     }
     totals.costUsd += cost;
   };
@@ -468,6 +472,8 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
   const send = controllerTransport(model, budget, (usage, cost) => {
     totals.modelCalls++;
     totals.costUsd += cost;
+    if (typeof usage?.costUsd === "number" && Number.isFinite(usage.costUsd) && usage.costUsd >= 0)
+      totals.providerReportedCostUsd = (totals.providerReportedCostUsd ?? 0) + usage.costUsd;
     totals.inputTokens += (usage?.input ?? 0) + (usage?.cacheRead ?? 0);
     totals.cachedInputTokens += usage?.cacheRead ?? 0;
     totals.outputTokens += usage?.output ?? 0;
