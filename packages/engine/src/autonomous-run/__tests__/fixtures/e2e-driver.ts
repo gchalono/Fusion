@@ -650,6 +650,16 @@ const scenarios: Record<string, Scenario> = {
   },
 };
 
+/** True when `pid` is a descendant of this driver process (walks /proc PPid links). */
+function descendsFromDriver(pid: number): boolean {
+  for (let current = pid, hops = 0; current > 1 && hops < 64; hops++) {
+    const ppid = Number(/^PPid:\s+(\d+)$/m.exec(readFileSync(`/proc/${current}/status`, "utf8"))?.[1] ?? 0);
+    if (ppid === process.pid) return true;
+    current = ppid;
+  }
+  return false;
+}
+
 const selected = scenarios[scenario];
 if (!selected) throw new Error(`unknown scenario ${scenario}`);
 const remote = makeRemote(selected.seed);
@@ -683,8 +693,13 @@ const server = await startFakeOpenAIServer((request) => {
       try {
         const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
         if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
-        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string };
-        return config.appDir?.startsWith(scratch) ? [{ pid: Number(name), bridge: config.bridge }] : [];
+        const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string; start?: unknown };
+        /*
+        FNXC:AutonomousRunBrowser 2026-12-22-09:58:
+        The app snapshot lives under the pipeline's own temporary probe root (tmpdir()/fusion-review-*), never under this driver's scratch dir, so a scratch-prefix match never found a relay (qualified-host run at 44dbfe56c, 3/3).
+        Select this run's app relay as a process descending from this driver that serves an app (start command set), which stays exact when other suites run browser sessions concurrently.
+        */
+        return config.appDir && config.start && descendsFromDriver(Number(name)) ? [{ pid: Number(name), bridge: config.bridge }] : [];
       } catch { return []; }
     });
     if (!appRelays.length) throw new Error("adversarial fixture did not find its app relay");
