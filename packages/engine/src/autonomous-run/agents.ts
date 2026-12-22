@@ -511,13 +511,14 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
             signal.throwIfAborted();
             if (++toolCalls > options.maxToolCallsPerTurn) throw new Error("tool call limit exceeded");
             const input = JSON.parse(call.function.arguments) as { command?: unknown };
-            if (typeof input.command !== "string" || !input.command.trim()) throw new Error("invalid worker command");
+            if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 || typeof input.command !== "string" || !input.command.trim()) throw new Error("invalid worker command");
             totals.toolCalls++;
             options.onEvent?.({ role, type: "tool", detail: "worker" });
             const result = await runSandboxed(sandbox, input.command, {
               cwd, writable: [cwd], readOnlyWorkspace: !writable,
               readOnly: [...(venv ? [venv] : []), ...(options.readOnly?.() ?? [])], venv,
             }, { timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())) });
+            signal.throwIfAborted();
             history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
               exit: result.exitCode, timedOut: result.timedOut, output: result.output,
             }) });
