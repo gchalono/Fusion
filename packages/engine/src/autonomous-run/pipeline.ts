@@ -1841,7 +1841,6 @@ class AutonomousRun {
     const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);
     let browser: Awaited<ReturnType<typeof runBrowserReview>> | undefined;
     let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
-    let outcome: ReviewVerdict | undefined;
     // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
     try {
       browser = probeRoot && probeDir && browserActive
@@ -1867,7 +1866,7 @@ class AutonomousRun {
             verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
           }
         }
-        return outcome = verdict;
+        return verdict;
       }
       // Missing citations go back to the same reviewer once; the coder cannot act on them.
       const missing = browser.missingEvidence(verdict);
@@ -1890,7 +1889,7 @@ class AutonomousRun {
       (this.state.browserReviews ??= []).push(record);
       if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
       // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
-      return outcome = record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
+      return record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
     } finally {
       /*
       FNXC:AutonomousRunBrowser 2026-12-22-03:44:
