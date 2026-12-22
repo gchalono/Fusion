@@ -3,7 +3,7 @@
 name: Installed CLI development proof
 on:
   pull_request:
-    branches: [codex/s04-s05-runtime-bridge]
+    branches: [codex/s04-s05-runtime-bridge, codex/installed-cli-development-proof]
 permissions:
   contents: read
 concurrency:
