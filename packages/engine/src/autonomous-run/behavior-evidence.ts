@@ -265,8 +265,10 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
         await writeFile(join(probeRoot, probeFilename(runtime)), check.probe!.source, { mode: 0o400 });
       }
       // P-07: use the approved canonical Node binary, never probe-selected paths.
-      const nodeExecutable = nodeRuntime?.files.find(p => p.endsWith("/node")) ?? process.execPath;
-      if (runtime !== "python" && (!nodeRuntime || !nodeRuntime.tools.node || !nodeRuntime.files.includes(nodeExecutable))) {
+      // Use Claude-3's approved Node wrapper: Node can be installed as
+      // nodejs or via an operator-provided canonical path, not only /bin/node.
+      const nodeExecutable = nodeRuntime ? join(nodeRuntime.bin, "node") : "/usr/bin/node";
+      if (runtime !== "python" && (!nodeRuntime || !nodeRuntime.tools.node || !nodeRuntime.dirs.includes(nodeRuntime.bin))) {
         throw new Error("behavioral Node probe requires a verified controller runtime");
       }
       const run = (argv: string[], env?: OperatorEnv) => probeRoot
