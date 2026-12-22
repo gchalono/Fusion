@@ -49,6 +49,7 @@
     "attempt": 1,
     "repo": "https://github.com/EXAMPLE/PUBLIC-REPO.git",
     "baseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "task": "Handle empty input without changing valid records.",
     "verifyCommand": "python3 -m unittest discover -v",
     "evaluator": "independent",
     "evidenceLog": "logs/parser-fusion-independent.txt",
