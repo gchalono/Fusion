@@ -291,6 +291,7 @@ jobs:
           bash .github/scripts/host-b-verify.sh 2>&1 | tee "$OUT/job.log"
           cat "$OUT/host-b-receipt.json"
           cat "$OUT/host-b-tgz.sha256"
+          cat "$OUT/network-audit.txt"
           {
             echo '### Host B — independent offline installed CLI'
             echo 'Host A and Host B are different GitHub-hosted runner VMs.'
@@ -306,6 +307,7 @@ jobs:
           path: |
             ${{ runner.temp }}/host-b-receipt/host-b-receipt.json
             ${{ runner.temp }}/host-b-receipt/host-b-tgz.sha256
+            ${{ runner.temp }}/host-b-receipt/network-audit.txt
             ${{ runner.temp }}/host-b-receipt/SHA256SUMS
             ${{ runner.temp }}/host-b-receipt/fn-help.txt
           retention-days: ${{ inputs.purpose == 'official' && 30 || 2 }}
