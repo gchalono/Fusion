@@ -74,6 +74,18 @@ describe("execution metrics (numeric-only, offline)", () => {
     expect(missing.cost?.runtimeReportedVersusCommittedUsd).toBeNull();
   });
 
+  it("redacts malformed legacy stage and outcome strings", () => {
+    const metric = executionMetrics({
+      outcome: "PROTECTED OUTCOME SECRET",
+      usage: { planner: blank(), coder: blank(), reviewer: blank() },
+      turns: [{ ...blank(), role: "planner", stage: "PROTECTED STAGE SECRET", wallMs: 20, error: false }],
+      verifications: [], reviews: [],
+    });
+    expect(metric.outcome).toBe("in_progress");
+    expect(metric.perStageAndRole[0].stage).toBe("unknown");
+    expect(JSON.stringify(metric)).not.toContain("PROTECTED");
+  });
+
   it("does not serialize task text, evidence, provider prompts or tool output", () => {
     const state = { outcome: "failed", usage: { planner: blank(), coder: blank(), reviewer: blank() },
       verifications: [], reviews: [], task: "PROTECTED TASK TEXT", hiddenFixture: { key: "SECRET" } };
