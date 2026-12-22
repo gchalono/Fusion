@@ -10,8 +10,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, lstat, mkdir, open, readdir, readFile, rmdir, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 
 export const WORKER_CGROUP_NAME = "fusion-workers";
@@ -25,7 +25,7 @@ export interface WorkerLimits {
 }
 
 /** Defaults for one sandboxed command: 2 GiB, 256 processes, 2 CPUs. */
-export const WORKER_LIMITS: WorkerLimits = { memoryBytes: 2 * 1024 * 1024 * 1024, pids: 256, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 };
+export const WORKER_LIMITS: WorkerLimits = Object.freeze({ memoryBytes: 2 * 1024 * 1024 * 1024, pids: 256, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 });
 
 export interface CgroupDelegation {
   version: 1 | 2;
@@ -58,58 +58,103 @@ export async function findDelegation(cgroupRoot = "/sys/fs/cgroup"): Promise<Cgr
   return { version: 1, roots };
 }
 
-async function writeChecked(file: string, value: string, expected = value): Promise<void> {
-  await writeFile(file, value);
+// FNXC:AutonomousRunSandbox 2026-12-22-01:41: never synthesize a missing kernel interface.
+// cgroup.kill is write-only. Opening it O_RDWR fails for a delegated unprivileged controller.
+async function writeControl(file: string, value: string): Promise<void> {
+  const fd = await open(file, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const { bytesWritten } = await fd.write(value);
+    if (bytesWritten !== Buffer.byteLength(value)) throw new AdmissionError("short cgroup write to " + file);
+  } finally {
+    await fd.close();
+  }
+}
+
+async function writeChecked(file: string, value: string): Promise<void> {
+  await writeControl(file, value);
+  const expected = value;
   const actual = (await readFile(file, "utf8")).trim();
   if (actual !== expected) throw new Error(`worker cgroup limit not applied: ${file} reads ${actual}, expected ${expected}`);
 }
 
+// FNXC:AutonomousRunSandbox 2026-12-22-01:33: Failed enumeration is not evidence that a cgroup is empty.
 async function members(dir: string): Promise<number[]> {
-  const text = await readFile(join(dir, "cgroup.procs"), "utf8").catch(() => "");
-  return text.split("\n").filter(Boolean).map(Number);
+  const text = await readFile(join(dir, "cgroup.procs"), "utf8");
+  return text.split("\n").filter(Boolean).map(line => {
+    const pid = Number(line);
+    if (!/^[1-9][0-9]*$/.test(line) || !Number.isSafeInteger(pid) || pid <= 1 || pid > 2147483647 || pid === process.pid) {
+      throw new AdmissionError("unsafe cgroup membership in " + dir);
+    }
+    return pid;
+  });
+}
+
+async function removeGroup(dir: string, version: 1 | 2): Promise<void> {
+  const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!info) return;
+  if (!info.isDirectory()) throw new AdmissionError("unsafe cgroup directory " + dir);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await removeGroup(join(dir, entry.name), version);
+  }
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const pids = await members(dir);
+    if (!pids.length) {
+      await rmdir(dir);
+      return;
+    }
+    if (version === 2) {
+      // Kill the group in-kernel, avoiding per-PID races. Refuse reuse on unsupported kernels.
+      await writeControl(join(dir, "cgroup.kill"), "1");
+    } else {
+      for (const pid of pids) {
+        if (!(await members(dir)).includes(pid)) continue;
+        try { process.kill(pid, "SIGKILL"); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    }
+    await new Promise(r => setTimeout(r, 20));
+  }
+  throw new AdmissionError("worker cgroup cleanup timed out for " + dir);
+}
+
+async function disposeGroups(dirs: string[], version: 1 | 2): Promise<void> {
+  const failures: unknown[] = [];
+  for (const dir of [...dirs].reverse()) {
+    try { await removeGroup(dir, version); } catch (error) { failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, "worker cgroup cleanup failed: " + failures.map(String).join(", "));
 }
 
 /** Creates one limited group for one command, inside the current run's group when the caller runs within one (see admitRun). */
 export async function createWorkerGroup(delegation: CgroupDelegation, limits: WorkerLimits = WORKER_LIMITS): Promise<WorkerGroup> {
-  return createGroup(runScope.getStore()?.delegation ?? delegation, `w-${process.pid}-${randomBytes(6).toString("hex")}`, limits);
+  const scope = runScope.getStore();
+  if (scope?.closed) throw new AdmissionError("run no longer accepts commands");
+  return createGroup(scope?.delegation ?? delegation, `w-${process.pid}-${randomBytes(6).toString("hex")}`, limits);
 }
 
 async function createGroup(delegation: CgroupDelegation, name: string, limits: WorkerLimits, nested = false): Promise<WorkerGroup> {
   const dirs: string[] = [];
-  const dispose = async () => {
-    // Child groups first (a run group's per-command groups), so every directory can be removed.
-    for (const dir of dirs) await removeSubgroups(dir);
-    const unifiedKill = delegation.version === 2 ? join(dirs[0] ?? "", "cgroup.kill") : undefined;
-    for (let attempt = 0; attempt < 50; attempt++) {
-      let alive = 0;
-      if (unifiedKill && dirs.length) await writeFile(unifiedKill, "1").catch(() => {});
-      for (const dir of dirs) {
-        for (const pid of await members(dir)) {
-          alive++;
-          try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-        }
-      }
-      if (!alive) break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    const errors: string[] = [];
-    for (const dir of [...dirs].reverse()) {
-      if ((await members(dir)).length) errors.push(`${dir} still has members`);
-      await rmdir(dir).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") errors.push(`${dir}: ${error.message}`); });
-    }
-    if (errors.length) throw new Error(`worker cgroup cleanup failed: ${errors.join("; ")}`);
-  };
+  const dispose = () => disposeGroups(dirs, delegation.version);
   try {
     if ("unified" in delegation.roots) {
       const dir = join(delegation.roots.unified, name);
       await mkdir(dir);
       dirs.push(dir);
       await writeChecked(join(dir, "memory.max"), String(limits.memoryBytes));
-      await writeFile(join(dir, "memory.swap.max"), "0").catch(() => {});
+      await writeChecked(join(dir, "memory.swap.max"), "0");
       await writeChecked(join(dir, "pids.max"), String(limits.pids));
       await writeChecked(join(dir, "cpu.max"), `${limits.cpuQuotaUs} ${limits.cpuPeriodUs}`);
       // A run group hands memory, pids and cpu down to its per-command groups.
-      if (nested) await writeChecked(join(dir, "cgroup.subtree_control"), "+memory +pids +cpu", "cpu memory pids");
+      if (nested) {
+        const control = join(dir, "cgroup.subtree_control");
+        await writeControl(control, "+memory +pids +cpu");
+        const enabled = (await readFile(control, "utf8")).trim().split(/\s+/);
+        if (!["memory", "pids", "cpu"].every(c => enabled.includes(c))) throw new AdmissionError("missing nested cgroup controller");
+      }
     } else {
       const { memory, pids, cpu } = delegation.roots;
       for (const root of [memory, pids, cpu]) {
@@ -119,7 +164,7 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
       }
       const [m, p, c] = dirs as [string, string, string];
       // v1 memory limits bind children only in hierarchical mode (always on since Linux 5.x; refuse if a kernel reports otherwise).
-      if (nested && (await readFile(join(m, "memory.use_hierarchy"), "utf8").catch(() => "1")).trim() !== "1") throw new Error("cgroup v1 memory controller is not hierarchical; a run limit would not bind its commands");
+      if (nested && (await readFile(join(m, "memory.use_hierarchy"), "utf8")).trim() !== "1") throw new Error("cgroup v1 memory controller is not hierarchical; a run limit would not bind its commands");
       await writeChecked(join(m, "memory.limit_in_bytes"), String(limits.memoryBytes));
       // With swap accounting, memory+swap gets the same bound so swapping cannot extend it.
       if (await stat(join(m, "memory.memsw.limit_in_bytes")).catch(() => undefined)) await writeChecked(join(m, "memory.memsw.limit_in_bytes"), String(limits.memoryBytes));
@@ -128,7 +173,7 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
       await writeChecked(join(c, "cpu.cfs_quota_us"), String(limits.cpuQuotaUs));
     }
   } catch (error) {
-    await dispose().catch(() => {});
+    await dispose();
     throw error;
   }
   return {
@@ -146,12 +191,12 @@ async function createGroup(delegation: CgroupDelegation, name: string, limits: W
  * Admission is host-wide: at most MAX_CONCURRENT_RUNS run groups exist at once, counted under an exclusive lock; a run group whose controller process is gone is reclaimed (members killed, groups removed) before counting.
  * A run waits for a slot up to ADMISSION_WAIT_MS and then fails closed. The run group is emptied and removed when the run ends.
  */
-export const RUN_LIMITS: WorkerLimits = { memoryBytes: 3 * 1024 * 1024 * 1024, pids: 512, cpuQuotaUs: 400_000, cpuPeriodUs: 100_000 };
+export const RUN_LIMITS: WorkerLimits = Object.freeze({ memoryBytes: 3 * 1024 * 1024 * 1024, pids: 512, cpuQuotaUs: 400_000, cpuPeriodUs: 100_000 });
 export const MAX_CONCURRENT_RUNS = 4;
 export const ADMISSION_WAIT_MS = 10 * 60_000;
-const LOCK_STALE_MS = 60_000;
 
-const runScope = new AsyncLocalStorage<{ delegation?: CgroupDelegation }>();
+
+const runScope = new AsyncLocalStorage<{ delegation?: CgroupDelegation; closed?: boolean }>();
 
 /** Runs `fn` in a scope whose sandboxed commands nest inside the run group bound later with bindRunGroup. */
 export function withRunScope<T>(fn: () => Promise<T>): Promise<T> {
@@ -162,7 +207,17 @@ export function withRunScope<T>(fn: () => Promise<T>): Promise<T> {
 export function bindRunGroup(run: RunGroup): void {
   const scope = runScope.getStore();
   if (!scope) throw new Error("bindRunGroup called outside a run scope");
+  if (scope.closed || scope.delegation) throw new AdmissionError("run already admitted");
   scope.delegation = run.delegation;
+}
+
+// FNXC:AutonomousRunSandbox 2026-12-22-01:42: seal the scope before asynchronous cleanup.
+// Late callbacks must never fall back to placing a command directly under the host delegation.
+export async function retireRunGroup(run: RunGroup): Promise<void> {
+  const scope = runScope.getStore();
+  if (!scope || scope.delegation !== run.delegation) throw new AdmissionError("wrong run group");
+  scope.closed = true;
+  await run.dispose();
 }
 
 export interface RunGroup {
@@ -176,36 +231,75 @@ export class AdmissionError extends Error {}
 
 const groupDirs = (d: CgroupDelegation) => ("unified" in d.roots ? [d.roots.unified] : [d.roots.memory, d.roots.pids, d.roots.cpu]);
 
-async function removeSubgroups(dir: string): Promise<void> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const child = join(dir, entry.name);
-    await removeSubgroups(child);
-    for (let attempt = 0; attempt < 50 && (await members(child)).length; attempt++) {
-      for (const pid of await members(child)) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await rmdir(child).catch(() => {});
+const alive = (pid: number) => {
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 2147483647) throw new AdmissionError("invalid admission owner");
+  try { process.kill(pid, 0); return true; } catch (error) {
+    // Only ESRCH proves death. EPERM, PID reuse and ambiguous owners consume capacity.
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
+    throw error;
+  }
+};
+
+// FNXC:AutonomousRunSandbox 2026-12-22-01:33: flock locks the shared open file description.
+// The controller holds the directory FD across the callback. A crash releases it without age-based theft.
+async function acquireDirectoryLock(root: string, wait: boolean) {
+  const handle = await open(root, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  try {
+    const locked = await new Promise<boolean>((resolve, reject) => {
+      const mode = wait ? ["--timeout", "20"] : ["--nonblock"];
+      const child = spawn("/usr/bin/flock", ["--exclusive", "--conflict-exit-code", "75", ...mode, "3"], {
+        cwd: "/", env: {}, stdio: ["ignore", "ignore", "ignore", handle.fd],
+      });
+      child.once("error", reject);
+      child.once("exit", code => {
+        if (code === 0) resolve(true);
+        else if (code === 75) resolve(false);
+        else reject(new AdmissionError("cannot lock cgroup directory " + root));
+      });
+    });
+    if (locked) return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+  await handle.close();
+  return undefined;
+}
+
+export async function withAdmissionLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  const handle = await acquireDirectoryLock(root, true);
+  if (!handle) throw new AdmissionError("cannot acquire delegation admission lock");
+  try {
+    return await fn();
+  } finally {
+    await handle.close();
   }
 }
 
-const alive = (pid: number) => {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-};
-
-async function withAdmissionLock<T>(lockDir: string, fn: () => Promise<T>): Promise<T> {
-  const lock = join(lockDir, `fusion-run-admission-${process.getuid?.() ?? "u"}.lock`);
-  for (let attempt = 0; ; attempt++) {
-    try { await mkdir(lock, { mode: 0o700 }); break; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
-      if (age > LOCK_STALE_MS) await rm(lock, { recursive: true, force: true });
-      else if (attempt > 2000) throw new AdmissionError("run admission lock is held");
-      else await new Promise((r) => setTimeout(r, 10));
+// FNXC:AutonomousRunSandbox 2026-12-22-01:45: a controller outside our PID namespace
+// can look dead. Require an uncontested run lock as well as ESRCH before reclaiming.
+async function reclaimOrCountLive(delegation: CgroupDelegation, name: string): Promise<boolean> {
+  if (alive(Number(name.split("-")[1]))) return true;
+  const dirs = groupDirs(delegation).map(root => join(root, name));
+  for (const path of dirs) {
+    let lock;
+    try {
+      lock = await acquireDirectoryLock(path, false);
+    } catch (error) {
+      // A v1 crash during creation or disposal may leave only some controllers.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (!lock) return true;
+    try {
+      await disposeGroups(dirs, delegation.version);
+      return false;
+    } finally {
+      await lock.close();
     }
   }
-  try { return await fn(); } finally { await rm(lock, { recursive: true, force: true }); }
+  return false;
 }
 
 /**
@@ -213,26 +307,29 @@ async function withAdmissionLock<T>(lockDir: string, fn: () => Promise<T>): Prom
  * `onWait` is called once if the run has to wait.
  */
 export async function admitRun(delegation: CgroupDelegation, options: { limits?: WorkerLimits; maxRuns?: number; waitMs?: number; lockDir?: string; onWait?: (live: number) => void } = {}): Promise<RunGroup> {
-  const limits = options.limits ?? RUN_LIMITS;
+  // Snapshot before waiting. Overrides are for smaller tests and cannot expand the host envelope.
+  const limits = { ...(options.limits ?? RUN_LIMITS) };
+  if (![limits.memoryBytes, limits.pids, limits.cpuQuotaUs, limits.cpuPeriodUs].every(n => Number.isSafeInteger(n) && n > 0)
+    || limits.pids > RUN_LIMITS.pids || limits.memoryBytes > RUN_LIMITS.memoryBytes
+    || BigInt(limits.cpuQuotaUs) * BigInt(RUN_LIMITS.cpuPeriodUs) > BigInt(RUN_LIMITS.cpuQuotaUs) * BigInt(limits.cpuPeriodUs)) {
+    throw new AdmissionError("invalid aggregate worker limits");
+  }
   const maxRuns = options.maxRuns ?? MAX_CONCURRENT_RUNS;
+  if (!Number.isSafeInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_CONCURRENT_RUNS) throw new AdmissionError("invalid run capacity");
   const deadline = Date.now() + (options.waitMs ?? ADMISSION_WAIT_MS);
   let waited = false;
   for (;;) {
-    const admitted = await withAdmissionLock(options.lockDir ?? tmpdir(), async () => {
+    const admitted = await withAdmissionLock(groupDirs(delegation)[0]!, async () => {
       const names = new Set<string>();
       for (const root of groupDirs(delegation)) {
-        for (const name of await readdir(root).catch(() => [] as string[])) if (/^r-\d+-[0-9a-f]{12}$/.test(name)) names.add(name);
-      }
-      let live = 0;
-      for (const name of names) {
-        if (alive(Number(name.split("-")[1]))) { live++; continue; }
-        for (const root of groupDirs(delegation)) {
-          const dir = join(root, name);
-          await removeSubgroups(dir);
-          for (const pid of await members(dir)) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
-          await rmdir(dir).catch(() => {});
+        for (const name of await readdir(root)) {
+          if (!name.startsWith("r-")) continue;
+          if (!/^r-[1-9][0-9]*-[0-9a-f]{12}$/.test(name)) throw new AdmissionError("malformed run group");
+          names.add(name);
         }
       }
+      let live = 0;
+      for (const name of names) if (await reclaimOrCountLive(delegation, name)) live++;
       if (live >= maxRuns) return live;
       const name = `r-${process.pid}-${randomBytes(6).toString("hex")}`;
       const group = await createGroup(delegation, name, limits, true);
@@ -240,7 +337,20 @@ export async function admitRun(delegation: CgroupDelegation, options: { limits?:
       const nested: CgroupDelegation = delegation.version === 2
         ? { version: 2, roots: { unified: dirs[0]! } }
         : { version: 1, roots: { memory: dirs[0]!, pids: dirs[1]!, cpu: dirs[2]! } };
-      return { delegation: nested, dirs, dispose: group.dispose } satisfies RunGroup;
+      try {
+        const lease = await acquireDirectoryLock(dirs[0]!, false);
+        if (!lease) throw new AdmissionError("cannot retain run directory lock");
+        return {
+          delegation: nested,
+          dirs,
+          async dispose() {
+            try { await group.dispose(); } finally { await lease.close(); }
+          },
+        } satisfies RunGroup;
+      } catch (error) {
+        await group.dispose();
+        throw error;
+      }
     });
     if (typeof admitted !== "number") return admitted;
     if (Date.now() >= deadline) throw new AdmissionError(`refusing to start: ${admitted} Fusion runs already hold worker capacity on this host (limit ${maxRuns})`);
