@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, mkdir, open, opendir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { nodeRuntimeMounts } from "./behavior-runtime.js";
 import { createPythonEnv } from "./python-env.js";
 import { commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
 import { snapshotBase, treeMatchesBase } from "./workspace.js";
@@ -135,7 +136,7 @@ export function operatorEnvironments(options: OperatorEnvOptions): OperatorEnvir
         ? `export PATH=${JSON.stringify(venv + "/bin:" + nodeBinDir + ":/usr/bin:/bin")}; ${options.installCommand}`
         : options.installCommand;
       const result = await runSandboxed(sandbox, install,
-        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, ...(options.nodeRuntime ? { readOnly: [nodeBinDir] } : {}) },
+        { cwd: checkout, writable: [checkout, venv], venv, hide: options.hide, ...(options.nodeRuntime ? { readOnly: nodeRuntimeMounts(process.execPath) } : {}) },
         { timeoutMs: options.timeoutMs(), maxOutputChars: 4000, env: sandboxEnv({ ...options.env, VIRTUAL_ENV: venv }, "/tmp") });
       if (result.timedOut) throw new OperatorEnvError(`dependency environment install timed out: ${options.installCommand}`);
       if (result.exitCode !== 0) throw new OperatorEnvError(`dependency environment install exited ${result.exitCode ?? "abnormally"}: ${result.output.slice(-400)}`);
