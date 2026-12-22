@@ -279,6 +279,22 @@ describe.skipIf(!hypothesisPython)("parse benchmark (Assignment 4b)", () => {
   }, 120_000);
 
   /*
+  FNXC:AutonomousRunDifferential 2026-12-22-06:11:
+  Follow-up to the release fix: discovery by fuzzing alone, with no explicit known cases, now rests on the spec's fmt-to-text relation rather than a coincidence of independent draws.
+  Under independent generation this was seed- and version-dependent (0 differing inputs in 1500 at seed 0 under Hypothesis 6.122.3); mandatory detection still lives in the explicit-example tests above.
+  */
+  it("discovers the all-fill trade-off by relational fuzzing alone, and finds nothing outside the two authorized exceptions", async () => {
+    const strict = await run("upstream-7418f8d", { examples: [] });
+    expect(strict.passed).toBe(false);
+    expect(strict.fuzz!.counterexample!.candidate.value).toBe("None");
+    const permitted = await run("upstream-7418f8d", { examples: [], permitted: tradeoffs });
+    expect(permitted.passed).toBe(true);
+    expect(permitted.fuzz!.examples).toBe(baseSpec.maxExamples);
+    expect(permitted.permittedHits!["all-fill-field"]).toBeGreaterThan(0);
+    expect(permitted.permittedHits!["all-fill-resplit"]).toBeGreaterThan(0);
+  }, 300_000);
+
+  /*
   FNXC:AutonomousRunDifferential 2026-12-22-06:05:
   Randomized exploration is preserved but no longer carries the mandatory detection claim: the strict verdict is guaranteed by the explicit known cases, while the full 1500-example fuzz still runs in both runs and must find no difference outside the two authorized exceptions.
   */

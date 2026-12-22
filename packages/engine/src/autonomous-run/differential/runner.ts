@@ -47,6 +47,11 @@ export interface DifferentialSpec {
   /** Exception equivalence, after CrossHair: "type" (default), "type_and_message" or "any". */
   exceptions?: "type" | "type_and_message" | "any";
   permitted?: PermittedChange[];
+  /**
+   * Relational generation mixed with independent exploration: each entry re-derives the named inputs from the other inputs' independent draws.
+   * Values are Python expressions returning a Hypothesis strategy, with `st`, `re` and the non-derived input names in scope.
+   */
+  relations?: Array<{ derive: Record<string, string> }>;
 }
 
 export interface DifferentialOutcome {
@@ -126,6 +131,23 @@ export function normalizeDifferentialSpec(raw: unknown): DifferentialSpec {
     if (ids.has(r.id)) throw new Error(`permitted id "${r.id}" is duplicated`);
     ids.add(r.id);
   }
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-22-05:39:
+  Assignment 4b's all-fill difference needs a text whose field values are made only of the format's fill character, so text must depend on fmt.
+  Independent per-input generators reach that only by coincidence (measured: zero differing inputs in 1500 at seed 0 under Hypothesis 6.122.3), so detection depended on version and seed.
+  Relations derive some inputs from the others' draws and are mixed with, never replace, independent exploration; known regressions belong in explicit "examples", not here.
+  */
+  const relations = spec.relations ?? [];
+  if (!Array.isArray(relations)) throw new Error("\"relations\" must be an array");
+  for (const [i, relation] of relations.entries()) {
+    const derive = (relation as Record<string, unknown>)?.derive as Record<string, unknown> | undefined;
+    if (!derive || typeof derive !== "object" || Array.isArray(derive) || Object.keys(derive).length === 0) throw new Error(`relations[${i}] needs a non-empty "derive" object mapping input names to strategy expressions`);
+    for (const [name, expr] of Object.entries(derive)) {
+      if (!(name in inputs)) throw new Error(`relations[${i}].derive.${name}: not a declared input`);
+      if (typeof expr !== "string" || !expr.trim()) throw new Error(`relations[${i}].derive.${name}: expected a Python strategy expression`);
+    }
+    if (Object.keys(derive).length === Object.keys(inputs).length) throw new Error(`relations[${i}] must leave at least one input independently generated`);
+  }
   const setup = typeof spec.setup === "string" ? spec.setup : "";
   // importCheck is mandatory: without it an editable install of the workspace can make BOTH workers import the candidate.
   const importCheck = typeof spec.importCheck === "string" && spec.importCheck.trim() ? spec.importCheck.trim() : setup.match(/^\s*(?:import|from)\s+([A-Za-z_][\w.]*)/m)?.[1];
@@ -146,6 +168,7 @@ export function normalizeDifferentialSpec(raw: unknown): DifferentialSpec {
     timeoutMs: clampInt(spec.timeoutMs, 2000, 50, 120_000),
     exceptions: exceptions as DifferentialSpec["exceptions"],
     permitted: permitted as PermittedChange[],
+    relations: relations.length ? (relations as DifferentialSpec["relations"]) : undefined,
   };
 }
 

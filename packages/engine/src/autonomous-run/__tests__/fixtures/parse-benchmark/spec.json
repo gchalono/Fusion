@@ -91,5 +91,12 @@
       "reason": "The bug: non-matching input with long padding hung; it must now return None quickly.",
       "when": "base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None'"
     }
+  ],
+  "relations": [
+    {
+      "derive": {
+        "text": "st.tuples(*[(st.from_regex(r'[0-9]{1,3}', fullmatch=True) if p.endswith('d}') else st.one_of(st.text(alphabet=' ax|wbc,-1', min_size=1, max_size=4), st.text(alphabet=(p[2] if len(p) > 4 and p[3] in '<>^' else ' '), min_size=1, max_size=3))) if p.startswith('{') else st.just(p) for p in re.split(r'(\\{[^}]*\\})', fmt) if p]).map(''.join)"
+      }
+    }
   ]
 }

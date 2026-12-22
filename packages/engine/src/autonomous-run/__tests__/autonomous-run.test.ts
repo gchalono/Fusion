@@ -258,6 +258,17 @@ describe("differential spec validation", () => {
     expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], permitted: [{ id: "a", when: "True" }] })).toThrow(/permitted\[0\]/);
     expect(() => normalizeDifferentialSpec({ call: "f(x)", examples: [{ x: 1 }], language: "ruby" })).toThrow(/not supported/);
   });
+
+  it("keeps relations that derive inputs from other inputs, and rejects ones the driver could not mix with independent exploration", () => {
+    const base = { setup: "import m", call: "m.f(fmt, text)", inputs: { fmt: { sampledFrom: ["{}"] }, text: { text: {} } } };
+    expect(normalizeDifferentialSpec(base).relations).toBeUndefined();
+    expect(normalizeDifferentialSpec({ ...base, relations: [{ derive: { text: "st.just(fmt)" } }] }).relations).toEqual([{ derive: { text: "st.just(fmt)" } }]);
+    expect(() => normalizeDifferentialSpec({ ...base, relations: {} })).toThrow(/"relations" must be an array/);
+    expect(() => normalizeDifferentialSpec({ ...base, relations: [{ derive: {} }] })).toThrow(/relations\[0\] needs a non-empty "derive"/);
+    expect(() => normalizeDifferentialSpec({ ...base, relations: [{ derive: { other: "st.just(1)" } }] })).toThrow(/derive.other: not a declared input/);
+    expect(() => normalizeDifferentialSpec({ ...base, relations: [{ derive: { text: 1 } }] })).toThrow(/derive.text: expected a Python strategy expression/);
+    expect(() => normalizeDifferentialSpec({ ...base, relations: [{ derive: { fmt: "st.just(text)", text: "st.just(fmt)" } }] })).toThrow(/at least one input independently generated/);
+  });
 });
 
 describe("requirement-conflict escalation (TRADEOFF_REQUIRED)", () => {

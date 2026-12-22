@@ -314,15 +314,20 @@ def _fuzz(spec, comparator):
     if not inputs or max_examples <= 0:
         return {"examples": 0, "counterexample": None}
     from hypothesis import HealthCheck, Phase, given, seed, settings
+    from hypothesis import strategies as st
 
     strategies = {name: build_strategy(node) for name, node in inputs.items()}
     found = {}
+    # Independent exploration stays the first branch; each relation re-derives some inputs from the others (see runner.ts FNXC note).
+    independent = st.fixed_dictionaries(strategies)
+    relations = [_relation(independent, rel["derive"]) for rel in spec.get("relations") or []]
+    combined = st.one_of(independent, *relations) if relations else independent
 
     @seed(int(spec.get("seed", 0)))
     @settings(max_examples=max_examples, database=None, deadline=None, derandomize=False, report_multiple_bugs=False,
               suppress_health_check=list(HealthCheck), phases=[Phase.generate, Phase.shrink], print_blob=False)
-    @given(**strategies)
-    def prop(**generated):
+    @given(combined)
+    def prop(generated):
         difference = comparator.compare(generated)
         if difference:
             found["last"] = difference  # Hypothesis replays the minimal failing example last
@@ -336,6 +341,18 @@ def _fuzz(spec, comparator):
     except Exception as error:  # noqa: BLE001
         return {"examples": comparator.checked - before, "counterexample": found.get("last"), "error": f"{type(error).__name__}: {error}"}
     return {"examples": comparator.checked - before, "maxExamples": max_examples, "counterexample": found.get("last")}
+
+
+def _relation(independent, derive):
+    """Draw every input independently, then replace each derived input with a draw from its strategy expression evaluated over the other inputs."""
+    import re
+    from hypothesis import strategies as st
+
+    def derived(drawn):
+        scope = {"st": st, "re": re, **{k: v for k, v in drawn.items() if k not in derive}}
+        return st.fixed_dictionaries({**{k: st.just(v) for k, v in drawn.items() if k not in derive},
+                                      **{k: eval(expr, dict(scope)) for k, expr in derive.items()}})
+    return independent.flatmap(derived)
 
 
 def _finish(args, report, started):
