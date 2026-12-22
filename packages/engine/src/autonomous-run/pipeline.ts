@@ -648,6 +648,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
       await writeFile(reportPath, renderReport(state));
+      await writeFile(join(runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(state), null, 2)}\n`);
       return { state, reportPath };
     }
   }
