@@ -149,6 +149,19 @@ export function classifyProviderFailure(evidence: ProviderFailureEvidence): Prov
   return { failureClass: "unknown", basis: "none" };
 }
 
+/** True only for known permanent credential or explicitly exhausted quota conditions.
+ * Generic 429/rate-limit and 5xx/network failures are not treated as permanent.
+ */
+export function providerFailureNeedsCorrection(
+  failureClass: ProviderFailureClass | undefined,
+  detail?: string,
+  message?: string,
+): boolean {
+  if (failureClass === "auth") return true;
+  if (failureClass !== "rate_limit") return false;
+  return /\binsufficient_quota\b|\bexceeded your current quota\b/i.test(`${detail ?? ""} ${message ?? ""}`);
+}
+
 /** Classify by message text alone (legacy run states store only the failure message). */
 export function classifyProviderError(message: string): ProviderFailureClass {
   return classifyProviderFailure({ errorMessage: message }).failureClass;

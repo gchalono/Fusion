@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { createRoleAgent, emptyUsage, type RoleAgent } from "../agents.js";
 import { BUDGET_REFUSAL } from "../budget.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
-import { classifyProviderError, classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "../provider-errors.js";
+import { classifyProviderError, classifyProviderFailure, providerFailureNeedsCorrection, REFUSAL_LATCH, type ProviderFailureClassification } from "../provider-errors.js";
 import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
@@ -107,6 +107,22 @@ describe("classifyProviderFailure", () => {
     ["benign stop reason does not mask the message", { stopReason: "error", rawStopReason: "RECITATION", errorMessage: "Provider stopped with: RECITATION" }, { failureClass: "unknown", basis: "none" }],
   ])("%s", (_label, evidence, expected) => {
     expect(classifyProviderFailure(evidence)).toEqual(expected);
+  });
+});
+
+describe("permanent provider failure recovery", () => {
+  it("requires credential correction after 401/invalid API keys, including legacy state", () => {
+    expect(providerFailureNeedsCorrection("auth", "401")).toBe(true);
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "auth", failureReason: "coder model error: 401 invalid_api_key" })).toMatchObject({ resumable: false });
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureReason: "coder model error: No API key found for openai" })).toMatchObject({ resumable: false });
+  });
+
+  it("treats insufficient_quota as permanent but ordinary 429 rate limits as retryable", () => {
+    expect(providerFailureNeedsCorrection("rate_limit", "insufficient_quota")).toBe(true);
+    expect(providerFailureNeedsCorrection("rate_limit", "rate_limit_exceeded", "429 slow down")).toBe(false);
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "rate_limit", failureEvidence: { basis: "error_code", detail: "insufficient_quota" }, failureReason: "coder model error: 429" })).toMatchObject({ resumable: false });
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "rate_limit", failureEvidence: { basis: "http_status", detail: "429" }, failureReason: "coder model error: 429 too many requests" })).toMatchObject({ resumable: true });
+    expect(resumeDisposition({ phase: "coding", outcome: "failed", failureRecoverable: true, failureClass: "network", failureReason: "coder model error: 503" })).toMatchObject({ resumable: true });
   });
 });
 

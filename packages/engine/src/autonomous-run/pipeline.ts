@@ -39,7 +39,7 @@ import { usageProgress } from "./progress.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
-import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
+import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
@@ -409,7 +409,7 @@ export class ResumeRefusedError extends Error {}
  * success, unapproved and blocked are terminal: resuming an unapproved run would grant review rounds beyond the limit. tradeoff_required resumes only with an operator decision (handled by the caller).
  * budget_exhausted resumes only once the operator raises the run's cap or ledger ceiling, because prior spend counts against it.
  */
-export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass">>): { resumable: boolean; reason: string } {
+export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass" | "failureEvidence">>): { resumable: boolean; reason: string } {
   switch (state.outcome) {
     case undefined:
       return state.phase === "done" ? { resumable: false, reason: "the run already finished" } : { resumable: true, reason: `interrupted during ${state.phase}` };
@@ -436,6 +436,9 @@ export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "f
     case "budget_exhausted":
       return { resumable: true, reason: "the spending limit was reached; prior spend counts against the run, so raise --max-cost-usd or the ledger ceiling to continue" };
     case "failed":
+      if (providerFailureNeedsCorrection(effectiveFailureClass(state), state.failureEvidence?.detail, state.failureReason)) {
+        return { resumable: false, reason: "provider credentials or the account quota need an explicit operator correction; do not resend the same request with unchanged authorization; retain the workspace and inspect provider billing before starting a new run" };
+      }
       if (effectiveFailureClass(state) === "policy_refusal") return { resumable: false, reason: `the model provider refused the request on policy grounds (${state.failureReason ?? "no detail"}); Fusion does not retry, rephrase or reroute a refused request: review the assignment with the operator and start a new run` };
       return state.failureRecoverable
         ? { resumable: true, reason: `recoverable failure: ${state.failureReason ?? "unknown"}` }
@@ -898,7 +901,7 @@ class AutonomousRun {
     if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
     if (result.error || result.stopReason === "error" || result.stopReason === "aborted") {
       recordEvidence();
-      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", true, failureClass);
+      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", !providerFailureNeedsCorrection(failureClass, failure?.detail, result.error), failureClass);
     }
     return result;
   }
