@@ -625,7 +625,7 @@ There is no fallback: no verified sandbox, no agent-browser binary or no Chromiu
 FNXC:AutonomousRunBrowser 2026-12-22-06:08:
 Release blocker (RC3 adversarial assessment F1-F3): the candidate app shared the browser session (PID namespace, /tmp, loopback), so it could read the relay config, drive agent-browser's daemon or Chromium's DevTools port (--remote-debugging-port=0 listens on loopback) and forge what the reviewer observed; a false approval was demonstrated.
 Each round therefore runs two sandbox sessions, both started by runSandboxed with the existing network: "loopback" option:
-- the app session (role "app") holds only the planner's start command, in its own PID, mount and network namespaces and its own cgroup, with a snapshot of the review copy read-only and only a socket directory and the bridge directory writable;
+- the app session (role "app") holds only the planner's start command, in its own PID, mount and network namespaces and its own cgroup, with a snapshot of the review copy read-only and only a socket directory and the bridge directory writable (P-09: browser-review passes a disposable execution copy writable instead; its verified reference snapshot stays unmounted);
 - the browser session (role "browser") holds the agent-browser daemon and Chromium, with the controller's config, the screenshot directories and nothing of the app.
 The only connectivity is a single-purpose forward: the browser relay listens on one 127.0.0.1 port in the browser namespace and pipes each accepted connection to a filesystem unix socket in the bridge directory (mounted read-only there), where the app relay connects it to the same port on its own loopback.
 Connections are only ever initiated from the browser side; the app side can reach nothing but its own namespace through the socket, and loopback ports and abstract sockets do not cross namespaces.
@@ -954,8 +954,14 @@ export function chromiumMount(chromium: string): string | undefined {
 export interface BrowserSandboxOptions {
   /** Planner frontend; without it the session can only run agent-browser commands. */
   spec?: FrontendSpec;
-  /** Directory the app starts in (a snapshot of the review copy); mounted read-only into the app sandbox only. */
+  /** Directory the app starts in (a snapshot of the review copy); mounted read-only into the app sandbox only, unless `appWritable`. */
   appDir?: string;
+  /**
+   * FNXC:AutonomousRunBrowser 2026-12-22-19:45:
+   * P-09 (FA-3): dev servers write inside their project at startup (Vite node_modules/.vite, Next .next, Svelte .svelte-kit), so a read-only app directory made them exit before answering.
+   * When true, `appDir` is mounted writable in the app sandbox only. Callers pass a disposable execution copy, never the review copy or the verified reference snapshot; the browser sandbox never sees it.
+   */
+  appWritable?: boolean;
   /** How agent-browser is invoked on the host; only its native executable is mounted. Omitted with `withoutBrowser`. */
   agentBrowser?: { command: string; args: string[] };
   withoutBrowser?: boolean;
@@ -1099,7 +1105,7 @@ export async function startBrowserSandbox(options: BrowserSandboxOptions): Promi
   const bridgeSocket = bridge ? join(bridge, "app.sock") : undefined;
   const starts: Array<Promise<RelaySession> | undefined> = [
     options.spec ? startRelaySession(capability, async () => ({ start: options.spec!.start, url: options.spec!.url, appDir: appDir ?? "/tmp", appEnv: appRunEnv, bridge: bridgeSocket }),
-      { writable: bridge ? [bridge] : [], readOnly: appDir ? [appDir] : [], hide }, lifetime, options.runtime) : undefined,
+      { writable: [...(bridge ? [bridge] : []), ...(appDir && options.appWritable ? [appDir] : [])], readOnly: appDir && !options.appWritable ? [appDir] : [], hide }, lifetime, options.runtime) : undefined,
     binary && chromium ? startRelaySession(capability, async (ro) => {
       await writeFile(join(ro, "agent-browser.config.json"), "{}\n");
       await writeFile(join(ro, "fonts.conf"), `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/fusion-home/.cache/fontconfig</cachedir></fontconfig>\n`);

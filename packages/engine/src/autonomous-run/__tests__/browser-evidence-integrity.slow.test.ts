@@ -115,7 +115,7 @@ function appCopy(op: "-" | "+" = "-"): string {
 }
 
 /** One review round with the scripted honest reviewer of the adversarial assessment (exp4): it judges only what the browser shows. */
-async function reviewRound(options: { op?: "-" | "+"; mode?: string; page?: string; plant?: boolean; root?: string; onStarted?: (probeRoot: string, probeDir: string) => unknown; afterObserved?: (probeRoot: string, probeDir: string) => unknown }) {
+async function reviewRound(options: { op?: "-" | "+"; mode?: string; prefix?: string; page?: string; plant?: boolean; root?: string; onStarted?: (probeRoot: string, probeDir: string) => unknown; afterObserved?: (probeRoot: string, probeDir: string) => unknown }) {
   const root = options.root ?? scratch("fn-bei-review-");
   const probeRoot = join(root, "probe");
   const probeDir = join(probeRoot, "work");
@@ -123,7 +123,7 @@ async function reviewRound(options: { op?: "-" | "+"; mode?: string; page?: stri
   mkdirSync(probeRoot);
   cpSync(appCopy(options.op), probeDir, { recursive: true });
   mkdirSync(runDir);
-  const frontend = { spec: { start: startCommand(options.mode), url: `http://127.0.0.1:{port}/${options.page ?? "index.html"}`, criteria: [1] }, criteria: [1, 2], standardCriterion: 2 };
+  const frontend = { spec: { start: `${options.prefix ?? ""}${startCommand(options.mode)}`, url: `http://127.0.0.1:{port}/${options.page ?? "index.html"}`, criteria: [1] }, criteria: [1, 2], standardCriterion: 2 };
   const events: string[] = [];
   const session = await runBrowserReview({ frontend, probeRoot, probeDir, runDir, runId: "bei", round: 1, emit: async (type, message) => { events.push(`${type}: ${message}`); } });
   cleanups.push(() => session.stop().catch(() => {}));
@@ -206,7 +206,8 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
   });
 
   it("2b. the reviewer inbox, screenshot, smoke and wrapper directories are neither visible nor writable from the app", async () => {
-    const round = await reviewRound({ onStarted: (probeRoot, probeDir) => [join(probeDir, ".fusion-browser"), join(probeRoot, "screenshots"), join(probeRoot, "smoke"), join(probeRoot, "bin"), probeDir] });
+    // P-09: app-run, the verified reference snapshot, is never mounted, so the app can neither see nor change it.
+    const round = await reviewRound({ onStarted: (probeRoot, probeDir) => [join(probeDir, ".fusion-browser"), join(probeRoot, "screenshots"), join(probeRoot, "smoke"), join(probeRoot, "bin"), probeDir, join(probeRoot, "app-run")] });
     const paths = round.started as string[];
     const url = round.session.url!;
     const query = new URLSearchParams();
@@ -219,6 +220,25 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
       expect(report.paths[path].write, path).not.toBe("WROTE");
       expect(existsSync(join(path, "planted-by-app.png")), path).toBe(false);
     }
+  });
+
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-22-19:45:
+  P-09 (FA-3): a dev server that writes caches into its own project at startup (Vite node_modules/.vite, Next .next) used to exit on the read-only snapshot.
+  It now runs from a disposable writable execution copy; the review copy and the verified reference snapshot stay unchanged, approval still needs the same evidence, and the copy is removed with the session.
+  */
+  it("2h. an app that writes a cache into its project at startup is reviewed; its writes reach neither the review copy nor the reference snapshot", async () => {
+    const round = await reviewRound({ prefix: "mkdir -p node_modules/.vite .next && echo cache > node_modules/.vite/deps.json && echo build > .next/BUILD_ID && " });
+    expect(round.session.url).toBeDefined();
+    expect(round.claimedApprove).toBe(true);
+    expect(round.verdict.verdict).toBe("approve");
+    expect(round.record.error).toBeUndefined();
+    for (const tree of [round.probeDir, join(round.probeRoot, "app-run")]) {
+      expect(existsSync(join(tree, "node_modules")), tree).toBe(false);
+      expect(existsSync(join(tree, ".next")), tree).toBe(false);
+    }
+    await round.session.stop();
+    expect(existsSync(join(round.probeRoot, "app-exec"))).toBe(false);
   });
 
   it("2c. the correct app is approved; a page that navigates away during the smoke is incomplete; a planted screenshot is not recorded", async () => {
@@ -235,7 +255,7 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
   it("2d. application death after valid reviewer observations rejects cached approval", async () => {
     let killed: Relay | undefined;
     const round = await reviewRound({ op: "-", afterObserved: (probeRoot) => {
-      const sessions = sessionRelays(join(probeRoot, "app-run"));
+      const sessions = sessionRelays(join(probeRoot, "app-exec"));
       killed = sessions.app;
       process.kill(sessions.app.pid, "SIGKILL");
     } });
@@ -249,7 +269,7 @@ describe.skipIf(!ready)(`browser evidence integrity (host: ${host.kind}${host.li
 
   it("2e. forward socket loss after valid observations rejects cached approval and records faults", async () => {
     const round = await reviewRound({ op: "-", afterObserved: (probeRoot) => {
-      const sessions = sessionRelays(join(probeRoot, "app-run"));
+      const sessions = sessionRelays(join(probeRoot, "app-exec"));
       unlinkSync(String(sessions.app.settings.bridge));
     } });
     expect(round.claimedApprove).toBe(true);
