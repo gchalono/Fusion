@@ -19,7 +19,9 @@ export interface RunSummary {
   inputTokens: number;
   outputTokens: number;
   toolCalls: number;
-  repairs: number;
+  failedVerifications: number;
+  /** Only the current loop's actual emitted repair count, when checkpointed. */
+  currentRepairAttempts?: number;
   checks: { passed: number; failed: number };
   reviews: number;
   branch?: string;
@@ -61,7 +63,8 @@ function summary(state: RunState): RunSummary {
     inputTokens: usage.reduce((n, u) => n + counter(u?.inputTokens ?? 0, "input tokens"), 0),
     outputTokens: usage.reduce((n, u) => n + counter(u?.outputTokens ?? 0, "output tokens"), 0),
     toolCalls: usage.reduce((n, u) => n + counter(u?.toolCalls ?? 0, "tool calls"), 0),
-    repairs: verifications.filter((v) => !v.passed).length,
+    failedVerifications: verifications.filter((v) => !v.passed).length,
+    ...(state.cursor?.repairs !== undefined ? { currentRepairAttempts: counter(state.cursor.repairs, "current repair attempts") } : {}),
     checks: { passed: verifications.filter((v) => v.passed).length, failed: verifications.filter((v) => !v.passed).length },
     reviews: (state.reviews ?? []).length,
     ...(state.workspace?.branch ? { branch: safe(state.workspace.branch) } : {}),
@@ -122,7 +125,7 @@ export function formatRunSummary(r: RunSummary): string {
     `  task: ${r.task}`,
     `  repo: ${r.repo}${r.branch ? ` | branch: ${r.branch}` : ""}`,
     `  tokens: ${r.inputTokens} in / ${r.outputTokens} out | tools: ${r.toolCalls} | spent: ${usd(r.spentUsd)} + reserved ${usd(r.reservedUsd)} | remaining run cap: ${budget} (shared ledger may bind)`,
-    `  tests: ${r.checks.passed} passed / ${r.checks.failed} failed | repair-triggering checks: ${r.repairs} | reviews: ${r.reviews}`,
+    `  tests: ${r.checks.passed} passed / ${r.checks.failed} failed | reviews: ${r.reviews}${r.currentRepairAttempts === undefined ? "" : ` | current loop repairs: ${r.currentRepairAttempts}`}`,
     ...(r.prUrl ? [`  PR: ${r.prUrl}`] : []),
     ...(r.failureReason ? [`  failure: ${r.failureReason}`] : []),
   ].join("\n");
