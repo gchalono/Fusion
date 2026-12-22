@@ -18,7 +18,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
-import { isTrivialCommand, ranNoTests } from "./probes.js";
+import { isTrivialCommand, ranNoTests, classifyVerification } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -146,6 +146,10 @@ export interface VerificationRecord {
   outputTail: string;
   /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
   noTests?: boolean;
+  /** Controller classification; optional for legacy checkpoints. */
+  evidenceKind?: "tests" | "static" | "operator_custom" | "unsubstantiated";
+  testCountProven?: boolean;
+  evidenceNote?: string;
 }
 
 export interface ReviewRecord {
@@ -1453,11 +1457,14 @@ class AutonomousRun {
       timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
     });
     // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, this.options.verifyCommand !== undefined);
     const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
     const record: VerificationRecord = {
       iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
-      passed: result.exitCode === 0 && !result.timedOut && !noTests, durationMs: result.durationMs,
-      outputTail: `${tailText(result.output, 6000)}${noTests ? "\n[fn run] the verification command exited 0 but ran no tests; it does not demonstrate that the change works" : ""}`,
+      passed: evidence.passed, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${evidence.reason ? "\n[fn run] " + evidence.reason : ""}`,
+      evidenceKind: evidence.kind, testCountProven: evidence.testCountProven,
+      ...(evidence.reason ? { evidenceNote: evidence.reason } : {}),
       ...(noTests ? { noTests: true } : {}),
     };
     return { record, result };
