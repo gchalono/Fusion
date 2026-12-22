@@ -2,18 +2,23 @@
  * FNXC:AutonomousRunVerification 2026-12-21-23:41:
  * DIAGNOSIS "behavior weakness": a lookup that matches the operator's listed cases must not be approved.
  * Real sandboxed observations: a correct candidate passes, while unchanged code, wrong arithmetic and the lookup fail; a broken reference or an unrunnable observation abstains and is never counted as a kill.
+ *
+ * FNXC:AutonomousRunVerification 2026-12-22-01:13:
+ * Independent acceptance v2 findings 1 and 2: inputs depend on a post-freeze secret as well as the policy and tree, recorded failures are replayed on later trees, and invalid operator material is reported before any candidate result.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { behavioralContract, observeBehavior, propertyInputs, settleBounded, type BehaviorProperty } from "../behavior-evidence.js";
+import { BehaviorFailure, behavioralContract, observeBehavior, propertyInputs, settleBounded, type BehaviorChallenge, type BehaviorProperty } from "../behavior-evidence.js";
 import { detectSandbox } from "../sandbox.js";
 import type { SourceScope } from "../source-scope.js";
 import type { Workspace } from "../workspace.js";
 
 const criterion = "double any integer";
+const SECRET = "5".repeat(64);
+const challenge = (replay: string[][] = [], secret = SECRET): BehaviorChallenge => ({ secret, replay: { [criterion]: replay } });
 const DOUBLE: BehaviorProperty = { reference: "import sys\nprint(2 * int(sys.argv[1]))\n", args: [{ int: [-1000, 1000] }], count: 8 };
 const scopeWith = (property: BehaviorProperty | undefined, baseCommit = "0".repeat(40)): SourceScope => ({
   task: "t", baseCommit, baseFiles: ["app.py"], changes: { "app.py": "M" },
@@ -65,28 +70,35 @@ describe("behavioral contract", () => {
     expect(behavioralContract(scopeWith(DOUBLE))).toHaveLength(1);
   });
 
-  it("derives inputs from the policy, the candidate tree and the criterion: stable for one tree, different for another", () => {
-    const a = propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion);
+  it("derives inputs from the challenge secret, the policy, the candidate tree and the criterion: stable for one binding, different for any other", () => {
+    const a = propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion, SECRET);
     expect(a).toHaveLength(8);
     expect(new Set(a.map((v) => v[0])).size).toBe(8);
     expect(a.every(([v]) => Number(v) >= -1000 && Number(v) <= 1000)).toBe(true);
-    expect(propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion)).toEqual(a);
-    expect(propertyInputs(DOUBLE, "policy", "b".repeat(40), criterion)).not.toEqual(a);
-    expect(propertyInputs(DOUBLE, "other", "a".repeat(40), criterion)).not.toEqual(a);
+    expect(propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion, SECRET)).toEqual(a);
+    expect(propertyInputs(DOUBLE, "policy", "b".repeat(40), criterion, SECRET)).not.toEqual(a);
+    expect(propertyInputs(DOUBLE, "other", "a".repeat(40), criterion, SECRET)).not.toEqual(a);
+    // Knowing the policy and the tree is not enough: the post-freeze secret alone changes every draw.
+    expect(propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion, "6".repeat(64))).not.toEqual(a);
+  });
+
+  it("refuses to derive inputs without a well-formed post-freeze secret", () => {
+    expect(() => propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion, "")).toThrow(/post-freeze/);
+    expect(() => propertyInputs(DOUBLE, "policy", "a".repeat(40), criterion, "policy")).toThrow(/post-freeze/);
   });
 });
 
 const host = await detectSandbox();
 
 describe.skipIf(host.kind === "none")(`behavioral observation in the OS sandbox (host: ${host.kind})`, () => {
-  const verdict = async (expression: string, property: BehaviorProperty = DOUBLE) => {
+  const verdict = async (expression: string, property: BehaviorProperty = DOUBLE, given: BehaviorChallenge | null = challenge(), scope?: (baseCommit: string) => SourceScope) => {
     const { ws, write } = fixture();
     const tree = write(expression);
     try {
-      const evidence = await observeBehavior(ws, tree, scopeWith(property, ws.baseCommit), "policy", [criterion], () => 10_000);
+      const evidence = await observeBehavior(ws, tree, (scope ?? ((b) => scopeWith(property, b)))(ws.baseCommit), "policy", [criterion], () => 10_000, given as unknown as BehaviorChallenge);
       return { accepted: true, evidence };
     } catch (error) {
-      return { accepted: false, reason: (error as Error).message };
+      return { accepted: false, reason: (error as Error).message, counterexample: error instanceof BehaviorFailure ? error.counterexample : undefined };
     }
   };
 
@@ -111,6 +123,55 @@ describe.skipIf(host.kind === "none")(`behavioral observation in the OS sandbox 
   it("abstains instead of killing when the reference disagrees with the operator's own cases", async () => {
     const r = await verdict("2*x", { ...DOUBLE, reference: "import sys\nprint(3 * int(sys.argv[1]))\n" });
     expect(r).toMatchObject({ accepted: false, reason: "operator property disagrees with its own cases" });
+  });
+
+  it("validates the reference before classifying an incorrect candidate (finding 2)", async () => {
+    const r = await verdict("3*x", { ...DOUBLE, reference: "import sys\nprint(3 * int(sys.argv[1]))\n" });
+    expect(r).toMatchObject({ accepted: false, reason: "operator property disagrees with its own cases", counterexample: undefined });
+  });
+
+  it("validates the base controls before classifying an incorrect candidate (finding 2)", async () => {
+    const wrongControl = (baseCommit: string): SourceScope => {
+      const scope = scopeWith(DOUBLE, baseCommit);
+      scope.checks![0]!.cases[0]!.before = "5\n";
+      return scope;
+    };
+    const r = await verdict("3*x", DOUBLE, challenge(), wrongControl);
+    expect(r).toMatchObject({ accepted: false, reason: "operator control did not reproduce on original base", counterexample: undefined });
+  });
+
+  it("refuses to observe without a post-freeze challenge", async () => {
+    expect(await verdict("2*x", DOUBLE, null)).toMatchObject({ accepted: false, reason: "missing post-freeze behavioral challenge" });
+    expect(await verdict("2*x", DOUBLE, { secret: "policy", replay: {} })).toMatchObject({ accepted: false, reason: "missing post-freeze behavioral challenge" });
+  });
+
+  it("binds the evidence to the challenge without disclosing the secret", async () => {
+    const r = await verdict("2*x", DOUBLE, challenge([["7"]]));
+    expect(r.accepted).toBe(true);
+    expect(r.evidence!.challenge).toEqual({ secretDigest: expect.stringMatching(/^[a-f0-9]{64}$/), replayed: 1 });
+    expect(JSON.stringify(r.evidence)).not.toContain(SECRET);
+    expect(r.evidence!.observations.filter((o) => o.procedure === "property:app.py")).toHaveLength(9);
+  });
+
+  /*
+   * The demonstrated grinding attack: a partial implementation correct on most of the domain, resubmitted as trees that differ only in an inert term.
+   * Once one draw exposes an input it handles wrongly, that input is replayed on every later tree, so no amount of resampling passes it.
+   */
+  it("replays a recorded counterexample on a later tree that differs only inertly, whatever the fresh draw", async () => {
+    // Correct on both listed cases (4 and -1) and on x >= -1; wrong below.
+    const partial = "2*x if x >= -1 else 0";
+    const first = await verdict(partial, DOUBLE, challenge([], "1".repeat(64)));
+    let counterexample = first.counterexample;
+    // Fresh draws on 8 inputs from [-1000, 1000] almost surely include a negative; find one deterministically if not.
+    for (let s = 2; !counterexample && s < 10; s++) counterexample = (await verdict(partial, DOUBLE, challenge([], String(s).repeat(64)))).counterexample;
+    expect(counterexample).toMatchObject({ criterion, argv: [expect.stringMatching(/^-\d+$/)] });
+    for (const secret of ["a".repeat(64), "b".repeat(64), "c".repeat(64)]) {
+      const later = await verdict(`(${partial}) + 0 * ${secret.charCodeAt(0)}`, DOUBLE, challenge([counterexample!.argv], secret));
+      expect(later).toMatchObject({ accepted: false, reason: `candidate failed operator behavior for ${criterion} (generated input)`, counterexample: { argv: counterexample!.argv } });
+    }
+    // A replayed input outside the property's domain is dropped, never observed.
+    const correct = await verdict("2*x", DOUBLE, challenge([["5000"], ["x"]]));
+    expect(correct).toMatchObject({ accepted: true, evidence: { challenge: { replayed: 0 } } });
   });
 
   it("an observation that cannot run (the reference crashes on generated inputs) is inconclusive, never a kill", async () => {

@@ -42,7 +42,8 @@ import { classifyProviderError, type ProviderFailureBasis, type ProviderFailureC
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { behavioralContract, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
+import { BehaviorFailure, behavioralContract, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
+import { issueChallenge, settleChallenge } from "./behavior-challenge.js";
 import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
@@ -1768,9 +1769,20 @@ class AutonomousRun {
     const criteria = this.state.plan!.acceptanceCriteria;
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
+    // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
+    const runsRoot = dirname(this.runDir);
+    const policy = this.state.scopeDigest!;
     try {
-      return await observeBehavior(ws, tree, this.options.sourceScope!, this.state.scopeDigest!,
-        criteria.slice(0,end), () => this.clampToDeadline(15_000));
+      const challenge = await issueChallenge(runsRoot, policy, tree, this.state.runId);
+      try {
+        const evidence = await observeBehavior(ws, tree, this.options.sourceScope!, policy, criteria.slice(0,end), () => this.clampToDeadline(15_000), challenge);
+        await settleChallenge(runsRoot, policy, tree, "pass");
+        return evidence;
+      } catch (error) {
+        // Only a candidate result is a verdict; an inconclusive observation or invalid operator material leaves the tree's challenge pending for replay.
+        if (error instanceof BehaviorFailure) await settleChallenge(runsRoot, policy, tree, "fail", error.counterexample);
+        throw error;
+      }
     } catch (error) {
       throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
     }

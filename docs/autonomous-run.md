@@ -411,6 +411,16 @@ Some assignments contain requirements that no reasonable implementation can sati
 
 The pause/resume pattern follows LangGraph's `interrupt()` / `Command(resume=...)` (MIT): a payload for the human, a deterministic interrupt id, a response schema, validation before the resume value is stored, and resumption from the persisted checkpoint (`state.json`).
 
+## Operator behavioral checks and the post-freeze challenge
+
+Every approving run observes the operator scope's behavioral checks on the exact candidate tree, at approval, at commit and at delivery. Each check has listed cases (argument arrays, the base output, the expected output) and a property: a trusted reference program and an argument domain.
+
+- **Order of judgment:** the base controls must reproduce, then the reference must agree with every listed case. Only then is the candidate judged. An invalid control or reference makes the run abstain as an operator-material problem; it is never reported as a candidate failure.
+- **Post-freeze challenge:** after the candidate tree is staged and reviewed, the controller draws a 32-byte random secret. The generated inputs come from `sha256(secret, policy digest, tree, criterion, index)`, so the candidate cannot be shaped to suit its inputs: knowing the policy and the tree is not enough.
+- **Private replay and tree binding:** the secret, the replay set and the verdict are stored per policy digest and tree in `<runs-root>/.behavior-challenges/` (owner-only, outside every sandbox). Commit, delivery, a resume or a later run of the same tree reuse that exact challenge, so the evidence is reproducible and a failed tree is never resampled. The evidence records only the secret's digest and the number of replayed inputs.
+- **Repeated sampling:** an input that failed any earlier tree of the same policy is replayed on every later tree. A policy may challenge at most 8 distinct trees across all runs that share the runs root; after that the run abstains instead of drawing again.
+- **Not covered:** the store is per runs root, so runs that use different runs roots do not share counterexamples or the cap.
+
 ## Behavioral differential
 
 Passing tests is a weak signal for behavior-preserving changes: in the Assignment 4b audit every parse candidate passed the full suite and the maintainers' held-out test, yet some broke inputs that used to match. The differential runs the same inputs against an unmodified checkout of the base commit and against the candidate, and compares results and exceptions.

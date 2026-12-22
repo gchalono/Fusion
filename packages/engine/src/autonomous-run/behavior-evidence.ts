@@ -17,6 +17,12 @@ import type { SourceScope } from "./source-scope.js";
  * Every check therefore carries an operator-owned property: a trusted reference program (part of the policy digest, never shown to models) and an argument domain.
  * At approval the controller derives inputs from sha256(policy digest, candidate tree, criterion), so they cannot be known before the candidate tree exists, and requires the candidate's output to equal the reference's on each.
  * The reference must reproduce every operator case first (a reference that disagrees is a policy error, not a kill), and any non-zero exit, timeout or oversized output from either side is inconclusive, never a kill.
+ *
+ * FNXC:AutonomousRunVerification 2026-12-22-01:13:
+ * Independent acceptance v2 finding 1 (demonstrated): inputs derived only from public data (policy digest, tree) let a partial implementation grind inert edits of its tree until all generated inputs fell inside the part it handles.
+ * The derivation now also takes a post-freeze challenge secret that the controller draws at random after the candidate tree is fixed and keeps outside every sandbox (behavior-challenge.ts), so no tree can be chosen to suit its inputs.
+ * Inputs that failed an earlier tree of the same operator scope are replayed on every later tree, so resampling with a new tree cannot pass a known failure.
+ * Finding 2: a check is classified in a fixed order: base controls, then the reference against the operator cases, and only then the candidate; an invalid control or reference abstains as a policy problem, never as a candidate failure.
  */
 export type PropertyArgument = { int: [min: number, max: number] } | { oneOf: string[] };
 
@@ -36,10 +42,25 @@ export interface BehaviorCheck {
   property?: BehaviorProperty;
 }
 
+/** Post-freeze challenge for one candidate tree (behavior-challenge.ts): the secret and the earlier failing inputs to replay, per criterion. */
+export interface BehaviorChallenge {
+  secret: string;
+  replay: Record<string, string[][]>;
+}
+
+/** A candidate output that differs from the operator's; `counterexample` is a generated or replayed input, kept private and replayed on later trees. */
+export class BehaviorFailure extends Error {
+  constructor(message: string, readonly counterexample?: { criterion: string; argv: string[] }) {
+    super(message);
+  }
+}
+
 export interface BehaviorEvidence {
   tree: string;
   baseCommit: string;
   policyDigest: string;
+  /** sha256 of the challenge secret and the replayed-input count: binds the evidence to the challenge without disclosing it. */
+  challenge: { secretDigest: string; replayed: number };
   observations: { criterion: string; procedure: string; input: string; base: string; actual: string; expected: string }[];
 }
 
@@ -91,12 +112,13 @@ function validProperty(property: BehaviorProperty | undefined): asserts property
   if (space < property.count * 4) throw new Error("property argument domain is too small to be unpredictable");
 }
 
-/** Generated inputs bound to the candidate tree: a deterministic stream from sha256(policy, tree, criterion, index). */
-export function propertyInputs(property: BehaviorProperty, policyDigest: string, tree: string, criterion: string): string[][] {
+/** Generated inputs bound to the candidate tree and its post-freeze challenge: a deterministic stream from sha256(secret, policy, tree, criterion, index). */
+export function propertyInputs(property: BehaviorProperty, policyDigest: string, tree: string, criterion: string, secret: string): string[][] {
+  if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error("missing post-freeze behavioral challenge");
   const inputs: string[][] = [];
   const seen = new Set<string>();
   for (let i = 0; inputs.length < property.count && i < property.count * 64; i++) {
-    const bytes = createHash("sha256").update(JSON.stringify([policyDigest, tree, criterion, i])).digest();
+    const bytes = createHash("sha256").update(JSON.stringify([secret, policyDigest, tree, criterion, i])).digest();
     const argv = property.args.map((arg, k) => {
       const n = bytes.readUInt32BE((k * 4) % 28);
       return "int" in arg ? String(arg.int[0] + (n % (arg.int[1] - arg.int[0] + 1))) : arg.oneOf[n % arg.oneOf.length]!;
@@ -116,6 +138,20 @@ export function propertyInputs(property: BehaviorProperty, policyDigest: string,
  */
 export const OBSERVATION_CONCURRENCY = 4;
 
+/** Earlier failing inputs for one check, kept only when they still fit the property's argument domain (at most 32). */
+function replayInputs(check: BehaviorCheck, replay: string[][] | undefined): string[][] {
+  if (!Array.isArray(replay)) return [];
+  const args = check.property!.args;
+  const fits = (argv: unknown): argv is string[] => Array.isArray(argv) && argv.length === args.length && argv.every((a, i) => {
+    const domain = args[i]!;
+    if (typeof a !== "string") return false;
+    if ("oneOf" in domain) return domain.oneOf.includes(a);
+    return /^-?\d+$/.test(a) && Number(a) >= domain.int[0] && Number(a) <= domain.int[1];
+  });
+  const unique = [...new Map(replay.filter(fits).map((a) => [JSON.stringify(a), a])).values()];
+  return unique.slice(-32);
+}
+
 export async function settleBounded<T>(tasks: (() => Promise<T>)[], limit: number): Promise<PromiseSettledResult<T>[]> {
   const results: PromiseSettledResult<T>[] = new Array(tasks.length);
   let next = 0;
@@ -130,14 +166,17 @@ export async function settleBounded<T>(tasks: (() => Promise<T>)[], limit: numbe
 }
 
 export async function observeBehavior(ws: Workspace, tree: string, scope: SourceScope, policyDigest: string,
-  criteria: string[], timeout: () => number): Promise<BehaviorEvidence> {
+  criteria: string[], timeout: () => number, challenge: BehaviorChallenge): Promise<BehaviorEvidence> {
   const checks = behavioralContract(scope);
   if (checks.length !== criteria.length || checks.some((c,i) => c.criterion !== criteria[i])) {
     throw new Error("unmapped or changed behavioral criterion");
   }
+  if (!challenge || typeof challenge.secret !== "string" || !/^[a-f0-9]{64}$/.test(challenge.secret)) throw new Error("missing post-freeze behavioral challenge");
+  const replays = checks.map((check) => replayInputs(check, challenge.replay?.[check.criterion]));
   const sandbox = await commandSandbox();
   const root = await mkdtemp(join(tmpdir(), "fn-observe-"));
-  const evidence: BehaviorEvidence = { tree, baseCommit: ws.baseCommit, policyDigest, observations: [] };
+  const evidence: BehaviorEvidence = { tree, baseCommit: ws.baseCommit, policyDigest,
+    challenge: { secretDigest: digest(challenge.secret), replayed: replays.reduce((n, r) => n + r.length, 0) }, observations: [] };
   try {
     const prepare = async (revision: string, name: string) => {
       const cwd = join(root, name);
@@ -172,12 +211,15 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
     };
     const base = await prepare(ws.baseCommit, "base");
     const candidate = await prepare(tree, "candidate");
-    for (const check of checks) {
+    for (const [k, check] of checks.entries()) {
       const property = check.property!;
       const oracle = join(root, `reference-${evidence.observations.length}`);
       await mkdir(oracle);
       await writeFile(join(oracle, "reference.py"), property.reference);
-      const generated = propertyInputs(property, policyDigest, tree, check.criterion);
+      // Replayed failures first, then fresh inputs; a replayed input that the fresh stream repeats is observed once.
+      const fresh = propertyInputs(property, policyDigest, tree, check.criterion, challenge.secret);
+      const replayKeys = new Set(replays[k]!.map((a) => JSON.stringify(a)));
+      const generated = [...replays[k]!, ...fresh.filter((a) => !replayKeys.has(JSON.stringify(a)))];
       const run = (argv: string[]) => ["exec /usr/bin/python3 -I -S -B", quote("./" + check.entry), ...argv.map(quote)].join(" ");
       // Every launch of this check runs in one bounded pool; the results are judged below in the order the checks were defined.
       const settled = await settleBounded<string | string[]>([
@@ -190,21 +232,26 @@ export async function observeBehavior(ws: Workspace, tree: string, scope: Source
         if (result.status === "rejected") throw result.reason;
         return result.value as T;
       };
+      // The operator's own material is validated before any candidate result is classified (finding 2).
       for (const [c, test] of check.cases.entries()) {
-        const before = value<string>(2 * c);
-        if (before !== test.before) throw new Error("operator control did not reproduce on original base");
-        const observed = value<string>(2 * c + 1);
-        if (observed !== test.expected) throw new Error("candidate failed operator behavior for " + check.criterion);
-        evidence.observations.push({ criterion: check.criterion, procedure: check.entry, input: digest(JSON.stringify(test.argv)),
-          base: digest(before), actual: digest(observed), expected: digest(test.expected) });
+        if (value<string>(2 * c) !== test.before) throw new Error("operator control did not reproduce on original base");
       }
       const referenceAt = 2 * check.cases.length;
       const expectedOutputs = value<string[]>(referenceAt);
       if (check.cases.some((c, i) => expectedOutputs[i] !== c.expected)) throw new Error("operator property disagrees with its own cases");
+      for (const [c, test] of check.cases.entries()) {
+        const before = value<string>(2 * c);
+        const observed = value<string>(2 * c + 1);
+        if (observed !== test.expected) throw new BehaviorFailure("candidate failed operator behavior for " + check.criterion);
+        evidence.observations.push({ criterion: check.criterion, procedure: check.entry, input: digest(JSON.stringify(test.argv)),
+          base: digest(before), actual: digest(observed), expected: digest(test.expected) });
+      }
       for (const [i, argv] of generated.entries()) {
         const expected = expectedOutputs[check.cases.length + i]!;
         const observed = value<string>(referenceAt + 1 + i);
-        if (observed !== expected) throw new Error("candidate failed operator behavior for " + check.criterion + " (generated input)");
+        if (observed !== expected) {
+          throw new BehaviorFailure("candidate failed operator behavior for " + check.criterion + " (generated input)", { criterion: check.criterion, argv });
+        }
         evidence.observations.push({ criterion: check.criterion, procedure: "property:" + check.entry, input: digest(JSON.stringify(argv)),
           base: "", actual: digest(observed), expected: digest(expected) });
       }
