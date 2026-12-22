@@ -116,6 +116,16 @@ jobs:
               if (capability.kind === "none" || !capability.limits) process.exitCode = 1;
             })().catch(e => { console.error(e); process.exitCode = 1; });
           '
+          # Select the existing locked native agent-browser binary, not an
+          # unverified download or a repository-provided PATH command.
+          export AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
+          test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
+          export FUSION_AGENT_BROWSER="$GITHUB_WORKSPACE/packages/cli/node_modules/agent-browser/bin/agent-browser.js"
+          test -f "$FUSION_AGENT_BROWSER"
+          ab_native="${FUSION_AGENT_BROWSER%agent-browser.js}agent-browser-linux-x64"
+          test -f "$ab_native" || { echo "::error::Locked agent-browser native binary absent"; exit 1; }
+          chmod u+x "$ab_native"
+          sha256sum "$ab_native" | tee "$RUNNER_TEMP/agent-browser-native.sha256"
           # Browser is a separate qualification boundary: run its REAL
           # Chromium/agent-browser sandbox scenarios under the same namespace
           # and cgroup delegation, and reject skipped/failed cases.
