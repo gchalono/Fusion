@@ -2036,16 +2036,21 @@ class AutonomousRun {
       // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
       return outcome = record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
     } finally {
-      await reviewer?.dispose();
       /*
       FNXC:AutonomousRunBrowser 2026-12-22-03:44:
-      Cleanup is asserted after every round and after early failure: stop() rejects unless the session's processes and cgroup are gone, and the run then fails closed rather than continuing beside a leftover browser or server.
+      Always dispose the reviewer and stop both sandboxes, even if one cleanup
+      rejects. A failed browser cleanup cannot leave an approving round.
       */
-      const cleanup = await browser?.stop().then(() => undefined, (error: unknown) => error instanceof Error ? error.message : String(error));
+      const cleanups = await Promise.allSettled([reviewer?.dispose(), browser?.stop()]);
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
+      const cleanup = cleanups.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+        .map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason)).join("; ");
       if (cleanup) {
         await this.emit("browser-cleanup-failed", cleanup.slice(0, 500), "reviewer");
-        // The cleanup failure deliberately replaces the round's result.
+        /*
+        FNXC:AutonomousRunBrowser 2026-12-22-10:12:
+        A cleanup failure replaces a completed round's verdict (fail closed), but never an error already propagating: replacing a terminal RunFailure with this recoverable one would make an unrecoverable run resumable (Claude-2 PR #45 review).
+        */
         // eslint-disable-next-line no-unsafe-finally
         if (outcome) throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
       }
@@ -2209,6 +2214,12 @@ class AutonomousRun {
   }
 
   private async commit(ws: Workspace): Promise<void> {
+    // Restricted-release browser evidence is a hard authorization boundary,
+    // including on the unapproved local-commit path. Preserve candidate.patch,
+    // but do not mint a Git commit for an unapproved browser-reviewed tree.
+    if (this.state.frontend?.spec && !this.state.frontend.disabledReason && !this.state.approval) {
+      throw new RunFailure("refusing to commit: browser review did not authorize this candidate", this.state.outcome ?? "unapproved", false);
+    }
     this.lease.assertHeld();
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
     await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);

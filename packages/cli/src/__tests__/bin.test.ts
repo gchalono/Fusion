@@ -320,6 +320,15 @@ vi.mock("../commands/plugin-dev.js", () => ({
   runPluginDev: commandMocks.runPluginDev,
 }));
 
+/*
+FNXC:CliTests 2026-12-22-10:38:
+R-11 (RC3 gate 4.2b): every routed command awaits bin.ts's loadCommandHandlers, which imports every command module, and vitest.config.ts aliases @fusion/engine and @fusion/dashboard to their TypeScript sources.
+The first unfaked command module that reached either package (workflow.js, then branch-group.js, then computer.js via project-resolver.js) made the first routed test transform both source graphs, taking 18-27 s on a cold clone against the 15 s budget of "launches dashboard when no args are provided".
+Routing tests never execute engine or dashboard code, so both packages are faked at the package seam instead of per command module; this keeps a future command import from reintroducing the cost.
+An empty factory throws on any export access, so a routing test that starts depending on real engine or dashboard behaviour fails loudly instead of slowly.
+*/
+vi.mock("@fusion/engine", () => ({}));
+vi.mock("@fusion/dashboard", () => ({}));
 
 const originalArgv = process.argv;
 const originalExit = process.exit;
