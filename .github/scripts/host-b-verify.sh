@@ -97,13 +97,54 @@ test "$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | wc -l)" -eq 1
 HOSTB_TGZ="$(find "$SOURCE" -name 'runfusion-fusion-*.tgz' -type f | head -n 1)"
 package_status="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git status --porcelain --untracked-files=no)"
 test -z "$package_status"
-python3 - "$RECEIPT/host-a-tgz.sha256" "$HOSTB_TGZ" <<'PY'
-import hashlib,pathlib,sys
-expected=pathlib.Path(sys.argv[1]).read_text().split()[0]
-h=hashlib.sha256()
-with open(sys.argv[2],"rb") as f:
- for p in iter(lambda:f.read(1048576),b""):h.update(p)
-if h.hexdigest()!=expected:raise SystemExit("Host B package differs from Host A")
+# Preserve failure-path identity before the strict byte comparison. This is
+# diagnostic evidence only, never an alternative acceptance criterion.
+sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
+cp "$HOSTB_TGZ" "$OUT/host-b-package.tgz"
+python3 - "$RECEIPT" "$HOSTB_TGZ" "$OUT/package-comparison.json" <<'PY'
+import hashlib,json,pathlib,sys,tarfile
+receipt,host_b,out=map(pathlib.Path,sys.argv[1:])
+host_a=next(receipt.glob("runfusion-fusion-*.tgz"),None)
+def sha(path):
+ h=hashlib.sha256()
+ with path.open("rb") as f:
+  for chunk in iter(lambda:f.read(1048576),b""):h.update(chunk)
+ return h.hexdigest()
+def inspect(path):
+ with path.open("rb") as f: gzip_header=f.read(10).hex()
+ members=[]
+ with tarfile.open(path,"r:gz") as archive:
+  for m in archive:
+   item={"name":m.name,"size":m.size,"mode":m.mode,"uid":m.uid,
+         "gid":m.gid,"mtime":m.mtime,"type":str(m.type),"linkname":m.linkname,
+         "pax_headers":m.pax_headers}
+   if m.isfile():
+    h=hashlib.sha256()
+    with archive.extractfile(m) as f:
+     for chunk in iter(lambda:f.read(1048576),b""):h.update(chunk)
+    item["content_sha256"]=h.hexdigest()
+   members.append(item)
+ return gzip_header,members
+expected=(receipt/"host-a-tgz.sha256").read_text().split()[0]
+result={"schema":"fusion-r12-package-diagnostic-v1","expected_host_a_sha256":expected,
+        "host_b_sha256":sha(host_b),"host_a_archive_available":host_a is not None,
+        "byte_identical":sha(host_b)==expected}
+if host_a:
+ result["host_a_archive_sha256"]=sha(host_a)
+ headers=[];manifests=[]
+ for p in (host_a,host_b):
+  header,manifest=inspect(p);headers.append(header);manifests.append(manifest)
+ result["gzip_headers"]=headers
+ result["same_member_order"]=[m["name"] for m in manifests[0]]==[m["name"] for m in manifests[1]]
+ left={m["name"]:m for m in manifests[0]}
+ right={m["name"]:m for m in manifests[1]}
+ result["changed_members"]=[{"name":n,"fields":sorted(k for k in set(left.get(n,{}))|set(right.get(n,{})) if left.get(n,{}).get(k)!=right.get(n,{}).get(k))}
+   for n in sorted(set(left)|set(right)) if left.get(n)!=right.get(n)]
+ result["changed_member_count"]=len(result["changed_members"])
+out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+print("Host B tarball SHA256:",result["host_b_sha256"])
+print("Package diagnostic saved; byte identical:",result["byte_identical"])
+if result["host_b_sha256"]!=expected:raise SystemExit("Host B package differs from Host A")
 print("PASS Host A and B byte-identical CLI packages")
 PY
 offline npm "$NODE_BIN/npm" install --offline -g --prefix "$OUT/install" --cache "$CACHE/npm" "$HOSTB_TGZ" 2>&1 | tee "$OUT/npm-install.log"
