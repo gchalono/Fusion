@@ -3,12 +3,12 @@
  * Master mandate priority 4: bounded CPU, memory and processes for every sandboxed command, with real positive and negative controls and descendant cleanup, failing closed.
  * Discovery and the fail-closed detection paths run on every host through seams; the enforcement cases need an operator delegation (`fusion-workers`) and are skipped, with the reason in the title, only when the host has none.
  */
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { detectSandbox, limitsSelfTest, runSandboxed, sandboxEnv, type SandboxCapability } from "../sandbox.js";
-import { findDelegation, WORKER_CGROUP_NAME, type WorkerLimits } from "../worker-limits.js";
+import { findDelegation, WORKER_CGROUP_NAME, type CgroupDelegation, type WorkerLimits } from "../worker-limits.js";
 
 function fakeV1() {
   const root = mkdtempSync(join(tmpdir(), "fusion-cg-v1-"));
@@ -65,7 +65,22 @@ const delegation = await findDelegation();
 const host: SandboxCapability = { ...backend, limits: delegation };
 
 describe.skipIf(!delegation || backend.kind === "none")(`worker cgroup enforcement (host: ${backend.kind}, limits: ${delegation ? `v${delegation.version}` : "no fusion-workers delegation"})`, () => {
-  const limited = host;
+  /*
+  FNXC:SandboxQualifiedCI 2026-12-22-23:54:
+  Engine lanes run test files on worker threads, so concurrently running files share process.pid and their commands create w-<pid>-* groups under the same delegation.
+  A host-wide w-<pid> check therefore failed on other files' live commands (Claude-2's #89 baseline). The enforcement cases now run below a private sub-delegation, like run-admission, and the leak check covers exactly that subtree.
+  */
+  const name = `wl-${process.pid}-${Math.random().toString(16).slice(2, 10)}`;
+  const parentRoots = (d: CgroupDelegation) => ("unified" in d.roots ? [d.roots.unified] : [d.roots.memory, d.roots.pids, d.roots.cpu]);
+  const ownDirs = delegation ? parentRoots(delegation).map((r) => join(r, name)) : [];
+  const own: CgroupDelegation | undefined = !delegation ? undefined
+    : delegation.version === 2 ? { version: 2, roots: { unified: ownDirs[0]! } }
+    : { version: 1, roots: { memory: ownDirs[0]!, pids: ownDirs[1]!, cpu: ownDirs[2]! } };
+  beforeAll(() => {
+    for (const dir of ownDirs) mkdirSync(dir);
+    if (delegation!.version === 2) writeFileSync(join(ownDirs[0]!, "cgroup.subtree_control"), "+memory +pids +cpu");
+  });
+  const limited: SandboxCapability = { ...host, limits: own };
   const unlimited: SandboxCapability = { ...host, limits: undefined };
 
   it("detection on this host includes the delegation after its self-test", async () => {
@@ -76,14 +91,16 @@ describe.skipIf(!delegation || backend.kind === "none")(`worker cgroup enforceme
     const dir = mkdtempSync(join(tmpdir(), "fusion-limits-"));
     return runSandboxed(capability, `/usr/bin/python3 -I -S -c '${python}'`, { cwd: dir, writable: [dir] }, { timeoutMs: 20_000, env: sandboxEnv({}, dir) }, limits);
   };
-  const groups = () => {
-    const roots = "unified" in host.limits!.roots ? [host.limits!.roots.unified] : Object.values(host.limits!.roots);
-    return roots.flatMap((r) => readdirSync(r).filter((n) => n.startsWith(`w-${process.pid}-`)));
-  };
+  /** Every group below this suite's private sub-delegation; nothing else creates groups there. */
+  const groups = () => ownDirs.flatMap((r) => (existsSync(r) ? readdirSync(r, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []));
 
-  // This suite must leave no process-owned worker cgroup behind. Checking at
+  // This suite must leave no worker cgroup behind. Checking its own subtree at
   // suite teardown also catches leaks from limit probes, not just this case.
-  afterAll(() => { expect(groups()).toEqual([]); });
+  afterAll(() => {
+    const left = groups();
+    for (const dir of [...ownDirs].reverse()) if (existsSync(dir) && !left.length) rmdirSync(dir);
+    expect(left).toEqual([]);
+  });
 
   it("runs each command in its own group below the delegation and removes the group afterwards, including leftover descendants", async () => {
     // A cgroup namespace may present its root as 0::/. Read the host's actual
@@ -98,7 +115,7 @@ time.sleep(1)`);
     for (let attempt = 0; attempt < 100; attempt++) {
       const active = groups().filter(group => !existing.has(group));
       if (active.length) {
-        const root = "unified" in host.limits!.roots ? host.limits!.roots.unified : host.limits!.roots.pids;
+        const root = "unified" in own!.roots ? own!.roots.unified : own!.roots.pids;
         let members = "";
         try { members = readFileSync(join(root, active[0]!, "cgroup.procs"), "utf8").trim(); }
         catch (error) {
@@ -117,7 +134,7 @@ time.sleep(1)`);
     if (host.limits!.version === 2) {
       expect(r.output).toContain("0::/");
     } else {
-      expect(r.output).toMatch(new RegExp(`/${WORKER_CGROUP_NAME}/w-${process.pid}-[0-9a-f]{12}`));
+      expect(r.output).toMatch(new RegExp(`/${WORKER_CGROUP_NAME}/${name}/w-${process.pid}-[0-9a-f]{12}`));
     }
     expect(groups()).not.toContain(observedGroup);
   });
