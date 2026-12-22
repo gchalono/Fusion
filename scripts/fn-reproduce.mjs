@@ -30,6 +30,12 @@ const env = {
   COREPACK_DEFAULT_TO_LATEST: "0", CI: "true", LANG: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", npm_config_userconfig: "/dev/null",
   npm_config_offline: mode === "fetch" ? "false" : "true",
+  /*
+  FNXC:ReleaseInstall 2026-12-22-06:57:
+  RC3 validation (DealSpec#23): with the scrubbed environment Node's default old-space limit is about 2 GiB on a 15 GiB host, and `verify`'s typecheck and build exit 134 in engine tsc.
+  A fixed limit keeps the gate reproducible across hosts; it is a build-tool setting, not an acquisition input, so it is not part of the cache receipt.
+  */
+  NODE_OPTIONS: "--max-old-space-size=8192",
 };
 /*
 FNXC:ReleaseInstall 2026-12-22-03:52:
