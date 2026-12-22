@@ -227,7 +227,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       runsRoot: values.get("--runs-dir"),
       parentRunId: values.get("--parent-run-id"),
       budget,
-      // FNXC:AutonomousRunProvider 2026-12-22-20:10: M1 authentic recordings; resolved here, vetted and stored by the engine.
+      // FNXC:AutonomousRunProvider 2026-12-22-20:09: M1 authentic recordings; resolved here, vetted and stored by the engine.
       recordExchanges: values.has("--record-exchanges") ? resolve(values.get("--record-exchanges")!) : undefined,
       maxDurationMs: maxMinutes !== undefined ? Math.round(maxMinutes * 60_000) : undefined,
     };

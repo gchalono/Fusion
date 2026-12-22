@@ -68,7 +68,7 @@ function validateToolCalls(value: unknown): asserts value is ToolCall[] {
 }
 
 /**
- * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+ * FNXC:AutonomousRunProvider 2026-12-22-20:09:
  * `recorder` (fn run --record-exchanges) receives only the exact request body and the exact response body, before validation, so an invalid response replays to the same rejection.
  * It never sees headers or the key. A non-2xx response or an unparseable body is recorded as a failure (status and digest only).
  */

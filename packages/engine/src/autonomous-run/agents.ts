@@ -103,7 +103,7 @@ export interface CreateRoleAgentOptions {
   onEvent?: AgentEventSink;
   /** Shared spending guard; when set every request, context-compaction summaries included, is reserved before transport. */
   budget?: BudgetGuard;
-  /** FNXC:AutonomousRunProvider 2026-12-22-20:10: controller-side `--record-exchanges` capture shared by every role (bodies only; see exchange-recorder.ts). */
+  /** FNXC:AutonomousRunProvider 2026-12-22-20:09: controller-side `--record-exchanges` capture shared by every role (bodies only; see exchange-recorder.ts). */
   exchangeRecorder?: ExchangeRecorder;
   /** Tool set; defaults to "coding" for the coder and "readonly" otherwise. The probing reviewer gets "coding" inside a disposable copy. */
   tools?: "coding" | "readonly";
