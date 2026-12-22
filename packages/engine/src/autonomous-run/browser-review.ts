@@ -254,8 +254,12 @@ export async function runBrowserReview(options: {
       // request through the bridge, and zero fault counters on both relays.
       const health = url && session ? await session.health(url) : { ok: false, faults: {}, error: "no running browser session" };
       const unchanged = await snapshotMatches(probeDir, appRun);
-      const finalError = error ?? (!health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}`
-        : !unchanged ? "the application snapshot differs from the reviewed files" : undefined);
+      /*
+      FNXC:AutonomousRunBrowser 2026-12-22-09:17:
+      An earlier start-up or smoke error must not hide a failed final health check: the record names every failed condition, so a refused or lost bridge endpoint stays visible even when the smoke pass already failed.
+      */
+      const healthError = !health.ok ? `browser final health failed: ${health.error ?? JSON.stringify(health.faults)}` : undefined;
+      const finalError = [error, healthError].filter(Boolean).join("; ") || (!unchanged ? "the application snapshot differs from the reviewed files" : undefined);
       const enforced = enforceBrowserEvidence(verdict, frontend, { error: finalError, url, smoke, log });
       const record: BrowserReviewRecord = {
         round, url, ...(finalError ? { error: finalError.slice(0, 1000) } : {}), ...(smoke ? { smoke } : {}),

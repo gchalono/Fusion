@@ -880,8 +880,9 @@ while True:
                     healthy = bridge_identity is not None and (identity.st_dev, identity.st_ino) == bridge_identity and stat.S_ISSOCK(identity.st_mode)
                 except OSError:
                     healthy = False
-            if healthy and isinstance(req.get("url"), str):
-                healthy = answers(req["url"])
+            # FNXC:AutonomousRunBrowser 2026-12-22-09:17: The fresh end-to-end probe runs even when a liveness or identity check already failed, so a lost or substituted bridge endpoint is also refused by the pinned connector and counted as a bridge fault (qualified-host run at 5f28077fa recorded zero faults for a removed socket).
+            if isinstance(req.get("url"), str):
+                healthy = answers(req["url"]) and healthy
             reply = {"ok": bool(healthy), **status()}
         elif op == "ab" and cfg.get("agentBrowser") and isinstance(req.get("args"), list):
             reply = agent_browser([str(a) for a in req["args"]], float(req.get("timeoutS", 120)))
