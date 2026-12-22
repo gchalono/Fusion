@@ -26,10 +26,13 @@ jobs:
           pnpm --filter @fusion/engine exec vitest run \
             src/autonomous-run/__tests__/behavior-runtime.test.ts \
             src/autonomous-run/__tests__/behavior-probe.test.ts \
+            src/autonomous-run/__tests__/behavior-property.test.ts \
+            src/autonomous-run/__tests__/behavior-challenge.test.ts \
+            src/autonomous-run/__tests__/behavior-runtime-http.test.ts \
             src/autonomous-run/__tests__/sandbox-runtime.test.ts \
             src/autonomous-run/__tests__/plan-correction-frontend.test.ts
       - name: Validate recovery unit controls
         run: |
           pnpm --filter @fusion/engine exec vitest run \
             src/autonomous-run/__tests__/recovery.test.ts \
-            src/autonomous-run/__tests__/checkpoint.test.ts
+            src/autonomous-run/__tests__/checkpoint-store.test.ts
