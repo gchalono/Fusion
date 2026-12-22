@@ -19,7 +19,7 @@ tags:
 
 # Observed suite-only flakes register
 
-This register has **6 active observation records** (entries 2, 13, 20, 21, 22, and 23), plus the separately maintained active CLI dispatcher timeout below; all are **active first sightings**. Entries 1, 15, and 18 closed after structural fixes with recorded verification, and stay in place below for campaign and first-sighting evidence. Entries 7 and 14 below are closed and retained for cross-reference only. It also has **1 merge-gate eviction record** (entry 6) and **12 archived closed records**. Only the active section drives quarantine and escalation decisions; the other sections preserve historical evidence.
+This register has **6 active observation records** (entries 2, 13, 20, 21, 22, and 23), plus the separately maintained active CLI dispatcher and fn run delivery timeouts below; all are **active first sightings**. Entries 1, 15, and 18 closed after structural fixes with recorded verification, and stay in place below for campaign and first-sighting evidence. Entries 7 and 14 below are closed and retained for cross-reference only. It also has **1 merge-gate eviction record** (entry 6) and **12 archived closed records**. Only the active section drives quarantine and escalation decisions; the other sections preserve historical evidence.
 
 <!--
 FNXC:TestFlakeRegister 2026-08-19-11:14:
@@ -340,6 +340,16 @@ Production tracing found separate synchronous rebuild and server-log follow refs
 FN-9125 established that former entry 3 was not PostgreSQL-suite-adjacent: `plugin-runner.test.ts` used an in-memory mocked TaskStore and had no PostgreSQL/harness import. FN-9135 did not identify a root cause, but FN-9141's completed shuffled worker-reuse campaign reproduced and structurally fixed the logger mock-history fixture defect; the suite and its renamed-complete-lane dispatch coverage remain active. Entries 2 and 13 remain active, unreproduced PostgreSQL observations; entry 7 was closed on 2026-08-23 when the whole file was quarantined on a second sighting of a different test; entry 14 was closed on 2026-09-09 after deterministic diagnosis showed its assertions encoded FN-217-removed lifecycle behavior (see the archived record below). FN-9146 completed the later A×4/B×3/C×3 campaign without the entry 2 or entry 13 exact identities failing. Entry 1 reproduced under FN-9126 and again under FN-9146's A02–A04 lanes, then FN-9131 attributed the mechanism (harness demand scales with fan-out against a fixed cluster supply; the first test in a file eats the 15s budget) and shipped the structural queueing-admission fix, closing the record on 2026-09-12. The golden-template/advisory-lock lifecycle and schema-applier's inline baseline path are concrete architecture facts, not a demonstrated cause of these assertions. Core policy forbids inline PG quarantine: FN-9146's retained evidence for entries 2 and 13 is durable, but FN-9146 was archived on 2026-09-03 without a named successor, so those records are presently unowned; the next sighting follows normal escalation from an unowned state. entry 7 was closed on 2026-08-23 (see above). No source or fan-out change is justified before a diagnostic names a causal lifecycle seam. Entry 13 is a further unreproduced instance of that same 15s setup-hook mode, narrowed to the capped four-fork gate lane on a cold cluster. Entry 6 instead records a merge-gate eviction after a loaded-lane setup-hook timeout; `FNXC:PgTestTemplateDb 2026-07-19-17:20` and `FNXC:PgTestWorkerCap 2026-07-18-18:00` are already-landed mitigations for that mode, not new diagnoses to re-open. The Planning Mode entries are separate frontend timing observations.
 
 
+
+### fn run delivery resume re-read timeout (first sighting)
+
+- **Status:** Active first sighting; retain the other 21 passing delivery cases. A second sighting requires file-level quarantine, not a timeout increase.
+- **File:** `packages/engine/src/autonomous-run/__tests__/delivery.test.ts`
+- **Exact test:** `delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved`
+- **Observed tree/SHA:** `2d950e098fd21e1609bc5f67f233f1d5ff89f451` (branch `claude/integration-rc2`), observed 2026-12-22 03:04-03:14 UTC on a 4-CPU host.
+- **Reproduction:** as the sandbox test user, `node_modules/.bin/vitest run src/autonomous-run/__tests__/ --maxWorkers=3` from `packages/engine`: one 30,000ms timeout, 748 passed, 4 skipped. Audit scripts and scripted `fn run` scenarios were running concurrently on the same host (load average about 4).
+- **Evidence:** run alone twice right afterwards, the file passed 22/22 both times, this test taking 14,248ms and 14,394ms. The test runs two resumed deliveries with real Git pushes to a local bare remote; the measured time leaves about 50% headroom when the host is not shared.
+- **Investigation:** CPU contention from overlapping processes is suspected, not proven. No timeout, retry, assertion or exclusion changed. The release-candidate suite was re-run without overlapping work.
 
 ### CLI dispatcher cold-import timeout (first sighting)
 
