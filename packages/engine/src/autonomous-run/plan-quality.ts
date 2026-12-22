@@ -19,6 +19,7 @@ export function planDiagnostics(plan: PlanShape, jsonPresent: boolean, standardC
   const planned = Array.isArray(plan.acceptanceCriteria) ? plan.acceptanceCriteria.slice(0, -standardCriteriaCount || undefined) : [];
   if (!planned.length || planned.some(x => typeof x !== "string" || !x.trim()))
     issues.push("provide a verifiable review obligation for each task requirement");
+  if (planned.length > 24) issues.push("limit the plan to 24 distinct, concrete review obligations; retain every operator requirement");
   if (new Set(planned.map(x => x.trim().toLowerCase())).size !== planned.length)
     issues.push("review obligations must be distinct, not duplicates");
   return issues;
