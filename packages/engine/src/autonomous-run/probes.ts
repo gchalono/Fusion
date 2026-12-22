@@ -122,6 +122,7 @@ const GO_TEST = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/m;
 const NODE_TEST = /^# tests\s+[1-9]\d*\s*$/m;
 const PYTEST_SUMMARY = /\b[1-9]\d* passed\b/i;
 const OTHER_TEST_SUMMARY = /\bTests run:\s*[1-9]\d*\b|\bOK \([1-9]\d* tests?,|\b[1-9]\d* tests? completed,/i;
+const EXPLICIT_TEST_FAILURES = /\\b(?:[1-9]\\d*\\s+(?:failed|failing)|Failures:\\s*[1-9]\\d*|Errors:\\s*[1-9]\\d*|# fail\\s+[1-9]\\d*)\\b/i;
 
 export function classifyVerification(
   command: string, output: string, exitCode: number | null, timedOut: boolean, operatorAuthorized = false,
@@ -131,6 +132,7 @@ export function classifyVerification(
   if (isTrivialCommand(command)) return { kind: "unsubstantiated", passed: false, testCountProven: false, reason: "the verifier only sets an exit status" };
   if (TEST_COMMAND.test(command)) {
     if (ranNoTests(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the test runner reports zero tests" };
+    if (EXPLICIT_TEST_FAILURES.test(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the runner reports failed tests even though its wrapper exited zero" };
     const observed = SOME_TESTS.test(output) || GO_TEST.test(output) || NODE_TEST.test(output) || PYTEST_SUMMARY.test(output) || OTHER_TEST_SUMMARY.test(output);
     if (!observed) return { kind: "tests", passed: false, testCountProven: false, reason: "test runner exited zero but did not report executed tests" };
     return { kind: "tests", passed: true, testCountProven: true };
