@@ -116,6 +116,12 @@ sha256sum "$HOSTB_TGZ" > "$OUT/host-b-tgz.sha256"
 # Parse syscall receipts with a fixed fail-closed parser. An absent or unreadable trace is not zero attempts.
 trace_files=("$OUT"/strace-*)
 test -f "${trace_files[0]}" || { echo "::error::Host B network syscall traces are absent"; exit 1; }
+# Each of the five offline stages must produce at least one trace. A partial
+# strace upload must not be interpreted as a complete network-negative proof.
+for stage in install build pack npm help; do
+  stage_traces=("$OUT"/"strace-$stage".*)
+  test -f "${stage_traces[0]}" || { echo "::error::Missing $stage network trace"; exit 1; }
+done
 attempts="$(python3 - "${trace_files[@]}" <<'PY'
 import pathlib,re,sys
 attempts=0
