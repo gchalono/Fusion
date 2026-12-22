@@ -311,6 +311,24 @@ describe("runRunCommand exit codes", () => {
     log.mockRestore();
   });
 
+  it("prints both candidate commit and pull request for successful authorized delivery", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const commit = "c".repeat(40);
+      engine.runAutonomousTask.mockResolvedValueOnce({
+        state: { ...state("success"), phase: "done", commit, prUrl: "https://github.com/example/repo/pull/42",
+          workspace: { dir: "/tmp/runs/r/repo", branch: "fusion/repair" } },
+        reportPath: "/tmp/runs/r/report.md",
+      });
+      expect(await runRunCommand(quiet)).toBe(0);
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain("Commit: " + commit);
+      expect(output).toContain("Pull request: https://github.com/example/repo/pull/42");
+      expect(output).toContain("branch fusion/repair");
+      expect(output).toContain("Report: /tmp/runs/r/report.md");
+    } finally { log.mockRestore(); }
+  });
+
   it("prints the resume command only for a run that may resume", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const printed = async (fields: Record<string, unknown>) => {
