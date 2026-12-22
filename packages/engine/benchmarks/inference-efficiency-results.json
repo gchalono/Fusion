@@ -1,0 +1,46 @@
+{
+  "source": "offline local execution of equivalent Node 22 TypeScript-stripped helper and synthetic benchmark",
+  "node": "v22.16.0",
+  "typescript": "tsc --noEmit --strict --target es2022 --lib es2022 execution-metrics.ts",
+  "typecheck_exit": 0,
+  "standalone_unit_tests": {
+    "original": {
+      "passed": 4,
+      "total": 4,
+      "exit": 0
+    },
+    "extended": {
+      "passed": 9,
+      "total": 9,
+      "exit": 0
+    },
+    "note": "Separate local Node test modules; cannot be treated as repository Vitest results."
+  },
+  "synthetic_benchmark": {
+    "turns": 800,
+    "loops": 200,
+    "baseline_role_totals_serialization_ms": 0.3,
+    "new_stage_aggregation_and_serialization_ms": 74.12,
+    "model_calls_before": 800,
+    "model_calls_after": 800,
+    "measured_live_token_savings": false,
+    "measured_live_cost_savings": false
+  },
+  "limitations": [
+    "No Fusion checkout or lockfile dependency installation on this host.",
+    "Repository Vitest suite, engine build/typecheck and CI unexecuted.",
+    "Benchmark timings are local synthetic overhead and differ across runs. Baseline measures less work, so comparison is not a speedup ratio.",
+    "All numerical costs are test synthetic; no paid calls.",
+    "Local Node checks exercise the helper and a functionally matching copy, not the entire Fusion runtime.",
+    "CI reported zero Actions runs; full engine Vitest and tsc are not independently executed."
+  ],
+  "repository_vitest_declared_test_cases": 10,
+  "repository_vitest_execution_status": "not executed - no Fusion checkout/offline pnpm store",
+  "new_checks": [
+    "Resume accounting and cache-read token totals",
+    "Pending vs committed budget exposure and missing runtime price",
+    "Failed-call finalization on rejected promises",
+    "Accurate repair count from iteration numbers",
+    "No secret leakage from unexpected state fields"
+  ]
+}
