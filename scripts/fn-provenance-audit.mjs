@@ -2,6 +2,7 @@
 import {src} from "./fn-audit-loader.mjs";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync,writeFileSync,existsSync} from "node:fs";
+import {fileURLToPath} from "node:url";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import assert from "node:assert/strict";
@@ -10,10 +11,18 @@ const {engineBuildStampText}=await import("../packages/cli/build/engine-build-st
 const task="Do Z.\n---\nNotes: more\nOwner: someone";
 const base={runId:"run-4",attempt:1,task,repo:"r",models:{},config:{},stamp:null};
 const manifest=await collectProvenance(base);
+const sourceRoot=fileURLToPath(new URL("../",import.meta.url));
+const sourceRevision=existsSync(join(sourceRoot,".git"))
+  ? execFileSync("git",["rev-parse","--verify","HEAD^{commit}"],{cwd:sourceRoot,encoding:"utf8",env:{PATH:"/usr/bin:/bin"}}).trim()
+  : "unknown";
 const trailer=commitTrailers(manifest);
+assert.equal(trailer.split("Fusion-Engine-Commit: ")[1].split("\n")[0].replace(/-dirty$/,""),sourceRevision);
+console.log("actual source revision",sourceRevision);
 const msg="Title\n\nAssignment:\n"+task+"\n\n"+trailer+"\n";
 const errors=[];
-for(const bin of new Set(["/usr/bin/git","/usr/local/bin/git"].filter(existsSync))){
+const binaries=["/usr/bin/git","/usr/local/bin/git"].filter(existsSync);
+assert(binaries.length>0,"no system Git for parser checks");
+for(const bin of binaries){
   const dir=mkdtempSync(join(tmpdir(),"fn-trailer-"));
   try {
     const git=(args,cwd=dir,input)=>execFileSync(bin,["-c","user.name=fixture","-c","user.email=fixture@example.invalid",...args],{cwd,input,env:{PATH:"/usr/bin:/bin",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"},encoding:"utf8"}).trim();
@@ -24,7 +33,7 @@ for(const bin of new Set(["/usr/bin/git","/usr/local/bin/git"].filter(existsSync
     console.log(git(["--version"]),{parsed,simple});
     try{
       for(const result of [parsed,simple]){
-        assert.match(result,/Fusion-Engine-Commit: [a-f0-9]{40}(-dirty)?/);
+        assert(result.includes("Fusion-Engine-Commit: "+sourceRevision));
         assert.equal(result,trailer);
         assert(!result.includes("Owner: someone"));
       }
@@ -39,6 +48,9 @@ for(const bin of new Set(["/usr/bin/git","/usr/local/bin/git"].filter(existsSync
     const m=await collectProvenance({...base,invoker:{name:"fixture",packageDir:wt}});
     delete process.env.GIT_DIR;
     delete process.env.GIT_WORK_TREE;
+    const parsedFixture=git(["interpret-trailers","--parse"],wt,"Title\n\n"+commitTrailers(m)+"\n");
+    assert.match(parsedFixture,/Fusion-Engine-Commit: [a-f0-9]{40}(-dirty)?/);
+    assert(parsedFixture.split("\n").includes("Fusion-Engine-Commit: "+head));
     assert.equal(m.fusion.checkout.head,head);
     assert.equal(m.fusion.checkout.branch,"feature");
     assert.equal(m.fusion.checkout.worktree,true);
