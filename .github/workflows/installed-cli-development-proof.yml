@@ -31,8 +31,8 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor "$EXPECTED_SOURCE" HEAD
           test "$(git rev-parse "$EXPECTED_SOURCE")" = "$EXPECTED_SOURCE"
-          git status --porcelain | tee /tmp/fusion-dev-source-status
-          test ! -s /tmp/fusion-dev-source-status
+          source_status="$(git status --porcelain)"
+          test -z "$source_status"
       - name: Install pinned workspace toolchain
         uses: ./.github/actions/setup-node-pnpm
       - name: Build and package full CLI
@@ -60,7 +60,8 @@ jobs:
           git clone --depth=1 https://github.com/gchalono/test-app.git "$RUNNER_TEMP/test-app"
           test -d "$RUNNER_TEMP/test-app/.git"
           git -C "$RUNNER_TEMP/test-app" rev-parse HEAD | tee "$RUNNER_TEMP/dev-evidence/external-repo.sha"
-          test -z "$(git -C "$RUNNER_TEMP/test-app" status --porcelain)"
+          repo_status="$(git -C "$RUNNER_TEMP/test-app" status --porcelain)"
+          test -z "$repo_status"
       - name: Identify sandbox prerequisites (diagnostics, not acceptance)
         if: always()
         run: |
