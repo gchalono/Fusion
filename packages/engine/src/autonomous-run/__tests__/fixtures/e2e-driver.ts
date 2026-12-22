@@ -658,7 +658,7 @@ const server = await startFakeOpenAIServer((request) => {
     // only this scenario's A relay from its controller-written config.
     const appRelays = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
       try {
-        const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\\0").filter(Boolean);
+        const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
         if (!argv.some((arg) => arg.endsWith("/relay.py"))) return [];
         const config = JSON.parse(readFileSync(argv.at(-1)!, "utf8")) as { appDir?: string; bridge?: string };
         return config.appDir?.startsWith(scratch) ? [{ pid: Number(name), bridge: config.bridge }] : [];
