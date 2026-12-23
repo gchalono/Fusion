@@ -20,6 +20,7 @@ export interface CandidateSnapshotInput {
   models: Record<string, string>;
   modelConfig: {
     budget?: Record<string, unknown>;
+    reasoning?: unknown;
     verifyCommand?: string;
     installCommand?: string;
     scopeDigest?: string;

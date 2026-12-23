@@ -60,4 +60,19 @@ describe("candidate persistence", () => {
     await expect(replaceCandidatePatch(path, "next-complete\n", { afterStage: (stage) => { if (stage === "renamed") throw new Error("simulated interruption"); } })).rejects.toThrow("simulated interruption");
     expect(await readFile(path, "utf8")).toBe("next-complete\n");
   });
+
+  it("binds the safe model and runtime configuration to a canonical digest", async () => {
+    candidateDiff.fingerprint = createHash("sha256").update(candidateDiff.patch).digest("hex");
+    const dir = await root();
+    const workspace = { dir: join(dir, "repo"), baseCommit: "base-sha", repo: "test/repo", branch: "fusion/run", baseBranch: "main", remoteWasEmpty: false } as never;
+    const common = {
+      runDir: dir, runId: "run-config", task: "change a value", arm: "fusion", createdAt: "2026-12-23T00:00:00.000Z", phase: "coding",
+      models: { planner: "openai/test" }, workspace, disposition: "in_progress" as const, verification: [], reviews: [],
+    };
+    const first = await persistCandidateSnapshot({ ...common, modelConfig: { reasoning: { mode: "fixed", level: "low" }, verifyCommand: "npm test" } });
+    const reordered = await persistCandidateSnapshot({ ...common, modelConfig: { verifyCommand: "npm test", reasoning: { level: "low", mode: "fixed" } } });
+    const changed = await persistCandidateSnapshot({ ...common, modelConfig: { reasoning: { mode: "fixed", level: "medium" }, verifyCommand: "npm test" } });
+    expect(first.modelConfigSha256).toBe(reordered.modelConfigSha256);
+    expect(first.modelConfigSha256).not.toBe(changed.modelConfigSha256);
+  });
 });
