@@ -3,7 +3,7 @@
 Date: 2026-12-23
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Current owner and head (2026-12-23 23:35 UTC)
+## Current owner and head (2026-12-24 00:05 UTC)
 
 - Owner: Claude (runtime lane). Ledger: `gchalono/DealSpec` issue #23, runtime comments 8011968836, 8012206790, 8012437222, 8012645639 and later.
 - Runtime branch: `claude/runtime-integration-20261223` (parent `1df369c4`), worktree `kb-worktrees/runtime`. Runtime delta vs the shared base: `50fd0a06..HEAD`. Gate: `runtime-candidate-validation.yml`, green at `fd0036a0` (run 51461030310).
@@ -19,7 +19,18 @@ Owner: Runtime reliability, execution infrastructure, and delivery lane (third F
   1. Wait for the review lane's declared stable SHA.
   2. Merge it into `claude/runtime-integ-prep-exec`, reusing the trial resolutions.
   3. Push as `claude/fusion-integrated-candidate-20261223`, which the recovery workflow triggers on, and run ONE full hosted validation. Do not cancel it.
-- Open joint decision: `reviewView`/`commitFingerprint` hash UTF-8-decoded diffs, so approval fingerprints can collide on trees that differ only in non-UTF-8 bytes. This is not changed unilaterally.
+- Approval fingerprint v2 (operator-authorized, backward-incompatible), branch `claude/runtime-approval-fingerprint-v2`:
+  - What changed:
+    - Every approval, review, probe-copy and delivery fingerprint is SHA-256 over the raw bytes of the pinned `git diff --binary --full-index`, formatted `fp2:sha256:<hex>`.
+    - The delivered patch is those same bytes.
+  - Legacy approvals:
+    - Any other format is discarded on resume by `invalidateLegacyApproval`. The run re-enters at verify, then a fresh review; the coder is not re-run.
+    - Such approvals are also refused at commit and delivery. Nothing is migrated.
+  - Evidence:
+    - The adversarial pair `76969c8180800a`/`76a9aa8180800a` shared one lossy fingerprint and is now told apart on every surface (`approval-fingerprint.test.ts`).
+    - Green at `195e58c4` (run 51465734713).
+    - Cherry-picked onto prep-exec at `641b514b`, also green (run 51465743307, 90/90 including the sandboxed checkpoint seam).
+  - `review-snapshot.test.ts` is review-owned. Its "approves normally" case fails identically with and without fp2 (control run 51465253163, branch `claude/runtime-fp2-control`; it cannot be deleted through the proxy).
 
 ### Candidate manifest (`candidate.json`, schema 2; fields are additive)
 
