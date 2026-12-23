@@ -319,7 +319,7 @@ jobs:
     steps:
       - name: Evidence, install and run directories
         run: |
-          { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; } >> "$GITHUB_ENV"
+          { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; echo "LEDGER=$RUNNER_TEMP/m1-ledger/ledger.json"; } >> "$GITHUB_ENV"
       - name: Refuse re-run attempts of a live run
         if: ${{ needs.preflight.outputs.mode == 'live' && github.run_attempt != 1 }}
         run: |
@@ -471,7 +471,7 @@ jobs:
           # Delivery pushes use the operator's global git config; the helper reads GH_TOKEN from the controller environment, so no token is written to disk.
           git config --global credential.https://github.com.helper ''
           git config --global --add credential.https://github.com.helper '!gh auth git-credential'
-          mkdir -p "$RUNS"
+          mkdir -p "$RUNS" "$(dirname "$LEDGER")"
           # Controller environment: an allowlist built by unsetting, so no secret ever appears in argv or /proc/*/cmdline.
           # Values are captured before the unset loop: PREFIX and RUNS are themselves unset by it.
           ctl_path="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin"; ctl_runs="$RUNS"
@@ -485,7 +485,8 @@ jobs:
             )
           }
           common=(--source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" --runs-dir "$RUNS" --json)
-          spend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"
+          # FNXC:M1LiveRun 2026-12-23-02:17: the engine refuses a ledger inside the runs directory (run 51223296713 exited 2 before any model request), so the ledger lives in its own controller directory and is copied into evidence.
+          spend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
                  --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")
           # Claude-1 M1 decisions: record every provider exchange (bodies only) into the scanned evidence directory, outside the repo and workspace; no browser review (the byte reservation is proven for text/JSON only).
           # Both are restated on resume: the recorder continues only the same stored path, and --no-browser-review matters if planning had not finished.
@@ -525,6 +526,7 @@ jobs:
           set -uo pipefail
           umask 077
           cp -R "$RUNS" "$EV/runs" 2>/dev/null || true
+          cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
           id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2)"
           [[ -n "$id" ]] && "$PREFIX/bin/fn" run status "$id" --runs-dir "$RUNS" --json > "$EV/run-status.json" 2>&1 || true
           python3 -I - "$EV" "$id" <<'PY'
@@ -534,7 +536,7 @@ jobs:
               try: return json.loads(p.read_text())
               except Exception: return None
           status = load(ev / "run-status.json") or {}
-          ledger = load(ev / "runs/ledger.json")
+          ledger = load(ev / "ledger.json")
           pr_url = status.get("prUrl")
           receipt = {
             "schema": "fusion-m1-live-receipt-v1", "workflowRun": os.environ["RUN_URL"],

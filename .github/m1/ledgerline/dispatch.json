@@ -4,7 +4,7 @@
   "candidate_tree": "4108c2e657fa84a1a57ab2ee626cb6f4d9edff27",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
-  "supersede_run_id": "",
+  "supersede_run_id": "51223296713",
   "interrupt_after_minutes": 0,
-  "note": "Single operator-authorized live Ledgerline run: $4 internal reservation ceiling, $2 target, no automatic paid reruns. Candidate 37419259, SPEC 61f802f8, scope 66c05bd5. Supervised experiment; Original Codex pre-execution review waived by the operator; not independent acceptance."
+  "note": "Single operator-authorized live Ledgerline run: $4 internal reservation ceiling, $2 target, no automatic paid reruns. Supersedes run 51223296713, which the engine refused before any model request ($0 spent) because the workflow put the ledger inside the runs directory. Candidate 37419259, SPEC 61f802f8, scope 66c05bd5. Supervised experiment; Original Codex pre-execution review waived by the operator; not independent acceptance."
 }
