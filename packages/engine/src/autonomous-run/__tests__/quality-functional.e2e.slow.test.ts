@@ -40,7 +40,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const r = runScenario("trace-plan-completes");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
     expect(r.state.plan?.requirementInventory?.map((x: { id: string }) => x.id)).toEqual(["S-001", "S-002", "S-003", "S-004"]);
-    expect(r.state.requirements?.[2]).toMatchObject({ id: "REQ-002", source: "planner", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    expect(r.state.requirements?.[2]).toMatchObject({ id: "REQ-002", source: "planner", covers: ["S-002", "S-003", "S-004"] });
     expect(r.state.requirements?.[2]?.criterion).toMatch(/controller-added: requirements the plan did not cite, quoted verbatim/);
     expect(r.events.some((e: string) => e.startsWith("plan-normalized:") && /4 uncited requirement\(s\): S-001, S-002, S-003, S-004/.test(e))).toBe(true);
     expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(false);
@@ -58,7 +58,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
     expect(r.events.filter((e: string) => e.startsWith("plan-correction:"))).toHaveLength(1);
     expect(r.events.some((e: string) => e.startsWith("plan-compacted:"))).toBe(true);
-    expect(r.state.requirements?.[1]).toMatchObject({ source: "planner", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    expect(r.state.requirements?.[1]).toMatchObject({ source: "planner", covers: ["S-002", "S-003", "S-004"] });
     expect(r.state.plan?.acceptanceCriteria.some((c: string) => c.startsWith("Planner judgement"))).toBe(false);
     expect(r.state.pushed).toBe(true);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
@@ -417,7 +417,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   it("refuses an assignment beyond review capacity before any planner request", () => {
     const r = runScenario("trace-over-capacity");
     expect(r.state.outcome).not.toBe("success");
-    expect(r.state.failureReason).toMatch(/^specification exceeds supported review capacity: judging its 401 requirements/);
+    expect(r.state.failureReason).toMatch(/^specification exceeds supported review capacity: judging its 400 requirements/);
     expect(r.roleSequence).toEqual([]);
     expect(r.state.commit).toBeUndefined();
   });

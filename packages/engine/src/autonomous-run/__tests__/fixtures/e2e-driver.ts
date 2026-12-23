@@ -65,7 +65,9 @@ const CALC_STILL_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
 const failedRepair = (): FakeTurn[] => [writeFile("calc.py", CALC_STILL_BUGGY), say("Changed subtract.\nSTATUS: DONE")];
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
-const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
+// A calculator plan has one operator check, one planner obligation, and the
+// standard criteria. Reviewer fixtures must assess all of them explicitly.
+const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA + 1): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
 
 // Requirement-conflict fixtures (tradeoff.ts): a well-formed claim whose recommended alternative A is the regressed add() already written.
 // With a differential the plan's criteria are STANDARD_CRITERIA plus the behavior-preservation criterion, which comes last.
@@ -103,7 +105,7 @@ const M1_SCOPE_RUN = JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorde
 const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.command !== undefined ? worker(t.command) : say(t.text!));
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
-const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 // Spec-only approval: no operator criterion leads the plan, so one fewer criterion, with the planner obligation's requirement map one position earlier.
 const SPEC_ONLY_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 // The same approval with every criterion citing the reviewer's first controller probe (P1).
@@ -593,7 +595,7 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [OVERSIZED_PLAN, OVERSIZED_PLAN],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
-      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
