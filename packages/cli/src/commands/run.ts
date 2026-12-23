@@ -47,6 +47,7 @@ Options:
   --repo-map-tokens <n>     Token budget for the repository map (default 1024)
   --task-graph <mode>       off (default), advisory or required: plan as dependency-ordered tasks with deliverables and behavioral acceptance
   --staged-tasks            With a task graph, implement and verify one task per coder turn in dependency order; verified tasks survive failures and resumes
+  --parallel-tasks <n>      With --staged-tasks, run the coder turns of independent tasks (one wave, disjoint files) concurrently, at most n at a time (1-4, 1 = sequential); one verification per wave
   --max-replans <n>         With --staged-tasks, let a task failure with evidence send the unverified tasks back to the planner up to n times (0-3, default 0)
   --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
                             --resume continues an interrupted run (crash, kill, time or spending limit, provider error) at the step that stopped;
@@ -86,7 +87,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--task-graph", "--max-replans", "--parent-run-id", "--record-exchanges"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 /** FNXC:AutonomousRunPlanning 2026-12-23-10:33: `--inherit-from-parent` names no parent by itself; it is refused without `--parent-run-id` instead of being ignored. */
@@ -94,6 +95,14 @@ function inheritFromParent(requested: boolean, parent: string | undefined): true
   if (!requested) return undefined;
   if (!parent) throw new Error("--inherit-from-parent needs --parent-run-id");
   return true;
+}
+
+/** FNXC:AutonomousRunPlanning 2026-12-23-10:36: `--parallel-tasks` is 1-4 and needs `--staged-tasks`; 1 is the sequential path. Anything else is refused rather than clamped. */
+function parallelTasks(value: number | undefined, staged: boolean): number | undefined {
+  if (value === undefined) return undefined;
+  if (value < 1 || value > 4) throw new Error("--parallel-tasks must be between 1 and 4");
+  if (value > 1 && !staged) throw new Error("--parallel-tasks needs --staged-tasks");
+  return value;
 }
 
 /** FNXC:AutonomousRunPlanning 2026-12-23-10:14: `--max-replans` is bounded (0-3) and only meaningful with `--staged-tasks`; anything else is refused rather than silently ignored. */
@@ -249,6 +258,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       taskGraph: taskGraphMode(values.get("--task-graph")),
       taskExecution: flags.has("--staged-tasks") ? "staged" : undefined,
       maxReplans: maxReplans(int("--max-replans"), flags.has("--staged-tasks")),
+      parallelTasks: parallelTasks(int("--parallel-tasks"), flags.has("--staged-tasks")),
       decision,
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),

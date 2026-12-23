@@ -64,7 +64,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events).toContain("plan-graph:2 tasks in 2 waves (critical path 2, widest wave 1): T1 -> T2");
     expect(r.state.plan.tasks.map((t: { id: string }) => t.id)).toEqual(["T1", "T2"]);
     expect(r.roleSequence.indexOf("coder")).toBeGreaterThan(r.roleSequence.lastIndexOf("planner"));
-    expect(r.coderFirstPromptText).toContain("Wave 2:\n- T2 tests and docs [after T1]");
+    // coderFirstPromptText is JSON-encoded, so the prompt newline appears as a literal backslash-n.
+    expect(r.coderFirstPromptText).toContain("Wave 2:\\n- T2 tests and docs [after T1]");
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
@@ -113,6 +114,20 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.plan.title).toBe(r.parentState.plan.title);
     expect(r.state.plan.acceptanceCriteria).toEqual(r.parentState.plan.acceptanceCriteria);
     expect(r.events.some((e: string) => e.startsWith("inherit:reusing the plan of parent run"))).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+  Parallel waves through the real pipeline: two independent tasks with disjoint files run in concurrent coder sessions, one verification covers the wave, then one review and delivery.
+  */
+  it("runs a wave of independent tasks in concurrent coder sessions with one wave verification, then delivers", () => {
+    const r = runScenario("staged-parallel");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("wave-start:T2+T3: 2 independent tasks"))).toBe(true);
+    expect(r.events.filter((e: string) => /^task-verified:T[23] .* in wave T2\+T3/.test(e))).toHaveLength(2);
+    expect(Object.keys(r.state.taskProgress).sort()).toEqual(["T1", "T2", "T3"]);
+    expect(r.files["README.md"]).toContain("subtract(5,3) returns 2");
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 

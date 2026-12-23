@@ -87,7 +87,7 @@ export interface ReplanEffects extends StagedEffects {
  * runStagedTasks with bounded evidence-driven replanning. `done` is the number of replans already spent (persisted across resumes).
  * Each replan gets one correction when the first revision is unacceptable; an unacceptable correction, or the cap, rethrows the original failure.
  */
-export async function runStagedWithReplanning(tasks: PlanTask[], start: TaskProgress, fx: ReplanEffects, opts: { maxReplans: number; done?: number; files: readonly string[]; guide?: string; verifyCommand?: string; firstLead?: string; resumeTask?: string }): Promise<{ progress: TaskProgress; tasks: PlanTask[]; replans: number }> {
+export async function runStagedWithReplanning(tasks: PlanTask[], start: TaskProgress, fx: ReplanEffects, opts: { maxReplans: number; done?: number; files: readonly string[]; guide?: string; verifyCommand?: string; firstLead?: string; resumeTask?: string; parallel?: number }): Promise<{ progress: TaskProgress; tasks: PlanTask[]; replans: number }> {
   let current = tasks;
   let progress: TaskProgress = { ...start };
   let replans = opts.done ?? 0;
@@ -97,7 +97,7 @@ export async function runStagedWithReplanning(tasks: PlanTask[], start: TaskProg
     let inProgress: string | undefined;
     const tracked: StagedEffects = { ...fx, save: async (p, id) => { progress = p; inProgress = id; await fx.save(p, id); } };
     try {
-      progress = await runStagedTasks(current, progress, tracked, { verifyCommand: opts.verifyCommand, firstLead, resumeTask });
+      progress = await runStagedTasks(current, progress, tracked, { verifyCommand: opts.verifyCommand, firstLead, resumeTask, parallel: opts.parallel });
       return { progress, tasks: current, replans };
     } catch (error) {
       const failed = inProgress;

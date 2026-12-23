@@ -6,7 +6,7 @@
  * A resumed or replanned run skips every task whose recorded files are unchanged on disk, so verified work is neither redone nor discarded; a task whose files changed since its verification is invalidated and redone.
  * Effects are injected, so the pipeline supplies its real coder turn and verification and tests drive the same orchestration against real repositories.
  */
-import { executionOrder, type PlanTask } from "./task-graph.js";
+import { executionOrder, executionWaves, type PlanTask } from "./task-graph.js";
 
 export interface TaskRecord {
   status: "verified";
@@ -28,8 +28,10 @@ export interface StagedEffects {
   /** sha256 of each path's current content, null when absent. */
   fingerprint(paths: readonly string[]): Promise<Record<string, string | null>>;
   emit(type: string, message: string): Promise<void>;
-  /** Persist progress and the task now in progress (undefined when the staged phase is complete). */
+  /** Persist progress and the task now in progress (undefined when the staged phase is complete). A wave in progress is its task ids joined with "+". */
   save(progress: TaskProgress, inProgress: string | undefined): Promise<void>;
+  /** A coder turn safe to run concurrently with others (its own session in the same workspace); needed for parallel waves. */
+  concurrentCoderTurn?(prompt: string, taskId: string, replay: boolean): Promise<void>;
 }
 
 export class StagedTaskFailure extends Error {
@@ -71,49 +73,110 @@ export function missingDeliverablesPrompt(task: PlanTask, missing: readonly stri
 }
 
 /**
- * Run the plan's tasks in dependency order; returns the final progress. `resumeTask` is the task that was in progress when the run stopped.
+ * FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+ * Parallel waves (Claude-2 architecture assignment, priority 7: safe parallel implementation).
+ * Operator requirement: independent tasks can execute concurrently without conflicting file ownership. Tasks in one wave never depend on each other and, by taskGraphDiagnostics, never share a deliverable.
+ * With `parallel` >= 2, the unverified tasks of a wave run their coder turns concurrently (at most `parallel` at a time), each told which files the concurrent tasks own; one controller verification then covers the wave, followed by each task's deliverable check.
+ * A wave whose concurrent turns changed files outside the wave's deliverables is not trusted: it is redone task by task on the sequential path. Without `parallel` (or for a single-task wave) execution is exactly the sequential path.
+ */
+export function concurrentNote(wave: readonly PlanTask[], id: string): string {
+  const others = wave.filter(t => t.id !== id);
+  return others.length ? `Concurrent tasks (implemented at the same time in this workspace by other engineers; do not create, modify or delete their files, and do not run git commands that change the index, branches or working tree):\n${others.map(o => `- ${o.id} ${o.title}: ${o.deliverables.join(", ")}`).join("\n")}` : "";
+}
+
+/**
+ * Run the plan's tasks in dependency order; returns the final progress. `resumeTask` is the task (or "+"-joined wave) that was in progress when the run stopped.
  * Throws the verification failure (progress for every earlier task is already saved) or StagedTaskFailure for a deliverable still missing after one repair.
  */
-export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProgress, fx: StagedEffects, opts: { verifyCommand?: string; firstLead?: string; resumeTask?: string } = {}): Promise<TaskProgress> {
+export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProgress, fx: StagedEffects, opts: { verifyCommand?: string; firstLead?: string; resumeTask?: string; parallel?: number } = {}): Promise<TaskProgress> {
   const progress: TaskProgress = { ...start };
   const byId = new Map(tasks.map(t => [t.id, t]));
+  const resumed = new Set(opts.resumeTask?.split("+") ?? []);
   let first = true;
-  for (const id of executionOrder(tasks)) {
-    const task = byId.get(id)!;
+  const lead = () => { const l = first && !opts.resumeTask ? opts.firstLead ?? "" : ""; first = false; return l; };
+
+  /** Keep a verified task whose files are unchanged; drop one whose files changed. Returns true when kept. */
+  const preserved = async (id: string): Promise<boolean> => {
     const recorded = progress[id];
-    if (recorded) {
-      if (same(recorded.fingerprints, await fx.fingerprint(Object.keys(recorded.fingerprints)))) {
-        await fx.emit("task-preserved", `${id} already verified; its files are unchanged, so it is kept and not redone`);
-        continue;
-      }
-      delete progress[id];
-      await fx.emit("task-invalidated", `${id} was verified earlier but its files changed since; it is redone`);
+    if (!recorded) return false;
+    if (same(recorded.fingerprints, await fx.fingerprint(Object.keys(recorded.fingerprints)))) {
+      await fx.emit("task-preserved", `${id} already verified; its files are unchanged, so it is kept and not redone`);
+      return true;
     }
+    delete progress[id];
+    await fx.emit("task-invalidated", `${id} was verified earlier but its files changed since; it is redone`);
+    return false;
+  };
+
+  /** Deliverable check with one repair turn; throws StagedTaskFailure when still missing. Returns the coder turns used and the verification command. */
+  const deliver = async (task: PlanTask, command: string | undefined): Promise<{ turns: number; command: string | undefined }> => {
+    let missing = await missingOf(task, fx);
+    if (!missing.length) return { turns: 0, command };
+    await fx.emit("task-incomplete", `${task.id} finished without changing ${missing.join(", ")}; one repair turn`);
+    await fx.coderTurn(missingDeliverablesPrompt(task, missing), task.id, false);
+    command = await fx.verify(task.id);
+    missing = await missingOf(task, fx);
+    if (missing.length) throw new StagedTaskFailure(`task ${task.id} did not deliver ${missing.join(", ")} after a repair turn`, task.id, missing);
+    return { turns: 1, command };
+  };
+
+  const record = async (task: PlanTask, turns: number, command: string | undefined, via = "") => {
+    progress[task.id] = { status: "verified", fingerprints: await fx.fingerprint(task.deliverables), turns };
+    // Earlier verified tasks were covered by this verification too: refresh their fingerprints so a legitimate downstream edit does not invalidate them on resume.
+    for (const [other, rec] of Object.entries(progress)) if (other !== task.id) rec.fingerprints = await fx.fingerprint(Object.keys(rec.fingerprints));
+    await fx.emit("task-verified", `${task.id} verified${command ? ` by ${command}` : ""} after ${turns} coder turn(s)${via}`);
+  };
+
+  const sequential = async (task: PlanTask) => {
+    const id = task.id;
     await fx.save(progress, id);
     const touchedBefore = await fx.fingerprint(await fx.changedFiles());
-    const lead = first && !opts.resumeTask ? opts.firstLead ?? "" : "";
     await fx.emit("task-start", `${id} ${task.title} (deliverables: ${task.deliverables.join(", ")})`);
-    await fx.coderTurn(taskPrompt(tasks, id, progress, opts.verifyCommand, lead), id, opts.resumeTask === id);
-    first = false;
-    let turns = 1;
-    let command = await fx.verify(id);
-    let missing = await missingOf(task, fx);
-    if (missing.length) {
-      await fx.emit("task-incomplete", `${id} finished without changing ${missing.join(", ")}; one repair turn`);
-      await fx.coderTurn(missingDeliverablesPrompt(task, missing), id, false);
-      turns++;
-      command = await fx.verify(id);
-      missing = await missingOf(task, fx);
-      if (missing.length) throw new StagedTaskFailure(`task ${id} did not deliver ${missing.join(", ")} after a repair turn`, id, missing);
-    }
+    await fx.coderTurn(taskPrompt(tasks, id, progress, opts.verifyCommand, lead()), id, resumed.has(id));
+    const delivered = await deliver(task, await fx.verify(id));
     // Ownership is advisory here (the operator file scope is enforced by the delivery gate): report files this task changed outside its own deliverables.
     const after = await fx.fingerprint(await fx.changedFiles());
     const outside = Object.keys(after).filter(p => after[p] !== touchedBefore[p] && !task.deliverables.includes(p));
     if (outside.length) await fx.emit("task-ownership", `${id} also changed ${outside.join(", ")}, outside its deliverables`);
-    progress[id] = { status: "verified", fingerprints: await fx.fingerprint(task.deliverables), turns };
-    // Earlier verified tasks were covered by this verification too: refresh their fingerprints so a legitimate downstream edit does not invalidate them on resume.
-    for (const [other, rec] of Object.entries(progress)) if (other !== id) rec.fingerprints = await fx.fingerprint(Object.keys(rec.fingerprints));
-    await fx.emit("task-verified", `${id} verified${command ? ` by ${command}` : ""} after ${turns} coder turn(s)`);
+    await record(task, 1 + delivered.turns, delivered.command);
+    await fx.save(progress, undefined);
+  };
+
+  for (const waveIds of executionWaves(tasks)) {
+    const pending: PlanTask[] = [];
+    for (const id of waveIds) if (!(await preserved(id))) pending.push(byId.get(id)!);
+    const width = Math.min(opts.parallel ?? 1, pending.length);
+    if (width < 2 || !fx.concurrentCoderTurn) {
+      for (const task of pending) await sequential(task);
+      continue;
+    }
+    const waveId = pending.map(t => t.id).join("+");
+    await fx.save(progress, waveId);
+    const before = await fx.fingerprint(await fx.changedFiles());
+    await fx.emit("wave-start", `${waveId}: ${pending.length} independent tasks, at most ${width} concurrent coder turns`);
+    const waveLead = lead();
+    for (let i = 0; i < pending.length; i += width) {
+      const chunk = pending.slice(i, i + width);
+      const settled = await Promise.allSettled(chunk.map(t => fx.concurrentCoderTurn!(
+        [waveLead, taskPrompt(tasks, t.id, progress, opts.verifyCommand), concurrentNote(pending, t.id)].filter(Boolean).join("\n\n"), t.id, resumed.has(t.id))));
+      const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
+    }
+    const after = await fx.fingerprint(await fx.changedFiles());
+    const owned = new Set(pending.flatMap(t => t.deliverables));
+    const outside = Object.keys(after).filter(p => after[p] !== before[p] && !owned.has(p));
+    if (outside.length) {
+      await fx.emit("wave-ownership", `${waveId} changed ${outside.join(", ")}, outside the wave's deliverables; the wave is redone task by task`);
+      for (const task of pending) await sequential(task);
+      continue;
+    }
+    const command = await fx.verify(waveId);
+    for (const task of pending) {
+      const delivered = await deliver(task, command);
+      await record(task, 1 + delivered.turns, delivered.command, ` in wave ${waveId}`);
+      // Durable per task: a later wave member failing its deliverable check must not lose this verification.
+      await fx.save(progress, waveId);
+    }
     await fx.save(progress, undefined);
   }
   return progress;

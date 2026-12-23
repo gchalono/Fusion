@@ -42,6 +42,9 @@ import { planCorrectionPrompt } from "./plan-quality.js";
 import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics, type PlanTask } from "./task-graph.js";
 import { runStagedTasks, StagedTaskFailure, type StagedEffects, type TaskProgress } from "./staged-tasks.js";
 import { MAX_REPLANS, runStagedWithReplanning, type ReplanRecord } from "./replan.js";
+
+/** Upper bound for --parallel-tasks: concurrent coder sessions share the run's sandbox limits and spending guard. */
+export const MAX_PARALLEL_TASKS = 4;
 import { decideInheritance, loadParent, parentContextSection, type Inheritance } from "./inherit.js";
 
 /**
@@ -140,6 +143,11 @@ export interface AutonomousRunOptions {
    * Evidence-driven replanning for staged execution (replan.ts): how many times a staged task failure with evidence may send the unverified remainder of the task graph back to the planner (0..MAX_REPLANS). 0 (default) keeps the failure as before.
    */
   maxReplans?: number;
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+   * Parallel waves for staged execution (staged-tasks.ts): the unverified tasks of one wave (independent, disjoint deliverables) run their coder turns concurrently, at most this many at a time (2..MAX_PARALLEL_TASKS), each in its own coder session in the run's workspace; one verification covers the wave. Unset or 1 keeps the sequential path.
+   */
+  parallelTasks?: number;
   /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -1248,7 +1256,7 @@ class AutonomousRun {
     const o = this.options;
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
-      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), ...(o.inheritFromParent ? { inheritFromParent: true } : {}), differential: o.differential !== false,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), ...(o.inheritFromParent ? { inheritFromParent: true } : {}), ...(o.parallelTasks && o.parallelTasks > 1 ? { parallelTasks: o.parallelTasks } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
@@ -1570,6 +1578,31 @@ class AutonomousRun {
     await this.save();
     await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+  }
+
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+   * One coder turn of a parallel wave: its own coder session (same role, model, reasoning rung, spending guard, sandboxed worker and base snapshot) in the run's workspace, disposed after the turn.
+   * It shares the status-line nudges and the BLOCKED stop with coderTurn but not coderTurn's single-session state (cursor progression, conflict claims, compaction anchor): the wave's cursor is set by the caller and one verification follows the whole wave.
+   * A resumed wave task is wrapped in the recovery prompt, since the new session never saw the assignment.
+   */
+  private async concurrentCoderTurn(ws: Workspace, prompt: string, replay: boolean): Promise<void> {
+    this.state.cursor = { step: "code", kind: "task", prompt };
+    const agent = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
+    try {
+      let result = await this.turn(agent, replay && this.state.plan ? recoveryPrompt(this.state.task, this.state.plan.acceptanceCriteria, prompt) : prompt);
+      let status = parseStatus(result.text);
+      for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
+        await this.emit("nudge", result.error ? `concurrent coder turn ended abnormally (${result.error}); asking it to continue` : "concurrent coder stopped without a status line; asking it to continue", "coder");
+        result = await this.turn(agent, statusNudgePrompt());
+        status = parseStatus(result.text);
+      }
+      if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+    } finally {
+      await agent.dispose();
+      // FNXC:AutonomousRunPlanning 2026-12-23-10:52: the main coder session never saw this concurrent work; its next turn (typically the wave's repair) carries the assignment and criteria through the existing recovery wrapping.
+      this.coderNeedsRecovery = true;
+    }
   }
 
   /** Claim from the latest coder turn, awaiting independent assessment at the next review; cleared by any later coder turn that does not repeat it. */
@@ -1947,8 +1980,10 @@ class AutonomousRun {
       fingerprint: async (paths) => Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await readFile(join(ws.dir, p)).then((b) => createHash("sha256").update(b).digest("hex"), () => null)] as const))),
       emit: (type, message) => this.emit(type, message, "coder"),
       save: async (progress, inProgress) => { this.state.taskProgress = progress; this.state.stagedTask = inProgress; await this.save(); },
+      concurrentCoderTurn: (prompt, _taskId, replay) => this.concurrentCoderTurn(ws, prompt, replay),
     };
-    const opts = { verifyCommand: this.state.verifyCommand, firstLead: lead, resumeTask: resumed ? this.state.stagedTask : undefined };
+    const parallel = Math.max(1, Math.min(MAX_PARALLEL_TASKS, this.options.parallelTasks ?? 1));
+    const opts = { verifyCommand: this.state.verifyCommand, firstLead: lead, resumeTask: resumed ? this.state.stagedTask : undefined, ...(parallel > 1 ? { parallel } : {}) };
     const maxReplans = Math.max(0, Math.min(MAX_REPLANS, this.options.maxReplans ?? 0));
     let planner: RoleAgent | undefined;
     try {

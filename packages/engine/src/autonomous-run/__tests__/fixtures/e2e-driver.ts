@@ -301,6 +301,25 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { reviewMode: "static" },
   },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+  Parallel waves: T1 (calc.py) runs alone; T2 (tests) and T3 (README) are independent and own disjoint files, so they run in two concurrent coder sessions and one verification covers the wave.
+  The scripted coder queue is shared by both sessions, so whichever session asks first gets the next write; the ordering [write, write, done, done] yields the same files and two finished sessions under every interleaving.
+  */
+  "staged-parallel": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [withFields(plan("python3 -m unittest discover -v"), { tasks: [
+        { id: "T1", title: "subtract", dependsOn: [], deliverables: ["calc.py"], acceptance: ["subtract(5, 3) returns 2"] },
+        { id: "T2", title: "tests", dependsOn: ["T1"], deliverables: ["test_calc.py"], acceptance: ["a test shows subtract(5, 3) returns 2"] },
+        { id: "T3", title: "docs", dependsOn: ["T1"], deliverables: ["README.md"], acceptance: ["README shows that subtract(5,3) returns 2"] },
+      ] })],
+      coder: [writeFile("calc.py", CALC_FIXED), say("T1 done.\nSTATUS: DONE"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("Done.\nSTATUS: DONE"), say("Done.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged", parallelTasks: 2 },
+  },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {
     seed: SEED, task: TRACE_TASK,
