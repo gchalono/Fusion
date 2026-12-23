@@ -23,6 +23,8 @@ Do not change review logic or evaluator expectations here. Do not spend inferenc
 ### Candidate-preservation follow-up WIP
 
 - Branch: `codex/runtime-candidate-preservation-20261223`
+- Latest commit: `9350aa84f09a7c2fd91023023b060bc08ff1d13a`
+- Latest commit tree: `e0769dfd51a0ac696ba240c7eaefd28556675166`
 - Exact base: `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a`
 - Worktree: `/Users/gillan/fusion-runtime-candidate-preservation`
 - Status: isolated follow-up for additive candidate tree identity and reconstruction tests. Keep it separate from the runtime branch and from the implementation lane until a common integration candidate is selected.
@@ -55,6 +57,8 @@ Checkpoint `8eefbd3263b5b8651dce41ef97b5607fe6ab89a7` added an end-to-end test f
 
 Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artifact upload to `.github/workflows/spec-only-smoke.yml`, including candidate manifest and content-addressed patches, state, events, report, provenance, and verification logs. Recorded provider exchanges and credentials are not uploaded. Artifact retention is 14 days.
 
+Checkpoint `9350aa84f09a7c2fd91023023b060bc08ff1d13a` extends candidate manifests with exact base and candidate Git tree IDs and patch byte size. Its real-repository round-trip test reconstructs text, binary, and untracked changes from the content-addressed patch against the pinned base and verifies the reconstructed Git tree ID.
+
 ## Validation status
 
 ### Passed
@@ -63,6 +67,7 @@ Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artif
 - Focused deterministic tests at `f6b784c`: engine 15/15; CLI 2/2.
 - Read-only acquisition of `gchalono/test-app` at exact commit `a8257eec7f306e452f62bc7308f5143e72ab4f46` returned exactly that commit.
 - `actionlint .github/workflows/spec-only-smoke.yml .github/workflows/recovery-resilience-validation.yml` passed on `eedb9e5`.
+- Candidate-store unit and real-repository round-trip tests passed **4/4** on `9350aa8`; engine typecheck passed.
 - Hosted run `51442223775` on `8eefbd3`: build/typecheck, candidate persistence + exact-base tests, unit fault injection, and Linux sandbox provisioning passed.
 
 ### Failed or incomplete
@@ -93,11 +98,11 @@ For the live smoke, build the CLI and inspect `fn run --help`; specify repositor
 
 `candidate.json` is authoritative. Its content-addressed patch is written before the manifest switches, while `candidate.patch` is a convenience alias. The patch is generated as a binary diff against the recorded base using private Git staging that includes untracked files. The run directory also contains state, events, report, provenance, and verification logs. The smoke workflow now uploads these independently of PR success. Never mark an unapproved candidate accepted or merge it.
 
-The evaluation lane requested explicit base-tree and candidate-tree object IDs plus a real-repository test that round-trips text, binary, and untracked changes after publication failure. This is the next isolated follow-up; keep old manifest fields backward-compatible and do not change pipeline/review behavior.
+The candidate-preservation follow-up currently binds the base/candidate trees and round-trips text, binary, and untracked changes at the store layer. The evaluator also requested task/arm/model-config digest, phase/exit, created time, candidate commit, and patch size/hash in the manifest. Those run metadata fields still need an additive mapping at the pipeline save/catch seam, after coordination with Agent 1. The implementation lane has approved continued isolated work but requested no integration or full E2E until its exact stable review stack is ready.
 
 ## Immediate next steps
 
-1. Finish the isolated candidate-preservation WIP: add base-tree and candidate-tree identity to the manifest, and test reconstruction of text, binary, and untracked changes against an exact base.
+1. Finish the isolated candidate-preservation WIP: after Agent 1 confirms the additive seam, capture task/arm/model-config/phase metadata in the manifest. Extend the end-to-end publication-rejection test to assert the exact base/tree and patch artifacts.
 2. Wait for Agent 1's stable review-stack SHA and hosted result. Pin it; do not integrate against a moving branch.
 3. Cherry-pick/rebase the runtime delta onto that exact stable candidate only after coordination. Then run the focused persistence tests and one hosted Linux delivery E2E on the exact integrated SHA; avoid cancelling it with another push.
 4. Share the exact integrated SHA and artifact layout with the evaluator. Let the evaluator independently assess every recoverable candidate; do not touch sealed expectations.
