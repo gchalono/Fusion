@@ -29,3 +29,8 @@ The detailed local report is in the Fusion evaluation workspace. Sealed next-can
 - Fusion review candidate hosted run [51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026): typecheck/build, unit fault injection, and OS sandbox provisioning passed; offline sandbox E2E is running, with interrupted-run recovery, provider failure classification, and full-suite checks pending. End-to-end acceptance remains unverified. The local eight macOS-limited failures cannot yet be classified as stale fixtures or Linux blockers.
 - Direct-agent practical baseline [51424430265](https://github.com/gchalono/Fusion/actions/runs/51424430265): gate, checkout, build, and sandbox provisioning passed; its approved `Run arms` step is in progress. No independent task score is ready and no additional dispatch was started.
 - Shared DealSpec ledger issue #23 was updated in comment `8008572018`.
+
+
+## Linux E2E failure update — 2026-12-23
+
+Hosted run [51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026) passed build/typecheck, unit fault injection, and OS sandbox provisioning. Its offline sandbox E2E step then failed; interrupted-run recovery is in progress. The job-log endpoint currently returns 404 `BlobNotFound`, so the cause is unclassified. Treat this as a concrete Linux E2E blocker, not yet a causal finding or acceptance result. Implementation Codex was notified. Shared ledger issue #23 comment `8008639088` records this status.
