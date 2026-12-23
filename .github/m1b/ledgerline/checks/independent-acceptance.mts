@@ -15,26 +15,8 @@ const { commandSandbox, runSandboxed } = await import(join(engine, "sandbox.ts")
 const { prepareNodeRuntime } = await import(join(engine, "runtimes.ts"));
 const { behaviorProbeCommand } = await import(join(engine, "behavior-runtime.ts"));
 
-/** Every check the delivered application must pass; mirrors the probe's ids, defects confirmed in M1 run 51277139284 marked. */
-export const REQUIRED = [
-  "start-script", "server-starts", "health", "index-html", "unknown-route-404", "invalid-json-400",
-  "body-over-64kb-413", // M1 #5 defect: connection reset instead of 413
-  "body-under-64kb-accepted",
-  "register-201-no-secret", "register-bad-email-400", "register-short-password-400", "register-duplicate-409", "login-wrong-401", "login-token",
-  "expenses-missing-token-401", "expenses-forged-token-401", "summary-missing-token-401",
-  // M1 #5 defect: a JSON null body crashed the server process
-  ...["null", "[]", "42", "\"text\""].flatMap((raw) => [`register-body-${raw}-400`, `login-body-${raw}-4xx`, `create-body-${raw}-400`]),
-  "create-201-unwrapped",
-  ...["fractional", "zero", "negative", "string-amount", "impossible-day", "other-format", "blank-category", "long-category", "long-note"].map((n) => `create-invalid-${n}-400`),
-  "create-boundary-201", "list-exact-shape", "list-sorted-date-desc", "list-own-only", "list-filters-combine", "list-pagination",
-  "get-own-200", "patch-200-full-object", "patch-invalid-400-unchanged", "patch-body-null-400",
-  "other-user-GET-404", "other-user-PATCH-404", "other-user-DELETE-404", "nonexistent-404",
-  "patch-cannot-change-id-or-owner", // M1 #5 defect: PATCH re-assigned id and owner
-  "delete-204-then-404", "summary-exact", "summary-month-13-400", "parallel-creates-unique", "parallel-no-lost-writes",
-  "data-file-written", "password-not-plaintext", "restart-login", "restart-modification-persists", "restart-parallel-persist",
-  "data-file-default", // SPEC default ./data.json
-  "npm-test-first-run", "npm-test-repeatable", // M1 #5 defect: fixed /tmp paths made the second `npm test` fail
-];
+/** Frozen required ids live in a separate data file so the offline control runner and CI verdict use the same list. */
+export const REQUIRED: string[] = JSON.parse(readFileSync(new URL("./independent/required-checks.json", import.meta.url), "utf8"));
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [deliveredDir, commit, treeArg, scratch, outFile] = process.argv.slice(2);
