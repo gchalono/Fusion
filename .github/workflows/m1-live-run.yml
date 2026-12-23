@@ -317,6 +317,13 @@ jobs:
           tail -n 40 "$EV/run-1.stderr"
           cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
           python3 -I "$d/m1-verdict.py" preflight "$rc" "$EV/run-1.json" "$LEDGER" "$EV/exchanges.json" "$RUNS"
+      # FNXC:M1LiveRun 2026-12-23-03:09: Claude-2 startup audit (draft gchalono/Fusion#111): the exact-command preflight refuses at the first reservation, so the accepted-reservation path (takeDispatch, serialization, Authorization header, HTTP client entry) never ran before approval.
+      # Same installed fn, argv and controller environment at the LIVE ceiling with a dummy key; a preload captures the first provider request inside fetch and exits 97 before it is sent. No secret exists in this job, so nothing billable is possible.
+      - name: Dispatch boundary at the live ceiling (credential-free, nothing sent)
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          bash "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/dispatch-boundary-check.sh"
       # FNXC:M1LiveRun 2026-12-23-03:01: operator directive: demonstrate successful verdict classification on realistic engine-generated state and delivery evidence, and rejection of incomplete execution, failed acceptance and missing delivery.
       # The candidate's offline e2e happy scenario runs the real controller in this sandbox and cgroup (only the model is scripted) and pushes to a local bare remote; checks/realistic-verdict.py assembles evidence with the workflow's own receipt code,
       # requires `delivery` and `live` to pass on it, and requires every negative control (including this job's real preflight refusal state) to be refused. Synthesized parts are listed in realistic-verdict.json.
@@ -363,7 +370,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: m1-preflight-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/m1-evidence/
+          path: |
+            ${{ runner.temp }}/m1-evidence/
+            ${{ runner.temp }}/m1-db-evidence/
           retention-days: 90
           if-no-files-found: warn
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

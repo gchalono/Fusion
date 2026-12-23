@@ -626,6 +626,18 @@ class WorkflowWiring(unittest.TestCase):
             self.assertIn(needle, ctl)
         self.assertLess(self.index("build", "Behavioral acceptance gate controls"), self.index("build", "Upload preflight evidence"))
 
+    def test_dispatch_boundary_runs_before_approval(self):
+        step = self.step("build", "Dispatch boundary at the live ceiling")
+        self.assertIn("dispatch-boundary-check.sh", step)
+        self.assertNotIn("|| true", step)
+        self.assertNotIn("secrets.", self.jobs["build"])
+        self.assertLess(self.index("build", "Exact live command"), self.index("build", "Dispatch boundary at the live ceiling"))
+        self.assertLess(self.index("build", "Dispatch boundary at the live ceiling"), self.index("build", "Upload preflight evidence"))
+        check = (LEDGERLINE / "dispatch-boundary-check.sh").read_text()
+        self.assertIn('m1_live_command "$MAX_COST_USD"', check)
+        self.assertIn("OPENAI_API_KEY=m1-dispatch-dummy controller", check)
+        self.assertIn('"${M1_START[@]}" "${M1_COMMON[@]}"', check)
+
     def test_realistic_verdict_runs_before_approval(self):
         step = self.step("build", "Realistic verdict classification")
         for needle in ("e2e-driver.ts happy", "e2e-scope.mts", "realistic-verdict.py", '"$EV/run-1.json" "$EV/fn-exit-code"', "exit 1"):
