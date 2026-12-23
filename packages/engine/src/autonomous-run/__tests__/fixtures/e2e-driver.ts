@@ -227,6 +227,31 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
+  /*
+  FNXC:AutonomousRunScope 2026-12-23-09:44:
+  Controlled expansion (Claude-2 architecture assignment): the same first coder turn as scope-repair, but the operator scope carries an expansion envelope.
+  Inside the envelope, helper.py is granted (no repair turn) and delivered; outside it, and for protected CI paths, the repair behaves exactly as without an envelope.
+  */
+  "scope-expansion-grant": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [...SCOPE_CODER_FIRST_TURN],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), expansion: { paths: ["helper.py", "lib/"], maxFiles: 2 } }),
+    options: { push: true, reviewMode: "static" },
+  },
+  "scope-expansion-outside": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [...SCOPE_CODER_FIRST_TURN, worker("rm helper.py"), say("Removed helper.py; the change uses only permitted files.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), expansion: { paths: ["lib/"], maxFiles: 2 } }),
+    options: { push: true, reviewMode: "static" },
+  },
   // A coder that leaves the violation in place is stopped by the repair-loop stagnation rules; nothing is reviewed or delivered.
   "scope-persistent": {
     seed: SEED, task: TRACE_TASK,

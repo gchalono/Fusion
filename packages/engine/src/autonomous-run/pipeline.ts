@@ -59,6 +59,7 @@ import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEviden
 import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
+import { classifyViolations, describeExpansion, effectiveChanges, type ScopeGrant } from "./scope-policy.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
@@ -278,6 +279,11 @@ export interface RunState {
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-09:44:
+   * Files the controller granted inside the operator's expansion envelope (scope-policy.ts), in grant order. Persisted so resume, approval, commit and the delivery clone all check the same effective scope; the operator scope and its digest never change.
+   */
+  scopeGrants?: ScopeGrant[];
   /** Stable review obligations; reviewer citations are not independent proof. */
   requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
@@ -824,6 +830,15 @@ class AutonomousRun {
 
   private get runDir(): string {
     return this.state.runDir;
+  }
+
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-09:44:
+   * The scope every file gate checks: the operator scope with controller grants merged into `changes` (explicit operator entries win). Behavioral checks keep validating against the operator scope itself, so a grant can never authorize a behavior entry point.
+   */
+  private authorizedScope(): SourceScope {
+    const scope = this.options.sourceScope!;
+    return this.state.scopeGrants?.length ? { ...scope, changes: effectiveChanges(scope.changes, this.state.scopeGrants) } : scope;
   }
 
   private async save(): Promise<void> {
@@ -1633,9 +1648,21 @@ class AutonomousRun {
    * The violation spends the shared repair budget and feeds the shared stagnation rules; `verifyCommand` names the verification that just passed, so the coder is told the files came from running it.
    */
   private async scopeRepair(ws: Workspace, iteration: number, maxRepairs: number, attempts: RepairAttempt[], verifyCommand?: string): Promise<boolean> {
-    const scope = this.options.sourceScope;
-    if (!scope) return false;
-    const violations = await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree);
+    if (!this.options.sourceScope) return false;
+    const scope = this.authorizedScope();
+    const found = await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree);
+    if (!found.length) return false;
+    /*
+    FNXC:AutonomousRunScope 2026-12-23-09:44:
+    Controlled expansion: a violation inside the operator's envelope (not protected, not denied, under the cap) is granted instead of repaired, recorded with whether the plan anticipated it, and persisted before anything else runs.
+    Everything else (explicit operator paths with another action, protected paths, deletions, modes, copies, binaries, paths outside the envelope or over the cap) still goes back to the coder exactly as before.
+    */
+    const { grants, refused: violations } = classifyViolations(this.options.sourceScope.expansion, scope.baseFiles, this.state.scopeGrants ?? [], found, this.state.plan?.files);
+    if (grants.length) {
+      this.state.scopeGrants = [...(this.state.scopeGrants ?? []), ...grants];
+      await this.save();
+      await this.emit("scope-grant", `granted ${grants.length} file(s) inside the operator expansion envelope (${this.state.scopeGrants.length}/${this.options.sourceScope.expansion!.maxFiles}): ${grants.map(g => `${g.path} (${g.action}${g.anticipated ? ", planned" : ", unplanned"})`).join(", ")}`, "coder");
+    }
     if (!violations.length) return false;
     const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
     await this.emit("scope-violation", `file scope refused the change ${verifyCommand ? `after verification (${verifyCommand})` : "after the coder turn"}: ${listed}`, "coder");
@@ -1643,7 +1670,7 @@ class AutonomousRun {
     const stall = detectRepairStagnation(attempts);
     if (stall) await this.stall(stall);
     if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
-    const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand);
+    const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand, describeExpansion(this.options.sourceScope.expansion, this.state.scopeGrants));
     this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
     await this.enter("coding");
     await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
@@ -1855,7 +1882,7 @@ class AutonomousRun {
         this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
         this.state.pendingDecision = undefined;
       } else {
-        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined, this.options.sourceScope?.changes) +
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined, this.options.sourceScope && this.authorizedScope().changes, describeExpansion(this.options.sourceScope?.expansion, this.state.scopeGrants)) +
           (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
       }
       await this.save();
@@ -2029,7 +2056,7 @@ class AutonomousRun {
   /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
   private async recordApproval(ws: Workspace, round: number): Promise<void> {
     const { tree, fingerprint } = await stagedCandidate(ws);
-    await checkSourceTree(ws, this.options.sourceScope!, tree);
+    await checkSourceTree(ws, this.authorizedScope(), tree);
     // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review of the audit fixes: approval fingerprinted the tree after the review, so a change made while the reviewer worked (by a process a command left running) was approved unseen. An approval must match the tree the reviewer was shown.
     if (round > 0 && this.reviewedFingerprint !== undefined && fingerprint !== this.reviewedFingerprint) {
       throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
@@ -2329,7 +2356,7 @@ class AutonomousRun {
 
   private async validateDeliveryTree(ws: Workspace, commit: string): Promise<void> {
     const delivery = { ...ws, dir: join(this.runDir, "delivery") };
-    const tree = await checkSourceTree(delivery, this.options.sourceScope!, commit);
+    const tree = await checkSourceTree(delivery, this.authorizedScope(), commit);
     if (!this.state.approval) return;
     const evidence = this.state.behaviorEvidence;
     if (tree !== this.state.approval.tree || evidence?.tree !== tree || evidence.policyDigest !== this.state.scopeDigest ||
@@ -2347,7 +2374,7 @@ class AutonomousRun {
     }
     this.lease.assertHeld();
     if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
-    await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
+    await checkSourceTree(ws, this.authorizedScope(), (await stagedCandidate(ws)).tree);
     await this.enter("committing");
     // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
     const patch = await binaryDiffAgainstBase(ws);

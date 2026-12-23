@@ -3,7 +3,8 @@
  * Operator-owned policy for a pre-screened source checkout. The complete base must be approved
  * for worker access. No partial checkout or guessed policy. Only named additions and edits are deliverable.
  */
-import { isGeneratedArtifact, objectsDirOf, withPrivateGit, type Workspace, type PrivateGit } from "./workspace.js";
+import { objectsDirOf, withPrivateGit, type Workspace, type PrivateGit } from "./workspace.js";
+import { assertExpansion, isProtectedPath, type ScopeExpansion } from "./scope-policy.js";
 
 export interface SourceScope {
   task: string;
@@ -11,6 +12,11 @@ export interface SourceScope {
   baseFiles: string[];
   checks?: import("./behavior-evidence.js").BehaviorCheck[];
   changes: Record<string, "A" | "M">;
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-09:44:
+   * Optional operator envelope for controlled expansion (scope-policy.ts). Absent means the explicit `changes` map is the whole authorization, exactly as before.
+   */
+  expansion?: ScopeExpansion;
 }
 
 function validPath(path: string): boolean {
@@ -25,10 +31,11 @@ export function assertScope(scope: SourceScope | undefined, ws: Workspace, task:
       !Object.keys(scope.changes).length) throw new Error("missing or mismatched operator source scope");
   for (const [path, action] of Object.entries(scope.changes)) {
     if (!validPath(path) || !["A","M"].includes(action) || (action === "M") !== scope.baseFiles.includes(path)
-        || isGeneratedArtifact(path) || /(^|\/)(\.github|\.circleci|\.gitlab-ci\.yml|\.gitattributes|\.gitmodules|Jenkinsfile|azure-pipelines\.yml)(\/|$)/i.test(path)) {
+        || isProtectedPath(path)) {
       throw new Error("invalid delivery authorization for " + path);
     }
   }
+  assertExpansion(scope.expansion);
 }
 
 // The accepted path alphabet is ASCII only. Invalid UTF-8, split multibyte sequences,

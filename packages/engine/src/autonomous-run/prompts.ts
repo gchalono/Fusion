@@ -229,14 +229,14 @@ export function formatCriteria(criteria: readonly string[]): string {
  * FNXC:AutonomousRunScope 2026-12-23-08:00:
  * Operator directive (Claude-2 R1-b): the coder sees the operator-permitted paths before its first turn, so the scope check after each turn is a backstop rather than the first time the coder learns the allowlist.
  */
-export function codingPrompt(task: string, plan: Plan, verifyCommand: string | undefined, resumed: boolean, repoMap?: string, permitted?: Readonly<Record<string, "A" | "M">>): string {
+export function codingPrompt(task: string, plan: Plan, verifyCommand: string | undefined, resumed: boolean, repoMap?: string, permitted?: Readonly<Record<string, "A" | "M">>, expansion?: string): string {
   return [
     `Assignment from the operator:\n<assignment>\n${task}\n</assignment>`,
     `Implementation plan:\n<plan>\n${formatPlan(plan)}\n</plan>${repoMapSection(repoMap)}`,
     verifyCommand
       ? `The controller will independently verify your work with: \`${verifyCommand}\` (run from the repository root). Make sure it passes.`
       : "No verification command is known yet. Add tests appropriate for the project and make sure they run.",
-    permitted && Object.keys(permitted).length ? `File scope: only these operator-permitted paths may be created (A) or modified (M). The controller checks the repository after every turn and after verification; any other file left in it, including files your tests or the application write while running, is refused and returned to you, and this list will not be extended.\n${permittedList(permitted)}` : "",
+    permitted && Object.keys(permitted).length ? `File scope: only these operator-permitted paths may be created (A) or modified (M). The controller checks the repository after every turn and after verification; any other file left in it, including files your tests or the application write while running, is refused and returned to you${expansion ? " unless the controlled expansion below grants it" : ", and this list will not be extended"}.\n${permittedList(permitted)}${expansion ? `\n${expansion}` : ""}` : "",
     resumed ? "NOTE: this run was resumed. The working tree may already contain partial work from an earlier attempt; inspect `git status` and `git diff` first and continue from there." : "",
     "Begin now.",
   ].filter(Boolean).join("\n\n");
@@ -255,7 +255,7 @@ export function repairPrompt(command: string, output: string, exitCode: number |
  * Scope repair instruction (M1 live run 51277139284): names each offending path with its violation kind and lists every permitted path, so the coder can move the code into permitted files and remove the rest.
  * The permitted set is the operator's; the coder is never invited to argue for a new path.
  */
-export function scopeRepairPrompt(violations: ReadonlyArray<{ path: string; kind: string }>, permitted: Readonly<Record<string, "A" | "M">>, verifyCommand?: string): string {
+export function scopeRepairPrompt(violations: ReadonlyArray<{ path: string; kind: string }>, permitted: Readonly<Record<string, "A" | "M">>, verifyCommand?: string, expansion?: string): string {
   const reason: Record<string, string> = {
     "unauthorized-path": "not a permitted path; remove it and put its code in permitted files",
     "wrong-action": "permitted with a different action (A = create a new file, M = modify an existing one)",
@@ -268,7 +268,7 @@ export function scopeRepairPrompt(violations: ReadonlyArray<{ path: string; kind
   const allowed = permittedList(permitted);
   // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1-a: when the files appeared while verification ran, deleting them is not enough; the tests or the app must stop writing them into the repository.
   const origin = verifyCommand ? ` These files appeared while the controller ran the verification command \`${verifyCommand}\`: make the tests and the verification point the application at a temporary location through the configuration the assignment defines, without changing any default the assignment specifies, then delete the files.` : "";
-  return `The controller's file-scope check refused the current change ${verifyCommand ? "after verification, before review" : "before verification and review"}.${origin} Only the operator-permitted paths below may be created or modified; nothing else is deliverable, and this list will not be extended.\nOffending paths:\n${offending}\nPermitted paths (A = create, M = modify):\n${allowed}\nFix every offending path (move code into permitted files, delete files that are not permitted with rm, restore anything deleted), keep the implementation working, rerun the tests yourself, and finish with the STATUS line.`;
+  return `The controller's file-scope check refused the current change ${verifyCommand ? "after verification, before review" : "before verification and review"}.${origin} Only the operator-permitted paths below may be created or modified; nothing else is deliverable${expansion ? " (the offending paths are outside what the controlled expansion can grant)" : ", and this list will not be extended"}.\nOffending paths:\n${offending}\nPermitted paths (A = create, M = modify):\n${allowed}\n${expansion ? `${expansion}\n` : ""}Fix every offending path (move code into permitted files, delete files that are not permitted with rm, restore anything deleted), keep the implementation working, rerun the tests yourself, and finish with the STATUS line.`;
 }
 
 export const DIFFERENTIAL_CRITERION = "Behavior preservation: the controller's differential check (identical inputs against the original and the changed code) reports no difference outside the specification's permitted changes, and each permitted change is required by the assignment.";
