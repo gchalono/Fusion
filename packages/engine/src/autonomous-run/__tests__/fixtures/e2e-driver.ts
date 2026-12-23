@@ -314,8 +314,23 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED, task: TRACE_TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
+      // FNXC:AutonomousRunRecovery 2026-12-23-18:21: the first session and both fresh recovery sessions each send MAX_INVALID_WORKER_BATCHES + 1 invalid batches.
+      coder: Array.from({ length: 12 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
       reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // A session poisoned by malformed calls is replaced; the fresh session completes the assignment.
+  "worker-invalid-session-recovered": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        ...Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5, 3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },

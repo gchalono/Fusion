@@ -45,6 +45,7 @@ import { reviewVerdictBudget } from "./review-capacity.js";
 /** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
 const MAX_PLAN_CORRECTIONS = 2;
 export const DEFAULT_MAX_REPAIRS = 6;
+export const MAX_CODER_SESSION_RECOVERIES = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -257,6 +258,8 @@ export interface RunState {
   conflictClaims?: number;
   /** BLOCKED conclusions sent back for workspace verification because rejected commands were never executed (at most one per run). */
   blockedChallenges?: number;
+  /** Fresh coder sessions started after session-level faults (see coderTurn); at most MAX_CODER_SESSION_RECOVERIES per run. */
+  coderSessionRecoveries?: number;
   /** Specified HTTP endpoints and those with no exercising candidate test at the last passing verification (interface-coverage.ts); at most one coder correction per run. */
   interfaceCoverage?: { endpoints: string[]; uncovered: string[]; corrections: number };
   /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
@@ -1477,6 +1480,7 @@ class AutonomousRun {
    * Without the recovery preamble that session never saw the assignment or the acceptance criteria; only a resumed code step used to carry them.
    */
   private coderNeedsRecovery = false;
+  private coderFactory?: () => Promise<RoleAgent>;
   private countCompaction(role: AgentRole, succeeded: boolean): void {
     const key = succeeded ? "compactions" : "compactionFailures";
     const counts = (this.state[key] ??= {});
@@ -1490,7 +1494,32 @@ class AutonomousRun {
     return `${compactionAnchor(this.state.task, this.state.plan.acceptanceCriteria)}\n\n${prompt}`;
   }
 
+  /*
+  FNXC:AutonomousRunRecovery 2026-12-23-18:20:
+  Operator direction (recover from malformed tool calls without human intervention): a coder turn that fails on a session-level fault (worker calls still malformed after MAX_INVALID_WORKER_BATCHES, or a response still truncated or incomplete after in-turn retries) no longer ends the run.
+  The poisoned session is discarded and the same instruction is replayed in a fresh coder session with recoveryPrompt (the files on disk keep the work), at most MAX_CODER_SESSION_RECOVERIES times per run.
+  Provider outages that outlast the in-turn retries, auth, policy, budget and deadline failures are not session faults and keep their existing outcomes (a recoverable interruption stays resumable with --resume).
+  */
   private async coderTurn(prompt: string): Promise<void> {
+    for (;;) {
+      try {
+        return await this.coderTurnOnce(prompt);
+      } catch (error) {
+        const sessionFault = error instanceof RunFailure && error.outcome === "failed" && error.recoverable !== false && error.failureClass !== "auth"
+          && /^coder model error: (?:invalid worker command|incomplete provider response)/.test(error.message);
+        const used = this.state.coderSessionRecoveries ?? 0;
+        if (!sessionFault || used >= MAX_CODER_SESSION_RECOVERIES || !this.coderFactory) throw error;
+        this.state.coderSessionRecoveries = used + 1;
+        await this.save();
+        await this.emit("coder-session-recovered", `${(error as Error).message.slice(0, 200)}; replaying the instruction in a fresh coder session (${used + 1}/${MAX_CODER_SESSION_RECOVERIES}); files on disk are kept`, "coder");
+        await this.coder?.dispose().catch(() => {});
+        this.coder = await this.coderFactory();
+        this.coderNeedsRecovery = true;
+      }
+    }
+  }
+
+  private async coderTurnOnce(prompt: string): Promise<void> {
     const coder = this.coder!;
     if (this.coderNeedsRecovery && this.state.plan) prompt = recoveryPrompt(this.state.task, this.state.plan.acceptanceCriteria, prompt);
     this.coderNeedsRecovery = false;
@@ -1978,7 +2007,8 @@ class AutonomousRun {
   private async implementVerifyReview(ws: Workspace): Promise<void> {
     if (this.done("reviewing")) return;
     await this.prepareBaseSnapshot(ws);
-    this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
+    this.coderFactory = () => this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
+    this.coder = await this.coderFactory();
     this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
     const interrupted = this.state.cursor;
     this.coderNeedsRecovery = !!interrupted && interrupted.step !== "code";

@@ -144,8 +144,19 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const r = runScenario("worker-invalid-persistent");
     expect(r.state.outcome).not.toBe("success");
     expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "cwd"/);
-    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(4);
+    // Bounded: the first session and two fresh recovery sessions, each refused after MAX_INVALID_WORKER_BATCHES + 1 invalid batches.
+    expect(r.events.filter((e: string) => e.startsWith("coder-session-recovered:"))).toHaveLength(2);
+    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(12);
     expect(r.state.commit).toBeUndefined();
+  });
+
+  it("replaces a coder session poisoned by malformed calls and completes in the fresh session", () => {
+    const r = runScenario("worker-invalid-session-recovered");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("coder-session-recovered:"))).toHaveLength(1);
+    expect(r.state.coderSessionRecoveries).toBe(1);
+    expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
+    expect(r.state.pushed).toBe(true);
   });
 
   /*
