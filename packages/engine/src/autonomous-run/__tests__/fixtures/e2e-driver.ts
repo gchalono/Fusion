@@ -78,6 +78,8 @@ const SEED = CALC_SEED;
 const TASK = CALC_TASK;
 // Multi-requirement assignment: its inventory is S-001 (the introductory paragraph) and S-002..S-004 (the three bullets).
 const TRACE_TASK = "Calculator changes:\n- Add a subtract(a, b) function to the calculator that returns a - b.\n- Add unit tests for subtract.\n- Document subtract usage in README.md.";
+// TRACE_TASK also has a controller-added review criterion covering its four uncited requirements.
+const traceApproval: FakeTurn = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 /*
 FNXC:AutonomousRunPlanning 2026-12-23-04:49:
 Operator directive: the failed planner outputs of M1 live run 51236857612 are a regression fixture. trace-recorded-m1 replays both recorded contents verbatim through the real controller on the exact M1 execution payload (browser review off, as in the authorized M1 command), so the successor's correction and refusal are observed end to end.
@@ -195,7 +197,7 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
-      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+      reviewer: [traceApproval],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
@@ -209,10 +211,10 @@ const scenarios: Record<string, Scenario> = {
         { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
         writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE"),
       ],
-      reviewer: [{ text: "```json\\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\\n```" }],
+      reviewer: [traceApproval],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
-    options: { push: true, reviewMode: "static" },
+    options: { push: true, reviewMode: "static", recordExchanges: join(scratch, "worker-exchanges.json") },
   },
   "worker-invalid-persistent": {
     seed: SEED, task: TRACE_TASK,
@@ -233,19 +235,21 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [
-        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: 120000 } }] },
-        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: 120000 } }] },
+        // Keep both calls invalid even on engines that ignore numeric timeout hints.
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: "120000" } }] },
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: "120000" } }] },
         worker("npm test --silent"),
         worker("node --test test/health.test.js test/api.test.js"),
-        worker("find . -maxdepth 3 -type f | sort"),
-        worker("printf '%s\\n' hi > calc.py; cat calc.py"),
+        worker("test ! -e rejected.txt"),
+        worker("printf '%s\\n' hi > calc.py"),
+        worker("cat calc.py"),
         say("STATUS: BLOCKED: The checkout appears to be empty and file creation commands are not persisting in this environment, so I can't complete the implementation or run the required tests."),
-        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5, 3) returns 2\\n"), say("STATUS: DONE"),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5, 3) returns 2\n"), say("STATUS: DONE"),
       ],
-      reviewer: [verdict("approve")],
+      reviewer: [traceApproval],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
-    options: { push: true, reviewMode: "static" },
+    options: { push: true, reviewMode: "static", recordExchanges: join(scratch, "worker-exchanges.json") },
   },
   "trace-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,

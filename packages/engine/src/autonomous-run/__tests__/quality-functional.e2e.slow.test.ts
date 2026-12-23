@@ -3,8 +3,38 @@
  * OpenAI-compatible server, OS sandbox and local bare Git. Not a helper mock.
  * These tests cannot be treated as passing until a qualified host runs them.
  */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { ExchangeRecording } from "../exchange-recorder.js";
+import type { Message } from "../wire-provider.js";
 import { scenarioRunner } from "./fixtures/run-scenario.js";
+import { CALC_FIXED, CALC_TEST, roleOf } from "./fixtures/scenario-kit.js";
+
+// Requests repeat the full history. Pair each scripted call only with its own
+// tool reply in the next coder request, even when the two errors are identical.
+function coderTrace(path: string) {
+  const recording: ExchangeRecording = JSON.parse(readFileSync(path, "utf8"));
+  const turns = recording.exchanges.flatMap(({ requestBody, response }) => {
+    const request = JSON.parse(requestBody);
+    if (roleOf(request) !== "coder") return [];
+    const { choices } = response as { choices: { message: Message }[] };
+    return [{ messages: request.messages as Message[], answer: choices[0].message }];
+  });
+  const ids = new Set<string>();
+  return turns.map(({ answer }, i) => ({
+    text: answer.content,
+    calls: (answer.tool_calls ?? []).map(({ id, function: fn }) => {
+      expect(fn.name).toBe("worker");
+      expect(id).toBeTruthy();
+      expect(ids.has(id)).toBe(false);
+      ids.add(id);
+      const replies = turns[i + 1]?.messages.filter(m => m.role === "tool" && m.tool_call_id === id);
+      expect(replies, "missing or ambiguous worker reply for " + id).toHaveLength(1);
+      return { command: JSON.parse(fn.arguments).command as string, reply: JSON.parse(replies![0].content!) };
+    }),
+  }));
+}
 
 const { runScenario } = scenarioRunner();
 const { runPhases } = scenarioRunner("recovery-driver.ts");
@@ -12,12 +42,17 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   it("replays M1-B's exact invalid first coder call, executes no batch member, then continues successfully", () => {
     const r = runScenario("worker-extra-key");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
-    const results = [...new Set(r.coderToolResults as string[])];
-    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
-    expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
+    const turns = coderTrace(r.state.recordExchanges);
+    expect(turns[0].calls.map(c => c.reply.error)).toEqual([
+      expect.stringContaining('invalid worker call: unsupported argument(s) "timeout"'),
+      expect.stringContaining("not executed: another call in the same batch was invalid"),
+    ]);
     expect(r.remoteBranchFiles).not.toContain("package.json");
     expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
-    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(2);
+    // One rejected batch, three successful file writes, then the completion response.
+    expect(turns).toHaveLength(5);
+    for (const turn of turns.slice(1, 4)) expect(turn.calls).toMatchObject([{ reply: { exit: 0, timedOut: false } }]);
+    expect(turns[4].text).toBe("STATUS: DONE");
   });
 
   it("bounds persistent invalid worker batches and executes none of them", () => {
@@ -31,13 +66,43 @@ describe("quality integration: controller-level acceptance and refusal", () => {
 
   it("does not accept M1-B's unsupported persistence claim after a successful write and read", () => {
     const r = runScenario("worker-m1b-state-confusion");
+    expect(r.state.recordExchanges, r.state.failureReason).toBeTruthy();
+    const turns = coderTrace(r.state.recordExchanges);
+    const beforeBlock = turns.slice(0, 7).flatMap(t => t.calls);
+    expect(beforeBlock, r.state.failureReason).toHaveLength(7);
+    for (const { command, reply } of beforeBlock.slice(0, 2)) {
+      expect(command).toContain("> rejected.txt");
+      expect(reply.error).toContain('invalid worker call: unsupported argument(s) "timeout"');
+      expect(reply.error).toContain("Nothing in this batch was executed");
+      expect(reply).not.toHaveProperty("exit");
+    }
+    // The missing tests really failed. Neither a timeout nor an error reply is a command exit.
+    for (const { reply } of beforeBlock.slice(2, 4)) {
+      expect(reply.timedOut).toBe(false);
+      expect(reply.exit).toBeGreaterThan(0);
+    }
+    expect(beforeBlock.slice(4)).toMatchObject([
+      { command: "test ! -e rejected.txt", reply: { exit: 0, timedOut: false } },
+      { command: "printf '%s\\n' hi > calc.py", reply: { exit: 0, timedOut: false } },
+      { command: "cat calc.py", reply: { exit: 0, timedOut: false, output: "hi\n" } },
+    ]);
+    expect(turns[7].text).toMatch(/^STATUS: BLOCKED: .*file creation commands are not persisting/);
     expect(r.state.outcome, r.state.failureReason).toBe("success");
-    const results = r.coderToolResults as string[];
-    expect(results.filter((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toHaveLength(2);
-    expect(results.some((t) => t.includes("hi"))).toBe(true);
+    expect(turns.slice(8).flatMap(t => t.calls).map(c => c.reply)).toMatchObject(
+      Array.from({ length: 3 }, () => ({ exit: 0, timedOut: false })),
+    );
+    expect(turns.at(-1)?.text).toBe("STATUS: DONE");
+    expect(r.state.verifications.at(-1)).toMatchObject({ passed: true, testCountProven: true });
+    expect(r.state.reviews.at(-1)?.verdict).toBe("approve");
+    expect(r.state.pushed).toBe(true);
     expect(r.remoteBranchFiles).not.toContain("rejected.txt");
-    expect(r.remoteBranchFiles).toContain("calc.py");
-    expect(r.remoteBranchFiles).toContain("test_calc.py");
+    // Both Python files already exist in the seed. Inspect the delivered blobs, not just their names.
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: r.state.repo, encoding: "utf8" });
+    const head = git("rev-parse", "refs/heads/" + r.state.workspace.branch).trim();
+    expect(head).toBe(r.state.commit);
+    expect(git("show", head + ":calc.py")).toBe(CALC_FIXED);
+    expect(git("show", head + ":test_calc.py")).toBe(CALC_TEST);
+    expect(git("show", head + ":README.md")).toContain("subtract(5, 3) returns 2");
   });
 
   it("corrects one malformed plan and delivers through real verification and review", () => {
