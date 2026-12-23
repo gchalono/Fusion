@@ -30,7 +30,7 @@ import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  blockedVerificationPrompt, codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
@@ -245,6 +245,8 @@ export interface RunState {
   decisions?: OperatorDecision[];
   /** Coder conflict claims the reviewer refuted (bounded by MAX_CONFLICT_CLAIMS). */
   conflictClaims?: number;
+  /** BLOCKED conclusions sent back for workspace verification because rejected commands were never executed (at most one per run). */
+  blockedChallenges?: number;
   /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
   reviewBase?: number;
   /** Thinking-level policy, escalations and per-level usage (see reasoning.ts). */
@@ -1480,10 +1482,26 @@ class AutonomousRun {
     let result = await this.turn(coder, this.anchored(prompt));
     let status = parseStatus(result.text);
     // Premature termination guard: a turn that ends without the status line (or was cut off) gets bounded nudges to keep working.
-    for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
-      await this.emit("nudge", result.error ? `coder turn ended abnormally (${result.error}); asking it to continue` : "coder stopped without a status line; asking it to continue", "coder");
-      result = await this.turn(coder, this.anchored(statusNudgePrompt()));
-      status = parseStatus(result.text);
+    const nudgeUntilStatus = async () => {
+      for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
+        await this.emit("nudge", result.error ? `coder turn ended abnormally (${result.error}); asking it to continue` : "coder stopped without a status line; asking it to continue", "coder");
+        result = await this.turn(coder, this.anchored(statusNudgePrompt()));
+        status = parseStatus(result.text);
+      }
+    };
+    await nudgeUntilStatus();
+    if (status.status === "blocked") {
+      // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: a BLOCKED conclusion is checked against the controller's own view of the workspace; while rejected commands remain unexecuted it is sent back once with that evidence, and a repeated BLOCKED stands.
+      const workspace = await this.observeWorkspace();
+      await this.emit("blocked-workspace-observed", `coder reported blocked (${status.reason}); ${workspace}${result.unexecuted?.length ? `; ${result.unexecuted.length} rejected command(s) never executed` : ""}`, "coder");
+      if (result.unexecuted?.length && (this.state.blockedChallenges ?? 0) < 1) {
+        this.state.blockedChallenges = (this.state.blockedChallenges ?? 0) + 1;
+        await this.save();
+        await this.emit("blocked-challenge", `asking the coder to resend ${result.unexecuted.length} rejected command(s) before accepting blocked`, "coder");
+        result = await this.turn(coder, this.anchored(blockedVerificationPrompt(status.reason ?? "unspecified", result.unexecuted, workspace)));
+        status = parseStatus(result.text);
+        await nudgeUntilStatus();
+      }
     }
     this.state.coderStatus = status;
     this.conflictClaim = undefined;
@@ -1497,6 +1515,19 @@ class AutonomousRun {
     await this.save();
     await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+  }
+
+  /** The controller's own summary of the workspace: which files differ from the base commit (never model-reported). */
+  private async observeWorkspace(): Promise<string> {
+    const ws = this.state.workspace;
+    if (!ws || !existsSync(ws.dir)) return "the workspace could not be inspected";
+    try {
+      const files = await changedFiles(ws);
+      if (!files.length) return "no file differs from the base commit";
+      return `${files.length} file(s) differ from the base commit: ${files.slice(0, 20).join(", ")}${files.length > 20 ? `, +${files.length - 20} more` : ""}`;
+    } catch {
+      return "the workspace could not be inspected";
+    }
   }
 
   /** Claim from the latest coder turn, awaiting independent assessment at the next review; cleared by any later coder turn that does not repeat it. */

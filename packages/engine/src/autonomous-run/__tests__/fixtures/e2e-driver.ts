@@ -290,7 +290,8 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [
-        { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: a numeric "timeout" is now repaired, so the recorded M1-B command carries a semantics-changing key ("cwd") to keep exercising rejection.
+        { toolCalls: [{ name: "worker", arguments: { command: M1B_INVALID_WORKER_CALL.command, cwd: "/srv" } }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
         writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
       ],
       reviewer: [SCOPE_APPROVAL],
@@ -302,7 +303,50 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED, task: TRACE_TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", timeout: 120000 } }] })),
+      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
+      reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: M1-B 51298429950 shapes. A numeric time limit is dropped and the call runs; a BLOCKED conclusion while a rejected command never ran is sent back once with the controller's workspace observation.
+  "worker-time-limit-repaired": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "echo repaired-ran", timeout: 120000 } }] },
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "blocked-after-rejected": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: `cat > 'calc.py' <<'FUSION_EOF'\n${CALC_FIXED}FUSION_EOF`, cwd: "/workspace" } }] },
+        worker("python3 -m unittest -q"),
+        say("The checkout appears to be empty and file creation commands are not persisting.\nSTATUS: BLOCKED: file creation commands are not persisting"),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "blocked-after-rejected-persists": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "touch x.txt", cwd: "/workspace" } }] },
+        say("STATUS: BLOCKED: file creation commands are not persisting"),
+        say("I resent nothing; the obstacle remains.\nSTATUS: BLOCKED: still not persisting"),
+      ],
       reviewer: [],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
@@ -1010,6 +1054,7 @@ const result = {
   coderFirstPromptText: JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []),
   coderToolResults: server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "tool").map((m) => String(m.content))),
   reviewerPrompts: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify((r.messages as unknown[]).at(-1))),
+  coderBlockedChallengePrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("NEVER EXECUTED")).map((m) => m.content as string)))],
   coderScopeRepairPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("file-scope check refused")).map((m) => m.content as string)))],
   // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
   plannerLastPrompts: scenario.startsWith("trace-recorded-m1") ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],

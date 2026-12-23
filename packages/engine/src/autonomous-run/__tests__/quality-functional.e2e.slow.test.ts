@@ -132,7 +132,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const r = runScenario("worker-extra-key");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
     const results = [...new Set(r.coderToolResults as string[])];
-    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"cwd\\"'))).toBe(true);
     expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
     expect(r.remoteBranchFiles).not.toContain("package.json");
     expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
@@ -143,9 +143,45 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   it("fails the turn after the bounded number of invalid worker batches, executing none of them", () => {
     const r = runScenario("worker-invalid-persistent");
     expect(r.state.outcome).not.toBe("success");
-    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "timeout"/);
+    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "cwd"/);
     expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(4);
     expect(r.state.commit).toBeUndefined();
+  });
+
+  /*
+  FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56:
+  M1-B live run 51298429950: the implementation command was rejected for an extra "timeout", never resent, and the coder concluded file creation was "not persisting".
+  A numeric time limit is now dropped and the command runs (reported); a BLOCKED conclusion while rejected commands remain unexecuted is checked against the controller's workspace observation and sent back once.
+  */
+  it("executes a worker call whose only extra key is a numeric time limit and reports the ignored key", () => {
+    const r = runScenario("worker-time-limit-repaired");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const results = r.coderToolResults as string[];
+    expect(results.some((t) => t.includes("repaired-ran") && t.includes('the controller ignored unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("agent-error:"))).toBe(false);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("sends a BLOCKED conclusion back once when a rejected command never ran, and the run then delivers", () => {
+    const r = runScenario("blocked-after-rejected");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.blockedChallenges).toBe(1);
+    expect(r.events.filter((e: string) => e.startsWith("blocked-challenge:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("blocked-workspace-observed:") && e.includes("no file differs from the base commit") && e.includes("1 rejected command(s) never executed"))).toBe(true);
+    expect(r.coderBlockedChallengePrompts).toHaveLength(1);
+    expect(r.coderBlockedChallengePrompts[0]).toContain("cat > 'calc.py' <<'FUSION_EOF' …");
+    expect(r.coderBlockedChallengePrompts[0]).toContain("The controller inspected the workspace itself: no file differs from the base commit");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("accepts a repeated BLOCKED after the single verification and challenges no further", () => {
+    const r = runScenario("blocked-after-rejected-persists");
+    expect(r.state.outcome).toBe("blocked");
+    expect(r.state.failureReason).toBe("coder reported blocked: still not persisting");
+    expect(r.state.blockedChallenges).toBe(1);
+    expect(r.events.filter((e: string) => e.startsWith("blocked-challenge:"))).toHaveLength(1);
+    expect(r.state.commit).toBeUndefined();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {

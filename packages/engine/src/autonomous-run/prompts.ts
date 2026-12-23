@@ -314,6 +314,21 @@ export function recoveryPrompt(task: string, criteria: readonly string[], instru
   ].join("\n\n");
 }
 
+/**
+ * FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56:
+ * M1-B live run 51298429950 ended BLOCKED on "file creation commands are not persisting" after the implementation command had been rejected twice and never resent.
+ * Before a BLOCKED conclusion is accepted while rejected commands are still unexecuted, the coder gets the controller's own observation of the workspace and the exact commands that never ran, once.
+ */
+export function blockedVerificationPrompt(reason: string, unexecuted: readonly string[], workspace: string): string {
+  return [
+    `You reported STATUS: BLOCKED (${reason}). Before the controller accepts that, compare it with what actually happened:`,
+    `These worker commands were REJECTED and NEVER EXECUTED (an invalid call runs nothing in its batch), so none of their effects exist:\n${unexecuted.map((c) => `- ${c}`).join("\n")}`,
+    `The controller inspected the workspace itself: ${workspace}`,
+    "Tool results of executed commands are authoritative; a missing file most likely comes from a command that never ran, not from the environment.",
+    'Resend any rejected command that is still needed with exactly {"command": "<shell command>"}, check the result, and continue the assignment. Report STATUS: BLOCKED again only if the obstacle remains after that, naming the executed command and output that show it.',
+  ].join("\n\n");
+}
+
 export function statusNudgePrompt(): string {
   return `You stopped without the required final status line. If the assignment is not fully implemented and verified, continue working now. When finished, end with "STATUS: DONE" (or "STATUS: BLOCKED: <reason>").`;
 }
