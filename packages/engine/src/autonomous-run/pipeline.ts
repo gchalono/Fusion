@@ -2218,12 +2218,13 @@ class AutonomousRun {
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
       const legend = this.state.requirements?.length
         ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
-          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe ? `\n${PROBE_EVIDENCE_NOTE}` : "")
+          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
       const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
-      if (probe && this.state.requirements?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
+      // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
+      if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
