@@ -29,7 +29,7 @@ MODEL_CLASSES = {"auth", "network", "rate_limit", "policy_refusal", "malformed_r
 ADMISSION = re.compile(r"behavioral criteria|behavioral procedure|source authori[sz]ation|source scope|scope|admission|operator probe", re.I)
 CRASH = re.compile(r"TypeError|ReferenceError|RangeError|SyntaxError|Cannot read propert|is not a function|unhandled|ERR_[A-Z_]+|Traceback", re.I)
 INFRA = re.compile(r"bwrap|cgroup|ENOSPC|EACCES|EPERM|ECONNRESET|ETIMEDOUT|ENOTFOUND|getaddrinfo|clone failed|could not read Username|Permission denied \(publickey\)|rate limit|HTTP 5\d\d", re.I)
-HARNESS = re.compile(r"No API key found|OPENAI_API_KEY or|missing from environment|no run state|unknown argument|usage:", re.I)
+HARNESS = re.compile(r"unbound variable|command not found|No API key found|OPENAI_API_KEY or|missing from environment|no run state|unknown argument|usage:", re.I)
 
 
 def json_objects(text):
