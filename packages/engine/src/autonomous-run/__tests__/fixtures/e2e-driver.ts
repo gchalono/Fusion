@@ -12,9 +12,14 @@ import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
+import { M1_MAX_OUTPUT_TOKENS, M1_PERMITTED_PATHS } from "./m1-scope.js";
 import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
+/** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
+const RESULT_FILE = "e2e-result.json";
+// Exact first failing worker call preserved from M1-B live run 51284781456.
+const M1B_INVALID_WORKER_CALL = JSON.parse(readFileSync(new URL("./m1b-invalid-worker-call.json", import.meta.url), "utf8")) as { command: string; timeout: number };
 // Post-release requirement trace adds exactly one planner review obligation;
 // the operator behavioral criterion and all STANDARD_CRITERIA remain unchanged.
 const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
@@ -71,6 +76,44 @@ const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({
 const TEST = CALC_TEST;
 const SEED = CALC_SEED;
 const TASK = CALC_TASK;
+// Multi-requirement assignment: its inventory is S-001 (the introductory paragraph) and S-002..S-004 (the three bullets).
+const TRACE_TASK = "Calculator changes:\n- Add a subtract(a, b) function to the calculator that returns a - b.\n- Add unit tests for subtract.\n- Document subtract usage in README.md.";
+/*
+FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+Operator directive: the failed planner outputs of M1 live run 51236857612 are a regression fixture. trace-recorded-m1 replays both recorded contents verbatim through the real controller on the exact M1 execution payload (browser review off, as in the authorized M1 command), so the successor's correction and refusal are observed end to end.
+*/
+const M1_PAYLOAD = readFileSync(fileURLToPath(new URL("./ledgerline-execution-task.md", import.meta.url)), "utf8");
+const recordedPlans = (file: string) => (JSON.parse(readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8")) as { responses: { content: string }[] }).responses.map((r) => say(r.content));
+const M1_RECORDED = recordedPlans("./m1-recorded-plans.json");
+const M1_RECORDED_2 = recordedPlans("./m1-recorded-plans-2.json");
+/**
+ * FNXC:AutonomousRunScope 2026-12-23-07:45:
+ * M1 live run 51277139284 replayed without paid inference: its recorded planner answers and the coder's first turn (verbatim responses; the first coder command creates src/service.js, outside the M1 allowlist), played by the fake provider through the real controller and sandbox.
+ */
+const M1_SCOPE_RUN = JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorded-scope-run.json", import.meta.url)), "utf8")) as Record<"planner" | "coder" | "reviewer" | "coderRevision", Array<{ command?: string; text?: string }>>;
+const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.command !== undefined ? worker(t.command) : say(t.text!));
+/** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
+const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
+const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+/** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
+const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
+const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
+  const body = JSON.parse(turn.text.replace(/^```json\n|\n```$/g, ""));
+  return { text: "```json\n" + JSON.stringify({ ...body, ...fields }) + "\n```" };
+};
+const withReversal = (turn: { text: string }, criterion: number, evidence: string) => withFields(turn, { reversals: [{ criterion, evidence }] });
+/*
+FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+Operator directive after M1 live run 51257291642: exercise the actual production planning path on both failed M1 exchanges and the transition into coding.
+The M1 replays use the real M1 allowlist as the scope's permitted paths (fixtures/m1-scope.ts), so the inventory exempts the same 15 items the live run will; the coder stops with BLOCKED, since an offline fixture cannot implement Ledgerline, which ends the run at the planning-to-coding boundary.
+*/
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-06:44:
+ * M1 replays run at the authorized M1 per-call output cap, because the reviewer verdict budget (and so plan acceptance) is derived from it; the driver's generic 4,000-token cap is a different configuration that correctly refuses M1 (run 51262666542).
+ */
+const M1_BUDGET = { maxCostUsd: 1, pricing: OFFLINE_PRICING, maxOutputTokensPerCall: M1_MAX_OUTPUT_TOKENS };
+const m1Scope = (baseCommit: string, baseFiles: string[], task: string) => ({ ...calcScope(baseCommit, baseFiles, task), changes: Object.fromEntries(M1_PERMITTED_PATHS.map((p) => [p, baseFiles.includes(p) ? "M" as const : "A" as const])) });
+const M1_STOP = say("STATUS: BLOCKED: offline replay ends at the planning-to-coding boundary");
 
 interface Scenario {
   seed: Record<string, string> | null;
@@ -153,6 +196,140 @@ const scenarios: Record<string, Scenario> = {
   "quality-plan-refuses": {
     seed: SEED, task: TASK,
     scripts: { planner: [say("```json\n{}\n```"), say("```json\n{}\n```")], coder: [], reviewer: [] },
+    options: { push: true, reviewMode: "static" },
+  },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-03:56:
+  Requirement traceability through the real controller (M1 run 51236857612 remediation): a multi-requirement assignment gets an inventory, an uncited first plan is corrected once with the missing identifiers named, and the reviewer must mark each cited requirement.
+  An assignment beyond planning capacity fails before any planner request.
+  */
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-05:54: an uncited plan is no longer corrected; the controller adds a verbatim obligation for the four uncited requirements (criterion 3), and the reviewer must mark each of them.
+  */
+  "trace-plan-completes": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
+  "scope-repair": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [...SCOPE_CODER_FIRST_TURN, worker("rm helper.py"), say("Removed helper.py; the change uses only permitted files.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // A coder that leaves the violation in place is stopped by the repair-loop stagnation rules; nothing is reviewed or delivered.
+  "scope-persistent": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [...SCOPE_CODER_FIRST_TURN, say("STATUS: DONE"), say("STATUS: DONE"), say("STATUS: DONE")],
+      reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunScope 2026-12-23-08:04: Claude-2 R1-a: a file the tests write into the repository appears only when verification runs; it is caught after verification, before review, and the repair names the verification command so the coder fixes the test instead of only deleting the file.
+  "scope-after-verify": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST + "\nopen('state.json', 'w').write('{}')\n"), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+        writeFile("test_calc.py", TEST), worker("rm state.json"), say("The test no longer writes into the repository; state.json removed.\nSTATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReview 2026-12-23-08:04: an approval that reverses the previous round's rejection on a byte-identical diff must justify each reversed criterion with new evidence; without it the verdict is restated once and then escalated, never approved.
+  "review-reversal-unjustified": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [REVERSAL_REJECTION, SCOPE_APPROVAL, SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "review-reversal-justified": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [REVERSAL_REJECTION, withReversal(SCOPE_APPROVAL, 1, "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point")],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReview 2026-12-23-08:11: the run 51277139284 shape: a structured first answer rejects without a finding, and the findings re-check approves the same diff without evidence; the in-round guard keeps the rejection, and the next same-diff round must justify its approval.
+  "review-reversal-in-round": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [withFields(REVERSAL_REJECTION, { findings: [], issues: [] }), withFields(SCOPE_APPROVAL, { findings: [] }), withReversal(SCOPE_APPROVAL, 1, "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point")],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunProvider 2026-12-23-08:30: M1-B live run 51284781456 died on the exact preserved first coder response: a 14 KB package.json write with unsupported timeout. The following valid worker call must run after the whole invalid batch is refused.
+  "worker-extra-key": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "worker-invalid-persistent": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", timeout: 120000 } }] })),
+      reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "scope-recorded-m1": {
+    seed: SEED, task: M1_PAYLOAD,
+    scripts: { planner: M1_SCOPE_RUN.planner.map(recordedTurn), coder: [...M1_SCOPE_RUN.coder.map(recordedTurn), ...M1_SCOPE_RUN.coderRevision.map(recordedTurn), M1_STOP], reviewer: M1_SCOPE_RUN.reviewer.map(recordedTurn) },
+    scopeFor: m1Scope,
+    options: { push: true, browserReview: false, budget: M1_BUDGET },
+  },
+  "trace-recorded-m1": {
+    seed: SEED, task: M1_PAYLOAD,
+    scripts: { planner: M1_RECORDED.slice(0, 1), coder: [M1_STOP], reviewer: [] },
+    scopeFor: m1Scope,
+    options: { push: true, browserReview: false, budget: M1_BUDGET },
+  },
+  "trace-recorded-m1-2": {
+    seed: SEED, task: M1_PAYLOAD,
+    scripts: { planner: M1_RECORDED_2.slice(0, 1), coder: [M1_STOP], reviewer: [] },
+    scopeFor: m1Scope,
+    options: { push: true, browserReview: false, budget: M1_BUDGET },
+  },
+  "trace-over-capacity": {
+    seed: SEED, task: `Calculator changes:\n${Array.from({ length: 400 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
+    scripts: { planner: [], coder: [], reviewer: [] },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
   "quality-no-test-evidence": {
@@ -272,8 +449,10 @@ const scenarios: Record<string, Scenario> = {
       reviewer: [],
     },
     // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
-    priorSpendUsd: 0.0103,
-    options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
+    // FNXC:AutonomousRunBudget 2026-12-23-04:49: the planner system prompt now states the acceptanceCriteria limit and grouping rule (REVIEW_OBLIGATION_GUIDE, +469 bytes), so the planner reservation grew past the $0.0012 these scenarios left (CI 51244619251: zero requests sent). Remaining is now $0.0013: the planner reservation (at most ~$0.00125) fits, and after it settles (~$0.00002 at the fake server's default usage) less than the first coder reservation (~$0.00134 measured) remains.
+    // The planner prompt has grown by 469 bytes since this fixture was calibrated. Leave $0.00132 after prior spend: enough for the current ~$0.001316 planner reservation, but still less than the ~$0.00134 coder reservation.
+    priorSpendUsd: 0.0102,
+    options: { budget: { maxCostUsd: 0.01152, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
   "budget-digits": {
@@ -286,8 +465,9 @@ const scenarios: Record<string, Scenario> = {
       reviewer: [],
     },
     // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
-    priorSpendUsd: 0.0488,
-    options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
+    // FNXC:AutonomousRunBudget 2026-12-23-04:49: the planner system prompt now states the acceptanceCriteria limit and grouping rule (REVIEW_OBLIGATION_GUIDE, +469 bytes), so the planner reservation grew past the $0.0012 these scenarios left (CI 51244619251: zero requests sent). Remaining is now $0.0013: the planner reservation (at most ~$0.00125) fits, and after it settles (~$0.00002 at the fake server's default usage) less than the first coder reservation (~$0.00134 measured) remains.
+    priorSpendUsd: 0.0487,
+    options: { budget: { maxCostUsd: 0.05002, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // A context compaction whose summary the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
   // FNXC:AutonomousRunBudget 2026-12-22-01:42: the controller compacts at the start of a prompt once the history passes 128 KB (no overflow recovery since Pi was removed). Two quote-heavy tool outputs (~160 KB turn bodies; each extra JSON layer doubles every quote) make the summary body ~314 KB, so its byte-sized reservation (measured $0.0407 at the 3000-token cap) is about twice the last turn's (~$0.018). The prior spend leaves $0.0329 at the repair prompt: every coder turn fits, the summary is refused before it is sent.
@@ -824,7 +1004,15 @@ const result = {
   coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("## Progress")),
   coderKeptAssignment: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes(selected.task)),
   roleSequence: seen,
+  coderFirstPrompt: scenario.startsWith("trace-recorded-m1") ? JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []) : "",
   requestCount: server.requests.length,
+  // FNXC:AutonomousRunScope 2026-12-23-07:45: the scope repair instructions the coder received (last message of each coder request that carries one).
+  coderFirstPromptText: JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []),
+  coderToolResults: server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "tool").map((m) => String(m.content))),
+  reviewerPrompts: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify((r.messages as unknown[]).at(-1))),
+  coderScopeRepairPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("file-scope check refused")).map((m) => m.content as string)))],
+  // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
+  plannerLastPrompts: scenario.startsWith("trace-recorded-m1") ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
   pythonEnv: state.pythonEnv ?? null,
   verifyLog: existsSync(join(state.runDir, "verify-1.log")) ? readFileSync(join(state.runDir, "verify-1.log"), "utf8") : "",
@@ -862,5 +1050,11 @@ const result = {
   reviewerSawOperatorDecision: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("[Operator decision")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
+/*
+FNXC:AutonomousRun 2026-12-23-06:50:
+The result is handed to the test runner through a file written synchronously before exit, not only through stdout.
+A piped stdout may still be flushing when process.exit runs, so a large result line (the M1 replays carry the full coder prompt, ~150 KB) can arrive truncated: build-only run 51268960572 failed trace-recorded-m1 with "Unterminated string in JSON" while the same-sized trace-recorded-m1-2 passed.
+*/
+writeFileSync(join(scratch, RESULT_FILE), JSON.stringify(result));
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);
 process.exit(0);

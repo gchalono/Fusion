@@ -45,29 +45,66 @@ async function entries(g: PrivateGit, rev: string) {
   return files;
 }
 
+/**
+ * FNXC:AutonomousRunScope 2026-12-23-07:45:
+ * Operator directive after M1 live run 51277139284 (reviewer approved, then the approval gate refused "unauthorized change, copy or mode at src/service.js"): a file-scope violation must reach the coder as a recoverable repair right after the coder turn, before verification and review, instead of surfacing only at approval.
+ * So the per-file rules of the delivery gate live here once and report every violation with its kind; checkSourceTree keeps refusing at approval, commit and the delivery clone with exactly its previous messages and order.
+ */
+export type ScopeViolationKind = "unauthorized-path" | "wrong-action" | "mode" | "copy" | "deleted" | "binary";
+export interface ScopeViolation { path: string; kind: ScopeViolationKind }
+
+type Entries = Map<string, string>;
+
+/** Every violation of `scope` by candidate `files` against `base`, in tree order (deletions first), plus the count of authorized changed files. */
+async function treeViolations(g: PrivateGit, scope: SourceScope, base: Entries, files: Entries): Promise<{ violations: ScopeViolation[]; changed: number }> {
+  const violations: ScopeViolation[] = [];
+  for (const path of base.keys()) if (!files.has(path)) violations.push({ path, kind: "deleted" });
+  const original = new Set([...base.values()].map(v => v.slice(7)));
+  let changed = 0;
+  for (const [path, entry] of files) {
+    const old = base.get(path);
+    if (old === entry) continue;
+    const kind: ScopeViolationKind | undefined = !Object.hasOwn(scope.changes, path) ? "unauthorized-path"
+      : scope.changes[path] !== (old ? "M" : "A") ? "wrong-action"
+      : entry.slice(0, 6) !== (old?.slice(0, 6) ?? "100644") ? "mode"
+      : original.has(entry.slice(7)) ? "copy" : undefined;
+    if (kind) { violations.push({ path, kind }); continue; }
+    const blob = await g.run(["cat-file", "blob", entry.slice(7)], 4 * 1024 * 1024);
+    if (blob.exitCode !== 0 || blob.output.startsWith("[... ") || /[\0\uFFFD]/.test(blob.output)) { violations.push({ path, kind: "binary" }); continue; }
+    changed++;
+  }
+  return { violations, changed };
+}
+
+async function authorizedBase(g: PrivateGit, ws: Workspace, scope: SourceScope): Promise<Entries> {
+  const base = await entries(g, ws.baseCommit);
+  const allowed = new Set(scope.baseFiles);
+  if (allowed.size !== base.size || [...base.keys()].some(p => !allowed.has(p))) throw new Error("base contains unauthorized files");
+  return base;
+}
+
 export async function checkSourceTree(ws: Workspace, scope: SourceScope, revision?: string): Promise<string> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async g => {
-    const base = await entries(g, ws.baseCommit);
-    const allowed = new Set(scope.baseFiles);
-    if (allowed.size !== base.size || [...base.keys()].some(p => !allowed.has(p))) throw new Error("base contains unauthorized files");
+    const base = await authorizedBase(g, ws, scope);
     if (!revision) return ws.baseCommit;
     const tree = await g.ok(["rev-parse", "--verify", revision + "^{tree}"]);
-    const files = await entries(g,tree);
-    const original = new Set([...base.values()].map(v => v.slice(7)));
-    for (const path of base.keys()) if (!files.has(path)) throw new Error("deletion or rename denied");
-    let changed = 0;
-    for (const [path, entry] of files) {
-      const old = base.get(path);
-      if (old === entry) continue;
-      if (!Object.hasOwn(scope.changes,path) || scope.changes[path] !== (old ? "M" : "A") ||
-          entry.slice(0,6) !== (old?.slice(0,6) ?? "100644") || original.has(entry.slice(7))) {
-        throw new Error("unauthorized change, copy or mode at " + path);
-      }
-      const blob = await g.run(["cat-file", "blob", entry.slice(7)], 4 * 1024 * 1024);
-      if (blob.exitCode !== 0 || blob.output.startsWith("[... ") || /[\0\uFFFD]/.test(blob.output)) throw new Error("unsupported binary or oversized file");
-      changed++;
-    }
+    const { violations, changed } = await treeViolations(g, scope, base, await entries(g, tree));
+    if (violations.some(v => v.kind === "deleted")) throw new Error("deletion or rename denied");
+    const first = violations[0];
+    if (first) throw new Error(first.kind === "binary" ? "unsupported binary or oversized file" : "unauthorized change, copy or mode at " + first.path);
     if (!changed) throw new Error("no authorized change to review");
     return tree;
+  });
+}
+
+/**
+ * FNXC:AutonomousRunScope 2026-12-23-07:45:
+ * The post-coder-turn scope check: every violation of the current work tree (tracked, untracked and indirectly created files, staged exactly as approval stages them), so the coder can be told each offending path and its kind.
+ * Empty means the tree passes the scope rules (a tree with no change at all is left to the existing no-change handling). Unsafe entries and an unauthorized base still throw, as at approval.
+ */
+export async function sourceScopeViolations(ws: Workspace, scope: SourceScope, tree: string): Promise<ScopeViolation[]> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async g => {
+    const base = await authorizedBase(g, ws, scope);
+    return (await treeViolations(g, scope, base, await entries(g, await g.ok(["rev-parse", "--verify", tree + "^{tree}"])))).violations;
   });
 }

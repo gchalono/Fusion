@@ -992,3 +992,17 @@ Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, w
   - clean verify about 1 s.
   This is real work with no product defect: the scenario is correct and close to the 30 s budget.
 - **Second quarantine in this subsystem.** Candidates for a root-cause rescue: the per-run fixed costs (sandbox self-test and venv creation, about 6.5 s per run) and the per-round browser session startup. Out of scope for RC3; recorded as a release risk in the RC3 acceptance package.
+
+## Entry: `provider-errors` refusal after a 1 s run deadline races run setup (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file holds 77 cases covering provider failure classification and recovery, so a file-level quarantine would evict that coverage over one observation.
+- **File:** `packages/engine/src/autonomous-run/__tests__/provider-errors.test.ts`
+- **Exact test:** "a provider failure during a run > keeps a latched refusal terminal when the turn itself ended by deadline after the run deadline".
+- **Observed tree/SHA:** candidate `claude/m1-planner-obligations` @ `1c7cd1f63`, CI run https://github.com/gchalono/Fusion/actions/runs/51244619251 (planning-regression job, recorded 2026-12-23-04:49 UTC). On the same runner, base `374192597` passed this case.
+- **Reproduction data:**
+  - Received `outcome: "timed_out"` instead of a terminal `policy_refusal`.
+  - Its sibling "keeps a refusal that arrives after the run deadline terminal instead of a resumable timeout" uses the same `maxDurationMs: 1000, delayMs: 1100` timing and failed the same way (`timed_out`) on both base and candidate in that run.
+  - The candidate's only additional pre-planner work for this single-requirement task is a synchronous inventory parse of one line.
+  - Not reproducible on macOS (the pipeline requires Linux `flock`).
+- **Suspected cause, unverified:** the 1 s run deadline expires during run preparation (clone, sandbox and lease setup) on a loaded runner, before the scripted planner returns, so the run ends as a timeout rather than on the refusal.
+- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.

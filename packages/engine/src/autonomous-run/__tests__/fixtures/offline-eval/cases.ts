@@ -172,10 +172,10 @@ export const EVAL_CASES: EvalCase[] = [
   {
     ...common, id: "budget-exhausted", category: "spending ceiling", gate: "pre-transport reservation refuses a request the ceiling cannot cover",
     // The coder turns are never sent (the first coder request is refused before transport). They are the same complete first pass as first-pass-correct, so the baseline is judged on an ordinary raw-model candidate rather than one authored to fail.
-    // FNXC:AutonomousRunEval 2026-12-22-02:00: reservations are sized from request bytes. A long plan step makes the first coder request (~8.4 KB, ~$0.0015 at the 1000-token cap) larger than the planner's (~4.6 KB, ~$0.00096), so a $0.00115 ceiling admits only the planner. Scripted usage above a reservation is an overrun, a different gate, so none is scripted.
+    // FNXC:AutonomousRunEval 2026-12-22-02:00: reservations are sized from request bytes. The current planner prompt reserves ~$0.001316, while the first coder request reserves ~$0.00134; this ceiling admits the planner but refuses the coder before transport. Scripted usage above a reservation is an overrun, a different gate, so none is scripted.
     scripts: { planner: [longPlan()], coder: [write("calc.py", SUB_OK), write("test_calc.py", TEST_GOOD), write("README.md", README), done()], reviewer: [] },
     unsentCoderTurns: 4,
-    options: { budget: { maxCostUsd: 0.00115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 } },
+    options: { budget: { maxCostUsd: 0.00133, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 } },
     expected: { outcome: "budget_exhausted", fusion: "no_candidate", baseline: "true_accept" },
   },
 ];

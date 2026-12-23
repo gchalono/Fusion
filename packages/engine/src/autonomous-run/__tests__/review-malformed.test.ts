@@ -13,7 +13,14 @@ import { parseReview, STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
-const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
+/*
+FNXC:AutonomousRunReview 2026-12-23-05:54:
+The plan the reviewer judges is the operator check, then the planner's obligations, then STANDARD_CRITERIA (pipeline.ts). This fixture used to have the planner repeat the operator check and answer for 1 + STANDARD criteria, so every scripted approval left the last criterion unassessed and the restate case escalated on base and candidate alike (CI 51252782021).
+The planner now proposes its own obligation and the verdicts answer every criterion of the real plan.
+*/
+const OPERATOR_CHECK = "value.txt contains 42";
+const PLANNER_OBLIGATION = "value.txt holds exactly the number 42 on one line";
+const CRITERIA = [OPERATOR_CHECK, PLANNER_OBLIGATION, ...STANDARD_CRITERIA];
 const met = (unmet: number[] = []) => CRITERIA.map((_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "e" }));
 const approve = (extra: Record<string, unknown> = {}) => json({ verdict: "approve", summary: "ok", criteria: met(), findings: [], ...extra });
 
@@ -75,19 +82,20 @@ describe("parseReview: unusable verdicts are never approvals", () => {
   });
 });
 
-async function run(reviews: string[], plannerError?: string) {
+async function run(reviews: string[], plannerError?: string, traced?: { task: string; obligations: string[] }) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
   const events: string[] = [];
   let plannerCalls = 0;
-  const fx = valueFixture({ criteria: [CRITERIA[0]!] });
+  const task = traced?.task ?? VALUE_TASK;
+  const fx = valueFixture({ criteria: [OPERATOR_CHECK], task });
   const result = await runAutonomousTask({
-    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-malformed-runs-")),
+    repo: fx.remote, task, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-malformed-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false,
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner" && ++plannerCalls) return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: [CRITERIA[0]], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
+        if (options.role === "planner" && ++plannerCalls) return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: traced?.obligations ?? [PLANNER_OBLIGATION], verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0, ...(plannerError ? { error: plannerError } : {}) };
         if (options.role === "coder") {
           coderPrompts.push(text);
           writeFileSync(join(options.cwd, "value.txt"), "42\n");
@@ -134,6 +142,49 @@ describe("pipeline: malformed reviewer answers", () => {
   });
 });
 
+
+/*
+FNXC:AutonomousRunReview 2026-12-23-05:54:
+Claude-2 coverage gap (DealSpec#23 7980757773): no pipeline-level test drove a traced approval that omits the per-requirement map through the restate path.
+A grouped criterion approved without marking each cited requirement is malformed: the same reviewer restates once, and a restated approval with the map is accepted; a second omission escalates to the operator, never approved and never sent to the coder.
+R8: a single-citation criterion approved while its own map marks the requirement unmet is the same contradiction and takes the same path.
+*/
+describe("pipeline: traced approvals without a per-requirement map", () => {
+  const task = "Make value.txt contain 42.\n\n- value.txt holds the number 42.\n- value.txt ends with exactly one newline.";
+  const grouped = { task, obligations: ["[S-001, S-002, S-003] value.txt holds 42 followed by one newline"] };
+  const criteriaOf = (obligations: string[]) => [OPERATOR_CHECK, ...obligations, ...STANDARD_CRITERIA];
+  const verdictFor = (obligations: string[], maps: Record<number, Record<string, boolean>>) => json({
+    verdict: "approve", summary: "ok", findings: [],
+    criteria: criteriaOf(obligations).map((_, i) => ({ id: i + 1, met: true, evidence: "e", ...(maps[i + 1] ? { requirements: maps[i + 1] } : {}) })),
+  });
+  const withMap = verdictFor(grouped.obligations, { 2: { "S-001": true, "S-002": true, "S-003": true } });
+  const withoutMap = verdictFor(grouped.obligations, {});
+
+  it("restates once and accepts the restated approval that marks each cited requirement", async () => {
+    const r = await run([withoutMap, withMap], undefined, grouped);
+    expect(r.state.outcome, JSON.stringify(r.state.reviews.at(-1)?.escalation ?? r.state.failureReason)).toBe("success");
+    expect(r.reviewerPrompts).toHaveLength(2);
+    expect(r.reviewerPrompts[1]).toContain('criterion 2 cites requirements S-001, S-002, S-003 but "requirements" does not mark S-001, S-002, S-003 met');
+    expect(r.coderPrompts).toHaveLength(1);
+  });
+
+  it("escalates a second approval without the map: never approved, never sent to the coder", async () => {
+    const r = await run([withoutMap, withoutMap], undefined, grouped);
+    expect(r.state.outcome).toBe("review_escalated");
+    expect(r.state.approval).toBeUndefined();
+    expect(r.coderPrompts).toHaveLength(1);
+    expect(r.state.reviews.at(-1)?.escalation).toContain("after one format repair request");
+  });
+
+  it("escalates a single-citation criterion approved while its map marks the requirement unmet (R8)", async () => {
+    const single = { task, obligations: ["[S-001] value.txt contains 42", "[S-002, S-003] value.txt holds 42 then one newline"] };
+    const contradictory = verdictFor(single.obligations, { 2: { "S-001": false }, 3: { "S-002": true, "S-003": true } });
+    const r = await run([contradictory, contradictory], undefined, single);
+    expect(r.state.outcome).toBe("review_escalated");
+    expect(r.state.approval).toBeUndefined();
+    expect(r.reviewerPrompts[1]).toContain('criterion 2 cites requirements S-001 but "requirements" does not mark S-001 met');
+  });
+});
 
 it("does not act on a syntactically valid plan from a failed planner turn", async () => {
   const r = await run([], "planner exceeded tool limit");
