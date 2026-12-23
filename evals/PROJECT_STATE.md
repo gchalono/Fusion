@@ -137,7 +137,10 @@ classification was therefore unverified locally. Hosted Linux run
 [51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026) is now
 validating the exact candidate: typecheck/build, unit fault injection, and OS
 sandbox provisioning passed; offline sandbox E2E is running, and recovery,
-provider-failure, and full-suite steps are pending. This is not an end-to-end pass.
+provider-failure, and full-suite steps were pending at the first status read.
+Offline sandbox E2E has since failed; interrupted-run recovery is in progress.
+The job-log endpoint currently returns 404 BlobNotFound, so cause remains unknown.
+This is a concrete Linux E2E blocker but not a causal finding or acceptance verdict.
 It has not resolved whether the eight local failures are stale fixture behavior or
 Linux blockers. Static control flow routes unresolved omissions/unsupported
 judgments to operator escalation, and supported candidate-bound failures to coder
