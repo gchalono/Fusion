@@ -398,16 +398,7 @@ export default defineConfig({
             inMemoryDb. These tests exercise the SQLite Database class being deleted in this feature.
             Quarantined on sight per AGENTS.md; mirrored in scripts/lib/test-quarantine.json.
             */
-            // SQLite-path gate test evicted + quarantined (see engine-core comment + ledger).
-            "src/__tests__/agent-activity-writers.test.ts",
-            /*
-            FNXC:ExecutorPauseResumeQuarantine 2026-10-05-17:10:
-            FN-9510's second full-suite sighting again observed zero agent creations only under
-            shard-wide mock/process interference. Keep the whole high-coverage file out of
-            engine-default until the deletion-ratchet deadline rather than weakening its resume
-            assertion or changing the production lifecycle fence.
-            */
-            "src/__tests__/executor-prompt.test.ts",
+            // FNXC:EngineTests 2026-12-21-13:24: agent-activity-writers.test.ts and executor-prompt.test.ts were rescued from quarantine with root-cause test fixes (a leaked TaskExecutor store subscription and a 50 ms real-timer race against the fire-and-forget resume); see entries 17 and the executor-prompt entry in docs/solutions/test-failures/suite-only-flakes-observed-register.md.
             "node_modules/**",
             "dist/**",
             // FNXC:PgMigrationQuarantine 2026-07-18-04:30: FN-8270 rescued the final seven VAL-REMOVAL-005 holdouts by awaiting PG audit reads and modeling async collaborators. Their paired ledger entries and excludes were removed only after targeted green runs.
@@ -420,6 +411,8 @@ export default defineConfig({
             FNXC:EngineTests 2026-06-14-02:11:
             FN-6433 rescued the AI-merge suites by replacing broad activeSessionRegistry cleanup with path-scoped cleanup, so the default engine lane should execute them again. The soft-delete blocker residue suite was deleted under the ratchet because deterministic soft-delete deadlock coverage already owns that invariant.
             */
+            // FNXC:AutonomousRunDelivery 2026-12-22-05:13: resume-drift delivery test quarantined on its second 30 s timeout; it stays a mandatory standalone RC3 acceptance gate. See scripts/lib/test-quarantine.json.
+            "src/autonomous-run/__tests__/delivery-resume-drift.test.ts",
           ],
         },
       },
@@ -489,6 +482,7 @@ export default defineConfig({
           // and inflating wall time further. Excluded from the default
           // `pnpm test` lane; run via `pnpm test:slow` / `pnpm test:all`.
           include: ["src/**/*.slow.test.ts"],
+          // FNXC:AutonomousRunBrowser 2026-12-22-05:39: the browser-evidence e2e is back in this lane after its 60 s budget (enforced on the child) and three fresh standalone passes; see the suite-only-flakes register.
           minWorkers: 1,
           maxWorkers: 1,
           fileParallelism: false,

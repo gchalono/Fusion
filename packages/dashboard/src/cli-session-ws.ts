@@ -1,3 +1,4 @@
+import { parseWebSocketRequestTarget } from "./ws-request-target.js";
 /**
  * cli-session-ws — distinct WebSocket attach handler for CLI agent sessions
  * (CLI Agent Executor, U10).
@@ -78,7 +79,7 @@ export function setupCliSessionWebSocket(
   const lowWatermark = options.lowWatermarkBytes ?? DEFAULT_LOW_WATERMARK_BYTES;
 
   server.on("upgrade", (req, socket, head) => {
-    const pathname = new URL(req.url || "", `http://${req.headers.host}`).pathname;
+    const pathname = parseWebSocketRequestTarget(req.url)?.pathname;
     if (pathname !== CLI_SESSION_WS_PATH) return;
 
     const reject = (code: number, reason: string) => {
@@ -112,7 +113,8 @@ export function setupCliSessionWebSocket(
   });
 
   wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
-    const url = new URL(req.url || "", `http://${req.headers.host}`);
+    const url = parseWebSocketRequestTarget(req.url);
+    if (!url) { ws.close(4000, "Invalid WebSocket request target"); return; }
     const sessionId = url.searchParams.get("sessionId");
     const ticket = url.searchParams.get("ticket");
 

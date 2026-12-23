@@ -1,0 +1,119 @@
+# Development-only integrated validation of pinned production candidate.
+# No protected evaluator, paid inference, sandbox qualification or release merge.
+name: Artifex integrated ordinary CI
+on:
+  pull_request:
+    branches: [codex/s04-s05-runtime-bridge]
+permissions:
+  contents: read
+concurrency:
+  group: artifex-integrated-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  ordinary:
+    name: Integrated ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, typecheck, build, gate, shard-1, shard-2, shard-3, shard-4, dashboard-inventory, host-b-negative-controls]
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h localhost -p 5432 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      FUSION_PG_TEST_URL_BASE: postgresql://postgres:postgres@localhost:5432
+      PGPASSWORD: postgres
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Source identity
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git rev-parse 'HEAD^{tree}'
+          test -z "$(git status --porcelain)"
+      - name: Setup pinned package manager
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox on test shards
+        if: ${{ startsWith(matrix.check, 'shard-') }}
+        run: |
+          set -euo pipefail
+          # Default hosted VMs reject userns and lack delegation. Configure
+          # only the disposable VM, preserving global AppArmor restrictions.
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          test -f "$profile"
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Execute check, fail closed
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -euo pipefail
+          case "$CHECK" in
+            lint)
+              pnpm lint
+              pnpm check:changesets
+              pnpm check:pre-json
+              pnpm check:routes-modular
+              pnpm check:lifecycle-columns
+              pnpm check:sql-column-literals
+              pnpm check:move-target-literals
+              pnpm check:inert-flag-seams
+              pnpm check:fnxc-future-dates
+              pnpm check:lane-wiring
+              pnpm check:plugin-interop-drift
+              pnpm check:quarantine-ledger
+              ;;
+            typecheck) pnpm typecheck ;;
+            build) pnpm build ;;
+            gate) pnpm test:gate ;;
+            shard-1|shard-2|shard-3|shard-4)
+              # Kernel v2 requires both source and worker to share a writable
+              # delegated ancestor. Never run untrusted work outside that tree.
+              sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+              grep -q '/fusion-workers/controller$' /proc/self/cgroup
+              pnpm --filter @fusion/engine exec tsx -e '
+                import { detectSandbox } from "./src/autonomous-run/sandbox.ts";
+                (async () => {
+                  const c = await detectSandbox();
+                  console.log(JSON.stringify({ kind: c.kind, limits: c.limits?.version ?? null, reason: c.reason ?? null }));
+                  if (c.kind === "none" || !c.limits) process.exitCode = 1;
+                })().catch(e => { console.error(e); process.exitCode = 1; });
+              '
+              pnpm build
+              shard="${CHECK#shard-}"
+              pnpm test:ci:shard --shard "$shard" --total 4
+              ;;
+            dashboard-inventory)
+              node scripts/check-test-inventory.mjs --dashboard-curated
+              ;;
+            host-b-negative-controls)
+              python3 .github/scripts/test-host-b-network-audit.py
+              ;;
+            *) exit 2 ;;
+          esac

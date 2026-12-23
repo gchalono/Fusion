@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -60,16 +60,19 @@ describe("CLI quarantine ledger lockstep", () => {
     }
   });
 
-  it("retains the FN-9425 skills-get quarantine exactly once", () => {
-    const quarantinedFile = "src/commands/__tests__/skills-get.test.ts";
+  /*
+  FNXC:CliQuarantineLedger 2026-12-22-06:15:
+  cd0a8fa88 rescued skills-get.test.ts from the FN-9425 quarantine (root cause: repeated full-CLI cold starts) and removed its ledger entry and vitest exclude together.
+  This test previously asserted the quarantine still existed and failed on every clean install (RC3 validation, DealSpec#23).
+  It now pins the rescued state: the file stays in the default CLI lane, with neither an exclude nor a ledger entry.
+  */
+  it("keeps skills-get.test.ts rescued from the FN-9425 quarantine (cd0a8fa88)", () => {
+    const rescuedFile = "src/commands/__tests__/skills-get.test.ts";
     const configPaths = parseQuarantinedCliTests(readFileSync(configPath, "utf8"));
     const ledger = JSON.parse(readFileSync(ledgerPath, "utf8")) as { entries: QuarantineEntry[] };
-    const entries = ledger.entries.filter((entry) => entry.file === `${cliPathPrefix}${quarantinedFile}`);
 
-    expect(configPaths.filter((path) => path === quarantinedFile)).toHaveLength(1);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({
-      quarantinedAt: "2026-09-29",
-    });
+    expect(existsSync(resolve(repoRoot, cliPathPrefix, rescuedFile))).toBe(true);
+    expect(configPaths).not.toContain(rescuedFile);
+    expect(ledger.entries.filter((entry) => entry.file === `${cliPathPrefix}${rescuedFile}`)).toEqual([]);
   });
 });

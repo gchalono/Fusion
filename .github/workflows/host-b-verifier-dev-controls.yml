@@ -1,0 +1,27 @@
+# CPU-only negative controls, stacked on Host B PR #79. Not an official reproducibility receipt.
+name: Host B verifier development controls
+on:
+  pull_request:
+    branches: [codex/r12-two-runner-offline]
+permissions:
+  contents: read
+jobs:
+  host-b-negative-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout stacked verifier proposal
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check verifier Bash syntax
+        run: bash -n .github/scripts/host-b-verify.sh
+      - name: Execute negative controls (IPv4, IPv6, loopback, missing trace, failed Git)
+        run: python3 .github/scripts/test-host-b-network-audit.py
+      - name: Record namespace prerequisite only (not qualification)
+        run: |
+          if sudo -n unshare -n true; then
+            echo 'network-namespace: available on host runner'
+          else
+            echo 'network-namespace: unavailable on host runner'
+          fi

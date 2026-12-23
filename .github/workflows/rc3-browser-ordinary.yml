@@ -1,0 +1,92 @@
+name: RC3 browser ordinary validation (draft)
+# Draft-only source validation. This does not qualify the browser OS sandbox.
+on:
+  push:
+    branches:
+      - codex/browser-release-completion
+
+concurrency:
+  group: rc3-browser-ordinary-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary:
+    name: Exact-head ordinary gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: "1"
+      PI_OFFLINE: "1"
+      NODE_OPTIONS: "--max-old-space-size=8192"
+    steps:
+      - name: Checkout exact head (no credential persistence)
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 200
+          fetch-tags: true
+
+      - name: Pinned Node 22 / frozen pnpm workspace
+        uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: "22.24.0"
+
+      - name: Capture identity and available limits
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fusion-ordinary"
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "tree=$(git rev-parse HEAD^{tree})"
+            node --version
+            pnpm --version
+            python3 --version
+            uname -a
+            cat /proc/self/cgroup
+            stat -fc %T /sys/fs/cgroup
+          } > "${RUNNER_TEMP}/fusion-ordinary/ci-identity.txt"
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+
+      - name: Run ordinary gates (no model provider)
+        id: gates
+        shell: bash
+        run: |
+          set +e
+          bash scripts/run-browser-release-ordinary.sh "${RUNNER_TEMP}/fusion-ordinary"
+          code=$?
+          echo "exit=$code" >> "${GITHUB_OUTPUT}"
+          exit "$code"
+
+      - name: Publish per-gate counts and failures
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### RC3 ordinary validation"
+            echo "Source commit: \`$(git rev-parse HEAD)\`"
+            echo "Tree: \`$(git rev-parse HEAD^{tree})\`"
+            echo "Overall ordinary exit: \`${{ steps.gates.outputs.exit }}\`"
+            echo ""
+            echo "#### Exit codes"
+            echo '~~~'
+            cat "${RUNNER_TEMP}/fusion-ordinary/results.txt" 2>/dev/null || echo "NO GATE RECEIPT (FAIL)"
+            echo '~~~'
+            echo "#### Vitest pass/fail/skip counts"
+            echo '~~~'
+            cat "${RUNNER_TEMP}/fusion-ordinary/test-summary.txt" 2>/dev/null || echo "NO TEST COUNTS (FAIL)"
+            echo '~~~'
+            echo ""
+            echo "Sandbox containment: NOT QUALIFIED by ordinary runner. Full review/findings/snapshot pipeline tests require qualified namespace and cgroup host; their omission is not an acceptance pass."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload exact-head ordinary logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: rc3-browser-ordinary-${{ github.sha }}
+          path: ${{ runner.temp }}/fusion-ordinary/
+          retention-days: 14
+          if-no-files-found: error
