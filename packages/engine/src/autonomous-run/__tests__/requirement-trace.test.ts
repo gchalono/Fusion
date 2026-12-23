@@ -65,3 +65,14 @@ describe("operator checks are optional", () => {
     expect(() => operatorChecks({ ...base, checks: [{ criterion: "", entry: "x.py", cases: [] } as never] })).toThrow();
   });
 });
+
+// FNXC:AutonomousRunPlanning 2026-12-23-19:55: spec-only smoke run 51421078987 — a bare "Requirements:" label before a list introduces the list instead of becoming an unsatisfiable requirement.
+describe("bare list labels", () => {
+  it("nests the list under a bare label and does not require the label", () => {
+    const inv = buildRequirementInventory("Build a tool.\n\nRequirements:\n\n- reads files\n- prints totals\n");
+    expect(inv.map(i => [i.id, i.text, i.introducer, i.parent ?? null])).toEqual([
+      ["S-001", "Build a tool.", false, null], ["S-002", "Requirements:", true, null],
+      ["S-003", "reads files", false, "S-002"], ["S-004", "prints totals", false, "S-002"],
+    ]);
+  });
+});
