@@ -62,3 +62,52 @@ jobs:
           npx vitest run --project engine-slow \
             src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts \
             src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts
+  # FNXC:AutonomousRunRecoveryCI 2026-12-23-10:30:
+  # Baseline measurement: the same suites on the unchanged shared candidate's engine sources (6d27f926) with this branch's tests and fixtures overlaid.
+  # A test that fails here and passes in `validate` reproduces a weakness this branch fixes; a test that fails in both is pre-existing. Never a merge gate.
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Overlay this branch's tests on the baseline engine sources
+        run: |
+          set -euo pipefail
+          git checkout 6d27f92677432c79224dcb8b1da991e29eb9e906 -- packages/engine/src/autonomous-run
+          git checkout "$GITHUB_SHA" -- packages/engine/src/autonomous-run/__tests__
+          git status --short | head -50
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build core
+        run: pnpm --filter @fusion/core build
+      - name: Unit fault injection on the baseline
+        run: |
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/provider-recovery.test.ts \
+            src/autonomous-run/__tests__/rejected-operation-recovery.test.ts \
+            src/autonomous-run/__tests__/controller-transport.test.ts \
+            src/autonomous-run/__tests__/provider-errors.test.ts || true
+      - name: Provision the OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Offline e2e scenarios on the baseline
+        run: |
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-slow \
+            src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts \
+            src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts || true
