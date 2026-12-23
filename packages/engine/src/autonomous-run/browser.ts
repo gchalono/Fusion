@@ -580,18 +580,31 @@ Evidence is now ordered in the controller's record, after the reviewer first ope
 - the standard criterion needs a cited phone-width `set viewport` followed later by a cited observation.
 This still cannot prove the observation checked the right thing; the reviewer's judgement of what it saw remains, and the reviewer and the docs say so.
 */
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-23-19:55:
+Operator directive "Spec-Only Frontend Verification": without an operator oracle the browser is the only independent check of a page's requirements, so ordered commands are not enough; a page that loads, or whose button does nothing, must not pass on a screenshot and the reviewer's word.
+With requireObserved, each planner frontend criterion judged met must also state an observed page state: "observed": [{"command", "text"}], where the command is a cited, successful state-reading observation (get, is, find, snapshot, eval; a screenshot is not machine-readable) that ran after a cited interaction, and the text appears in that command's recorded output (whitespace-normalized, case-sensitive).
+Navigation after the first open (open, back, forward, reload) counts as an interaction so multi-page and dependent workflows can be evidenced.
+The controller checks only that the stated state was really observed after acting; whether that state satisfies the requirement remains the reviewer's judgement, and the report must say so.
+Oracle-mode runs are unchanged.
+*/
+const STATE_READS = new Set(["get", "is", "find", "snapshot", "eval"]);
+const NAVIGATIONS = new Set(["open", "goto", "navigate", "back", "forward", "reload"]);
+
 export function checkBrowserEvidence(
   frontendCriteria: readonly number[],
-  criteria: ReadonlyArray<{ id: number; met: boolean; browser?: string[] }>,
+  criteria: ReadonlyArray<{ id: number; met: boolean; browser?: string[]; observed?: ReadonlyArray<{ command: string; text: string }> }>,
   log: readonly BrowserLogEntry[],
   appUrl: string,
   standardCriterion?: number,
+  options: { requireObserved?: boolean } = {},
 ): { downgraded: number[]; issues: string[] } {
   const norm = (command: string) => command.replace(/["']/g, "").replace(/^\S*agent-browser\s+/, "").replace(/\s+/g, " ").trim();
   const origin = new URL(appUrl).origin;
   const firstOpen = log.findIndex((e) => e.exit === 0 && ["open", "goto", "navigate"].includes(e.args[0] ?? "") && (e.args[1] ?? "").startsWith(origin));
   // Successful commands after the reviewer opened the app, in order.
-  const after = firstOpen < 0 ? [] : log.map((e, index) => ({ index, exit: e.exit, command: norm(e.args.join(" ")) })).filter((e) => e.index >= firstOpen && e.exit === 0);
+  const after = firstOpen < 0 ? [] : log.map((e, index) => ({ index, exit: e.exit, command: norm(e.args.join(" ")), output: e.output })).filter((e) => e.index >= firstOpen && e.exit === 0);
+  const squash = (text: string) => text.replace(/\s+/g, " ").trim();
   const downgraded: number[] = [];
   const issues: string[] = [];
   for (const id of frontendCriteria) {
@@ -611,6 +624,7 @@ export function checkBrowserEvidence(
       : !runs.length ? "none of the cited browser commands appear in the controller's browser log after the app was opened"
       : standard && !observedAfter(isPhone) ? "no cited phone-width viewport (set viewport W H with W <= 480) followed by a cited observation (snapshot, screenshot, get, eval, ...)"
       : !standard && !observedAfter((c) => INTERACTIONS.has(verb(c))) ? "no cited interaction (click, fill, press, select, ...) followed by a cited observation of its result (get, snapshot, screenshot, eval, ...)"
+      : !standard && options.requireObserved ? observedStateIssue(result.observed, runs, firstOpen, norm, squash)
       : undefined;
     if (reason) {
       downgraded.push(id);
@@ -618,6 +632,31 @@ export function checkBrowserEvidence(
     }
   }
   return { downgraded, issues };
+}
+
+/** Why a spec-only criterion's stated observations are not supported by the controller's log, or undefined when one is. */
+function observedStateIssue(
+  observed: ReadonlyArray<{ command: string; text: string }> | undefined,
+  runs: ReadonlyArray<{ index: number; command: string; output: string }>,
+  firstOpen: number,
+  norm: (command: string) => string,
+  squash: (text: string) => string,
+): string | undefined {
+  if (!observed?.length) return "no observed page state was stated (\"observed\": [{\"command\", \"text\"}] from a get, is, find, snapshot or eval run after an interaction)";
+  const verb = (c: string) => c.split(" ")[0]!;
+  const acts = runs.filter((e) => INTERACTIONS.has(verb(e.command)) || (NAVIGATIONS.has(verb(e.command)) && e.index > firstOpen));
+  const problems: string[] = [];
+  for (const entry of observed) {
+    const command = norm(entry.command);
+    const text = squash(entry.text);
+    if (!text) { problems.push(`the observation of "${command}" states no text`); continue; }
+    if (!STATE_READS.has(verb(command))) { problems.push(`"${command}" does not read page state (use get, is, find, snapshot or eval)`); continue; }
+    const reads = runs.filter((e) => e.command === command && acts.some((a) => a.index < e.index));
+    if (!reads.length) { problems.push(`"${command}" is not a cited command that ran after a cited interaction`); continue; }
+    if (!reads.some((e) => squash(e.output).includes(text))) { problems.push(`"${text}" does not appear in the recorded output of "${command}"`); continue; }
+    return undefined;
+  }
+  return `no stated observation is supported by the controller's browser log: ${problems.join("; ")}`;
 }
 
 /*

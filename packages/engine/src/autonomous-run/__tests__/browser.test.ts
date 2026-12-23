@@ -522,3 +522,108 @@ describe("evidence follow-up", () => {
     expect(mergeEvidenceRetry(original, verdict([{ id: 1, met: false }, { id: 3, met: true }]), [1, 3]).verdict).toBe("revise");
   });
 });
+
+/*
+FNXC:AutonomousRunBrowserReview 2026-12-23-19:57:
+Operator directive "Spec-Only Frontend Verification": without an operator oracle, each planner frontend requirement must be connected to an interaction and a controller-verified observed state.
+Covers a correct implementation, an incomplete one (never exercised), a superficially functional one (loads and screenshots, or a control that does nothing), reversed order and a multi-page workflow.
+*/
+describe("spec-only requirement-level browser evidence", () => {
+  const out = (args: string[], output: string, exit: number | null = 0): BrowserLogEntry => ({ at: "t", args, exit, output });
+  const met = (browser: string[], observed?: Array<{ command: string; text: string }>) => [{ id: 1, met: true, evidence: "", browser, ...(observed ? { observed } : {}) }];
+  const check = (log: BrowserLogEntry[], criteria: ReturnType<typeof met>) => checkBrowserEvidence([1], criteria, log, URL_, undefined, { requireObserved: true });
+  const working = [out(["open", URL_], "ok"), out(["get", "text", "#out"], "0"), out(["fill", "#a", "5"], "ok"), out(["fill", "#b", "3"], "ok"), out(["click", "#go"], "ok"), out(["get", "text", "#out"], "Difference: 2")];
+  const cited = ["fill #a 5", "fill #b 3", "click #go", "get text #out"];
+
+  it("accepts a correct implementation whose stated result appears in the observation after the interaction", () => {
+    expect(check(working, met(cited, [{ command: "get text #out", text: "Difference:  2" }]))).toEqual({ downgraded: [], issues: [] });
+  });
+
+  it("rejects an unsupported assertion: a control that does nothing leaves the page state the reviewer claimed absent", () => {
+    const dead = working.map((e, i) => (i === 5 ? out(["get", "text", "#out"], "0") : e));
+    const result = check(dead, met(cited, [{ command: "get text #out", text: "Difference: 2" }]));
+    expect(result.downgraded).toEqual([1]);
+    expect(result.issues[0]).toMatch(/"Difference: 2" does not appear in the recorded output of "get text #out"/);
+  });
+
+  it("rejects a criterion with no stated observation, even with an ordered interaction and observation", () => {
+    expect(check(working, met(cited)).issues[0]).toMatch(/no observed page state was stated/);
+  });
+
+  it("rejects a superficially functional page: load plus screenshot, or a screenshot as the observation", () => {
+    const shallow = [out(["open", URL_], "ok"), out(["screenshot", "s/a.png"], "saved"), out(["snapshot"], "heading \"Calculator\"")];
+    expect(check(shallow, met([`open ${URL_}`, "screenshot s/a.png", "snapshot"], [{ command: "snapshot", text: "Calculator" }])).downgraded).toEqual([1]);
+    const shot = [...working, out(["screenshot", "s/b.png"], "Difference: 2")];
+    expect(check(shot, met([...cited, "screenshot s/b.png"], [{ command: "screenshot s/b.png", text: "Difference: 2" }])).issues[0]).toMatch(/does not read page state/);
+  });
+
+  it("rejects an incomplete workflow: the observation ran before any interaction, or was not cited", () => {
+    const before = [out(["open", URL_], "ok"), out(["get", "text", "#out"], "Difference: 2"), out(["click", "#go"], "ok"), out(["snapshot"], "x")];
+    expect(check(before, met(["get text #out", "click #go", "snapshot"], [{ command: "get text #out", text: "Difference: 2" }])).issues[0]).toMatch(/not a cited command that ran after a cited interaction/);
+    expect(check(working, met(["fill #a 5", "click #go", "get text #out"], [{ command: "get value #a", text: "5" }])).downgraded).toEqual([1]);
+    const failed = [...working.slice(0, 5), out(["get", "text", "#out"], "Difference: 2", 1)];
+    expect(check(failed, met(cited, [{ command: "get text #out", text: "Difference: 2" }])).downgraded).toEqual([1]);
+  });
+
+  it("supports multi-page and dependent workflows: navigation after the first open counts as acting", () => {
+    const pages = [out(["open", URL_], "ok"), out(["fill", "#name", "Ada"], "ok"), out(["click", "#save"], "ok"), out(["open", "http://127.0.0.1:4555/list.html"], "ok"), out(["get", "text", "#items"], "Ada")];
+    expect(check(pages, met(["fill #name Ada", "click #save", "open http://127.0.0.1:4555/list.html", "get text #items"], [{ command: "get text #items", text: "Ada" }]))).toEqual({ downgraded: [], issues: [] });
+    const reload = [out(["open", URL_], "ok"), out(["click", "#add"], "ok"), out(["reload"], "ok"), out(["get", "text", "#count"], "1 item")];
+    expect(check(reload, met(["click #add", "reload", "get text #count"], [{ command: "get text #count", text: "1 item" }])).downgraded).toEqual([]);
+  });
+
+  it("leaves oracle-mode evidence and the standard criterion unchanged", () => {
+    expect(checkBrowserEvidence([1], met(cited), working, URL_)).toEqual({ downgraded: [], issues: [] });
+    const phone = [out(["open", URL_], "ok"), out(["set", "viewport", "375", "812"], "ok"), out(["screenshot", "p.png"], "saved")];
+    expect(checkBrowserEvidence([1], met(["set viewport 375 812", "screenshot p.png"]), phone, URL_, 1, { requireObserved: true }).downgraded).toEqual([]);
+  });
+
+  it("parses observed entries from the reviewer's verdict and drops malformed ones", () => {
+    const verdict = parseReview("```json\n" + JSON.stringify({ verdict: "approve", criteria: [{ id: 1, met: true, evidence: "e", browser: cited, observed: [{ command: "get text #out", text: "2" }, { command: 3 }, "x"] }] }) + "\n```");
+    expect(verdict.criteria[0]?.observed).toEqual([{ command: "get text #out", text: "2" }]);
+  });
+});
+
+describe("spec-only frontend criteria mapping", () => {
+  const declared = ["Subtracting 5 and 3 shows 2", "Non-numeric input shows an error", "The README documents usage"];
+  const planned = (frontend: Record<string, unknown>, final = declared) => {
+    const plan = parsePlan("```json\n" + JSON.stringify({ title: "t", acceptanceCriteria: declared, frontend: { start: "serve {port}", url: "http://127.0.0.1:{port}/", ...frontend } }) + "\n```", "task");
+    plan.acceptanceCriteria = [...final, ...STANDARD_CRITERIA];
+    return { plan, planner: { declared, final } };
+  };
+
+  it("maps the planner's own frontend entries to their review ids and requires observed state", () => {
+    const { plan, planner } = planned({ criteria: [1, 2] });
+    const state = setupFrontend(plan, {}, 0, planner)!;
+    expect(state.criteria).toEqual([1, 2, plan.acceptanceCriteria.length]);
+    expect(plan.acceptanceCriteria.at(-1)).toBe(FRONTEND_CRITERION);
+    expect(state.requireObserved).toBe(true);
+    expect(state.criteriaFallback).toBeUndefined();
+  });
+
+  it("follows entries moved by normalization and fails closed to every planner obligation when one no longer maps", () => {
+    const moved = planned({ criteria: [2] }, [declared[1]!, declared[2]!]);
+    expect(setupFrontend(moved.plan, {}, 0, moved.planner)!.criteria).toEqual([1, moved.plan.acceptanceCriteria.length]);
+    const rewritten = planned({ criteria: [1] }, ["Subtracting shows the difference", declared[1]!]);
+    const state = setupFrontend(rewritten.plan, {}, 0, rewritten.planner)!;
+    expect(state.criteria).toEqual([1, 2, rewritten.plan.acceptanceCriteria.length]);
+    expect(state.criteriaFallback).toMatch(/no longer match/);
+  });
+
+  it("never blocks execution on missing or invalid ids: every planner obligation needs browser evidence instead", () => {
+    for (const frontend of [{}, { criteria: [] }, { criteria: [7] }, { criteria: [1, "x"] }]) {
+      const { plan, planner } = planned(frontend);
+      const state = setupFrontend(plan, {}, 0, planner)!;
+      expect(state.disabledReason, JSON.stringify(frontend)).toBeUndefined();
+      expect(state.criteria, JSON.stringify(frontend)).toEqual([1, 2, 3, plan.acceptanceCriteria.length]);
+      expect(state.criteriaFallback).toMatch(/not all valid positions/);
+    }
+  });
+
+  it("keeps the no-browser baseline when browser review is off, and tells the planner to cite its own entries", () => {
+    const { plan, planner } = planned({ criteria: [1] });
+    expect(setupFrontend(plan, { browserReview: false }, 0, planner)).toMatchObject({ criteria: [], disabledReason: "--no-browser-review" });
+    expect(plan.acceptanceCriteria).not.toContain(FRONTEND_CRITERION);
+    expect(frontendCriteriaGuide([])).toMatch(/YOUR OWN acceptanceCriteria/);
+  });
+});
