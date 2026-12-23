@@ -1,11 +1,11 @@
 # FNXC:AutonomousRunRecoveryCI 2026-12-23-10:04:
-# Branch-scoped, credential-free validation for the autonomous recovery work (provider recovery, rejected-operation recovery, reviewer reliability).
+# Branch-scoped, credential-free validation for autonomous recovery and runtime delivery reliability.
 # The offline e2e scenarios need the same delegated fusion-workers cgroup and bubblewrap profile as the M1 live workflow, which is the only other place they run before main.
 # No secrets, no paid inference, no model provider: every scenario talks to the in-process fake OpenAI-compatible server.
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2]
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223]
 permissions:
   contents: read
 concurrency:
@@ -30,6 +30,13 @@ jobs:
           set -euo pipefail
           pnpm --filter @fusion/core build
           pnpm --filter @fusion/engine typecheck
+      - name: Candidate persistence and exact-base tests
+        run: |
+          set -euo pipefail
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/candidate-store.test.ts \
+            src/autonomous-run/__tests__/workspace-base-commit.test.ts
       - name: Unit fault injection (no sandbox)
         run: |
           set -euo pipefail
@@ -53,6 +60,15 @@ jobs:
           printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Full deterministic delivery E2E gate
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/delivery.test.ts \
+            src/autonomous-run/__tests__/delivery-resume-drift.test.ts
       - name: Offline e2e scenarios in the sandbox
         run: |
           set -euo pipefail
