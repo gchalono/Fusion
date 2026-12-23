@@ -302,7 +302,7 @@ jobs:
         with:
           name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
           path: ${{ runner.temp }}/pkg/candidate.tgz
-          retention-days: 7
+          retention-days: 90
           if-no-files-found: error
 
   m1-run:
@@ -605,5 +605,6 @@ jobs:
         with:
           name: m1-${{ needs.preflight.outputs.mode }}-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
           path: ${{ runner.temp }}/m1-evidence/
-          retention-days: 30
+          # FNXC:M1LiveRun 2026-12-23-01:56: operator directive: preserve all evidence for subsequent independent verification; keep the maximum artifact retention.
+          retention-days: 90
           if-no-files-found: error
