@@ -70,7 +70,7 @@ CLI: `node scripts/lib/desktop-runtime-stamp.mjs --print-source-hash` prints the
 It exits non-zero when no hash can be computed, so a workflow never keys a cache on an empty value.
 */
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.includes("--print-source-hash")) {
-  const hash = computeDesktopRuntimeSourceHash(path.resolve(fileURLToPath(new URL("../..", import.meta.url))));
+  const hash = computeDesktopRuntimeSourceHash(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."));
   if (!hash) {
     console.error("[desktop-runtime-stamp] desktop source hash unavailable");
     process.exit(1);
