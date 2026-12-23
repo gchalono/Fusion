@@ -67,6 +67,8 @@ jobs:
       candidate_tree: ${{ steps.dispatch.outputs.candidate_tree }}
       source_scope_sha256: ${{ steps.dispatch.outputs.source_scope_sha256 }}
       interrupt_after_minutes: ${{ steps.dispatch.outputs.interrupt_after_minutes }}
+      qualified_run_id: ${{ steps.dispatch.outputs.qualified_run_id }}
+      recipe_sha256: ${{ steps.recipe.outputs.recipe_sha256 }}
     steps:
       - name: Only the dedicated same-repository branch may drive this workflow
         env:
@@ -81,19 +83,24 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          sparse-checkout: .github/m1
+          # The workflow file is included so the build recipe is hashed from the configuration under test (qualification.py recipe).
+          sparse-checkout: |
+            /.github/m1/
+            /.github/workflows/m1-live-run.yml
+          sparse-checkout-cone-mode: false
           path: m1-inputs
       # FNXC:M1LiveRun 2026-12-22-19:47: the dispatch file replaces workflow_dispatch inputs; every value is validated here and later jobs read only these outputs, through env.
+      # FNXC:M1Qualification 2026-12-23-05:54: optional qualified_run_id names an earlier run of this workflow whose build and planning-regression gates qualified this exact candidate; the build job then reuses that run's tarball instead of rebuilding, and planning-regression is skipped.
       - name: Validate dispatch file
         id: dispatch
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          python3 -I - m1-inputs/.github/m1/ledgerline/dispatch.json "$RUN_ATTEMPT" "$LIVE_CONFIRMATION" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 -I - m1-inputs/.github/m1/ledgerline/dispatch.json "$RUN_ATTEMPT" "$LIVE_CONFIRMATION" "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT" <<'PY'
           import json, re, sys
-          d = json.load(open(sys.argv[1], encoding="utf-8")); attempt = sys.argv[2]; phrase = sys.argv[3]
-          allowed = {"mode", "candidate_sha", "candidate_tree", "source_scope_sha256", "confirm", "supersede_run_id", "interrupt_after_minutes", "note"}
+          d = json.load(open(sys.argv[1], encoding="utf-8")); attempt = sys.argv[2]; phrase = sys.argv[3]; this_run = sys.argv[4]
+          allowed = {"mode", "candidate_sha", "candidate_tree", "source_scope_sha256", "confirm", "supersede_run_id", "interrupt_after_minutes", "qualified_run_id", "note"}
           unknown = set(d) - allowed
           if unknown: sys.exit(f"unknown dispatch fields: {sorted(unknown)}")
           mode = d.get("mode")
@@ -104,6 +111,8 @@ jobs:
             (re.fullmatch(r"[0-9a-f]{64}", d.get("source_scope_sha256", "")), "source_scope_sha256 must be 64 lowercase hex"),
             (re.fullmatch(r"[0-9]{0,20}", str(d.get("supersede_run_id", ""))), "supersede_run_id must be digits"),
             (isinstance(d.get("interrupt_after_minutes", 0), int) and 0 <= d.get("interrupt_after_minutes", 0) <= 60, "interrupt_after_minutes 0..60"),
+            (re.fullmatch(r"[0-9]{0,20}", str(d.get("qualified_run_id", ""))), "qualified_run_id must be digits"),
+            (str(d.get("qualified_run_id", "")) != this_run, "qualified_run_id must name an earlier run"),
           ]
           if mode == "live":
             checks += [(d.get("confirm") == phrase, f"live mode requires confirm={phrase}"),
@@ -114,8 +123,30 @@ jobs:
           for k in ("mode", "candidate_sha", "candidate_tree", "source_scope_sha256"): print(f"{k}={d[k]}")
           print(f"interrupt_after_minutes={d.get('interrupt_after_minutes', 0)}")
           print(f"supersede_run_id={d.get('supersede_run_id', '')}")
-          print(f"dispatch: mode={mode} candidate={d['candidate_sha']}", file=sys.stderr)
+          print(f"qualified_run_id={d.get('qualified_run_id', '')}")
+          print(f"dispatch: mode={mode} candidate={d['candidate_sha']} qualified_run_id={d.get('qualified_run_id', '') or '(none: build and qualify)'}", file=sys.stderr)
           PY
+      - name: Build recipe digest
+        id: recipe
+        run: |
+          set -euo pipefail
+          r="$(python3 -I m1-inputs/.github/m1/ledgerline/qualification.py recipe m1-inputs/.github/workflows/m1-live-run.yml)"
+          echo "recipe_sha256=$r" >> "$GITHUB_OUTPUT"; echo "build recipe sha256: $r"
+      # FNXC:M1Qualification 2026-12-23-05:54: the named run must be this repository's M1 workflow on the dedicated branch, completed, with a successful build job, successful planning-regression gate steps and unexpired artifacts for this candidate; the build job then checks the tarball binding (qualification.json).
+      - name: Verify qualified run
+        if: ${{ steps.dispatch.outputs.qualified_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          QRUN: ${{ steps.dispatch.outputs.qualified_run_id }}
+          IN_SHA: ${{ steps.dispatch.outputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          q="$RUNNER_TEMP/qualified"; mkdir -p "$q"
+          gh api "repos/$REPO/actions/runs/$QRUN" > "$q/run.json"
+          gh api "repos/$REPO/actions/runs/$QRUN/jobs?per_page=50&filter=latest" > "$q/jobs.json"
+          gh api "repos/$REPO/actions/runs/$QRUN/artifacts?per_page=100" > "$q/artifacts.json"
+          python3 -I m1-inputs/.github/m1/ledgerline/qualification.py verify-run "$q/run.json" "$q/jobs.json" "$q/artifacts.json" --repo "$REPO" --sha "$IN_SHA" --run-id "$QRUN"
       - name: Refuse a second billable run without explicit supersession
         if: ${{ steps.dispatch.outputs.mode == 'live' }}
         env:
@@ -182,11 +213,17 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      # Reads the qualified run's tarball artifact (qualified_run_id) only.
+      actions: read
     outputs:
-      tgz_sha256: ${{ steps.pack.outputs.tgz_sha256 }}
+      tgz_sha256: ${{ steps.pack.outputs.tgz_sha256 || steps.reuse.outputs.tgz_sha256 }}
     env:
       FUSION_CLI_FULL_PACKAGE: "1"
       CI: "true"
+    # FNXC:M1Qualification 2026-12-23-05:54:
+    # Two paths to the same tarball contract. Qualify (no qualified_run_id): full build and pack, then qualification.json records what the bytes depend on.
+    # Reuse (qualified_run_id): no rebuild; the qualified run's tarball is downloaded and accepted only when its qualification.json matches this dispatch (candidate, recipe, toolchain, runner OS, bytes); a scoped engine build serves the source-level checks.
+    # Every check after the tarball exists runs identically on both paths, on the bytes m1-run installs.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -207,6 +244,7 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Build, pack, check clean build stamp
         id: pack
+        if: ${{ needs.preflight.outputs.qualified_run_id == '' }}
         run: |
           set -euo pipefail
           pnpm build
@@ -216,6 +254,21 @@ jobs:
           mv "$tgz" "$RUNNER_TEMP/pkg/candidate.tgz"
           test -z "$(git status --porcelain)"
           echo "tgz_sha256=$(sha256sum "$RUNNER_TEMP/pkg/candidate.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # FNXC:M1Qualification 2026-12-23-05:54: the engine's source-level checks below (canary, offline e2e, probes, acceptance controls) import engine TypeScript through tsx, which resolves only @fusion/engine's workspace dependencies from dist; the reuse path builds just those (seconds instead of the full monorepo build).
+      - name: Scoped engine build (reuse path)
+        if: ${{ needs.preflight.outputs.qualified_run_id != '' }}
+        run: |
+          set -euo pipefail
+          pnpm --filter "@fusion/engine^..." build
+          test -z "$(git status --porcelain)"
+      - name: Download the qualified candidate tarball (reuse path)
+        if: ${{ needs.preflight.outputs.qualified_run_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ needs.preflight.outputs.qualified_run_id }}
+          run-id: ${{ needs.preflight.outputs.qualified_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/pkg
       # FNXC:M1LiveRun 2026-12-22-19:47:
       # Claude-1 requirement: fail closed unless commandSandbox() reports bwrap with limits on this runner configuration, and prove with a canary that the product's worker environment (sandboxEnv over the controller env, as pipeline.ts builds it) lacks both credentials.
       # Runs here, without secrets, on planted canary values: the real secrets never meet candidate-repository code.
@@ -270,6 +323,30 @@ jobs:
             /.github/workflows/m1-live-run.yml
           sparse-checkout-cone-mode: false
           path: m1-inputs
+      - name: Record qualification inputs (qualify path)
+        if: ${{ needs.preflight.outputs.qualified_run_id == '' }}
+        env:
+          IN_SHA: ${{ needs.preflight.outputs.candidate_sha }}
+          IN_TREE: ${{ needs.preflight.outputs.candidate_tree }}
+          RECIPE: ${{ needs.preflight.outputs.recipe_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I m1-inputs/.github/m1/ledgerline/qualification.py record "$RUNNER_TEMP/pkg/qualification.json" --sha "$IN_SHA" --tree "$IN_TREE" \
+            --tgz "$RUNNER_TEMP/pkg/candidate.tgz" --recipe "$RECIPE" --node "$(node --version)" --pnpm "$(pnpm --version)" --run-id "$GITHUB_RUN_ID"
+      - name: Verify the qualified tarball binding (reuse path)
+        id: reuse
+        if: ${{ needs.preflight.outputs.qualified_run_id != '' }}
+        env:
+          IN_SHA: ${{ needs.preflight.outputs.candidate_sha }}
+          IN_TREE: ${{ needs.preflight.outputs.candidate_tree }}
+          RECIPE: ${{ needs.preflight.outputs.recipe_sha256 }}
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/pkg"
+          test -f "$p/qualification.json" || { echo "::error::qualified run's tarball artifact has no qualification.json (qualified before reuse existed); drop qualified_run_id to rebuild"; exit 1; }
+          python3 -I m1-inputs/.github/m1/ledgerline/qualification.py verify-binding "$p/qualification.json" --sha "$IN_SHA" --tree "$IN_TREE" \
+            --tgz "$p/candidate.tgz" --recipe "$RECIPE" --node "$(node --version)" --pnpm "$(pnpm --version)"
+          echo "tgz_sha256=$(sha256sum "$p/candidate.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Evidence, install and run directories (same layout as m1-run)
         run: |
           { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; echo "LEDGER=$RUNNER_TEMP/m1-ledger/ledger.json"; } >> "$GITHUB_ENV"
@@ -287,7 +364,7 @@ jobs:
       - name: Credential-free controller check (installed tarball, dummy key, sub-request cap)
         env:
           IN_SCOPE: ${{ needs.preflight.outputs.source_scope_sha256 }}
-          TGZ_SHA256: ${{ steps.pack.outputs.tgz_sha256 }}
+          TGZ_SHA256: ${{ steps.pack.outputs.tgz_sha256 || steps.reuse.outputs.tgz_sha256 }}
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
@@ -378,23 +455,37 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/pkg/candidate.tgz
+          # On the reuse path this re-publishes the qualified bytes and their original qualification.json under this run, so m1-run is identical on both paths.
+          path: |
+            ${{ runner.temp }}/pkg/candidate.tgz
+            ${{ runner.temp }}/pkg/qualification.json
           retention-days: 90
           if-no-files-found: error
 
   # FNXC:M1LiveRun 2026-12-23-04:08:
   # Operator directive after run 51236857612: run the requirement-traceability e2e scenarios on the qualified runner and compare individual failing test identities
   # of the autonomous-run suite (default and slow projects) against the unchanged base 37419259, not aggregate counts. Credential-free; never touches the protected environment.
+  # FNXC:M1Qualification 2026-12-23-05:54:
+  # Operator directive (qualification and execution efficiency): the candidate and base suites ran sequentially on one runner (483 s + 430 s in run 51252782021) after a full monorepo build.
+  # They now run as two parallel matrix jobs on the same runner image (the gate refuses a comparison across different ImageVersions), each with a scoped build of @fusion/engine's workspace dependencies, which is all vitest and the e2e driver resolve from dist.
+  # The suite steps continue on error so a job's conclusion reflects its own gate, not the known environmental failures; the identity gate job decides, and a qualification source must have a successful identity step and trace e2e step (qualification.py verify-run).
+  # Engine qualification, not routine execution: skipped when the dispatch names a qualified run (preflight verified that run's gate steps for this exact candidate).
   planning-regression:
-    name: Planning traceability regression vs base (no secrets)
+    name: "Planning traceability regression vs base (no secrets): ${{ matrix.suite }} suite"
     needs: preflight
+    if: ${{ needs.preflight.outputs.qualified_run_id == '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [candidate, base]
     env:
       BASE_SHA: 374192597730d64bbae7c1f6cf9687deec1b7b28
       CI: "true"
+      SUITE: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -412,9 +503,10 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$IN_TREE"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           echo "changed vs base:"; git diff --stat "$BASE_SHA" HEAD | tail -n 3
+          mkdir -p "$RUNNER_TEMP/pr"; echo "$ImageOS $ImageVersion" | tee "$RUNNER_TEMP/pr/$SUITE.image"
       - uses: ./.github/actions/setup-node-pnpm
-      - name: Build
-        run: pnpm build
+      - name: Scoped engine build
+        run: pnpm --filter "@fusion/engine^..." build
       - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
         run: |
           set -euo pipefail
@@ -427,36 +519,67 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
       - name: Traceability e2e scenarios (trace-plan-corrects, trace-over-capacity) and quality gates
+        if: ${{ matrix.suite == 'candidate' }}
         run: |
           set -uo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
-          mkdir -p "$RUNNER_TEMP/pr"
           cd packages/engine && timeout 1500 npx vitest run --project engine-slow src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/pr/quality-functional.json" 2>&1 | tail -n 60
           exit "${PIPESTATUS[0]}"
-      - name: Candidate autonomous-run suite (default + slow)
-        if: ${{ !cancelled() }}
+      - name: Base sources (37419259) for the base suite
+        if: ${{ matrix.suite == 'base' }}
         run: |
-          set -uo pipefail
-          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
-          cd packages/engine && timeout 2700 npx vitest run --project engine-default --project engine-slow src/autonomous-run --reporter=dot --reporter=json --outputFile="$RUNNER_TEMP/pr/candidate.json" > "$RUNNER_TEMP/pr/candidate.log" 2>&1; echo "exit $?"; tail -n 15 "$RUNNER_TEMP/pr/candidate.log"
-      - name: Base autonomous-run suite (37419259, same runner)
-        if: ${{ !cancelled() }}
-        run: |
-          set -uo pipefail
-          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          set -euo pipefail
           git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- packages/engine/src/autonomous-run | xargs -r rm -f
           git checkout "$BASE_SHA" -- packages/engine/src/autonomous-run
-          cd packages/engine && timeout 2700 npx vitest run --project engine-default --project engine-slow src/autonomous-run --reporter=dot --reporter=json --outputFile="$RUNNER_TEMP/pr/base.json" > "$RUNNER_TEMP/pr/base.log" 2>&1; echo "exit $?"; tail -n 15 "$RUNNER_TEMP/pr/base.log"
-      - name: Checkout identity checker (PR head)
+      - name: Autonomous-run suite (default + slow)
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          rc=0
+          (cd packages/engine && timeout 2700 npx vitest run --project engine-default --project engine-slow src/autonomous-run --reporter=dot --reporter=json --outputFile="$RUNNER_TEMP/pr/$SUITE.json" > "$RUNNER_TEMP/pr/$SUITE.log" 2>&1) || rc=$?
+          echo "vitest exit $rc"; tail -n 15 "$RUNNER_TEMP/pr/$SUITE.log"
+          test -s "$RUNNER_TEMP/pr/$SUITE.json" || { echo "::error::$SUITE suite produced no JSON report"; exit 1; }
+      - name: Upload suite results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-pr-${{ matrix.suite }}-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pr/
+          retention-days: 7
+          if-no-files-found: warn
+  planning-gate:
+    name: "Planning traceability regression vs base (no secrets): identity gate"
+    needs: [preflight, planning-regression]
+    if: ${{ !cancelled() && needs.preflight.outputs.qualified_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout identity checker (PR head)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           path: m1-inputs
           persist-credentials: false
           sparse-checkout: .github/m1
+      - name: Download suite results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: m1-pr-*-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pr
       - name: Failing test identities, candidate vs base
-        if: ${{ !cancelled() }}
-        run: python3 -I m1-inputs/.github/m1/ledgerline/checks/failing-identities.py "$RUNNER_TEMP/pr/base.json" "$RUNNER_TEMP/pr/candidate.json" "$RUNNER_TEMP/pr/identities.txt"
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/pr"
+          [[ -s "$p/candidate.image" && -s "$p/base.image" ]] || { echo "::error::a suite job did not report its runner image"; exit 1; }
+          [[ "$(cat "$p/candidate.image")" == "$(cat "$p/base.image")" ]] || { echo "::error::candidate ($(cat "$p/candidate.image")) and base ($(cat "$p/base.image")) ran on different runner images; re-run the workflow"; exit 1; }
+          rc=0; python3 -I m1-inputs/.github/m1/ledgerline/checks/failing-identities.py "$p/base.json" "$p/candidate.json" "$p/identities.txt" || rc=$?
+          { echo "## Planning regression: failing identities (runner image $(cat "$p/candidate.image"))"; echo '```'; grep -E '^(base|candidate|new failing|no longer|still failing|NEW )' "$p/identities.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Upload planning regression evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -467,11 +590,20 @@ jobs:
           if-no-files-found: warn
   m1-run:
     name: M1 ${{ needs.preflight.outputs.mode }} (protected environment)
-    needs: [preflight, build]
+    needs: [preflight, build, planning-regression, planning-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     # build-only never references the protected environment, so GitHub cannot auto-create it unprotected before the operator configures it.
-    if: ${{ needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live' }}
+    # FNXC:M1Qualification 2026-12-23-06:17:
+    # Integration owner's condition for #116 (operator-approved): a paid run never starts before qualification passes, on a fresh or a reused build, independent of the m1-live environment approval.
+    # Fresh build: the planning identity gate must have succeeded; a skipped, failed or cancelled gate blocks.
+    # FNXC:M1Qualification 2026-12-23-06:31: Claude-1 review of 8cefd175d: the candidate leg's traceability e2e step is not allowed to fail softly, but a red leg does not stop the identity gate, so the fresh path also requires planning-regression success (both legs; their suite steps may fail softly, so a base leg with failing tests stays green). The reuse path's verify-run already requires that step. Reuse: preflight's verify-run and the build job's verify-binding must have succeeded (both fail their job on refusal).
+    # !cancelled() is needed only so a skipped planning job on the reuse path does not skip this job implicitly; every result is then checked explicitly.
+    if: >-
+      ${{ !cancelled() && (needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live')
+      && needs.preflight.result == 'success' && needs.build.result == 'success'
+      && ((needs.preflight.outputs.qualified_run_id == '' && needs.planning-regression.result == 'success' && needs.planning-gate.result == 'success')
+      || (needs.preflight.outputs.qualified_run_id != '' && needs.build.result == 'success')) }}
     # Secrets exist only here. The environment must require the operator's approval and allow only the ci/m1-live-run branch.
     environment: m1-live
     permissions:
@@ -515,6 +647,8 @@ jobs:
           "$fn" run --help > "$EV/run-help.txt"
           for f in --source-scope --record-exchanges --no-browser-review; do grep -q -- "$f" "$EV/run-help.txt" || { echo "::error::installed fn lacks $f"; exit 1; }; done
           npm ls -g --all --json --prefix "$PREFIX" > "$EV/installed-dependencies.json"
+          # FNXC:M1Qualification 2026-12-23-05:54: which run built and qualified these bytes (this run, or the earlier qualified run it reused) goes into the evidence and the receipt.
+          cp "$RUNNER_TEMP/pkg/qualification.json" "$EV/qualification.json"
           # The engine build stamp must name the candidate commit and a clean source.
           python3 -I - "$PREFIX" "$IN_SHA" "$EV/build-stamp.json" <<'PY'
           import json, pathlib, re, sys
@@ -692,6 +826,7 @@ jobs:
             "candidate": {"sha": os.environ["IN_SHA"], "tree": os.environ["IN_TREE"], "tarballSha256": os.environ["TGZ_SHA256"]},
             "installed": (ev / "install.txt").read_text() if (ev / "install.txt").is_file() else None,
             "buildStamps": load(ev / "build-stamp.json"),
+            "qualification": load(ev / "qualification.json"),
             "spec": {"path": ".github/m1/ledgerline/SPEC.md", "sha256": os.environ["M1_SPEC_SHA256"]},
             "executionPayload": {"path": "execution-task.md", "sha256": os.environ["M1_EXECUTION_PAYLOAD_SHA256"]},
             "sourceScopeSha256": os.environ["M1_SOURCE_SCOPE_SHA256"],
@@ -723,6 +858,16 @@ jobs:
               | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"sha":d["sha"],"tree":d["tree"]["sha"],"parents":[p["sha"] for p in d["parents"]]},sort_keys=True))' \
               | tee "$EV/delivered-commit.json"
           fi
+      # FNXC:M1Diagnostics 2026-12-23-06:17:
+      # Integration owner's condition for #116: the digest passes the existing credential scan before it reaches the evidence artifact, the step summary or the log.
+      # It is therefore written into the evidence here, before the scan, and the display step after the delivery verdict prints only the scanned copy (withheld with the rest of the evidence on an exact-secret hit, redacted in place on a credential-shaped match).
+      # No secrets in this step's environment.
+      - name: Run digest (written into the evidence before the scan)
+        if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$EV"
+          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/run-digest.py" "$EV" "M1 live digest (workflow run $GITHUB_RUN_ID)" > "$EV/run-digest.md" || true
       - name: Refuse to publish evidence containing a credential
         if: always()
         env:
@@ -770,6 +915,17 @@ jobs:
           set -uo pipefail
           rc=0; python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" delivery "$EV" > "$EV/delivery-verdict.txt" || rc=$?
           cat "$EV/delivery-verdict.txt"; exit $rc
+      # FNXC:M1Diagnostics 2026-12-23-05:54:
+      # Operator directive (qualification and execution efficiency): the job log and step summary must state why a run ended (outcome, phase, failure reason and class, spend, per-role calls, turns, last events) so nobody reconstructs it from the artifact; run 51236857612's fn stderr was empty.
+      # Prints only the digest the credential scan has already processed. Advisory: it always exits 0 and never replaces the delivery verdict (printed by the step above). The log copy is printed between ::stop-commands:: markers so evidence text cannot issue workflow commands.
+      - name: Run digest (job log and step summary)
+        if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
+        run: |
+          set -uo pipefail
+          d="$EV/run-digest.md"
+          if [[ -f "$EV/WITHHELD" || ! -f "$d" ]]; then echo "run digest withheld with the evidence (see the credential scan step)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          cat "$d" >> "$GITHUB_STEP_SUMMARY" || true
+          token="$(openssl rand -hex 16)"; echo "::stop-commands::$token"; cat "$d" || true; echo "::$token::"
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -811,10 +967,11 @@ jobs:
           git lfs install --local
           test -z "$(git status --porcelain)"
       - uses: ./.github/actions/setup-node-pnpm
-      - name: Build candidate (as in the build job; no pack)
+      # FNXC:M1Qualification 2026-12-23-05:54: acceptance.mts imports only engine TypeScript (sandbox, runtimes, behavior runtime and evidence) through tsx, which resolves @fusion/engine's workspace dependencies from dist; the full monorepo build here took 409 s of run 51236857612's 458 s acceptance job.
+      - name: Scoped engine build (what acceptance.mts imports)
         run: |
           set -euo pipefail
-          pnpm build
+          pnpm --filter "@fusion/engine^..." build
           test -z "$(git status --porcelain)"
       - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
         run: |
