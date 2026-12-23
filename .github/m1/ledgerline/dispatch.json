@@ -6,5 +6,6 @@
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
   "supersede_run_id": "51257291642",
   "interrupt_after_minutes": 0,
-  "note": "Build-only qualification of successor 84b4dbb1: 40c4c71c plus two test-only fixes. The M1 replays now run at the authorized 12000-token cap, and e2e results are handed over through a file, because run 51268960572 showed a truncated stdout line. Fresh build on the integrated #116 workflow; produces qualification.json for the reuse proof run. No live job runs in build-only mode."
+  "note": "Build-only artifact-reuse proof for 84b4dbb1: no rebuild. The tarball qualified by run 51269867961 is verified (verify-run, verify-binding) and reused, and the scoped engine build serves every per-run check, including the acceptance controls. No live job runs in build-only mode.",
+  "qualified_run_id": "51269867961"
 }
