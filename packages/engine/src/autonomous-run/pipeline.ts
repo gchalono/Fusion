@@ -955,6 +955,7 @@ class AutonomousRun {
         models: Object.fromEntries(Object.entries(this.state.models).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
         modelConfig: {
           ...(this.state.budget ? { budget: this.state.budget as unknown as Record<string, unknown> } : {}),
+          ...(this.state.reasoning ? { reasoning: this.state.reasoning } : {}),
           ...(this.state.verifyCommand ? { verifyCommand: this.state.verifyCommand } : {}),
           ...(this.state.installCommand ? { installCommand: this.state.installCommand } : {}),
           ...(this.state.scopeDigest ? { scopeDigest: this.state.scopeDigest } : {}),
