@@ -74,6 +74,36 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      # FNXC:CIIntegratedSpeed 2026-12-23-07:10:
+      # Operator-approved infrastructure item 1 (DealSpec #23): every shard and the build leg spent 365-568 s on a full `pnpm build` of the same commit (run 51207595141), redone on every push.
+      # Incremental dist cache with the same safety argument as the PR Checks gate (`gate-dist-*`): `pnpm build` still runs after restore, and build-workspace.mjs rebuilds every package whose git content hash differs from .fusion/cache/plugin-build-cache.json, so a near-match restore can only skip unchanged work, never let stale dist through.
+      # Separate `integrated-dist-*` namespace (full-CLI CI shape, not the gate's fast shape). packages/desktop/dist is deliberately not cached: the CLI build reuses it without a hash check.
+      # Sandbox provisioning, the capability probe, the skip audit and every check run unchanged and in the same order.
+      - name: Compute dist source hash
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        id: dist-hash
+        run: echo "hash=$(node scripts/ensure-test-artifacts.mjs --print-source-hash)" >> "$GITHUB_OUTPUT"
+      - name: Cache built dist artifacts (incremental)
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        id: dist-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/core/dist
+            packages/dashboard/dist
+            packages/engine/dist
+            packages/plugin-sdk/dist
+            packages/cli/dist
+            plugins/*/dist
+            plugins/examples/*/dist
+            .fusion/cache/plugin-build-cache.json
+          key: integrated-dist-${{ runner.os }}-${{ steps.dist-hash.outputs.hash }}
+          restore-keys: |
+            integrated-dist-${{ runner.os }}-
+      # Exact hit only: on a near-match the restored dist is stale for changed packages until `pnpm build` reconciles it.
+      - name: Seed artifact hash-cache on exact cache hit
+        if: ${{ steps.dist-cache.outputs.cache-hit == 'true' }}
+        run: node scripts/ensure-test-artifacts.mjs --seed-artifact-cache
       - name: Execute check, fail closed
         env:
           CHECK: ${{ matrix.check }}
