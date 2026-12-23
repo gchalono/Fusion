@@ -1,0 +1,111 @@
+# Fusion runtime and delivery handoff
+
+Date: 2026-12-23
+Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
+
+## Ownership and coordination
+
+This lane owns runtime/dependency preflight, repository acquisition, exact-base pinning, workspace lifecycle, execution recovery, candidate persistence, CI delivery validation, and durable run artifacts. The implementation lane owns planning/coding/review convergence and review evidence. The evaluation lane owns independent acceptance, benchmark harness implementation, sealed expectations, and scoring.
+
+Do not change review logic or evaluator expectations here. Do not spend inference or publish a live PR without the existing `m1-live` authorization. The current approval for another paid smoke is pending; no new paid run has been started.
+
+## Branches and exact candidate identities
+
+### Runtime implementation WIP
+
+- Branch: `codex/runtime-delivery-reliability-20261223`
+- Latest commit: `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a`
+- Base used for the runtime implementation: `50fd0a066da0a131c3c8b73b211cac7b4f513b86`
+- Latest commit tree: `67eb3a301dc5360414181e57e3fcad4f3905a7a0`
+- Remote: `gchalono/Fusion`, branch SHA verified after push.
+- Status: **WIP, not integration-ready**. This branch predates the implementation lane's current review fixture correction and must not be treated as acceptance of delivery E2E.
+
+### Candidate-preservation follow-up WIP
+
+- Branch: `codex/runtime-candidate-preservation-20261223`
+- Exact base: `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a`
+- Worktree: `/Users/gillan/fusion-runtime-candidate-preservation`
+- Status: isolated follow-up for additive candidate tree identity and reconstruction tests. Keep it separate from the runtime branch and from the implementation lane until a common integration candidate is selected.
+
+### Implementation lane dependency
+
+- Last reported review fixture correction: `5d2ead560c9de47847044a6ff54136674d7177bc`
+- Hosted run reported by that lane: `51444374564`, still in progress at last check.
+- Agent 1 asked runtime to wait for the stable review-stack SHA before integrating or running the full delivery suite. Pin that exact SHA before any integration or hosted E2E.
+
+### Evaluation lane dependency
+
+- Direct-agent baseline: hosted run `51424430265`; five workflow-touching candidate pushes were rejected for missing workflow-write permission, and candidates were not preserved before publication.
+- Evaluator confirmed a separate macOS Python 3.13 scorer had a stale/nonexistent configured CA file. Verified TLS-preserving workaround: `SSL_CERT_FILE=/etc/ssl/cert.pem <venv>/bin/python -m pip install --cert /etc/ssl/cert.pem -e '.[test]'`.
+- The scorer and benchmark implementation remain evaluation-lane ownership. No workflow permission expansion or TLS verification disabling is authorized.
+
+## Completed implementation
+
+Checkpoint `f6b784cf829cdbbedb00fb5134443167aba376bd` added:
+
+- Atomic candidate patch replacement and content-addressed immutable patch snapshots.
+- `candidate.json` binding the candidate patch hash to the exact base commit and disposition, with verification/review summaries. Acceptance is true only for successful accepted runs.
+- Pipeline persistence at state checkpoints, after workspace setup, during execution, and on failure. The periodic timer is unreferenced and cleared in finalization.
+- Strict exact `--base-commit` acquisition and resume binding; workspace acquisition verifies the requested SHA.
+- Runbook at `docs/autonomous-run-runbook.md`.
+
+Checkpoint `6697390622c8a8039c609fdbf37e36d4be2b86ef` added a credential-free hosted Ubuntu workflow gate for candidate persistence, exact-base tests, sandbox setup, and deterministic delivery/resume tests.
+
+Checkpoint `8eefbd3263b5b8651dce41ef97b5607fe6ab89a7` added an end-to-end test for preserving an unapproved candidate after publication rejection. Its run was later superseded by `eedb9e5` after only the smoke workflow changed.
+
+Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artifact upload to `.github/workflows/spec-only-smoke.yml`, including candidate manifest and content-addressed patches, state, events, report, provenance, and verification logs. Recorded provider exchanges and credentials are not uploaded. Artifact retention is 14 days.
+
+## Validation status
+
+### Passed
+
+- Offline frozen-lockfile dependency install, engine and CLI typechecks, CLI fast build, and `--base-commit` help verification passed before the later workflow-only additions.
+- Focused deterministic tests at `f6b784c`: engine 15/15; CLI 2/2.
+- Read-only acquisition of `gchalono/test-app` at exact commit `a8257eec7f306e452f62bc7308f5143e72ab4f46` returned exactly that commit.
+- `actionlint .github/workflows/spec-only-smoke.yml .github/workflows/recovery-resilience-validation.yml` passed on `eedb9e5`.
+- Hosted run `51442223775` on `8eefbd3`: build/typecheck, candidate persistence + exact-base tests, unit fault injection, and Linux sandbox provisioning passed.
+
+### Failed or incomplete
+
+- Hosted run `51442223775` was cancelled after newer branch activity. Its delivery suite had 24/24 failures before it could meaningfully test delivery; review-dependent scripted fixtures ended stalled with no delivered run branch. The new rejected-publication test failed for the same pre-delivery blocker. This is consistent with the unresolved review fixture behavior in the runtime-only candidate; it is not an acceptance result for candidate publication.
+- In the same run, interrupted recovery was 12/13 failed, with reviewer-turn replay and process-kill result mismatches. Provider failure classification was 2/117 failed on deadline/refusal races. The full suite was cancelled before completion.
+- No full delivery E2E has passed on a common engine/runtime candidate. No candidate has been independently accepted or merged.
+- Local macOS cannot serve as full Linux delivery acceptance because the existing lease/sandbox tests need Linux `flock`/cgroup behavior.
+- A pre-existing `check:changesets` summary-length failure in `.changeset/spec-only-runs.md` remains unchanged; it is unrelated and does not block the runtime work.
+
+## Reproduction
+
+From a clean Linux checkout with Corepack/pnpm available:
+
+```sh
+corepack pnpm install --offline --frozen-lockfile
+corepack pnpm --filter @fusion/engine typecheck
+corepack pnpm --filter @runfusion/fusion typecheck
+corepack pnpm --filter @fusion/engine exec vitest run src/autonomous-run/__tests__/candidate-store.test.ts src/autonomous-run/__tests__/workspace-base-commit.test.ts
+corepack pnpm --filter @runfusion/fusion exec vitest run src/__tests__/run-base-commit.test.ts
+```
+
+Hosted delivery validation requires Ubuntu, bubblewrap/AppArmor provisioning, and the delegated `fusion-workers` cgroup. The branch workflow currently runs delivery/resume tests as a blocking gate and broader known-baseline suites as integration evidence. Do not rerun those full tests against a candidate still known to lack the review fixture correction.
+
+For the live smoke, build the CLI and inspect `fn run --help`; specify repository, exact full base SHA, task, model, authorization ceiling/prices, test/install commands, persistent run directory, and delivery request explicitly. The current smoke workflow uses test-app base `a8257eec7f306e452f62bc7308f5143e72ab4f46`. Its `m1-live` environment gate is the authorization boundary. Do not re-run the billable workflow or consume additional inference credits without authorization.
+
+## Candidate retention contract
+
+`candidate.json` is authoritative. Its content-addressed patch is written before the manifest switches, while `candidate.patch` is a convenience alias. The patch is generated as a binary diff against the recorded base using private Git staging that includes untracked files. The run directory also contains state, events, report, provenance, and verification logs. The smoke workflow now uploads these independently of PR success. Never mark an unapproved candidate accepted or merge it.
+
+The evaluation lane requested explicit base-tree and candidate-tree object IDs plus a real-repository test that round-trips text, binary, and untracked changes after publication failure. This is the next isolated follow-up; keep old manifest fields backward-compatible and do not change pipeline/review behavior.
+
+## Immediate next steps
+
+1. Finish the isolated candidate-preservation WIP: add base-tree and candidate-tree identity to the manifest, and test reconstruction of text, binary, and untracked changes against an exact base.
+2. Wait for Agent 1's stable review-stack SHA and hosted result. Pin it; do not integrate against a moving branch.
+3. Cherry-pick/rebase the runtime delta onto that exact stable candidate only after coordination. Then run the focused persistence tests and one hosted Linux delivery E2E on the exact integrated SHA; avoid cancelling it with another push.
+4. Share the exact integrated SHA and artifact layout with the evaluator. Let the evaluator independently assess every recoverable candidate; do not touch sealed expectations.
+5. Use the uploaded smoke artifact to recover candidate patch and diagnostics after any publication rejection. Do not start another paid run until runtime and dependency preflights pass and the operator has authorized spend.
+
+## Handoff locations
+
+- This document: `docs/runtime-delivery-handoff.md` on the candidate-preservation follow-up branch once pushed.
+- Runtime runbook: `docs/autonomous-run-runbook.md` on `codex/runtime-delivery-reliability-20261223`.
+- Shared sanitized ledger: `gchalono/DealSpec` Issue #23.
+- Smoke candidate artifact: GitHub Actions artifact named `fusion-smoke-<run-id>-<attempt>`, retained for 14 days after the new workflow step is exercised.
