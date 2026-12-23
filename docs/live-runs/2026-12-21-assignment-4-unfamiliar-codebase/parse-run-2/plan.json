@@ -1,0 +1,26 @@
+{
+  "title": "Fix pathological aligned-field backtracking",
+  "summary": "The no-type field pattern is lazy (`.+?`), and alignment wraps it in greedy padding quantifiers, allowing the regex engine to repeatedly repartition long padding runs while looking for a later literal that is absent. Change the generated pattern so padding cannot create this pathological backtracking, while preserving captures and trimming behavior for successful matches.",
+  "steps": [
+    "Inspect `Parser._handle_field` in `parse/__init__.py` and confirm the generated regex behavior for untyped aligned fields and existing aligned-field tests.",
+    "Implement a bounded-backtracking pattern strategy for untyped aligned fields with `<`, `>`, and `^`, preserving existing conversion and capture-group behavior; add a concise explanatory comment at the pattern construction site.",
+    "Add regression tests in `tests/test_bugs.py` (or the existing aligned-field tests in `tests/test_parse.py`) that assert all three reported nonmatching formats return `None` with long padding runs, using a practical runtime check if consistent with suite conventions.",
+    "Retain and run existing tests verifying successful aligned parses strip padding; update any test that asserts the obsolete problematic regex pattern, if one is found, and explain the reason in its test comment."
+  ],
+  "files": [
+    "parse/__init__.py",
+    "tests/test_bugs.py",
+    "tests/test_parse.py"
+  ],
+  "verifyCommand": "python3 -m pytest -q",
+  "acceptanceCriteria": [
+    "Untyped centered alignment `spam {:^} spam` returns `None` for input `spam ` followed by 10,000 spaces and `x` without pathological delay.",
+    "Untyped right alignment `with {:>} herring` returns `None` for input `with ` followed by 10,000 spaces and `x` without pathological delay.",
+    "Untyped left alignment `{:<} world` returns `None` for input `hello` followed by 10,000 spaces and `x` without pathological delay.",
+    "Successful aligned-field parsing remains unchanged, including stripping padding from left-, right-, and center-aligned values.",
+    "Regression tests for the reported failures are present in the existing suite and the full existing test suite passes.",
+    "Tests: every new or changed behavior has a test that asserts its observable result (data, output or error), not merely an exit code or absence of exceptions; existing tests still pass or were updated only where the assignment deliberately changes behavior.",
+    "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines."
+  ],
+  "raw": "```json\n{\"title\":\"Fix pathological aligned-field backtracking\",\"summary\":\"The no-type field pattern is lazy (`.+?`), and alignment wraps it in greedy padding quantifiers, allowing the regex engine to repeatedly repartition long padding runs while looking for a later literal that is absent. Change the generated pattern so padding cannot create this pathological backtracking, while preserving captures and trimming behavior for successful matches.\",\"steps\":[\"Inspect `Parser._handle_field` in `parse/__init__.py` and confirm the generated regex behavior for untyped aligned fields and existing aligned-field tests.\",\"Implement a bounded-backtracking pattern strategy for untyped aligned fields with `<`, `>`, and `^`, preserving existing conversion and capture-group behavior; add a concise explanatory comment at the pattern construction site.\",\"Add regression tests in `tests/test_bugs.py` (or the existing aligned-field tests in `tests/test_parse.py`) that assert all three reported nonmatching formats return `None` with long padding runs, using a practical runtime check if consistent with suite conventions.\",\"Retain and run existing tests verifying successful aligned parses strip padding; update any test that asserts the obsolete problematic regex pattern, if one is found, and explain the reason in its test comment.\"],\"files\":[\"parse/__init__.py\",\"tests/test_bugs.py\",\"tests/test_parse.py\"],\"acceptanceCriteria\":[\"Untyped centered alignment `spam {:^} spam` returns `None` for input `spam ` followed by 10,000 spaces and `x` without pathological delay.\",\"Untyped right alignment `with {:>} herring` returns `None` for input `with ` followed by 10,000 spaces and `x` without pathological delay.\",\"Untyped left alignment `{:<} world` returns `None` for input `hello` followed by 10,000 spaces and `x` without pathological delay.\",\"Successful aligned-field parsing remains unchanged, including stripping padding from left-, right-, and center-aligned values.\",\"Regression tests for the reported failures are present in the existing suite and the full existing test suite passes.\"],\"verifyCommand\":\"python3 -m pytest -q\",\"installCommand\":null}\n```"
+}

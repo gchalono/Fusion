@@ -16,7 +16,7 @@
  * `node_modules` layouts. The manifest.json sits at the package root (one directory above
  * `dist/`), so the resolved dist/index.js path is walked up two directories to get the
  * candidate bundle directory. A plugin that desktop does not depend on (e.g. `reports`,
- * `whatsapp-chat`, `linear-import` — not `@fusion/dashboard` deps) has no resolvable
+ * `linear-import` — not `@fusion/dashboard` deps) has no resolvable
  * package and this returns an empty candidate list, which `ensureBundledPluginInstalled`
  * correctly reports as `missing-bundle` (parity with the CLI's "not found in this build").
  */

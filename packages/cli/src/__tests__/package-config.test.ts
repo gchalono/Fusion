@@ -362,27 +362,21 @@ describe("CLI package.json publishing config", () => {
     // edits don't silently re-introduce the dockerode-class bug.
     /*
     FNXC:CliTests 2026-07-17-09:45:
-    FN-8210: extractStringArray("external") intentionally scans the entire tsup config, including per-plugin bundlePluginEntry externals. Optional Baileys dynamic-require helpers for the bundled WhatsApp Chat plugin are therefore allowlisted here: they must remain present in the config's external array, but are not runtime dependencies of the @runfusion/fusion CLI bin.
+    FN-8210: extractStringArray("external") intentionally scans the entire tsup config, including per-plugin bundlePluginEntry externals. Per-plugin externals that are not CLI runtime dependencies are therefore allowlisted here with a reason.
     */
     const TRANSITIVE_EXTERNALS: Record<string, string> = {
       ssh2: "transitive dep of dockerode",
       "cpu-features": "transitive dep of dockerode (via ssh2)",
       "@lydell/node-pty":
         "aliased as node-pty in dependencies; the alias entry satisfies the import",
-      jimp:
-        "optional Baileys dynamic-require helper externalized only for bundled fusion-plugin-whatsapp-chat; not a @runfusion/fusion runtime dep — see tsup.config.ts bundlePluginEntry external",
-      "link-preview-js":
-        "optional Baileys dynamic-require helper externalized only for bundled fusion-plugin-whatsapp-chat; not a @runfusion/fusion runtime dep — see tsup.config.ts bundlePluginEntry external",
-      "qrcode-terminal":
-        "optional Baileys dynamic-require helper externalized only for bundled fusion-plugin-whatsapp-chat; not a @runfusion/fusion runtime dep — see tsup.config.ts bundlePluginEntry external",
+      // FNXC:ReleaseInstall 2026-12-22-03:49: the jimp, link-preview-js and qrcode-terminal rows were Baileys helpers externalized only for the bundled WhatsApp Chat plugin; that plugin is removed from the restricted distribution (DealSpec#23), so tsup no longer lists them.
       /*
        * FNXC:CliTests 2026-08-24-02:16:
        * sharp 0.35 native addons (img-sharp platform .node files) cannot be esbuild-bundled.
-       * Externalized for CLI bin + plugin packaging; desktop generate-icons and optional
-       * Baileys media helpers own the runtime, so it is not a @runfusion/fusion published dep.
+       * Externalized for CLI bin + plugin packaging; desktop generate-icons owns the runtime, so it is not a @runfusion/fusion published dep.
        */
       sharp:
-        "native image codec (desktop generate-icons + optional Baileys media); 0.35 ships img-sharp platform .node addons esbuild cannot bundle — see tsup.config.ts",
+        "native image codec (desktop generate-icons); 0.35 ships img-sharp platform .node addons esbuild cannot bundle — see tsup.config.ts",
       "@img/sharp-*":
         "esbuild glob for sharp 0.35 platform native addons; not a published CLI runtime dep",
       // FNXC:BuildConfig 2026-07-13-12:00: FN-7936 aliased @fusion/core to a runtime shim in bundled plugin outputs; it's no longer a tsup external, so this allowlist entry is stale.

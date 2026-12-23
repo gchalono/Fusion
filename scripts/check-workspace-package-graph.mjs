@@ -24,7 +24,13 @@ breaking pretest/gate locally while CI (clean checkout, no deploy dir) stayed gr
 A gitignored dir is absent from the isolated worktree this validator guards, so it
 is correctly out of scope alongside node_modules/dist.
 */
-const EXCLUDED_PACKAGE_PATHS = ["**/node_modules/**", "**/dist/**", "packages/desktop/deploy/**"];
+/*
+FNXC:ReleaseInstall 2026-12-22-04:33:
+WhatsApp Chat is removed from the restricted distribution's pnpm workspace by lead decision (gchalono/DealSpec#23 comment 7936187650): Baileys pulled integrity-less codeload.github.com tarballs and the locked 6.17.16 is deprecated for GHSA-qvv5-jq5g-4cgg.
+Its source stays in plugins/ for a later return, so this one directory is a deliberately parked package, not an accidentally unglobbed one.
+This is the only such exclusion (#23 comment 7936845161); every other plugins/* package outside the workspace globs still fails.
+*/
+const EXCLUDED_PACKAGE_PATHS = ["**/node_modules/**", "**/dist/**", "packages/desktop/deploy/**", "plugins/fusion-plugin-whatsapp-chat/**"];
 
 function isWorkspaceProtocol(value) {
   return typeof value === "string" && value.startsWith("workspace:");

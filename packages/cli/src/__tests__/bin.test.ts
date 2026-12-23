@@ -320,6 +320,15 @@ vi.mock("../commands/plugin-dev.js", () => ({
   runPluginDev: commandMocks.runPluginDev,
 }));
 
+/*
+FNXC:CliTests 2026-12-22-10:38:
+R-11 (RC3 gate 4.2b): every routed command awaits bin.ts's loadCommandHandlers, which imports every command module, and vitest.config.ts aliases @fusion/engine and @fusion/dashboard to their TypeScript sources.
+The first unfaked command module that reached either package (workflow.js, then branch-group.js, then computer.js via project-resolver.js) made the first routed test transform both source graphs, taking 18-27 s on a cold clone against the 15 s budget of "launches dashboard when no args are provided".
+Routing tests never execute engine or dashboard code, so both packages are faked at the package seam instead of per command module; this keeps a future command import from reintroducing the cost.
+An empty factory throws on any export access, so a routing test that starts depending on real engine or dashboard behaviour fails loudly instead of slowly.
+*/
+vi.mock("@fusion/engine", () => ({}));
+vi.mock("@fusion/dashboard", () => ({}));
 
 const originalArgv = process.argv;
 const originalExit = process.exit;
@@ -416,6 +425,17 @@ describe("bin command routing and fallbacks", () => {
     await expect(runBin(["--help"])).rejects.toThrow("process.exit:0");
 
     expect(process.env.PI_PACKAGE_DIR).toBe("already-configured");
+  });
+
+  /*
+   * FNXC:CliVersion 2026-12-21-18:55:
+   * Independent review of the skills-get quarantine rescue: the built-CLI `--version` checks were removed on the claim that cli-version.test.ts covered them, but that file only unit-tests the resolver, so `fn --version` booting the dashboard went undetected.
+   * main() itself must print the installed package version and exit 0 for `--version`/`-v`, including when they follow a subcommand such as `skills get`.
+   */
+  it.each([["--version"], ["-v"], ["skills", "get", "computer-use", "--version"], ["-P", "one", "task", "list", "-v"]])("prints the installed version and exits 0 for %j", async (...args) => {
+    const pkgVersion = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { version: string }).version;
+    await expect(runBin(args)).rejects.toThrow("process.exit:0");
+    expect(logSpy.mock.calls.map((call) => call.join(" "))).toEqual([pkgVersion]);
   });
 
   it("shows help with --help and exits 0", async () => {

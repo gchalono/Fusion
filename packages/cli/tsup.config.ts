@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuildBuild } from "esbuild";
 import { ALL_STAGED_BUNDLED_IDS, RUNTIME_PLUGIN_IDS } from "./src/plugins/staged-bundled-plugin-ids";
+import { engineBuildStampPlugin } from "./build/engine-build-stamp";
 
 export { ALL_STAGED_BUNDLED_IDS };
 
@@ -61,8 +62,6 @@ const llamaCppSrc = join(__dirname, "..", "pi-llama-cpp");
 const llamaCppDest = join(__dirname, "dist", "pi-llama-cpp");
 const dependencyGraphPluginSrc = join(__dirname, "..", "..", "plugins", "fusion-plugin-dependency-graph");
 const dependencyGraphPluginDest = join(__dirname, "dist", "plugins", "fusion-plugin-dependency-graph");
-const whatsappChatPluginSrc = join(__dirname, "..", "..", "plugins", "fusion-plugin-whatsapp-chat");
-const whatsappChatPluginDest = join(__dirname, "dist", "plugins", "fusion-plugin-whatsapp-chat");
 const roadmapPluginSrc = join(__dirname, "..", "..", "plugins", "fusion-plugin-roadmap");
 const roadmapPluginDest = join(__dirname, "dist", "plugins", "fusion-plugin-roadmap");
 const todosPluginSrc = join(__dirname, "..", "..", "plugins", "fusion-plugin-todos");
@@ -425,6 +424,8 @@ const cliBuildConfig = {
   esbuildOptions(options: { conditions?: string[] }) {
     options.conditions = [...(options.conditions || []), "source"];
   },
+  // FNXC:AutonomousRunProvenance 2026-12-21-06:19: stamp the bundled engine with the checkout it was really resolved from (see build/engine-build-stamp.ts).
+  esbuildPlugins: [engineBuildStampPlugin()],
   /*
    * FNXC:PluginSdkDeclarations 2026-09-24-08:11:
    * Drizzle and its database drivers are published dependencies for SDK declaration resolution, but the CLI runtime must continue bundling them rather than turning existing runtime imports into new external package edges.
@@ -619,21 +620,9 @@ const cliBuildConfig = {
 
     /*
      * FNXC:BundledPlugins 2026-07-15-00:00:
-     * FN-7956 moves WhatsApp Chat, Reports, and CLI Printing Press off raw `src/` staging because npm/global installs place them under `node_modules`, where Node refuses TypeScript type stripping. Route them through bundlePluginEntry so each published plugin root contains install-safe `bundled.js` output and no `.ts` entry tree.
+     * FN-7956 moves Reports and CLI Printing Press (and formerly WhatsApp Chat) off raw `src/` staging because npm/global installs place them under `node_modules`, where Node refuses TypeScript type stripping. Route them through bundlePluginEntry so each published plugin root contains install-safe `bundled.js` output and no `.ts` entry tree.
      */
-    await bundlePluginEntry({
-      pluginId: "fusion-plugin-whatsapp-chat",
-      srcDir: whatsappChatPluginSrc,
-      destDir: whatsappChatPluginDest,
-      /*
-       * FNXC:BundledPlugins 2026-07-15-09:12:
-       * Baileys contains optional dynamic require() paths for QR/link-preview/media helpers that are not needed for plugin module load. Keep those optional packages external so the published WhatsApp Chat bundled.js can be produced and loaded without reintroducing a raw TypeScript src/ entry under node_modules.
-       * FNXC:CliPackaging 2026-08-24-02:16: sharp 0.35 is the media-helper native that actually
-       * breaks CI (esbuild cannot resolve @img/sharp-* .node addons). Keep it listed here
-       * with jimp even though bundlePluginEntry also default-externalizes the sharp family.
-       */
-      external: ["jimp", "link-preview-js", "qrcode-terminal", "sharp"],
-    });
+    // FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat is removed from the restricted distribution (lead decision, DealSpec#23): Baileys pulled integrity-less codeload.github.com tarballs and the locked 6.17.16 is deprecated for GHSA-qvv5-jq5g-4cgg. The plugin source stays in plugins/ for a later return on a registry-resolvable patched Baileys.
 
     await bundlePluginEntry({
       pluginId: "fusion-plugin-roadmap",

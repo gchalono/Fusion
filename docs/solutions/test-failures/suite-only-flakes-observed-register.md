@@ -19,7 +19,7 @@ tags:
 
 # Observed suite-only flakes register
 
-This register has **6 active observation records** (entries 2, 13, 20, 21, 22, and 23), plus the separately maintained active CLI dispatcher timeout below; all are **active first sightings**. Entries 1, 15, and 18 closed after structural fixes with recorded verification, and stay in place below for campaign and first-sighting evidence. Entries 7 and 14 below are closed and retained for cross-reference only. It also has **1 merge-gate eviction record** (entry 6) and **12 archived closed records**. Only the active section drives quarantine and escalation decisions; the other sections preserve historical evidence.
+This register has **6 active observation records** (entries 2, 13, 20, 21, 22, and 23), plus the separately maintained active CLI dispatcher and fn run delivery timeouts below; all are **active first sightings**. Entries 1, 15, and 18 closed after structural fixes with recorded verification, and stay in place below for campaign and first-sighting evidence. Entries 7 and 14 below are closed and retained for cross-reference only. It also has **1 merge-gate eviction record** (entry 6) and **12 archived closed records**. Only the active section drives quarantine and escalation decisions; the other sections preserve historical evidence.
 
 <!--
 FNXC:TestFlakeRegister 2026-08-19-11:14:
@@ -341,6 +341,17 @@ FN-9125 established that former entry 3 was not PostgreSQL-suite-adjacent: `plug
 
 
 
+### fn run delivery resume re-read timeout (first sighting)
+
+- **Status:** Quarantined on a second sighting (2026-12-22). The "fails closed when it moved" case timed out at 30,000 ms again in the D-H clean-host engine suite at `9ca3d5378` (748 passed, 4 skipped, 1 timeout; DealSpec#23 comment 7937966330). It was moved unchanged into `delivery-resume-drift.test.ts` with the shared fixture in `delivery-fixture.ts`, so the rest of `delivery.test.ts` stays enabled; ledger entry plus engine-default exclude in the same commit. Operator directive: it remains a mandatory standalone RC3 acceptance gate while quarantined. No timeout, retry or assertion changed.
+- **File:** `packages/engine/src/autonomous-run/__tests__/delivery.test.ts`
+- **Exact test:** `delivery checks what actually happened > re-reads the remote branch when resuming a run that already pushed, and fails closed when it moved` (before the split)
+- **Observed tree/SHA:** `2d950e098fd21e1609bc5f67f233f1d5ff89f451` (branch `claude/integration-rc2`), observed 2026-12-22 03:04-03:14 UTC on a 4-CPU host.
+- **Reproduction:** as the sandbox test user, `node_modules/.bin/vitest run src/autonomous-run/__tests__/ --maxWorkers=3` from `packages/engine`: one 30,000ms timeout, 748 passed, 4 skipped. Audit scripts and scripted `fn run` scenarios were running concurrently on the same host (load average about 4).
+- **Evidence:** run alone twice right afterwards, the file passed 22/22 both times, this test taking 14,248ms and 14,394ms. The test runs two resumed deliveries with real Git pushes to a local bare remote; the measured time leaves about 50% headroom when the host is not shared.
+- **Investigation:** CPU contention from overlapping processes is suspected, not proven. No timeout, retry, assertion or exclusion changed. The release-candidate suite was re-run without overlapping work.
+- **Root cause and change (2026-12-22, `claude/integration-rc3`):** the case was three independent resume cases (remote unchanged, moved, deleted) in one test, six full deliveries in total: 20,022 ms of its 30,000 ms budget in the isolated release-candidate run at `e126fdf2b`, so ordinary host load could exceed it. It is split into three tests with the same assertions and a shared setup helper; no timeout, retry, assertion or exclusion changed. Measured alone after the split: 5,424 ms, 5,806 ms and 6,179 ms. This gives each case its own budget, which is stated here so it is not mistaken for a speed-up of the delivery path. A further timeout of any of the three tests is a second sighting and is quarantined.
+
 ### CLI dispatcher cold-import timeout (first sighting)
 
 - **Status:** Active first sighting; retain the other 75 passing routing cases. A second sighting requires file-level quarantine, not a timeout increase.
@@ -417,6 +428,8 @@ Push Full Suite run [36580840868](https://github.com/Runfusion/Fusion/actions/ru
 
 FN-9423 rebuilt the CLI and ran the exact file through the built `bin.mjs` entry point successfully. It exercised the version, help, and duplicate-project built-child requests without changing the five-second test budget, adding retries, weakening assertions, or changing guide behavior. FN-9425 quarantined the whole file through the dated ledger and static CLI list; direct naming still runs the file for diagnosis. No engine-core merge-gate allow-list changed. Rescue before 2026-10-13 requires evidence that the test catches a real regression and a root-cause fix; it must not widen the timeout, add retries, force process termination, or weaken output or exit assertions.
 
+**Rescued 2026-12-21 (root cause, no timeout/retry/assertion relaxation).** Each built-child request in the failing case cold-started the full CLI bundle (`dist/bin.js`): measured about 1 s warm and about 3 s cold per process, and the case made three of them, so shard-3 load put it just past the 5 s default (5228.5 ms, 5914.7 ms). The routing it guarded now runs against a verbatim copy of the shipped `bin.mjs` whose two dist entries are stubs reporting which one was selected, and the guide/version check runs against the real fast entry and `package.json`. Full-CLI `--version`/`-v` (including after `skills get`), `--help` and duplicate `--project` behavior are covered in-process by `bin.test.ts`, which runs `main()`. (The first version of this rescue named `cli-version.test.ts` for `--version`; an independent review showed that file only unit-tests the resolver and that removing `main()`'s `--version` exit went undetected, so the in-process `--version` cases were added to `bin.test.ts`, and that mutation now fails four of them.) The file takes about 1 s, 1.7 s with every core busy; three routing mutants of `bin.mjs` (`--version`, duplicate `--project`, `skills list`) each fail it.
+
 ### 17. Terminal graph-gate activity outbox contract
 
 - **Status:** Closed — quarantined 2026-09-29 after the second sighting triggered the deletion ratchet; deletion deadline 2026-10-13.
@@ -426,6 +439,8 @@ FN-9423 rebuilt the CLI and ran the exact file through the built `bin.mjs` entry
 - **Observed frequency:** 2 sightings, Full Suite push shard 1 only.
 
 Push Full Suite run [36034454035](https://github.com/Runfusion/Fusion/actions/runs/36034454035), shard 1 artifact `test-timings-shard-1` (`packages/engine/.timings/timings-shard1-1.json`), reported this exact test at line 381: `events[0]` was shown as `{ seq: '2', …(11) }` and did not match the unchanged `workflow:gate-passed` contract. The CI run's full runner output and timing JSON remain in that GitHub Actions run; the incident task document records the inspected command output and planner evidence.
+
+**Rescued 2026-12-21 (root cause, no timeout/retry/assertion relaxation).** The second event came from the previous test. The harness shares one `TaskStore` across the PG describe block and every test reuses task id `KB-001`; the `TaskExecutor` built by "persists the real executor review handoff" (and the one in "persists task start", whose derived store inherited the real `on()`) stayed subscribed after its test and kept driving a real workflow graph, writing `code-review` results onto the next test's `KB-001`. Temporary instrumentation of `persistWorkflowStepResultWithOutcome` showed the real `TaskStore` as that writer on every local run (the writes usually landed during the inter-test reset as "Task KB-001 not found"); delaying the leaked writer by 1.5 s reproduced the CI failure shape (gate `metadata.attempt` 1 instead of 0). Fix: both executors get a derived store with a stubbed `on`, and a describe-level guard removes and fails on any listener a test leaves on the shared store (removing one stub makes the guard fail with the leaked event names). The same run also exposed a deterministic stale fixture: FN-9424 (82a2da31) made `completeTask` refuse a merge result without `mergeConfirmed`, so "persists task completion through the merger finalization path" now states that proof. With the delay experiment the fixed file passes; four shuffled runs under CPU load passed 11/11, and a mutant that always records `workflow:gate-failed` fails two tests.
 
 No product race was established. The terminal writer appends exactly one event after the persisted terminal result; `appendAgentActivityEvent` serializes each project-wide counter allocation and stores the type in the same transaction; and `queryAgentActivityEvents` filters by project, task, and `type: "workflow:gate-passed"` before mapping its returned row. Sequence `2` is therefore valid evidence of an earlier event in the same project, not event identity and not a path by which a non-gate row can pass the type filter. The current shard planner still assigns `@fusion/engine --shard=1/2` to Full Suite shard 1, with the runner defaults resolving to 12 workers and concurrency 2.
 
@@ -876,4 +891,118 @@ The second-sighting timing artifact [`11358593242`](https://github.com/Runfusion
 | FN-9510: current `executor-prompt.test.ts` alone | **passed** in 6.3s |
 | FN-9510: documented six-file engine-default arrangement | **passed** in 8.6s |
 
+**Rescued 2026-12-21 (root cause, no timeout/retry/assertion relaxation).** The test fired `task:updated` and then slept a fixed 50 ms of real time before counting agent creations, but the unpause listener hands the resumed run to a fire-and-forget `execute()` (`src/executor/unpause-resume.ts`). Under CPU starvation no agent existed yet after 50 ms; with 8 busy-loop CPU hogs the unchanged file failed 1 of 3 runs with the exact CI message `expected 0 to be greater than or equal to 2`. The test now awaits the listener (`_triggerAsync`), captures the `execute()` promise the resume starts, asserts exactly one resumed run, and awaits it before counting. It passed 6 of 6 runs under the same load and 2 shuffled runs (115/115); removing the `deps.execute(task)` handoff makes it fail immediately.
+
 The assertion counts `createFnAgent` calls after a resume and observed zero only in broad shard/multi-file execution. FN-9510 traced the production `task:updated` listener through its synchronous single-flight claim, pause/dependency admission, active session/graph re-check, resume log, and graph-owned execution handoff; no reachable resume invariant violation was found. No timeout was widened, no retry added, and no assertion relaxed. This is therefore a file-level quarantine rather than a product repair, with healthy coverage intentionally excluded until the 14-day deletion deadline.
+
+---
+
+## Entry: `autonomous-run.e2e.slow` browser-evidence scenario timeout (first sighting)
+
+- **Rescued 2026-12-22 (successor to RC3 `3880a91ef`, branch `claude/rc3-successor`):** on the frozen RC3 candidate the standalone gate passed 2 of 3 runs (37.0 s timeout, 27.3 s, 27.4 s; Claude-3, dealspec-pilot `fusion/rc3/validation/claude-3/RESULT.md`). That failure stays in the RC3 record.
+  - Root cause (Claude-3, `fusion/rc3/validation/claude-3/perf/DIAGNOSIS.md`): the budget, not a hang. A full synchronous `fn run` with three sandboxed browser rounds takes 27.5-29.1 s warm against the 30 s unit default. Most of the browser time is agent-browser's own command and `networkidle` latency, measured the same on the host.
+  - The 37.0 s run is unexplained: it was not reproduced and its run directory had been removed, so no cause is claimed.
+  - Change (operator-approved): this one test has a 60 s budget, passed to `runScenario` as the spawnSync watchdog too, because a Vitest timeout cannot interrupt spawnSync. Measured: when the watchdog fires (SIGTERM or SIGKILL), the driver exits at the timeout and the orphaned sandbox session with its browser processes is gone within 2 s. No assertion, scenario, isolation setting or product limit changed.
+  - Evidence: three fresh standalone passes at `dddd80abb` (30.1 s cold, in a fresh process with page and tsx caches dropped; 29.0 s; 29.6 s), dealspec-pilot `fusion/rc3/successor/`. The ledger entry and the engine-slow exclude are removed together.
+
+- **Status:** **Rescued 2026-12-21 with a root-cause fix; quarantine removed.** The test is unchanged and its assertions are untouched; it runs again in `engine-slow`. See "Root cause and rescue" at the end of this entry.
+- **Post-rescue sighting (2026-12-21, branch `fn-run/provider-failure-class` on `f0cbc1d6` plus uncommitted provider-failure classification, which does not touch browser review):** timed out at 30427 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 240 passed). That run overlapped other vitest processes on the same machine: a concurrent review run of two test files and the tail of an earlier suite run.
+  - The next full directory run on the same tree, with no concurrent processes: **passed** (251/251).
+  - **Not quarantined.** The operator explicitly asked to preserve this restored test, and this is the first sighting since the rescue. The decision is left to the operator. No timeout was widened, no retry added, and no assertion relaxed.
+- **Second post-rescue sighting (2026-12-21 07:13 UTC, branch `fn-run/execution-provenance` at `57851e9e` plus an uncommitted test-only edit; the changes add run provenance and do not touch browser review):** timed out at 33268 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 261 passed, 238.6 s). It again overlapped other vitest processes: an independent review agent was running two test files, one of which builds esbuild bundles.
+  - **Contention data (4 CPUs, machine otherwise idle, load average 0.3–0.8):** run alone four times right afterwards, it passed every time. Its test body took 22.4 s, leaving about 25% headroom under the 30 s timeout; the post-rescue margin is too thin for concurrent load on this machine.
+  - Chromium still tried to reach `www.google.com` (16 refused connections) and `redirector.gvt1.com` (4) during the isolated passes, despite the background-networking flags in `browser.ts`. This is still a candidate cause of extra wall-clock time.
+  - **Network-dependency investigation (2026-12-21 08:30 UTC, on the provider-refusal branch's tree):** a logging proxy recorded every outbound connection Chromium (playwright chromium-1243) made in 20 s windows. Results:
+    - Launched directly on a local URL with the five `browser.ts` flags: no external connection. Without the flags: one to `redirector.gvt1.com` (component updater), so the flags work.
+    - Through `agent-browser` 0.26.0 with the same environment: 2 connections to `www.google.com:443`.
+    - Direct Chromium launched without a URL: 3 connections to `www.google.com:443`. Launched with `about:blank`: none.
+    - So the traffic comes from Chromium's default new-tab page, which `agent-browser` opens before navigating. The traffic is not the daemon's own: with Chromium's proxy pinned elsewhere, the daemon made no connection.
+    - Additional quieting flags did not change it: `--disable-domain-reliability`, `--disable-client-side-phishing-detection`, `--no-pings`, `--metrics-recording-only`, single-feature `--disable-features`. Neither did `--homepage=about:blank`.
+    - `AGENT_BROWSER_ARGS` is split on commas, so a multi-value `--disable-features=A,B` breaks the launch.
+    - In this sandbox the proxy refuses these connections at once, so they are an offline-hygiene defect rather than a demonstrated time cost.
+    - **Correction (2026-12-21 08:46 UTC, independent review):** the measurements above used the sandbox image's Chromium, `/opt/pw-browsers/chromium`. It is a wrapper script that already adds `--disable-features=…NetworkTimeServiceQuerying,PreconnectToSearch…`, `--component-updater=url-source=https://127.0.0.1:9/` and `--gcm-mcs-endpoint=…` to every headless launch. With the wrapper turned off (`CHROMIUM_FULL_AS_SHIPPED=1`), stock Chromium on `about:blank` still made a network-time query to `clients2.google.com` and 2–3 connections to `www.google.com:443`. `agent-browser` 0.26 also already passes `--disable-background-networking`, `--disable-component-update` and `--disable-default-apps` itself, so the "flags work" result above comes from a direct launch.
+    - **Repaired (2026-12-21 08:46 UTC, branch `fn-run/browser-network-isolation`):**
+      - `agentBrowserEnv` ends `AGENT_BROWSER_ARGS` with a positional `about:blank`.
+      - Each review round runs Chromium through a launcher script (`writeChromiumLauncher`). The launcher merges every `--disable-features` it receives with the offline feature list into a single switch, because Chromium honours only the last one and `AGENT_BROWSER_ARGS` is comma-split. It also points the component updater and the Google push service at a closed local port.
+      - Stock Chromium needs both measures. With the launcher and `about:blank`, 0 connections (2 probes, 20 s idle each). Without `about:blank`, 2 × `www.google.com:443`.
+      - `packages/engine/src/autonomous-run/__tests__/browser-network-isolation.slow.test.ts` runs stock Chromium (`CHROMIUM_FULL_AS_SHIPPED=1`) through the launcher. Traffic goes through a recording proxy, with a 5 s idle window. The test asserts no outbound connection.
+      - It fails when the launcher, `about:blank` or the offline features are removed. Unit tests in `browser.test.ts` pin the launcher's argument merge.
+      - Not covered: Windows (no shell launcher), and traffic that ignores the proxy (direct UDP).
+  - **Resource contention:** both post-rescue failures happened only while other vitest processes overlapped the suite. Every run of the suite alone has passed, including 303/303 on the provider-refusal branch with the test active; the test body was 22.4 s alone, about 25% headroom on 4 CPUs. The evidence points to CPU contention from concurrent test processes, not a product defect.
+  - **Still not quarantined, overriding the second-sighting rule by explicit operator instruction (2026-12-21):** "Keep the browser-review test active. Record additional failures and investigate resource contention rather than weakening assertions, increasing timeouts, or prematurely quarantining it." No timeout was widened, no retry added, and no assertion relaxed.
+  - **Further sighting (2026-12-21 ~13:40 UTC, branch `fn-run/resume-inheritance` from `e2e0117c` plus uncommitted resume-inheritance changes that do not touch browser review):** failed after 36012 ms in a full `npx vitest run src/autonomous-run/__tests__/` run (1 failed / 533 passed, 31 files). Load average was still about 3 on 4 CPUs from earlier jobs when the suite started. Run alone right afterwards, it passed. Kept active per the operator instruction above; nothing was widened, retried or relaxed.
+  - **Next investigation:** profile the scenario's phases (app server start, Chromium launches per probe round, Pi session creation) and remove per-round costs. Keep suite runs from overlapping other vitest processes when measuring.
+- **Status (2026-12-22):** Deleted. Browser review is suspended until the browser process tree runs in the OS sandbox (08bb74016), so this test asserted a contract that no longer exists; `autonomous-run.e2e.slow.test.ts` covers the refusal of frontend plans instead. Restore the test together with a sandboxed browser worker.
+- **Former status:** Quarantined 2026-12-21 on the second sighting. The first sighting was recorded rather than quarantined, because the file held 27 end-to-end `fn run` scenarios. To quarantine only this test, it was moved unchanged into `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`. That file is listed in `scripts/lib/test-quarantine.json` and excluded from `engine-slow`. The deletion clock runs to 2027-01-04 unless the test is rescued with a root-cause fix.
+- **Second sighting:** branch `fn-run/context-condenser` (based on `299fdf08`) with uncommitted context-compaction changes, which do not touch browser review.
+  - The test timed out at 30278 ms in a full `npx vitest run src/autonomous-run/__tests__/` run: 1 failed / 143 passed, 337 s.
+  - Run alone twice afterwards, it passed both times.
+- **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts`
+- **Exact test:** `fn run offline end-to-end (scripted model, real runtime) > requires browser evidence for frontend criteria and treats the controller smoke check as authoritative`
+- **Observed tree/SHA:** local worktree of branch `fn-run/repo-map` at `693ecb59` plus uncommitted repo-map changes. Those changes do not touch browser review.
+- **Observed failure:** timed out at 30304 ms during `npx vitest run src/autonomous-run/__tests__/` (7 files, 135 tests, about 5.5 minutes).
+- **Reproduction data:**
+  - Full directory run: **failed** (1 failed / 134 passed).
+  - The same directory run 15 minutes earlier, without the round-2 repo-map changes: **passed** (133/133).
+  - The test alone with `-t "requires browser evidence"`: **passed**.
+
+The scenario starts a real app server and real headless Chromium through `agent-browser` for each probe review round, so its wall-clock time depends on machine load. During the isolated pass, Chromium still attempted connections to `www.google.com` and `redirector.gvt1.com`, which the sandbox proxy refused, even though its background networking is disabled. Making Chromium fully offline is a candidate root-cause repair for the browser-review owner. No timeout was widened, no retry added, and no assertion relaxed.
+
+**Root cause and rescue (2026-12-21, branch `fn-run/lazy-extension-providers`).** The scenario normally took 28–31 s against the 30 s `engine-slow` test timeout, so any load pushed it over. It creates about eight Pi sessions, and two per-session costs had nothing to do with browser review:
+
+| Per-session cost | Cause | Fix |
+|---|---|---|
+| ~0.9 s | Every session discovered and loaded host Pi extensions again, although `fn run` creates all its sessions in one short-lived process. | `fn run` role sessions pass `extensionProviders: "process-cached"`. Discovery runs once per process and project root, and the cached provider registrations are replayed into each new registry in the original order (extensions, then custom providers), so the winning provider for each id is unchanged. A failed discovery is not cached. |
+| ~0.83 s | `refreshFusionModelRegistry` forced `allowNetwork: true`, so each session fetched the remote pi.dev model catalog. Where that host is unreachable, the failed fetch is never cached, and every session paid for the retries again. Pi's documented `PI_OFFLINE` switch had no effect. | The helper defaults `allowNetwork` to `false` when `PI_OFFLINE` is `1`, `true` or `yes`. An explicit value still wins. The offline scenario runner sets `PI_OFFLINE=1`, so the offline tests no longer make real network calls. |
+
+Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, which runs discovery). The scenario's test time dropped to 20–22 s. Before both fixes, the driver alone took 30.3 s. No timeout was widened, no retry added, and no assertion relaxed. The remaining time is real work: the app server, Chromium smoke checks and the reviewer's browser commands. Regression tests:
+- `pi-create-fn-agent.test.ts` covers "extensionProviders: process-cached".
+- `model-registry-refresh.test.ts` covers the offline default.
+
+## Entry: `worker-limits` per-command group leftover descendants (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file is the main coverage for per-command cgroup and rlimit enforcement, so file-level quarantine would remove that coverage.
+- **File:** `packages/engine/src/autonomous-run/__tests__/worker-limits.test.ts`
+- **Exact test:** the case "runs each command in its own group … leftover descendants".
+- **Observed tree/SHA:** branch `claude/operator-dep-env` during D-E development, based on `e126fdf2b`. Reported by the D-E engineer in DealSpec#23 comment 7936473181 and recorded here at integration (2026-12-22-04:19 UTC).
+- **Reproduction data:**
+  - It failed once when run alongside two other files.
+  - It passed when run alone, 2 of 2.
+  - It passed in the full `src/autonomous-run/__tests__/` run at `b2ba19be2` (755 passed, 0 failed).
+  - Host: cgroup v1, with delegation under `/sys/fs/cgroup/{memory,pids,cpu}/fusion-workers`.
+- **Suspected cause, unverified:** contention on the shared cgroup delegation between concurrently running files.
+- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
+
+## Entry: `autonomous-run-browser.e2e.slow` browser-evidence scenario: recurrence after rescue (quarantined 2026-12-22)
+
+- **Status:** quarantined on sight (ledger entry plus an `engine-slow` exclude), because the test recurred after the 2026-12-21 rescue. The deletion clock runs to 2027-01-05 unless the test is rescued with a root-cause fix. No timeout was widened, no retry added, and no assertion changed.
+- **File / test:** `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts` > "requires browser evidence for frontend criteria and treats the controller smoke check as authoritative".
+- **Tree:** `claude/integration-rc3` @ `712b8263f` (RC2 + D-E + D-G; the scenario was restored by D-G `55dfc3eb`). Host: 4 vCPU, cgroup v1, unshare sandbox (no bwrap), just after a container restart.
+- **Observations (unprivileged user, real sandbox):**
+  - 30160 ms timeout, run alongside 4 other files (`--maxWorkers=3`);
+  - 30826 ms timeout, run alone;
+  - **passed alone at 28865 ms**, with every assertion green;
+  - a direct driver run without vitest gave outcome `success` in 29.7 s (controller 27.7 s).
+  - D-G's engineer measured 27 s on its own host.
+- **Where the time goes** (`events.jsonl`):
+  - sandbox and cgroup self-test 3.5 s;
+  - isolated Python env 3.0 s;
+  - 3 browser smoke rounds at about 4 s each (app server and Chromium inside the sandbox);
+  - reviewer browser commands about 2.7 s, twice;
+  - clean verify about 1 s.
+  This is real work with no product defect: the scenario is correct and close to the 30 s budget.
+- **Second quarantine in this subsystem.** Candidates for a root-cause rescue: the per-run fixed costs (sandbox self-test and venv creation, about 6.5 s per run) and the per-round browser session startup. Out of scope for RC3; recorded as a release risk in the RC3 acceptance package.
+
+## Entry: `provider-errors` refusal after a 1 s run deadline races run setup (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file holds 77 cases covering provider failure classification and recovery, so a file-level quarantine would evict that coverage over one observation.
+- **File:** `packages/engine/src/autonomous-run/__tests__/provider-errors.test.ts`
+- **Exact test:** "a provider failure during a run > keeps a latched refusal terminal when the turn itself ended by deadline after the run deadline".
+- **Observed tree/SHA:** candidate `claude/m1-planner-obligations` @ `1c7cd1f63`, CI run https://github.com/gchalono/Fusion/actions/runs/51244619251 (planning-regression job, recorded 2026-12-23-04:49 UTC). On the same runner, base `374192597` passed this case.
+- **Reproduction data:**
+  - Received `outcome: "timed_out"` instead of a terminal `policy_refusal`.
+  - Its sibling "keeps a refusal that arrives after the run deadline terminal instead of a resumable timeout" uses the same `maxDurationMs: 1000, delayMs: 1100` timing and failed the same way (`timed_out`) on both base and candidate in that run.
+  - The candidate's only additional pre-planner work for this single-requirement task is a synchronous inventory parse of one line.
+  - Not reproducible on macOS (the pipeline requires Linux `flock`).
+- **Suspected cause, unverified:** the 1 s run deadline expires during run preparation (clone, sandbox and lease setup) on a loaded runner, before the scripted planner returns, so the run ends as a timeout rather than on the refusal.
+- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
