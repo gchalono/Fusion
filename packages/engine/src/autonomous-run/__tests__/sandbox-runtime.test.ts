@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectSandbox, runSandboxed, sandboxEnv, sandboxInvocation, sandboxOperations, type SandboxCapability, type SandboxSpec } from "../sandbox.js";
-import { prepareNodeRuntime } from "../runtimes.js";
+import { nodeHeadersFor, prepareNodeRuntime } from "../runtimes.js";
 import { startBrowserSandbox } from "../browser.js";
 
 const host = await detectSandbox();
@@ -27,6 +27,20 @@ const nodeIsSystem = /^\/(usr\/bin|bin)\//.test(nodeReal);
 const run = (spec: SandboxSpec, command: string) => runSandboxed(host, command, spec, { timeoutMs: 60_000, maxOutputChars: 8000, env: sandboxEnv({}, "/tmp") });
 
 describe("prepareNodeRuntime (no sandbox needed)", () => {
+  it("uses the approved Node's installed headers for node-gyp only when they match its version", async () => {
+    const prefix = realpathSync(scratch());
+    const node = join(prefix, "bin", "node");
+    expect(await nodeHeadersFor(node, "v22.1.2")).toEqual({});
+    const include = join(prefix, "include", "node");
+    mkdirSync(include, { recursive: true });
+    writeFileSync(join(include, "common.gypi"), "{}");
+    writeFileSync(join(include, "node_version.h"), "#define NODE_MAJOR_VERSION 22\n#define NODE_MINOR_VERSION 1\n#define NODE_PATCH_VERSION 2\n");
+    expect(await nodeHeadersFor(node, "v22.1.2")).toEqual({ dir: include });
+    const mismatch = await nodeHeadersFor(node, "v22.1.3");
+    expect(mismatch.dir).toBeUndefined();
+    expect(mismatch.problem).toMatch(/v22\.1\.2.*v22\.1\.3/);
+  });
+
   it("resolves the controller's own Node and its bundled npm/npx into a curated bin directory", async () => {
     const { runtime, problems } = await prepareNodeRuntime({ dir: scratch() });
     expect(problems).toEqual([]);
@@ -34,8 +48,10 @@ describe("prepareNodeRuntime (no sandbox needed)", () => {
     expect(runtime!.files).toEqual([nodeReal]);
     expect(Object.keys(runtime!.tools)).toEqual(expect.arrayContaining(["node", "npm", "npx"]));
     for (const name of Object.keys(runtime!.tools)) expect(existsSync(join(runtime!.bin, name))).toBe(true);
-    // Only package directories of the tools themselves, never the prefix or a shared node_modules root.
-    for (const dir of runtime!.dirs.filter((d) => d !== runtime!.bin)) expect(["npm", "pnpm", "yarn"]).toContain(basename(dir));
+    // Only package directories of the tools themselves and the approved Node's own headers, never the prefix or a shared node_modules root.
+    const headers = runtime!.env.npm_config_nodedir ? join(runtime!.env.npm_config_nodedir, "include", "node") : undefined;
+    for (const dir of runtime!.dirs.filter((d) => d !== runtime!.bin && d !== headers)) expect(["npm", "pnpm", "yarn"]).toContain(basename(dir));
+    if (headers) expect(runtime!.dirs).toContain(headers);
   });
 
   it("resolves an adjacent vetted pnpm package rather than executing a PATH shell shim", async () => {

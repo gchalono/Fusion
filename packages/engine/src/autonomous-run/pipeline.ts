@@ -798,6 +798,7 @@ class AutonomousRun {
    * FNXC:AutonomousRunProvider 2026-12-22-20:10:
    * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
    * The provider key is passed as a secret that must never reach the file.
+   * FNXC:AutonomousRunDependencies 2026-12-22-23:58: the dependency cache and runtime directories are bound read-only into every sandbox, so a recording there would be readable by repository code; they are forbidden like the repository and workspace.
    */
   private async openExchangeRecording(ws: Workspace): Promise<void> {
     const requested = this.options.recordExchanges;
@@ -807,7 +808,7 @@ class AutonomousRun {
     if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
     try {
       const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
-      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir, this.dependencyCache?.dir, ...(this.runtime?.dirs ?? [])], secrets: [process.env.OPENAI_API_KEY] });
     } catch (error) {
       throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
     }

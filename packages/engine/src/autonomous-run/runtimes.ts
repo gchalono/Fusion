@@ -145,6 +145,10 @@ export async function prepareNodeRuntime(options: { dir: string; node?: string; 
     await addJsTool(name, entry, name);
   }
 
+  const nodeHeaders = await nodeHeadersFor(node, nodeVersion);
+  if (nodeHeaders.dir) dirs.push(nodeHeaders.dir);
+  if (nodeHeaders.problem) problems.push(nodeHeaders.problem);
+
   await mkdir(join(options.dir, "bin"), { recursive: true });
   // Mount points must be canonical (sandboxOperations refuses redirected paths).
   const bin = realpathSync.native(join(options.dir, "bin"));
@@ -155,5 +159,23 @@ export async function prepareNodeRuntime(options: { dir: string; node?: string; 
   }
   // Owner-writable on the host so the run can delete it; it is bound read-only inside every sandbox.
   await chmod(bin, 0o755);
-  return { runtime: { bin, files: [node], dirs: [bin, ...dirs], env: { ...RUNTIME_ENV }, tools }, problems };
+  const runtimeEnv: Record<string, string> = { ...RUNTIME_ENV, ...(nodeHeaders.dir ? { npm_config_nodedir: dirname(dirname(nodeHeaders.dir)) } : {}) };
+  return { runtime: { bin, files: [node], dirs: [bin, ...dirs], env: runtimeEnv, tools }, problems };
+}
+
+/**
+ * FNXC:AutonomousRunDependencies 2026-12-22-23:52:
+ * A sandboxed offline install of a dependency with a binding.gyp runs node-gyp, which downloads Node headers from nodejs.org unless `nodedir` names a local copy; with no network that install always fails.
+ * Use the approved runtime's own installed headers (`<prefix>/include/node`, the layout of official Node tarballs), bound read-only, and point `npm_config_nodedir` at the prefix.
+ * Headers whose `node_version.h` does not match the approved Node would build addons for the wrong ABI, so they are refused and reported instead of used.
+ * Without installed headers nothing is set or reported (not every Node install ships them, and most repositories have no native dependency): node-gyp then fails offline with its own header-download error.
+ */
+export async function nodeHeadersFor(node: string, nodeVersion: string): Promise<{ dir?: string; problem?: string }> {
+  const dir = join(dirname(dirname(node)), "include", "node");
+  if (!existsSync(join(dir, "common.gypi")) || !existsSync(join(dir, "node_version.h"))) return {};
+  const header = await readFile(join(dir, "node_version.h"), "utf8").catch(() => "");
+  const part = (name: string) => header.match(new RegExp(`#define NODE_${name}_VERSION (\\d+)`))?.[1];
+  const headerVersion = `v${part("MAJOR")}.${part("MINOR")}.${part("PATCH")}`;
+  if (headerVersion !== nodeVersion) return { problem: `node headers: ${dir} is for ${headerVersion}, not the approved Node ${nodeVersion}; not used` };
+  return { dir: realpathSync.native(dir) };
 }

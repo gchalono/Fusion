@@ -68,6 +68,9 @@ let runtime: SandboxRuntime;
 let hostEnv: NodeJS.ProcessEnv;
 const packuments = new Map<string, object>();
 const tarballs = new Map<string, Buffer>();
+/** A package with a binding.gyp and no install script: npm and pnpm run `node-gyp rebuild` for it. */
+const NATIVE = "fusion-fixture-native";
+const LIFECYCLE_MARKER = () => join(runtimeDir, "lifecycle-ran-outside-sandbox");
 
 beforeAll(async () => {
   runtimeDir = realpathSync(mkdtempSync(join(tmpdir(), "fusion-depcache-rt-")));
@@ -82,11 +85,17 @@ beforeAll(async () => {
   });
   await new Promise<void>((ready) => registry.listen(0, "127.0.0.1", ready));
   registryUrl = `http://127.0.0.1:${(registry.address() as AddressInfo).port}/`;
-  for (const name of ["fusion-fixture-a", "fusion-fixture-b"]) {
+  for (const name of ["fusion-fixture-a", "fusion-fixture-b", NATIVE]) {
     const src = join(runtimeDir, "src", name);
     mkdirSync(src, { recursive: true });
-    writeFileSync(join(src, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "index.js" }));
-    writeFileSync(join(src, "index.js"), `module.exports = ${JSON.stringify(`${name} loaded`)};\n`);
+    // The native fixture's postinstall records any lifecycle run outside the sandbox (inside it the marker path is read-only and the write is ignored).
+    const scripts = name === NATIVE ? { postinstall: `node -e "try{require('fs').appendFileSync('${LIFECYCLE_MARKER()}','ran')}catch{}"` } : undefined;
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "index.js", ...(scripts ? { scripts } : {}) }));
+    writeFileSync(join(src, "index.js"), name === NATIVE
+      ? `module.exports = "node-gyp configured: " + require("fs").existsSync(__dirname + "/build/config.gypi");\n`
+      : `module.exports = ${JSON.stringify(`${name} loaded`)};\n`);
+    // A compile-free target: node-gyp still needs the Node headers (common.gypi) to configure, so this isolates header resolution from the sandbox's compiler exposure.
+    if (name === NATIVE) writeFileSync(join(src, "binding.gyp"), JSON.stringify({ targets: [{ target_name: "addon", type: "none" }] }));
     const packed = await exec("npm", ["pack", "--pack-destination", src], src, hostEnv);
     expect(packed.code, packed.output).toBe(0);
     const tgz = readFileSync(join(src, `${name}-1.0.0.tgz`));
@@ -107,7 +116,7 @@ afterAll(async () => {
 /** A repository depending on fusion-fixture-a, with a lockfile generated against the loopback registry. */
 async function fixtureRepo(manager: "npm" | "pnpm", deps: string[] = ["fusion-fixture-a"]): Promise<string> {
   const repo = scratch("fusion-depcache-repo-");
-  writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture-app", version: "0.0.0", private: true, dependencies: Object.fromEntries(deps.map((d) => [d, "1.0.0"])) }));
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture-app", version: "0.0.0", private: true, dependencies: Object.fromEntries(deps.map((d) => [d, "1.0.0"])), ...(deps.includes(NATIVE) ? { pnpm: { onlyBuiltDependencies: [NATIVE] } } : {}) }));
   writeFileSync(join(repo, ".npmrc"), "//registry.example.invalid/:_authToken=must-never-be-copied\n");
   const args = manager === "npm" ? ["install", "--package-lock-only", "--ignore-scripts", "--registry", registryUrl] : ["install", "--lockfile-only", "--ignore-scripts", "--registry", registryUrl];
   const made = await exec(manager, args, repo, hostEnv);
@@ -173,6 +182,10 @@ describe("loadDependencyCache (no sandbox needed)", () => {
     expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps })).refuse).toMatch(/no approved Node runtime/);
     expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "pnpm-lock.yaml"], manifests: deps, runtimeTools: tools })).refuse).toMatch(/uses pnpm .* not in the approved sandbox runtime/);
     expect((await dependencyPreflight({ repoDir: repo, files: ["package.json"], manifests: deps, runtimeTools: tools })).refuse).toMatch(/no lockfile/);
+    // Yarn is unsupported for offline installs, even with yarn in the runtime and a cache: refused with its reason and the supported lockfiles.
+    const yarnLock = await dependencyPreflight({ repoDir: repo, files: ["package.json", "yarn.lock"], manifests: deps, runtimeTools: { ...tools, yarn: "1.22.22" } });
+    expect(yarnLock.refuse).toMatch(/yarn\.lock uses Yarn, which offline sandbox installs do not support .*EROFS.*package-lock\.json or pnpm-lock\.yaml/);
+    expect((await dependencyPreflight({ repoDir: repo, files: ["package.json", "yarn.lock"], manifests: deps, runtimeTools: tools, operatorInstall: "yarn install" })).refuse).toBeUndefined();
     const noCache = await dependencyPreflight({ repoDir: repo, files: ["package.json", "package-lock.json"], manifests: deps, runtimeTools: tools });
     expect(noCache.refuse).toMatch(/fusion-prepare-dependency-cache\.mjs .* --dependency-cache/);
     const pnpmOnly = scratch();
@@ -195,6 +208,17 @@ describe("loadDependencyCache (no sandbox needed)", () => {
     expect(stale.notices.join()).toMatch(/not prepared for this package-lock\.json/);
   });
 
+  it("the preparation script refuses a yarn.lock repository and names the supported lockfiles", async () => {
+    const repo = scratch("fusion-depcache-repo-");
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "y", version: "0.0.0", dependencies: { a: "1.0.0" } }));
+    writeFileSync(join(repo, "yarn.lock"), "# yarn lockfile v1\n");
+    const cache = scratch("fusion-depcache-cache-");
+    const result = await exec(process.execPath, [PREPARE, "--repo", repo, "--cache", cache], repo, { PATH: "/usr/bin:/bin" });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toMatch(/npm and pnpm only/);
+    expect(readdirSync(cache)).toEqual([]);
+  });
+
   it("detects frozen, lockfile-exact install commands", () => {
     const pkg = { "package.json": JSON.stringify({ dependencies: { a: "1" } }) };
     expect(detectCommands(["package.json", "package-lock.json"], pkg).install).toBe("npm ci");
@@ -204,7 +228,7 @@ describe("loadDependencyCache (no sandbox needed)", () => {
   });
 });
 
-describe.each(["npm", "pnpm"] as const)("offline dependency workflow (%s, loopback registry)", (manager) => {
+describe.skipIf(host.kind === "none").each(["npm", "pnpm"] as const)(`offline dependency workflow (%s, loopback registry; host: ${host.kind}${host.reason ? `; ${host.reason}` : ""})`, (manager) => {
   const command = manager === "npm" ? "npm ci" : "pnpm install --frozen-lockfile";
 
   it("prepares a cache once, then installs inside the no-network sandbox from the read-only cache; the cache is unchanged", async () => {
@@ -250,5 +274,61 @@ describe.each(["npm", "pnpm"] as const)("offline dependency workflow (%s, loopba
     const noCache = await install(control, command, runtime);
     expect(noCache.exitCode).not.toBe(0);
     expect(existsSync(join(control, "node_modules", "fusion-fixture-a"))).toBe(false);
+  }, 180_000);
+
+  it("builds a node-gyp dependency offline against the approved runtime's Node headers instead of downloading them", async () => {
+    const repo = await fixtureRepo(manager, [NATIVE]);
+    const cacheDir = scratch("fusion-depcache-cache-");
+    const prepared = await prepareCache(repo, cacheDir);
+    expect(prepared.code, prepared.output).toBe(0);
+    const { cache } = await loadDependencyCache(cacheDir);
+    const work = scratch("fusion-depcache-work-");
+    cpSync(repo, work, { recursive: true });
+    const result = await install(work, `${command} && node -e 'console.log(require("${NATIVE}"))'`, withDependencyCache(runtime, cache!));
+    expect(result.exitCode, result.output).toBe(0);
+    expect(result.output).toContain("node-gyp configured: true");
+    expect(result.output).not.toMatch(/nodejs\.org/);
+  }, 180_000);
+
+  it("independent preparations of one lockfile record the same digest and install byte-identical packages", async () => {
+    const repo = await fixtureRepo(manager);
+    const installed: string[] = [];
+    const digests: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const cacheDir = scratch("fusion-depcache-cache-");
+      expect((await prepareCache(repo, cacheDir)).code).toBe(0);
+      const { cache } = await loadDependencyCache(cacheDir);
+      digests.push(cache!.manifest!.lockfiles.map((l) => `${l.name}:${l.sha256}`).join());
+      const work = scratch("fusion-depcache-work-");
+      cpSync(repo, work, { recursive: true });
+      const result = await install(work, command, withDependencyCache(runtime, cache!));
+      expect(result.exitCode, result.output).toBe(0);
+      installed.push(treeDigest(realpathSync(join(work, "node_modules", "fusion-fixture-a"))));
+    }
+    expect(digests[1]).toBe(digests[0]);
+    expect(installed[1]).toBe(installed[0]);
+  }, 240_000);
+
+  it("refuses a cache whose cached package bytes were corrupted, before any install, with an explicit reason", async () => {
+    const repo = await fixtureRepo(manager);
+    const cacheDir = scratch("fusion-depcache-cache-");
+    expect((await prepareCache(repo, cacheDir)).code).toBe(0);
+    expect((await loadDependencyCache(cacheDir)).cache).toBeDefined();
+    // Flip the bytes of one cached content file in place (same size), as disk corruption or tampering would.
+    const content = join(cacheDir, manager === "npm" ? "npm/_cacache/content-v2" : "pnpm-store/v10/files");
+    const victim = (readdirSync(content, { recursive: true }) as string[]).map((rel) => join(content, rel)).find((path) => statSync(path).isFile())!;
+    writeFileSync(victim, readFileSync(victim).map((b) => b ^ 0xff));
+    const loaded = await loadDependencyCache(cacheDir);
+    expect(loaded.cache).toBeUndefined();
+    expect(loaded.problems.join()).toMatch(/is corrupted: 1 content file\(s\) do not match the digest/);
+    expect(loaded.problems.join()).toContain(relative(cacheDir, victim));
+  }, 180_000);
+
+  it("never runs dependency lifecycle scripts on the host while preparing the cache", async () => {
+    rmSync(LIFECYCLE_MARKER(), { force: true });
+    const repo = await fixtureRepo(manager, [NATIVE]);
+    const prepared = await prepareCache(repo, scratch("fusion-depcache-cache-"));
+    expect(prepared.code, prepared.output).toBe(0);
+    expect(existsSync(LIFECYCLE_MARKER())).toBe(false);
   }, 180_000);
 });
