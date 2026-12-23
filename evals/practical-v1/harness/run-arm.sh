@@ -4,7 +4,8 @@
 #
 #   run-arm.sh --task F-FULL --arm fusion|direct --fusion-bin PATH --out DIR [--interrupt] [--ceiling-usd 3] [--minutes 40]
 #
-# Arms (the same model, prices, task text and starting commit for every arm):
+# Arms (the same model, prices, task text, starting commit and thinking level "off" for every arm):
+# Fusion also gets --max-output-tokens 32000 (the M1 setting) and --no-browser-review (no browser in either arm), and pushes to the local start repo (--push) so delivery is exercised.
 #   fusion   `fn run` from the Fusion build at --fusion-bin. Comparing a baseline SHA with the integrated candidate SHA is
 #            two fusion-arm runs with different --fusion-bin builds; capability isolation passes the candidate's own flags in FUSION_EXTRA.
 #   direct   the same Pi coding-agent runtime Fusion embeds (pi -p), with read/bash/edit/write tools and no orchestration:
@@ -44,6 +45,22 @@ fi
 git init -q -b main "$start" && git -C "$start" fetch -q "$start.src" "$BASE" && git -C "$start" reset -q --hard FETCH_HEAD
 test "$(git -C "$start" rev-parse HEAD)" = "$BASE" || { echo "start commit mismatch" >&2; exit 1; }
 rm -rf "$start.src"
+# Operator source scope (mandatory for fn run): mechanical rule documented in manifest.json "scope_rule".
+python3 - "$root/manifest.json" "$spec_task" "$TASK_FILE" "$start" "$OUT/scope.json" "$OUT/allowance.txt" <<'PY'
+import json, re, subprocess, sys
+man, task_id, task_file, repo, out, allowance = sys.argv[1:7]
+t = [x for x in json.load(open(man))["tasks"] if x["id"] == task_id][0]
+base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+files = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "--name-only", "--full-tree", "HEAD"], text=True).split("\n")[:-1]
+ci = re.compile(r"(^|/)(\.github|\.circleci|\.gitlab-ci\.yml|\.gitattributes|\.gitmodules|Jenkinsfile|azure-pipelines\.yml)(/|$)", re.I)
+changes = {f: "M" for f in files if not ci.search(f)}
+for f in t.get("scope_new_files", []):
+    assert f not in files, f
+    changes[f] = "A"
+json.dump({"task": open(task_file).read(), "baseCommit": base, "baseFiles": files, "changes": changes}, open(out, "w"), indent=1)
+new = t.get("scope_new_files", [])
+open(allowance, "w").write("File allowance: you may modify any existing file except CI configuration" + (", and you may create these new files: " + ", ".join(new) if new else "; do not create new files") + ".\n")
+PY
 printf '{"task":"%s","arm":"%s","start":"%s","model":"%s","ceiling_usd":%s,"interrupt":%s}\n' "$TASK" "$ARM" "$BASE" "$MODEL" "$CEILING" "$INTERRUPT" > "$OUT/arm.json"
 
 expected="SPEND-AT-MOST-${CEILING}-USD-ON-${TASK}-${ARM}"
@@ -56,11 +73,11 @@ t0=$(date +%s)
 if [ "$ARM" = fusion ]; then
   [ -x "$FUSION_BIN" ] || { echo "--fusion-bin is required for the fusion arm" >&2; exit 2; }
   runs="$OUT/runs"; ledger="$OUT/ledger/ledger.json"; mkdir -p "$runs" "$(dirname "$ledger")"
-  common=(--runs-dir "$runs" --json)
+  common=(--source-scope "$OUT/scope.json" --runs-dir "$runs" --json)
   spend=(--max-cost-usd "$CEILING" --budget-ceiling "$CEILING" --budget-ledger "$ledger" --price-input "$PRICE_IN" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUT")
   # shellcheck disable=SC2206
   extra=(${FUSION_EXTRA:-})
-  "$FUSION_BIN" run --repo "$start" --base main --task-file "$TASK_FILE" --model "$MODEL" "${spend[@]}" --max-duration-minutes "$MINUTES" "${extra[@]}" "${common[@]}" > "$OUT/run-1.json" 2> "$OUT/run-1.stderr" &
+  "$FUSION_BIN" run --repo "$start" --base main --task-file "$TASK_FILE" --model "$MODEL" --thinking off --max-output-tokens 32000 --no-browser-review --push "${spend[@]}" --max-duration-minutes "$MINUTES" "${extra[@]}" "${common[@]}" > "$OUT/run-1.json" 2> "$OUT/run-1.stderr" &
   pid=$!
   if [ "$INTERRUPT" = 1 ]; then
     # Interrupt once: the first time the saved state shows the implement phase after a completed plan, plus one recorded coder turn.
@@ -70,7 +87,7 @@ if [ "$ARM" = fusion ]; then
   if [ "$INTERRUPT" = 1 ]; then
     id="$(ls -t "$runs" | head -1)"
     left=$(( MINUTES - ($(date +%s) - t0) / 60 )); [ "$left" -lt 5 ] && left=5
-    "$FUSION_BIN" run --resume "$id" "${spend[@]}" --max-duration-minutes "$left" "${common[@]}" > "$OUT/run-2.json" 2> "$OUT/run-2.stderr"
+    "$FUSION_BIN" run --resume "$id" --no-browser-review --push "${spend[@]}" --max-duration-minutes "$left" "${common[@]}" > "$OUT/run-2.json" 2> "$OUT/run-2.stderr"
     echo "run-2 exit=$?" >> "$OUT/exits.txt"
   fi
   delivered="$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print((s.get("workspace") or {}).get("dir") or (s.get("runDir","")+"/repo"))' "$OUT/run-$([ "$INTERRUPT" = 1 ] && echo 2 || echo 1).json" 2>/dev/null)"
@@ -78,6 +95,8 @@ else
   pi="${PI_BIN:-pi}"
   work="$OUT/direct-repo"; git clone -q "$start" "$work"
   prompt="$(cat "$TASK_FILE")
+
+$(cat "$OUT/allowance.txt")
 
 Work in the current directory, which is a git checkout of the project. Implement the change completely, run the project's tests yourself and make them pass. When you are done, reply with a short summary and say whether every requirement is met."
   ( cd "$work" && timeout "$((MINUTES * 60))" "$pi" -p --mode json --model "$MODEL" --thinking off --tools read,bash,edit,write \

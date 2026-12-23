@@ -109,6 +109,16 @@ jobs:
               mkdir -p "harness-results/$task-$arm"; cp "$o"/arm.json "$o"/timing.json "$o"/exits.txt "harness-results/$task-$arm/" 2>/dev/null || true
               for f in "$o"/run-*.json; do [ -f "$f" ] && python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); [s.pop(k,None) for k in ("task","operatorTask")]; json.dump(s,open(sys.argv[2],"w"),indent=1)' "$f" "harness-results/$task-$arm/$(basename "$f")"; done
               [ -f "$o/direct-guard.json" ] && cp "$o/direct-guard.json" "harness-results/$task-$arm/"
+              for f in "$o"/*.stderr; do [ -f "$f" ] && tail -n 200 "$f" > "harness-results/$task-$arm/$(basename "$f").tail"; done
+              [ -f "$o/scope.json" ] && python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); print(json.dumps({"baseCommit": s["baseCommit"], "baseFiles": len(s["baseFiles"]), "changes": {k: v for k, v in s["changes"].items() if v == "A"}, "modifiable": sum(v == "M" for v in s["changes"].values())}))' "$o/scope.json" > "harness-results/$task-$arm/scope-summary.json"
+              # Direct arm: the event stream minus message bodies (only types, tool names and usage).
+              [ -f "$o/direct.jsonl" ] && python3 -I -c 'import json,sys
+          out=open(sys.argv[2],"w")
+          for line in open(sys.argv[1]):
+              try: e=json.loads(line)
+              except ValueError: continue
+              m=e.get("message") or {}
+              out.write(json.dumps({"type":e.get("type"),"role":m.get("role"),"tools":[c.get("name") for c in m.get("content") or [] if isinstance(c,dict) and c.get("type")=="toolCall"],"usage":m.get("usage"),"stop":m.get("stopReason")})+"\n")' "$o/direct.jsonl" "harness-results/$task-$arm/direct-events.jsonl"
             fi
           done; done
           if [ -d harness-results ]; then

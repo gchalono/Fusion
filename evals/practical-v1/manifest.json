@@ -2,23 +2,140 @@
   "version": "practical-v1",
   "note": "Public task manifest. Hidden acceptance tests, the requirement-to-test map and the reference solutions are sealed separately (see README, Sealing). Every starting commit is an exact upstream commit, or a deterministic subtree split of one.",
   "tasks": [
-    {"id": "H-BUG", "category": ["existing-app bug fix"], "repo": "https://github.com/python-humanize/humanize", "base": "d16e6352c9785c5ab86de0133222bd22e89b0db2",
-     "language": "python", "upstream_fix": "318888db38ac12e5aaf3144546a11b8ebe60555d", "regression": "pytest tests --ignore=tests/test_benchmarks.py", "constraints": "pure Python; generated src/humanize/_version.py (hatch-vcs) needed at test time"},
-    {"id": "H-PAR", "category": ["independent tasks suitable for parallel execution"], "repo": "https://github.com/python-humanize/humanize", "base": "14965a74953eb5119859975e7c452a04b481cdae",
-     "language": "python", "upstream_fix": ["984526c02448110a8392dde3f5e26096dfd7c729", "ffdf407fdfe1a5738159b989eb2df190ed780448", "ca892b368a535a79cc5e2181d052245b94fd6652"], "regression": "pytest tests --ignore=tests/test_benchmarks.py"},
-    {"id": "S-FEAT", "category": ["straightforward feature implementation"], "repo": "https://github.com/sindresorhus/slugify", "base": "b084182b39a376b0141b6184d22438a8ad95b644",
-     "language": "javascript", "upstream_fix": "dc4b4457aa476c7fa04e467761d19d4eb6cd1cba", "regression": "npm test (xo, ava, tsd), or ava test.js alone where xo/tsd are unavailable", "constraints": "ESM; Node >= 20"},
-    {"id": "T-DISC", "category": ["discovery beyond the initial implementation scope"], "repo": "https://github.com/jazzband/tablib", "base": "234f434a56cab7540230888112808f6b89fbf7a0",
-     "language": "python", "upstream_fix": "27dffd521869b10bbabcb56b219ccf1c5cb8fa21", "regression": "pytest -o addopts= tests (deps: tests/requirements.txt)"},
-    {"id": "T-RECOV", "category": ["failed verification requiring intelligent recovery"], "repo": "https://github.com/jazzband/tablib", "base": "9f312920549ac0dbbdcc5c3a93c75ffd2e146242",
-     "language": "python", "upstream_fix": "163f5e112781dd11c90cadc6dab99b5132274814", "regression": "pytest -o addopts= tests (deps: tests/requirements.txt)",
-     "recovery_note": "The documented test command needs optional format dependencies that a default install omits. The first verification is expected to fail for environmental reasons (missing odfpy and others), and the agent must diagnose and install them rather than claim an infrastructure failure. A naive boolean fix can also fail the round trip."},
-    {"id": "F-FULL", "category": ["integration across frontend, backend and persistent storage"], "repo": "https://github.com/pallets/flask", "base_split": {"tag": "3.1.3", "commit": "22d924701a6ae2e4cd01e9a15bbaf3946094af65", "prefix": "examples/tutorial", "split_commit": "4b6be3bb9a3cbc45e5dcfb19dab1dc14b8a2a647"},
-     "language": "python", "upstream_fix": null, "regression": "pytest tests", "constraints": "Flask 3.1.x; pytest filterwarnings=error"},
-    {"id": "F-DEP", "category": ["multiple dependent implementation tasks", "integration across frontend, backend and persistent storage"], "repo": "https://github.com/pallets/flask", "base_split": {"tag": "3.1.3", "commit": "22d924701a6ae2e4cd01e9a15bbaf3946094af65", "prefix": "examples/tutorial", "split_commit": "4b6be3bb9a3cbc45e5dcfb19dab1dc14b8a2a647"},
-     "language": "python", "upstream_fix": null, "regression": "pytest tests"},
-    {"id": "F-INT", "category": ["interrupted execution requiring continuation"], "same_as": "F-DEP",
-     "interruption": {"signal": "SIGTERM", "when": "first time state.json reports phase=implement after a completed plan AND at least one coder tool call has been recorded", "then": "fn run --resume <run-id> with identical options", "extra_checks": ["the resumed run reuses the saved plan (no second planner session)", "exactly one delivery commit on the run branch", "no files left half-written (hidden suite plus upstream suite)"]}}
+    {
+      "id": "H-BUG",
+      "category": [
+        "existing-app bug fix"
+      ],
+      "repo": "https://github.com/python-humanize/humanize",
+      "base": "d16e6352c9785c5ab86de0133222bd22e89b0db2",
+      "language": "python",
+      "upstream_fix": "318888db38ac12e5aaf3144546a11b8ebe60555d",
+      "regression": "pytest tests --ignore=tests/test_benchmarks.py",
+      "constraints": "pure Python; generated src/humanize/_version.py (hatch-vcs) needed at test time",
+      "scope_new_files": [
+        "tests/test_time_regression.py"
+      ]
+    },
+    {
+      "id": "H-PAR",
+      "category": [
+        "independent tasks suitable for parallel execution"
+      ],
+      "repo": "https://github.com/python-humanize/humanize",
+      "base": "14965a74953eb5119859975e7c452a04b481cdae",
+      "language": "python",
+      "upstream_fix": [
+        "984526c02448110a8392dde3f5e26096dfd7c729",
+        "ffdf407fdfe1a5738159b989eb2df190ed780448",
+        "ca892b368a535a79cc5e2181d052245b94fd6652"
+      ],
+      "regression": "pytest tests --ignore=tests/test_benchmarks.py",
+      "scope_new_files": [
+        "tests/test_regressions.py"
+      ]
+    },
+    {
+      "id": "S-FEAT",
+      "category": [
+        "straightforward feature implementation"
+      ],
+      "repo": "https://github.com/sindresorhus/slugify",
+      "base": "b084182b39a376b0141b6184d22438a8ad95b644",
+      "language": "javascript",
+      "upstream_fix": "dc4b4457aa476c7fa04e467761d19d4eb6cd1cba",
+      "regression": "npm test (xo, ava, tsd), or ava test.js alone where xo/tsd are unavailable",
+      "constraints": "ESM; Node >= 20",
+      "scope_new_files": []
+    },
+    {
+      "id": "T-DISC",
+      "category": [
+        "discovery beyond the initial implementation scope"
+      ],
+      "repo": "https://github.com/jazzband/tablib",
+      "base": "234f434a56cab7540230888112808f6b89fbf7a0",
+      "language": "python",
+      "upstream_fix": "27dffd521869b10bbabcb56b219ccf1c5cb8fa21",
+      "regression": "pytest -o addopts= tests (deps: tests/requirements.txt)",
+      "scope_new_files": [
+        "tests/test_xls_book.py"
+      ]
+    },
+    {
+      "id": "T-RECOV",
+      "category": [
+        "failed verification requiring intelligent recovery"
+      ],
+      "repo": "https://github.com/jazzband/tablib",
+      "base": "9f312920549ac0dbbdcc5c3a93c75ffd2e146242",
+      "language": "python",
+      "upstream_fix": "163f5e112781dd11c90cadc6dab99b5132274814",
+      "regression": "pytest -o addopts= tests (deps: tests/requirements.txt)",
+      "recovery_note": "The documented test command needs optional format dependencies that a default install omits. The first verification is expected to fail for environmental reasons (missing odfpy and others), and the agent must diagnose and install them rather than claim an infrastructure failure. A naive boolean fix can also fail the round trip.",
+      "scope_new_files": [
+        "tests/test_ods_boolean.py"
+      ]
+    },
+    {
+      "id": "F-FULL",
+      "category": [
+        "integration across frontend, backend and persistent storage"
+      ],
+      "repo": "https://github.com/pallets/flask",
+      "base_split": {
+        "tag": "3.1.3",
+        "commit": "22d924701a6ae2e4cd01e9a15bbaf3946094af65",
+        "prefix": "examples/tutorial",
+        "split_commit": "4b6be3bb9a3cbc45e5dcfb19dab1dc14b8a2a647"
+      },
+      "language": "python",
+      "upstream_fix": null,
+      "regression": "pytest tests",
+      "constraints": "Flask 3.1.x; pytest filterwarnings=error",
+      "scope_new_files": [
+        "tests/test_likes.py"
+      ]
+    },
+    {
+      "id": "F-DEP",
+      "category": [
+        "multiple dependent implementation tasks",
+        "integration across frontend, backend and persistent storage"
+      ],
+      "repo": "https://github.com/pallets/flask",
+      "base_split": {
+        "tag": "3.1.3",
+        "commit": "22d924701a6ae2e4cd01e9a15bbaf3946094af65",
+        "prefix": "examples/tutorial",
+        "split_commit": "4b6be3bb9a3cbc45e5dcfb19dab1dc14b8a2a647"
+      },
+      "language": "python",
+      "upstream_fix": null,
+      "regression": "pytest tests",
+      "scope_new_files": [
+        "tests/test_tags.py",
+        "flaskr/templates/blog/tag.html"
+      ]
+    },
+    {
+      "id": "F-INT",
+      "category": [
+        "interrupted execution requiring continuation"
+      ],
+      "same_as": "F-DEP",
+      "interruption": {
+        "signal": "SIGTERM",
+        "when": "first time state.json reports phase=implement after a completed plan AND at least one coder tool call has been recorded",
+        "then": "fn run --resume <run-id> with identical options",
+        "extra_checks": [
+          "the resumed run reuses the saved plan (no second planner session)",
+          "exactly one delivery commit on the run branch",
+          "no files left half-written (hidden suite plus upstream suite)"
+        ]
+      }
+    }
   ],
-  "excluded_by_design": "LedgerLine (M1) is not in this portfolio, to avoid optimizing against one application. Its frozen acceptance stays with the M1 materials and can be scored as a ninth task without changes."
+  "excluded_by_design": "LedgerLine (M1) is not in this portfolio, to avoid optimizing against one application. Its frozen acceptance stays with the M1 materials and can be scored as a ninth task without changes.",
+  "scope_rule": "Fusion requires an operator source scope (--source-scope). It is generated mechanically and identically for every task: every existing file except CI configuration may be modified ('M'), plus 'A' for one conventional new test file per task and any new non-test file that the reference solution needs (only F-DEP: tag.html). The direct arm receives the same allowance as plain text in its prompt (equal information); only Fusion enforces it."
 }
