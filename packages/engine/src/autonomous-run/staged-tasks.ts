@@ -84,11 +84,12 @@ export function missingDeliverablesPrompt(task: PlanTask, missing: readonly stri
  * Parallel waves (Claude-2 architecture assignment, priority 7: safe parallel implementation).
  * Operator requirement: independent tasks can execute concurrently without conflicting file ownership. Tasks in one wave never depend on each other and, by taskGraphDiagnostics, never share a deliverable.
  * With `parallel` >= 2, the unverified tasks of a wave run their coder turns concurrently (at most `parallel` at a time), each told which files the concurrent tasks own; one controller verification then covers the wave, followed by each task's deliverable check.
+ * FNXC:AutonomousRunIntegration 2026-12-23-19:25: concurrent sessions share one work tree and its ignored environment (node_modules, virtualenvs); a concurrent install there is invisible to the ownership check and can corrupt it, so concurrent tasks are told not to change dependencies (a task that needs one fails its turn or verification and is redone sequentially).
  * A wave whose concurrent turns changed files outside the wave's deliverables is not trusted: it is redone task by task on the sequential path. Without `parallel` (or for a single-task wave) execution is exactly the sequential path.
  */
 export function concurrentNote(wave: readonly PlanTask[], id: string): string {
   const others = wave.filter(t => t.id !== id);
-  return others.length ? `Concurrent tasks (implemented at the same time in this workspace by other engineers; do not create, modify or delete their files, and do not run git commands that change the index, branches or working tree):\n${others.map(o => `- ${o.id} ${o.title}: ${o.deliverables.join(", ")}`).join("\n")}` : "";
+  return others.length ? `Concurrent tasks (implemented at the same time in this workspace by other engineers; do not create, modify or delete their files, do not run git commands that change the index, branches or working tree, and do not install, upgrade or remove dependencies, since the environment is shared):\n${others.map(o => `- ${o.id} ${o.title}: ${o.deliverables.join(", ")}`).join("\n")}` : "";
 }
 
 /**

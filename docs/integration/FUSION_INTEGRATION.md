@@ -4,6 +4,19 @@ Owner: Claude-2 (integration, task execution strategy, context management, paral
 Claude-1 owns the core controller, recovery, reasoning escalation, reviewer evidence validation and delivery policy.
 Ledger: gchalono/DealSpec Issue #23. Nothing here is merged to main; every result below is **provisional** (scripted provider, Claude-2 self-serve sandbox runs), not independent acceptance (Claude-3).
 
+## Integration candidate v2 (current)
+
+`claude/fusion-integration-v2` = `claude/fusion-integration` + Claude-1 `70d5b27e7` (#130: session replacement, repair budget 6 with history notes, unchanged-repair escalation, plan compaction, `--deliver-unverified`, execution outcomes, interrupted-run recovery CI).
+
+| Combination | Behavior | Evidence |
+|---|---|---|
+| Plan compaction × task graph | Compaction uses the integrated gate. A plan with task-graph problems is never compactable (compaction replaces obligations, never the graph) | conflict resolution; e2e `circular task graph` |
+| Parallel waves × session replacement | A session fault in a concurrent turn (`ConcurrentSessionFault`) sends the wave to the sequential path, where `coderTurn` replaces the poisoned session | `parallel-waves.test.ts` |
+| Staged × session recovery / repair escalation | Sequential task turns use `coderTurn`; each task's verification uses `verifyWithRepairs` (budget 6, history note, stagnation stop) | code path review |
+| Staged × resume | Verified tasks survive in `taskProgress`; an in-flight wave replays only unverified tasks under the recovery prompt | e2e recovery suite, staged tests |
+| Staged × `--deliver-unverified` | `partial_delivery` / `unverified_delivery`; report and draft PR body list verified and unverified tasks | `requirement-report.test.ts` |
+| Parallel × shared environment | Concurrent sessions are told not to change dependencies (a concurrent install would corrupt an ignored node_modules/venv unseen) | prompt (`concurrentNote`) |
+
 ## Branches
 
 | Branch | Purpose |
@@ -47,11 +60,12 @@ The mechanism already in place is the smallest practical fix:
 - **Sequential fallback.** If any file outside the wave's deliverables changed, the whole wave is redone task by task on the sequential path. Completed files stay in the workspace, so the redo builds on them.
 - **Preservation.** Each verified task is saved individually. A failed concurrent turn throws to the controller's recovery, and on resume only the unverified wave tasks run again.
 
-Known residual weaknesses (why parallel stays experimental and off by default):
+Known residual weaknesses (why parallel stays experimental and off by default; direct is the default):
 
 1. Within a wave, a session that edits *another wave task's* deliverable cannot be told apart from that task's own edit in the shared workspace. Only verification, the deliverable checks and review catch the result.
 2. Concurrent test or build runs share one work tree; ignored outputs are invisible, while tracked side effects trigger the (costly) sequential redo.
 3. A redo after an ownership violation repeats every turn in the wave.
+4. Shared ignored environment (node_modules, virtualenvs, caches): concurrent installs are forbidden by instruction only. Running the install command before the first wave (controller-owned) remains the only dependency change.
 
 Per-task git worktrees would remove (1) and (2) but add merge machinery. That is not justified until live evidence shows (1) or (2) occurring.
 
