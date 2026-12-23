@@ -2652,7 +2652,11 @@ class AutonomousRun {
     const findings = [...(initial.findings ?? [])];
     const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
     let missing = missingNow();
-    let completedVerdict: ReviewVerdict | undefined;
+    // The initial response is already the final verdict when it explicitly
+    // assesses every criterion with usable evidence. Targeted completion is
+    // only a recovery path for actual gaps; forcing it for a complete matrix
+    // adds an unnecessary reviewer turn and can exhaust bounded sessions.
+    let completedVerdict: ReviewVerdict | undefined = missing.length === 0 ? initial : undefined;
     for (let attempt = 0; attempt < 2 && (missing.length || !completedVerdict); attempt++) {
       await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/2`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));

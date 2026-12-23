@@ -68,6 +68,13 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
 }
 
 describe("evidence-backed reviewer findings", () => {
+  it("keeps a complete initial assessment without an unnecessary completion turn", async () => {
+    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(1);
+    expect(reviewerPrompts[0]).not.toContain("Complete these missing or unsupported assessments");
+  });
+
   it("forwards a finding the controller reproduced, with its observed result, then accepts the fix", async () => {
     const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
     expect(state.outcome).toBe("success");
