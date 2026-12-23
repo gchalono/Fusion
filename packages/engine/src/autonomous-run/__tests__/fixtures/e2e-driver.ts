@@ -151,7 +151,13 @@ interface Scenario {
 
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
-const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
+/*
+FNXC:AutonomousRunBrowser 2026-12-23-18:59:
+Claude-3 browser qualification 8004303923 (first run with real Chrome): with browser review the plan is operator check 1, planner obligation 2, the standard criteria, then the frontend criterion.
+This constant predated the operator check leading the plan, so approvals never assessed the frontend criterion ("criteria 5 are not assessed").
+Browser evidence is required for criterion 1 (the planner's frontend.criteria [1] names the operator check) and the frontend criterion.
+*/
+const WEB_FRONTEND_CRITERION = 1 + 1 + STANDARD_CRITERIA.length + 1;
 const webPlan = (verifyCommand = "python3 -m unittest discover -v"): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
@@ -185,7 +191,7 @@ const browse = (): FakeTurn => worker([
   `${AB} set viewport 375 812`, `${AB} screenshot ../screenshots/phone.png`, `${AB} errors`,
 ].join(" && "));
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
-/** Approving review of the web plan; `count` is how many plan criteria it answers (the trailing frontend criterion exists only with browser review). */
+/** Approving review of the web plan; `count` is how many plan criteria it answers (default: all, including the trailing frontend criterion that exists only with browser review). */
 const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
@@ -736,8 +742,8 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
-      // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION criteria and the verdict must cover all of them.
-      reviewer: [webVerdict(false)],
+      // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION - 1 criteria (no frontend criterion) and the verdict must cover all of them.
+      reviewer: [webVerdict(false, WEB_FRONTEND_CRITERION - 1)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },

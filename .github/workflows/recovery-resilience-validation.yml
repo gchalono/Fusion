@@ -84,11 +84,18 @@ jobs:
           npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts src/autonomous-run/__tests__/probes.test.ts
       # FNXC:AutonomousRunRecoveryCI 2026-12-23-11:22:
       # No workflow ran the browser page scenarios. This non-blocking step records whether they pass with the shared page plan's real verifier; each test skips itself when no Chromium is found.
-      - name: Browser page scenarios (non-blocking evidence)
+      # FNXC:AutonomousRunRecoveryCI 2026-12-23-18:59:
+      # Operator directive "Final Integration": independent qualification must include actual Chromium execution, and these scenarios had never run (skipped without Chromium).
+      # The runner's distro Chrome (/usr/bin/google-chrome, a symlink chain) is used through the launcher's realpath (b32e5051); the step is blocking and fails if any scenario is skipped.
+      - name: Browser page scenarios with real Chrome
         if: ${{ !cancelled() }}
-        continue-on-error: true
+        env:
+          AGENT_BROWSER_EXECUTABLE_PATH: /usr/bin/google-chrome
         run: |
           set -euo pipefail
+          readlink -f "$AGENT_BROWSER_EXECUTABLE_PATH"
+          "$AGENT_BROWSER_EXECUTABLE_PATH" --version
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
-          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts 2>&1 | tee "$RUNNER_TEMP/browser.log"
+          if grep -Eq 'Tests .*skipped' "$RUNNER_TEMP/browser.log"; then echo "::error::browser scenarios were skipped"; exit 1; fi
