@@ -67,6 +67,8 @@ printf '{"task":"%s","arm":"%s","start":"%s","model":"%s","ceiling_usd":%s,"inte
 # Keyless preparation preflight (EVAL_PREFLIGHT=1, fusion arm only): spec-only `fn run` with exactly the live arguments but an invalid
 # placeholder credential, so no request can be billed (the provider rejects it with 401). It verifies that the candidate passes its
 # preparing phase without operator-supplied behavioral checks or reference programs. preflight-verdict.py writes preflight.json.
+# The \$1 reservation ceiling must admit one full request (32k output tokens reserve about \$0.17), or Fusion's own budget guard refuses
+# before the provider is reached; the placeholder credential cannot be billed, and any recorded spend is a verdict error.
 if [ "${EVAL_PREFLIGHT:-0}" = 1 ]; then
   [ "$ARM" = fusion ] && [ -x "$FUSION_BIN" ] || { echo "preflight needs --arm fusion and --fusion-bin" >&2; exit 2; }
   python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit("preflight scope must not carry operator checks" if "checks" in s else 0)' "$OUT/scope.json" || exit 1
@@ -74,7 +76,7 @@ if [ "${EVAL_PREFLIGHT:-0}" = 1 ]; then
   # shellcheck disable=SC2206
   extra=(${FUSION_EXTRA:-})
   env OPENAI_API_KEY=sk-eval-preflight-placeholder-not-a-credential "$FUSION_BIN" run --repo "$start" --base main --task-file "$TASK_FILE" --model "$MODEL" --thinking off \
-    --max-output-tokens 32000 --no-browser-review --push --max-cost-usd 0.05 --budget-ceiling 0.05 --budget-ledger "$ledger" --price-input "$PRICE_IN" \
+    --max-output-tokens 32000 --no-browser-review --push --max-cost-usd 1 --budget-ceiling 1 --budget-ledger "$ledger" --price-input "$PRICE_IN" \
     --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUT" --max-duration-minutes 10 "${extra[@]}" --source-scope "$OUT/scope.json" --runs-dir "$runs" --json \
     > "$OUT/run-1.json" 2> "$OUT/run-1.stderr"
   echo "preflight exit=$?" >> "$OUT/exits.txt"
