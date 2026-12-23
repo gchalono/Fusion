@@ -637,7 +637,7 @@ The only connectivity is a single-purpose forward: the browser relay listens on 
 Connections are only ever initiated from the browser side; the app side can reach nothing but its own namespace through the socket, and loopback ports and abstract sockets do not cross namespaces.
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
-const RELAY_SOURCE = String.raw`
+export const RELAY_SOURCE = String.raw`
 import errno, json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
