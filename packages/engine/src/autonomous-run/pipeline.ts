@@ -40,7 +40,8 @@ import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./ex
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt } from "./plan-quality.js";
 import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics, type PlanTask } from "./task-graph.js";
-import { runStagedTasks, StagedTaskFailure, type TaskProgress } from "./staged-tasks.js";
+import { runStagedTasks, StagedTaskFailure, type StagedEffects, type TaskProgress } from "./staged-tasks.js";
+import { MAX_REPLANS, runStagedWithReplanning, type ReplanRecord } from "./replan.js";
 
 /**
  * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
@@ -133,6 +134,11 @@ export interface AutonomousRunOptions {
    * "staged" runs the plan's tasks one coder turn each in dependency order, verifying each before the next (staged-tasks.ts); it needs a task graph and otherwise falls back to "single", the default whole-plan coder turn.
    */
   taskExecution?: "single" | "staged";
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:14:
+   * Evidence-driven replanning for staged execution (replan.ts): how many times a staged task failure with evidence may send the unverified remainder of the task graph back to the planner (0..MAX_REPLANS). 0 (default) keeps the failure as before.
+   */
+  maxReplans?: number;
   /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -308,6 +314,8 @@ export interface RunState {
   taskProgress?: TaskProgress;
   stagedTask?: string;
   stagedComplete?: boolean;
+  /** Accepted replans, in order (replan.ts); their count is the budget already spent on resume. */
+  replans?: ReplanRecord[];
   /** Stable review obligations; reviewer citations are not independent proof. */
   requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
@@ -1232,7 +1240,7 @@ class AutonomousRun {
     const o = this.options;
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
-      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), differential: o.differential !== false,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
@@ -1884,28 +1892,77 @@ class AutonomousRun {
    * The staged phase: one coder turn per task in dependency order through the pipeline's own coder turn and verifyWithRepairs (scope, tests, differential, stagnation and repair budget all apply per task).
    * After a resume the first turn of the fresh coder session is wrapped in the recovery prompt (assignment, criteria, files on disk keep earlier work). When every task is verified the cursor moves to verification, and the existing review loop judges the whole change.
    */
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:14:
+   * Evidence for replanning comes only from the controller's own observations: deliverables still unchanged after the repair turn, verification or the behavioral differential still failing after the repair budget (with the last command output), file scope still violated, or a stalled repair loop.
+   * Provider errors, timeouts, spending limits and sandbox refusals return undefined, so they propagate unchanged.
+   */
+  private replanEvidence(error: unknown): string | undefined {
+    if (error instanceof StagedTaskFailure) return `Deliverables still not changed after a repair turn: ${error.missing.join(", ")}.`;
+    if (!(error instanceof RunFailure) || error.failureClass) return undefined;
+    const exhausted = /^(verification still failing|behavioral differential still failing|file scope still violated) after \d+ repair attempts/.test(error.message);
+    if (!exhausted && error.outcome !== "stalled") return undefined;
+    const last = this.state.verifications.at(-1);
+    return `${error.message}${last && !last.passed ? `\nLast verification \`${last.command}\` (exit ${last.exitCode}${last.timedOut ? ", timed out" : ""}):\n${last.outputTail.slice(-3000)}` : ""}`;
+  }
+
   private async runStaged(ws: Workspace, tasks: PlanTask[], resumed: boolean): Promise<void> {
     await this.enter("coding");
     const lead = this.state.cursor?.step === "code" && this.state.cursor.kind === "initial" ? this.state.cursor.prompt : undefined;
     // A resumed run starts a fresh coder session: the existing recovery wrapping (coderTurn) prefixes its first staged turn with the assignment and criteria, exactly once.
     if (resumed) this.coderNeedsRecovery = true;
+    const fx: StagedEffects = {
+      coderTurn: async (prompt) => {
+        this.state.cursor = { step: "code", kind: "task", prompt };
+        await this.save();
+        await this.coderTurn(prompt);
+      },
+      verify: async () => (await this.verifyWithRepairs(ws))?.command,
+      changedFiles: () => changedFiles(ws),
+      fingerprint: async (paths) => Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await readFile(join(ws.dir, p)).then((b) => createHash("sha256").update(b).digest("hex"), () => null)] as const))),
+      emit: (type, message) => this.emit(type, message, "coder"),
+      save: async (progress, inProgress) => { this.state.taskProgress = progress; this.state.stagedTask = inProgress; await this.save(); },
+    };
+    const opts = { verifyCommand: this.state.verifyCommand, firstLead: lead, resumeTask: resumed ? this.state.stagedTask : undefined };
+    const maxReplans = Math.max(0, Math.min(MAX_REPLANS, this.options.maxReplans ?? 0));
+    let planner: RoleAgent | undefined;
     try {
-      const progress = await runStagedTasks(tasks, this.state.taskProgress ?? {}, {
-        coderTurn: async (prompt) => {
-          this.state.cursor = { step: "code", kind: "task", prompt };
-          await this.save();
-          await this.coderTurn(prompt);
-        },
-        verify: async () => (await this.verifyWithRepairs(ws))?.command,
-        changedFiles: () => changedFiles(ws),
-        fingerprint: async (paths) => Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await readFile(join(ws.dir, p)).then((b) => createHash("sha256").update(b).digest("hex"), () => null)] as const))),
-        emit: (type, message) => this.emit(type, message, "coder"),
-        save: async (progress, inProgress) => { this.state.taskProgress = progress; this.state.stagedTask = inProgress; await this.save(); },
-      }, { verifyCommand: this.state.verifyCommand, firstLead: lead, resumeTask: resumed ? this.state.stagedTask : undefined });
-      this.state.taskProgress = progress;
+      if (!maxReplans) {
+        this.state.taskProgress = await runStagedTasks(tasks, this.state.taskProgress ?? {}, fx, opts);
+      } else {
+        /*
+        FNXC:AutonomousRunPlanning 2026-12-23-10:14:
+        Replanning reuses the planner role (same model, first reasoning rung, same spending guard) in a fresh session that is opened only when a replan is needed.
+        Deliverables of a revised graph must stay within the plan's files and the operator's source scope; the delivery gate still enforces the scope independently.
+        */
+        const files = [...new Set([...(this.state.plan?.files ?? []), ...Object.keys(this.options.sourceScope?.changes ?? {})])];
+        const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
+        const result = await runStagedWithReplanning(tasks, this.state.taskProgress ?? {}, {
+          ...fx,
+          plannerTurn: async (prompt) => {
+            planner ??= await this.agent("planner", plannerSystemPrompt(frontendGuide) + `\n${TASK_GRAPH_GUIDE}`, ws.dir);
+            const turn = await this.turn(planner, prompt);
+            if (turn.error) throw new RunFailure(`planner failed during replanning: ${turn.error}`, "failed", true);
+            return turn.text;
+          },
+          extract: (text) => extractJson(text) as Record<string, unknown> | undefined,
+          evidenceFor: async (error) => this.replanEvidence(error),
+          saveReplan: async (revised, record) => {
+            this.state.plan = { ...this.state.plan!, tasks: revised };
+            this.state.replans = [...(this.state.replans ?? []), record];
+            // The stall that triggered this replan belonged to the replaced task; the run continues on the revised graph.
+            if (this.state.stagnation?.phase !== "review") this.state.stagnation = undefined;
+            await writeFile(join(this.runDir, "plan.json"), `${JSON.stringify(this.state.plan, null, 2)}\n`);
+            await this.save();
+          },
+        }, { ...opts, maxReplans, done: this.state.replans?.length ?? 0, files, guide: `Every deliverable must be one of these files: ${files.join(", ")}.` });
+        this.state.taskProgress = result.progress;
+      }
     } catch (error) {
       if (error instanceof StagedTaskFailure) throw new RunFailure(`${error.message}; verified tasks are kept for resume or replanning`, "failed", true);
       throw error;
+    } finally {
+      await planner?.dispose();
     }
     this.state.stagedTask = undefined;
     this.state.stagedComplete = true;

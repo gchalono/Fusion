@@ -85,6 +85,22 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:14:
+  Evidence-driven replanning through the real pipeline: a staged task failure with controller evidence sends the unverified tasks back to the planner once; the revised graph is executed and delivered.
+  */
+  it("replans the unverified tasks from a staged failure's evidence, then completes and delivers on the revised graph", () => {
+    const r = runScenario("staged-replan");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("task-incomplete:T1"))).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("replan-accepted:"))).toBe(true);
+    expect(r.state.replans).toHaveLength(1);
+    expect(r.state.replans[0]).toMatchObject({ failedTask: "T1", preserved: [] });
+    expect(r.state.plan.tasks.find((t: { id: string }) => t.id === "T2").deliverables).toEqual(["test_calc.py", "README.md"]);
+    expect(Object.keys(r.state.taskProgress)).toEqual(["T1", "T2"]);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */

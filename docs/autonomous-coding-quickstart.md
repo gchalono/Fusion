@@ -73,6 +73,22 @@ After the last task, the whole change is reviewed once as usual.
 
 Trade-off: staged runs use more coder turns and verifications than one whole-plan turn. In exchange, an upstream defect is caught before downstream code is built on it. Without a task graph the flag falls back to a single turn and emits an event saying so.
 
+### Optional: evidence-driven replanning (`--max-replans <n>`)
+
+With `--staged-tasks`, `--max-replans 1` (up to 3) lets a task failure send the unfinished part of the plan back to the planner instead of ending the run. A replan happens only when the controller itself has evidence:
+- a deliverable is still unchanged after its repair turn;
+- verification, the behavioral differential or the file scope still fails after the repair budget;
+- the repair loop stalled.
+
+The planner receives that evidence (for example the failing command output) together with the verified tasks. It returns a revised graph, which is accepted only if:
+- it passes the same task-graph checks as the original plan;
+- every verified task is kept exactly as it was;
+- the unverified part actually changes.
+
+An unacceptable revision gets one correction. If the correction is still unacceptable, the original failure stands. Verified tasks are not redone. The run continues on the revised graph, which is saved in `plan.json` and in run state, so a resumed run follows it.
+
+Provider errors, timeouts, spending limits and sandbox refusals are never replanned. The default, 0, keeps the earlier behavior.
+
 ## 3. Configure planning, coding, review and a bounded budget
 
 Create `coding.json` beside `scope.json`:
