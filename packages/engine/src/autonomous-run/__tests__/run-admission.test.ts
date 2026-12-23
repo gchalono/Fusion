@@ -4,7 +4,7 @@
  * Enforcement cases need the operator delegation and run in a private sub-delegation per test, so runs of other test workers cannot change the counts; they are skipped, with the reason in the title, only on a host without one.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -61,12 +61,31 @@ describe.skipIf(!delegation || backend.kind === "none")(`run admission and aggre
   const perCommand: WorkerLimits = { memoryBytes: 96 * 1024 * 1024, pids: 32, cpuQuotaUs: 100_000, cpuPeriodUs: 100_000 };
 
   it("nests each command's group inside the run group and removes both afterwards", async () => {
+    /*
+    FNXC:AutonomousRunSandbox 2026-12-23-23:15:
+    bwrap's --unshare-all includes --unshare-cgroup, so inside the sandbox /proc/self/cgroup names the cgroup-namespace root ("0::/") and cannot show the nesting (hosted run 51459194260, host bwrap + v2).
+    The placement is observed from the host instead: the command blocks on a release file, the host finds its w- group below the run group and reads its member pids, then releases it.
+    */
     let groupDirs: string[] = [];
-    const out = await inRun({ memoryBytes: 512 * 1024 * 1024, pids: 128, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 }, async (group) => {
+    let commandGroup = "";
+    let members = "";
+    await inRun({ memoryBytes: 512 * 1024 * 1024, pids: 128, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 }, async (group) => {
       groupDirs = group.dirs;
-      return (await run(`print(open("/proc/self/cgroup").read())`)).output;
+      const dir = mkdtempSync(join(tmpdir(), "fusion-run-group-"));
+      const running = runSandboxed(capability, `/usr/bin/python3 -I -S -c 'import os, time\nwhile not os.path.exists("go"): time.sleep(0.02)\nprint("released")'`, { cwd: dir, writable: [dir] }, { timeoutMs: 20_000, env: sandboxEnv({}, dir) });
+      const runRoot = group.dirs[0]!;
+      const deadline = Date.now() + 15_000;
+      // The wrapper creates the w- group before it moves itself in, so wait for a member as well as the directory.
+      while (!members && Date.now() < deadline) {
+        const child = readdirSync(runRoot).find(name => name.startsWith("w-"));
+        if (child) { commandGroup = join(runRoot, child); members = readFileSync(join(commandGroup, "cgroup.procs"), "utf8").trim(); }
+        if (!members) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      writeFileSync(join(dir, "go"), "");
+      expect((await running).output).toContain("released");
     });
-    expect(out).toMatch(new RegExp(`/t-${process.pid}-[0-9a-f]+/r-${process.pid}-[0-9a-f]{12}/w-${process.pid}-[0-9a-f]{12}`));
+    expect(commandGroup).toMatch(new RegExp(`/t-${process.pid}-[0-9a-f]+/r-${process.pid}-[0-9a-f]{12}/w-${process.pid}-[0-9a-f]{12}$`));
+    expect(members).toMatch(/^\d+/);
     expect(groupDirs.length).toBeGreaterThan(0);
     for (const dir of groupDirs) expect(existsSync(dir)).toBe(false);
   });
