@@ -28,6 +28,10 @@ done = s.get("completedPhases") or []
 prepared = "preparing" in done and s.get("phase") != "preparing"
 reason = str(s.get("failureReason") or "")
 reached_provider = s.get("failureClass") == "auth" or bool(AUTH.search(reason)) or bool(AUTH.search(json.dumps(s.get("lastError") or "")))
-verdict = "error" if cost > 0 else ("pass" if prepared and reached_provider else "fail")
+# Fusion's budget guard settles a request that returns no usage at its full reservation, so a 401 on the placeholder credential is
+# recorded as up to one reservation (about $0.17 at 32k output) although the provider bills nothing for a rejected key.
+# Only that case is tolerated; any other recorded cost, or more than one call, is an error.
+settlement_only = s.get("failureClass") == "auth" and calls <= 1 and cost <= 0.25
+verdict = "error" if cost > 0 and not settlement_only else ("pass" if prepared and reached_provider else "fail")
 print(json.dumps({"verdict": verdict, "prepared": prepared, "phase_at_exit": s.get("phase"), "completed_phases": done,
-                  "reached_provider": reached_provider, "outcome": s.get("outcome"), "failure_reason": s.get("failureReason"), "failure_class": s.get("failureClass"), "model_calls": calls, "cost_usd": cost}))
+                  "reached_provider": reached_provider, "outcome": s.get("outcome"), "failure_reason": s.get("failureReason"), "failure_class": s.get("failureClass"), "model_calls": calls, "recorded_cost_usd": cost, "recorded_cost_is_rejected_request_settlement": bool(cost > 0 and settlement_only)}))
