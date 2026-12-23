@@ -150,7 +150,7 @@ interface Scenario {
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
 const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
-const webPlan = (verifyCommand = "test -f index.html"): FakeTurn => ({
+const webPlan = (verifyCommand = "python3 -m unittest discover -v"): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
     acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
@@ -595,7 +595,7 @@ const scenarios: Record<string, Scenario> = {
   // round 2 the page is fixed but the approval cites no browser commands, and the reviewer still cites none when asked again (rejected);
   // round 3 the reviewer again approves without citations, is asked once in the same session, drives the browser and approves within that round.
   "browser-review": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -608,7 +608,7 @@ const scenarios: Record<string, Scenario> = {
   // Positive control: the identical frontend and controller checks must approve,
   // commit and deliver to the fixture's local bare remote.
   "browser-trust-positive": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -622,7 +622,7 @@ const scenarios: Record<string, Scenario> = {
   // A second planner criterion without a corresponding operator check cannot
   // be authorized by an otherwise clean browser screenshot.
   "browser-trust-missing": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -636,7 +636,7 @@ const scenarios: Record<string, Scenario> = {
   // The operator requires a token the candidate does not contain. The reviewer
   // observes a functioning form but cannot override failed controller evidence.
   "browser-trust-failed": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -654,7 +654,7 @@ const scenarios: Record<string, Scenario> = {
   // The candidate-triggered operator observation exits nonzero. It is
   // inconclusive evidence, never a success even if the reviewer approves.
   "browser-trust-inconclusive": {
-    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n" },
+    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n", "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -670,7 +670,7 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   "browser-health-app-died": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -682,7 +682,7 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   "browser-health-forward-died": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -697,13 +697,13 @@ const scenarios: Record<string, Scenario> = {
   /*
   FNXC:AutonomousRunBrowser 2026-12-23-11:14:
   A planner-selected verifier must produce recognizable evidence (probes.ts classifyVerification): `test -f index.html` only sets an exit status and is refused as unsubstantiated, which sent this baseline into an unscripted repair.
-  The baseline therefore verifies with a real unittest over the page markup; the runtime error and phone overflow it cannot see remain what only browser review catches.
+  Every page scenario therefore seeds a markup unittest and the page plan verifies with it; the runtime error and phone overflow it cannot see remain what only browser review catches.
   */
   "browser-review-off": {
     seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
-      planner: [webPlan("python3 -m unittest discover -v")],
+      planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
       // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION criteria and the verdict must cover all of them.
       reviewer: [webVerdict(false)],

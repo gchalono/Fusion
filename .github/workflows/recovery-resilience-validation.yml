@@ -72,3 +72,13 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
           npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts
+      # FNXC:AutonomousRunRecoveryCI 2026-12-23-11:22:
+      # No workflow ran the browser page scenarios. This non-blocking step records whether they pass with the shared page plan's real verifier; each test skips itself when no Chromium is found.
+      - name: Browser page scenarios (non-blocking evidence)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts
