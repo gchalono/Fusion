@@ -1,6 +1,6 @@
 // FNXC:AutonomousRunBudget 2026-12-22-02:01: D-A direct controller contract, synthetic fetch and worker only.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -353,9 +353,9 @@ describe("errored planner integration", () => {
 
 // FNXC:AutonomousRunProvider 2026-12-22-20:20: `fn run --record-exchanges` through the real pipeline: the controller records every request it sends, and a path inside the repository refuses the run before any provider request.
 describe("run-level exchange recording", () => {
-  function plannerRun(fixture: ReturnType<typeof valueFixture>, runsRoot: string, recordExchanges: string) {
+  function plannerRun(fixture: ReturnType<typeof valueFixture>, runsRoot: string, recordExchanges: string, dependencyCache?: string) {
     return runAutonomousTask({
-      repo: fixture.remote, task: VALUE_TASK, runsRoot, sourceScope: fixture.scope,
+      repo: fixture.remote, task: VALUE_TASK, runsRoot, sourceScope: fixture.scope, ...(dependencyCache ? { dependencyCache } : {}),
       isolatePython: false, repoMap: false, browserReview: false, differential: false,
       models: { planner: model, coder: model, reviewer: model }, budget: limits, recordExchanges,
       agentFactory: async options => { active = options.budget!; return agent(options); },
@@ -384,6 +384,22 @@ describe("run-level exchange recording", () => {
       assert.equal(recording.exchanges[0].requestSha256, createHash("sha256").update(recording.exchanges[0].requestBody).digest("hex"));
     } finally {
       for (const path of [runsRoot, out, fixture.remote]) rmSync(path, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a recording path inside the sandbox-mounted dependency cache before any provider request", async () => {
+    const fixture = valueFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "controller-record-"));
+    const cache = realpathSync(mkdtempSync(join(tmpdir(), "controller-record-cache-")));
+    mkdirSync(join(cache, "npm"));
+    try {
+      const { state } = await plannerRun(fixture, runsRoot, join(cache, "exchanges.json"), cache);
+      assert.equal(state.outcome, "failed");
+      assert.match(state.failureReason!, /directories mounted into sandboxes/);
+      assert.equal(requests.length, 0);
+      assert.equal(existsSync(join(cache, "exchanges.json")), false);
+    } finally {
+      for (const path of [runsRoot, cache, fixture.remote]) rmSync(path, { recursive: true, force: true });
     }
   });
 

@@ -22,15 +22,23 @@ export interface SandboxRuntime {
   files: string[];
   /** Directories bound read-only at the same path (the wrapper directory and each package manager's package directory). */
   dirs: string[];
+  /**
+   * Existing directories inside `dirs` that a tool insists on writing (pnpm registers every project under `<store>/v10/projects`).
+   * Each is covered by a private, size-limited tmpfs mounted after the read-only bindings, so writes stay in the sandbox and vanish with it.
+   */
+  scratch?: string[];
   /** Environment for commands using the runtime; keys are limited by the sandbox to a fixed allowlist. */
   env: Record<string, string>;
   /** Tool name -> version, for events, provenance and diagnostics. */
   tools: Record<string, string>;
 }
 
-/** Non-interactive, offline-safe defaults for the package managers: no update checks, telemetry, funding or audit requests. */
+/**
+ * Non-interactive, offline-safe defaults for the package managers: no update checks, telemetry, funding or audit requests.
+ * FNXC:AutonomousRunDependencies 2026-12-22-18:45: sandboxes have no outside network, so a registry fetch can only fail; without `fetch-retries=0` npm and pnpm back off for over a minute before reporting it, which delays the actionable error and holds a worker slot.
+ */
 export const RUNTIME_ENV: Readonly<Record<string, string>> = {
-  npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false",
+  npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", npm_config_fetch_retries: "0",
   npm_config_manage_package_manager_versions: "false", COREPACK_ENABLE_STRICT: "0", NEXT_TELEMETRY_DISABLED: "1",
   YARN_ENABLE_TELEMETRY: "0", DISABLE_OPENCOLLECTIVE: "1", ADBLOCK: "1",
 };
@@ -137,6 +145,10 @@ export async function prepareNodeRuntime(options: { dir: string; node?: string; 
     await addJsTool(name, entry, name);
   }
 
+  const nodeHeaders = await nodeHeadersFor(node, nodeVersion);
+  if (nodeHeaders.dir) dirs.push(nodeHeaders.dir);
+  if (nodeHeaders.problem) problems.push(nodeHeaders.problem);
+
   await mkdir(join(options.dir, "bin"), { recursive: true });
   // Mount points must be canonical (sandboxOperations refuses redirected paths).
   const bin = realpathSync.native(join(options.dir, "bin"));
@@ -147,5 +159,23 @@ export async function prepareNodeRuntime(options: { dir: string; node?: string; 
   }
   // Owner-writable on the host so the run can delete it; it is bound read-only inside every sandbox.
   await chmod(bin, 0o755);
-  return { runtime: { bin, files: [node], dirs: [bin, ...dirs], env: { ...RUNTIME_ENV }, tools }, problems };
+  const runtimeEnv: Record<string, string> = { ...RUNTIME_ENV, ...(nodeHeaders.dir ? { npm_config_nodedir: dirname(dirname(nodeHeaders.dir)) } : {}) };
+  return { runtime: { bin, files: [node], dirs: [bin, ...dirs], env: runtimeEnv, tools }, problems };
+}
+
+/**
+ * FNXC:AutonomousRunDependencies 2026-12-22-23:52:
+ * A sandboxed offline install of a dependency with a binding.gyp runs node-gyp, which downloads Node headers from nodejs.org unless `nodedir` names a local copy; with no network that install always fails.
+ * Use the approved runtime's own installed headers (`<prefix>/include/node`, the layout of official Node tarballs), bound read-only, and point `npm_config_nodedir` at the prefix.
+ * Headers whose `node_version.h` does not match the approved Node would build addons for the wrong ABI, so they are refused and reported instead of used.
+ * Without installed headers nothing is set or reported (not every Node install ships them, and most repositories have no native dependency): node-gyp then fails offline with its own header-download error.
+ */
+export async function nodeHeadersFor(node: string, nodeVersion: string): Promise<{ dir?: string; problem?: string }> {
+  const dir = join(dirname(dirname(node)), "include", "node");
+  if (!existsSync(join(dir, "common.gypi")) || !existsSync(join(dir, "node_version.h"))) return {};
+  const header = await readFile(join(dir, "node_version.h"), "utf8").catch(() => "");
+  const part = (name: string) => header.match(new RegExp(`#define NODE_${name}_VERSION (\\d+)`))?.[1];
+  const headerVersion = `v${part("MAJOR")}.${part("MINOR")}.${part("PATCH")}`;
+  if (headerVersion !== nodeVersion) return { problem: `node headers: ${dir} is for ${headerVersion}, not the approved Node ${nodeVersion}; not used` };
+  return { dir: realpathSync.native(dir) };
 }

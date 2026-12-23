@@ -67,6 +67,8 @@ Options:
                             as a fusion-recorded-chat-v1 recording the replay transport can consume. Written by the controller
                             outside every sandbox; a new file per run, and --resume continues the same file
   --max-duration-minutes <n> Wall-clock limit for the whole run
+  --dependency-cache <dir>  Prepared offline JavaScript dependency cache, bound read-only into sandboxes (default $FUSION_DEPENDENCY_CACHE);
+                            prepare it on a trusted host with scripts/fusion-prepare-dependency-cache.mjs
   --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
   list / status              Read checkpoint progress, spend, test/review results without starting models
   --parent-run-id <id>      Record the run this one follows up (provenance.json and commit trailers)
@@ -82,7 +84,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id", "--record-exchanges"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--parent-run-id", "--dependency-cache", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 export function parseRunArgs(argv: string[]): ParsedRunArgs {
@@ -225,6 +227,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
       runsRoot: values.get("--runs-dir"),
+      dependencyCache: values.has("--dependency-cache") ? resolve(values.get("--dependency-cache")!) : undefined,
       parentRunId: values.get("--parent-run-id"),
       budget,
       // FNXC:AutonomousRunProvider 2026-12-22-20:10: M1 authentic recordings; resolved here, vetted and stored by the engine.

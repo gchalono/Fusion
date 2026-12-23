@@ -267,6 +267,14 @@ describe("browser review flag", () => {
   });
 });
 
+describe("dependency cache flag", () => {
+  it("passes an absolute offline dependency cache to the run and leaves it unset by default", () => {
+    expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.dependencyCache).toBeUndefined();
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--dependency-cache", "/srv/fusion-cache"]).options?.dependencyCache).toBe("/srv/fusion-cache");
+    expect(parseRunArgs(["--repo", "x", "--task", "y", "--dependency-cache", "rel/cache"]).options?.dependencyCache).toBe(resolve("rel/cache"));
+  });
+});
+
 describe("repository map flags", () => {
   it("keeps the map on by default, turns it off with --no-repo-map and sets its budget", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y"]).options?.repoMap).toBeUndefined();

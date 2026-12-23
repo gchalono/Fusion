@@ -77,7 +77,7 @@ export function recordingPath(path: string, forbiddenRoots: ReadonlyArray<string
   const file = join(realpathSync(parent), basename(path));
   if (existsSync(file) && lstatSync(file).isSymbolicLink()) throw new Error("--record-exchanges refuses a symbolic link");
   for (const root of forbiddenRoots) {
-    if (root && inside(file, realOrSelf(root))) throw new Error(`--record-exchanges must be outside the candidate workspace and repository (${root})`);
+    if (root && inside(file, realOrSelf(root))) throw new Error(`--record-exchanges must be outside the candidate workspace, repository and directories mounted into sandboxes (${root})`);
   }
   const temp = realOrSelf(tmpdir());
   if (inside(file, temp)) {

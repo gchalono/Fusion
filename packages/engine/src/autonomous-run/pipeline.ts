@@ -10,6 +10,7 @@
  * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
  */
 import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
+import { cacheOverlaps, dependencyPreflight, loadDependencyCache, withDependencyCache, type DependencyCache } from "./dependency-cache.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -103,6 +104,12 @@ export interface AutonomousRunOptions {
   browserReview?: boolean;
   /** P-07: approved Node/package manager sandbox runtime, enabled by default. */
   sandboxRuntime?: boolean;
+  /**
+   * FNXC:AutonomousRunDependencies 2026-12-22-10:58:
+   * P-08: a prepared offline dependency cache (dependency-cache.ts; default FUSION_DEPENDENCY_CACHE), bound read-only into sandboxes with settings that force offline, lockfile-exact installs.
+   * Candidate code never gains network access; a lockfile the cache does not cover fails install with the package manager's offline error.
+   */
+  dependencyCache?: string;
   /** Ranked repository map for planner and coder (default true); false is the pre-map baseline (see repomap.ts). */
   repoMap?: boolean;
   /** Token budget for the repository map (default 1024, Aider's default). */
@@ -791,6 +798,7 @@ class AutonomousRun {
    * FNXC:AutonomousRunProvider 2026-12-22-20:10:
    * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
    * The provider key is passed as a secret that must never reach the file.
+   * FNXC:AutonomousRunDependencies 2026-12-22-23:58: the dependency cache and runtime directories are bound read-only into every sandbox, so a recording there would be readable by repository code; they are forbidden like the repository and workspace.
    */
   private async openExchangeRecording(ws: Workspace): Promise<void> {
     const requested = this.options.recordExchanges;
@@ -800,7 +808,7 @@ class AutonomousRun {
     if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
     try {
       const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
-      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir, this.dependencyCache?.dir, ...(this.runtime?.dirs ?? [])], secrets: [process.env.OPENAI_API_KEY] });
     } catch (error) {
       throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
     }
@@ -1038,6 +1046,7 @@ class AutonomousRun {
       await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
       await this.isolateToolchain(ws);
       const inspection = await inspectRepository(ws.dir);
+      if (!this.done("planning")) await this.preflightDependencies(ws, inspection);
       await this.plan(ws, inspection);
       await this.implementVerifyReview(ws);
       await this.commit(ws);
@@ -1144,6 +1153,17 @@ class AutonomousRun {
     if (this.options.sandboxRuntime !== false) {
       const prepared = await prepareNodeRuntime({ dir: join(this.runDir, "runtime") });
       this.runtime = prepared.runtime;
+      const cachePath = this.options.dependencyCache ?? process.env.FUSION_DEPENDENCY_CACHE;
+      if (cachePath && this.runtime) {
+        const loaded = await loadDependencyCache(cachePath);
+        const overlap = loaded.cache && cacheOverlaps(loaded.cache, [this.state.repo, dirname(this.runDir)]);
+        if (!loaded.cache || overlap) {
+          throw new RunFailure(`dependency cache refused: ${overlap ? `${loaded.cache!.dir} overlaps ${overlap}, which run commands can write` : loaded.problems.join("; ")}`, "failed", true);
+        }
+        this.runtime = withDependencyCache(this.runtime, loaded.cache);
+        this.dependencyCache = loaded.cache;
+        await this.emit("dependency-cache", `offline dependency cache ${loaded.cache.dir} available read-only for ${loaded.cache.managers.join(", ")} installs${loaded.cache.manifest ? ` (prepared for ${loaded.cache.manifest.lockfiles.length} lockfile(s))` : ""}${loaded.problems.length ? `; ${loaded.problems.join("; ")}` : ""}`);
+      }
       await this.emit("sandbox-runtime", this.runtime
         ? `approved runtime in sandboxes: ${Object.entries(this.runtime.tools).map(([name, version]) => `${name} ${version}`).join(", ")}${prepared.problems.length ? `; unavailable: ${prepared.problems.join("; ")}` : ""}`
         : `no approved Node runtime: ${prepared.problems.join("; ")}; Node workloads will fail closed`);
@@ -1157,6 +1177,8 @@ class AutonomousRun {
 
   /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
   private runtime?: SandboxRuntime;
+  /** P-08: the validated offline dependency cache merged into `runtime` (undefined without one). */
+  private dependencyCache?: DependencyCache;
   private exchangeRecorder?: ExchangeRecorder;
 
   /** Worker settings do not modify the controller environment. */
@@ -1320,6 +1342,17 @@ class AutonomousRun {
       await this.emit("repo-map-error", this.state.repoMap.disabledReason);
       return undefined;
     }
+  }
+
+  /** P-08 preflight: refuse, before any model request, a JavaScript install that cannot succeed offline (see dependencyPreflight). */
+  private async preflightDependencies(ws: Workspace, inspection: RepoInspection): Promise<void> {
+    const result = await dependencyPreflight({
+      repoDir: ws.dir, files: inspection.files, manifests: inspection.manifests,
+      ...(this.dependencyCache ? { cache: this.dependencyCache } : {}), ...(this.runtime ? { runtimeTools: this.runtime.tools } : {}),
+      ...(this.options.installCommand !== undefined ? { operatorInstall: this.options.installCommand } : {}),
+    });
+    for (const notice of result.notices) await this.emit("dependency-preflight", notice);
+    if (result.refuse) throw new RunFailure(result.refuse, "failed", false);
   }
 
   private async plan(ws: Workspace, inspection: RepoInspection): Promise<void> {

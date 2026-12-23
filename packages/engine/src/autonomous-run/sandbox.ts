@@ -67,17 +67,22 @@ const SYSTEM_RUNTIME = /^\/(usr\/bin|usr\/lib|usr\/lib64|bin|lib|lib64|usr\/shar
 const RUNTIME_FORBIDDEN = /^\/(etc|proc|dev|sys|run)(\/|$)/;
 
 /** Validate a runtime and return the files and directories that need their own read-only binding. */
-function runtimeBindings(runtime: SandboxRuntime | undefined): { files: string[]; dirs: string[] } {
-  if (!runtime) return { files: [], dirs: [] };
-  for (const path of [runtime.bin, ...runtime.files, ...runtime.dirs]) {
+function runtimeBindings(runtime: SandboxRuntime | undefined): { files: string[]; dirs: string[]; scratch: string[] } {
+  if (!runtime) return { files: [], dirs: [], scratch: [] };
+  for (const path of [runtime.bin, ...runtime.files, ...runtime.dirs, ...(runtime.scratch ?? [])]) {
     if (typeof path !== "string" || !isAbsolute(path) || /[\r\n]/.test(path) || isRootLike(resolve(path)) || real(path) !== path || RUNTIME_FORBIDDEN.test(path)) {
       throw new Error(`sandbox: unsafe runtime path ${JSON.stringify(path)}`);
     }
   }
   if (!runtime.dirs.includes(runtime.bin)) throw new Error("sandbox: runtime wrapper directory must be one of its bound directories");
   for (const key of Object.keys(runtime.env)) if (!RUNTIME_ENV_KEY.test(key)) throw new Error(`sandbox: runtime environment variable ${key} is not allowed`);
+  const scratch = [...new Set(runtime.scratch ?? [])];
+  for (const path of scratch) {
+    if (!runtime.dirs.some((dir) => path !== dir && within(path, dir))) throw new Error(`sandbox: runtime scratch ${path} is not inside a runtime directory`);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`sandbox: runtime scratch ${path} must be an existing directory`);
+  }
   const own = (paths: readonly string[]) => [...new Set(paths)].filter((p) => !SYSTEM_RUNTIME.test(p));
-  return { files: own(runtime.files), dirs: own(runtime.dirs) };
+  return { files: own(runtime.files), dirs: own(runtime.dirs), scratch };
 }
 
 /** Loopback-only name resolution: glibc and Node read /etc/hosts, which the empty sandbox root otherwise lacks, so `localhost` failed to resolve (P-09/FA-4). */
@@ -164,6 +169,7 @@ export function sandboxOperations(spec: SandboxSpec, env: NodeJS.ProcessEnv = pr
     ...clean(spec.readOnly).map((p) => ["r", p] as ["r", string]),
     ...runtime.dirs.map((p) => ["r", p] as ["r", string]),
     ...runtime.files.map((p) => ["f", p] as ["f", string]),
+    ...runtime.scratch.map((p) => ["t", p] as ["t", string]),
     ...clean(spec.mask).map((p) => ["m", p] as ["m", string]),
   ];
 }

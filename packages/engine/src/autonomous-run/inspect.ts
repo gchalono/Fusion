@@ -85,7 +85,9 @@ export function detectCommands(files: string[], manifests: Record<string, string
       const pkg = JSON.parse(manifests["package.json"]) as { scripts?: Record<string, string>; dependencies?: object; devDependencies?: object };
       const runner = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : "npm";
       const hasDeps = Object.keys(pkg.dependencies ?? {}).length + Object.keys(pkg.devDependencies ?? {}).length > 0;
-      const install = hasDeps ? (runner === "npm" ? (has("package-lock.json") ? "npm ci" : "npm install") : `${runner} install`) : undefined;
+      // FNXC:AutonomousRunDependencies 2026-12-22-10:58: P-08 installs run offline from a prepared cache, so a lockfile always gets its exact, frozen install; only a lockfile-less repository falls back to a resolving install (which fails offline with the package manager's own error).
+      const lockfile = runner === "npm" ? has("package-lock.json") || has("npm-shrinkwrap.json") : true;
+      const install = hasDeps ? (runner === "npm" ? (lockfile ? "npm ci" : "npm install") : `${runner} install --frozen-lockfile`) : undefined;
       const test = pkg.scripts?.test;
       if (test && !/no test specified/.test(test)) return { verify: `${runner} test`, install };
       return { install };
