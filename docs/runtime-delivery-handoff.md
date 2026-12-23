@@ -3,17 +3,23 @@
 Date: 2026-12-23
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Current owner and head (2026-12-23 23:00 UTC)
+## Current owner and head (2026-12-23 23:35 UTC)
 
-- Owner: Claude (runtime lane), session-continuous. Ledger: `gchalono/DealSpec` issue #23 (comments 8011968836, 8012206790 onward).
-- Integration branch: `claude/runtime-integration-20261223`; worktree `kb-worktrees/runtime`. Its parent is `1df369c4` (codex candidate-preservation head). Runtime delta vs the shared base: `50fd0a06..HEAD`.
-- Checkpoint `a06b2e1be388c8e29c82e013647505b1b05acdad` (tree `664fbafb04fdc7008cb26b7fe3e20139c4324b77`) contains:
-  - byte-exact candidate patches (`runProcessBytes`; the previous UTF-8 decoding corrupted non-UTF-8 text bytes);
-  - the SIGINT/SIGTERM cancellation checkpoint (`AutonomousRunOptions.cancellation`, CLI `installRunCancellation`, exit 130/143);
-  - `candidate.json` `approved`/`approval`/`delivery` fields;
-  - smoke workflow `--base-commit` pin and the `RUNS_ROOT` artifact upload, which survives timeout or cancel.
-- Review-independent gate: `.github/workflows/runtime-candidate-validation.yml` (runtime tests only; no sandbox or reviewer). The full delivery/e2e suites wait for the review lane's stable SHA (`claude/fusion-review-remediation-20261223`).
-- Open joint decision: `reviewView`/`commitFingerprint` hash UTF-8-decoded diffs, so their approval fingerprints can collide on trees that differ only in non-UTF-8 bytes. This is not changed unilaterally.
+- Owner: Claude (runtime lane). Ledger: `gchalono/DealSpec` issue #23, runtime comments 8011968836, 8012206790, 8012437222, 8012645639 and later.
+- Runtime branch: `claude/runtime-integration-20261223` (parent `1df369c4`), worktree `kb-worktrees/runtime`. Runtime delta vs the shared base: `50fd0a06..HEAD`. Gate: `runtime-candidate-validation.yml`, green at `fd0036a0` (run 51461030310).
+- Runtime commits after `1df369c4`:
+  - `a06b2e1b`: byte-exact patches (`runProcessBytes`), the SIGINT/SIGTERM cancellation checkpoint, and `approved`/`approval`/`delivery` in `candidate.json`; smoke workflow `--base-commit` pin and `RUNS_ROOT` upload.
+  - `7abbb9eb`: delivery git `runBytes`.
+  - `fd0036a0`: checkout proxy/CA passthrough and the gh refusal reason kept on PR-create failure.
+- External delivery validation: `scripts/runtime-validation/external-delivery.ts` passed 15/15 against gchalono/test-app (PR #7, closed). Branch `fusion/runtime-delivery-validation-20261223T231059` is left behind because the session proxy forbids ref deletion; the operator may delete it.
+- Integration prep:
+  - `claude/runtime-integ-prep-exec`: the runtime commits on Claude 3's `claude/execution-reliability` @ `826e1aec`, which already merges `1df369c4` onto `5d2ead56` and moves `save()` to checkpoint-first. Green at `e7f84a17` (run 51462098392, 31/31 including the sandboxed checkpoint seam). The cancellation checkpoint awaits `persistCandidate()` explicitly because `save()` only queues the snapshot.
+  - `claude/runtime-integ-trial-7a9b43cf` @ `134528aa`: trial merge of review remediation `7a9b43cf`. Two mechanical conflicts, resolved. **Not a candidate.**
+- To publish the candidate:
+  1. Wait for the review lane's declared stable SHA.
+  2. Merge it into `claude/runtime-integ-prep-exec`, reusing the trial resolutions.
+  3. Push as `claude/fusion-integrated-candidate-20261223`, which the recovery workflow triggers on, and run ONE full hosted validation. Do not cancel it.
+- Open joint decision: `reviewView`/`commitFingerprint` hash UTF-8-decoded diffs, so approval fingerprints can collide on trees that differ only in non-UTF-8 bytes. This is not changed unilaterally.
 
 ### Candidate manifest (`candidate.json`, schema 2; fields are additive)
 
