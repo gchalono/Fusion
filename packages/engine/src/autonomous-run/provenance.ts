@@ -285,6 +285,7 @@ export interface ProvenanceInput {
   task: string;
   repo: string;
   baseBranch?: string;
+  baseCommit?: string;
   invoker?: InvokerIdentity;
   models: Record<string, string | undefined>;
   /** Effective reasoning policy (mode, ladder, rung). */
@@ -368,7 +369,7 @@ export async function collectProvenance(input: ProvenanceInput): Promise<Provena
       dependencies,
     },
     model: { models: input.models, reasoning: input.reasoning, pricing: input.pricing, maxCostUsd: input.maxCostUsd },
-    target: { repo: sanitizeRepo(input.repo), baseBranch: input.baseBranch },
+    target: { repo: sanitizeRepo(input.repo), baseBranch: input.baseBranch, baseCommit: input.baseCommit?.toLowerCase() },
     task: { sha256: sha256(input.task), bytes: Buffer.byteLength(input.task) },
     fingerprints: { config: sha256(canonicalJson(input.config)), verification: sha256(canonicalJson({ verify: input.verifyCommand ?? null, install: input.installCommand ?? null })) },
     config: input.config,
