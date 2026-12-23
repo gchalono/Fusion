@@ -33,6 +33,11 @@ export function bareRemote(seedFiles: Record<string, string> = {}): string {
 
 export interface Delivered { state: RunState; events: string[]; remote: string; head: string; reviewerPrompts: string[]; files: string[]; value: string; parent: string; mainHead: string; branches: string[] }
 
+/*
+FNXC:AutonomousRunVerification 2026-12-23-23:04:
+Since dd924d3f a planner-selected verifier that is not a recognizable test runner (here a grep of value.txt) never counts as a pass; only an operator-authorized custom verifier does (classifyVerification, pinned in probes.test.ts).
+These fixtures always meant their check as the operator's acceptance command, so they pass it as the operator's verifyCommand; without it verification could never pass, repairs looped into "stalled", and delivery never created the run branch (51439534319, 51444374564).
+*/
 /** One coder turn writes 42 and then runs `sabotage` in the workspace; the reviewer approves. */
 export async function deliver(sabotage: (ws: string) => void, remote = bareRemote(), extra: { push?: boolean; pr?: boolean; draftPr?: boolean; runsRoot?: string; runId?: string; inspect?: boolean; duringReview?: (ws: string) => void; changes?: SourceScope["changes"] } = {}): Promise<Delivered> {
   const events: string[] = [];
@@ -41,6 +46,7 @@ export async function deliver(sabotage: (ws: string) => void, remote = bareRemot
   const result = await runAutonomousTask({
     repo: remote, task: VALUE_TASK, sourceScope: { ...scopes.get(remote)!, changes: { ...scopes.get(remote)!.changes, ...extra.changes } }, runsRoot: extra.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-delivery-runs-")), runId: extra.runId,
     isolatePython: false, repoMap: false, browserReview: false, differential: false, push: extra.push ?? true, pr: extra.pr, draftPr: extra.draftPr,
+    verifyCommand: "grep -qx 42 value.txt",
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
