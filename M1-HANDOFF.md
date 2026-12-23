@@ -1,4 +1,4 @@
-# M1 engineering handoff — Artifex / Fusion `fn run` (updated 2026-12-23 ~05:05 UTC)
+# M1 engineering handoff — Artifex / Fusion `fn run` (updated 2026-12-23 ~06:30 UTC; read §12 first)
 
 This document is self-contained. A successor agent (Codex, a new Claude session, or anyone else) can resume from it without reading earlier conversations. The original author was Claude-1. Since 2026-12-23 ~04:45 UTC the operator has made **Local Claude** (the operator-machine session that holds the run 51236857612 evidence) the primary implementation engineer and M1 integration owner; other agents must not create competing implementations. §4b and the updated §5–§8 are Local Claude's.
 
@@ -282,3 +282,45 @@ Post the verdict to DealSpec#23.
 5. Build-only CI on the new tip: see the ledger.
 6–7. Independent re-review requested; operator authorization still required (§7).
 R2 is a documented residual (§8 D7), and R4 keeps the comparison operators (a narrower rule than §10's draft, which also dropped other punctuation handling).
+
+## 12. Second live failure and the derived-capacity successor (Local Claude, 2026-12-23 ~06:30 UTC)
+
+**Live run 51257291642** used candidate `b85892ea`, which Claude-2 had passed, with the operator's approval.
+- It failed at planning for $0.0473, delivering nothing.
+- The evidence artifact's `exchanges.json` has sha256 `a4bdb56c…`.
+- First plan: 20 criteria. Three entries grouped 5, 7 and 9 IDs; S-001, S-002 and S-056 were uncited.
+- The correction said "split it" and "cover each one". The model applied each fix in place.
+- The corrected plan cited all 65 IDs within 4 per entry, with 26 entries. It was refused against the cap of 24.
+- Ledger: 7981260663.
+
+**Root cause.** The plan gate enforced two unmeasured limits and handed deterministic bookkeeping to the model.
+- 24 criteria was a "24-item bounded review contract" from the PR60-63 assembly.
+- 4 IDs per entry was labeled provisional.
+- The real downstream constraint is the reviewer's single-answer verdict under the per-call output cap, which includes reasoning tokens.
+
+**Successor branch** `claude/m1-planner-capacity` (from `b85892ea`; the exact SHA is in the ledger):
+1. **`review-capacity.ts` (new).** Renders the worst-case approval and revision verdicts and estimates them at 3 bytes per token. The budget is half of `--max-output-tokens`. `planGate` and `capacityFailure` use this estimate. Both fixed caps are deleted.
+   - At a 12,000-token cap: about 128 single-line requirements fit (the old contract allowed 96). The M1 minimum is about 4,600 of 6,000 tokens.
+2. **`normalizeObligations` (controller bookkeeping, never a refusal ground):**
+   - unknown IDs are removed;
+   - repeated entries are merged;
+   - every uncited required requirement gets a controller-added obligation per section that cites it and quotes its `requirementText` verbatim.
+   - `createRequirements` still refuses an uncited or unknown ID, because after normalization either one is a controller defect.
+3. **Enforced items.** A section whose list is exactly the source scope's allowlist is marked `enforced: "source-scope"` and needs no citation (`checkSourceTree` enforces it).
+   - M1: S-056 to S-070. 50 IDs are required, down from 65.
+   - A path set that differs by even one path exempts nothing.
+4. **Corrections.** Up to 2. Each states every current problem at once, including the estimate, the budget, repeated citations and uncited entries. A correction that returns the identical problem set ends planning.
+5. **R8.** A single-citation criterion approved while its own `requirements` entry is not `true` is malformed: one restate, then escalation.
+6. **Stale fixture fixed.** The review-malformed restate e2e fixture was stale (4 criteria judged against a 5-criterion plan). It now answers the real plan. There are new pipeline e2e cases for a traced approval without the per-requirement map (restated then accepted, or escalated) and for R8.
+
+**Evidence.**
+- All four recorded M1 planner answers (both runs, original and corrected) pass the production gate as they stand. Their normalized verdicts estimate 4.9k–5.1k of 6k tokens.
+- The `trace-recorded-m1` and `trace-recorded-m1-2` e2e scenarios replay the first recorded answer of each run through the real controller with the real M1 allowlist. Each reaches the coder with no correction, and the coder stops at the planning-to-coding boundary.
+
+**Limitations.**
+- The reviewer's evidence and findings bounds are prompted, not enforced.
+- Reviewer reasoning use is unmeasured (D9).
+- Plan quality beyond bookkeeping is still the model's.
+- No stronger planner model was introduced: the bookkeeping failures that stopped both runs are gone, and model escalation would add cost without addressing a demonstrated failure.
+
+**Next.** Build-only CI on the exact tip, then Claude-2's independent review. After that comes the live dispatch, with `supersede_run_id=51257291642`, only on explicit operator authorization.
