@@ -11,6 +11,7 @@ import { EVIDENCE_WORDS_PER_REQUIREMENT, MAX_REVIEW_FINDINGS } from "./review-ca
 import { citedRequirements, formatInventory, inventoryPlanningSection, isTraced, type InventoryItem } from "./requirement-inventory.js";
 import { FINDINGS_GUIDE, isBlocking, parseFindings, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
+import { formatTasks, type PlanTask } from "./task-graph.js";
 
 export interface Plan {
   title: string;
@@ -27,6 +28,11 @@ export interface Plan {
   frontend?: unknown;
   /** Controller-built requirement inventory the planner's criteria cite (requirement-inventory.ts); absent for a single-requirement assignment. */
   requirementInventory?: InventoryItem[];
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+   * Dependency-aware decomposition (task-graph.ts), present only when the run enables the task graph and the plan passed its diagnostics.
+   */
+  tasks?: PlanTask[];
   raw: string;
 }
 
@@ -218,7 +224,7 @@ export function planningPrompt(task: string, inspection: RepoInspection, repoMap
 
 export function formatPlan(plan: Plan): string {
   const steps = plan.steps.map((step, i) => `${i + 1}. ${step}`).join("\n");
-  return `${plan.title}\n\n${plan.summary}\n\nSteps:\n${steps || "(none given)"}\n\nFiles: ${plan.files.join(", ") || "(unspecified)"}\n\nAcceptance criteria:\n${formatCriteria(plan.acceptanceCriteria ?? [])}${plan.requirementInventory?.length ? `\n\nRequirement inventory (verbatim from the assignment; the bracketed identifiers in the criteria refer to these):\n${formatInventory(plan.requirementInventory)}` : ""}`;
+  return `${plan.title}\n\n${plan.summary}\n\nSteps:\n${steps || "(none given)"}\n\nFiles: ${plan.files.join(", ") || "(unspecified)"}${plan.tasks?.length ? `\n\nTasks (dependency order; a task starts only after the tasks it is listed after are done and verified, and owns its deliverables):\n${formatTasks(plan.tasks)}` : ""}\n\nAcceptance criteria:\n${formatCriteria(plan.acceptanceCriteria ?? [])}${plan.requirementInventory?.length ? `\n\nRequirement inventory (verbatim from the assignment; the bracketed identifiers in the criteria refer to these):\n${formatInventory(plan.requirementInventory)}` : ""}`;
 }
 
 export function formatCriteria(criteria: readonly string[]): string {

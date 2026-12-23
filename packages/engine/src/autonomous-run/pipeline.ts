@@ -39,6 +39,18 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt } from "./plan-quality.js";
+import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics } from "./task-graph.js";
+
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+ * Task-graph problems for the plan gate. "required" demands a non-empty graph; "advisory" checks a graph only when the planner gave one.
+ */
+export function planTaskGraphProblems(plan: Plan, mode: "advisory" | "required"): string[] {
+  const raw = extractJson(plan.raw)?.tasks;
+  const { tasks, problems } = parsePlanTasks(raw);
+  if (!tasks.length && !problems.length) return mode === "required" ? ["decompose the plan into tasks with ids, dependsOn, deliverables and acceptance"] : [];
+  return [...problems, ...(problems.length ? [] : taskGraphDiagnostics(tasks, plan.files))];
+}
 import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, normalizeObligations, planGate, structureFailure } from "./requirement-inventory.js";
 import { reviewVerdictBudget } from "./review-capacity.js";
 /** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
@@ -110,6 +122,11 @@ export interface AutonomousRunOptions {
   repoMap?: boolean;
   /** Token budget for the repository map (default 1024, Aider's default). */
   repoMapTokens?: number;
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+   * Dependency-aware plan decomposition (task-graph.ts). "off" (default) leaves planning exactly as before; "advisory" asks for tasks and checks them when present; "required" makes a valid task graph part of the plan gate.
+   */
+  taskGraph?: "off" | "advisory" | "required";
   /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -1202,7 +1219,7 @@ class AutonomousRun {
     const o = this.options;
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
-      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
@@ -1367,7 +1384,14 @@ class AutonomousRun {
     const traced = isTraced(inventory);
     const operatorChecks = traced ? capacity.operatorChecks : [];
     const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
-    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
+    const graphMode = this.options.taskGraph && this.options.taskGraph !== "off" ? this.options.taskGraph : undefined;
+    const graphGuide = graphMode ? `\n${TASK_GRAPH_GUIDE}` : "";
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+    Task-graph problems (cycles, unknown or self dependencies, ownership conflicts between unordered tasks, deliverables missing from files, acceptance that only asserts tests run) join the existing plan gate, so they use the same bounded correction loop and the same "same problems twice ends planning" rule.
+    */
+    const gate = (plan: Plan, jsonPresent: boolean): string[] => [...planGate(plan, jsonPresent, STANDARD_CRITERIA.length, inventory, capacity), ...(graphMode ? planTaskGraphProblems(plan, graphMode) : [])];
+    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide) + graphGuide, ws.dir);
     try {
       // Claude-3 R-06: operator IDs occupy the first positions even after F2
       // appends planner review obligations. Never map browser IDs by position
@@ -1376,13 +1400,13 @@ class AutonomousRun {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
-      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory, capacity);
+      let problems = gate(proposed, Boolean(extractJson(result.text)));
       for (let attempt = 1; problems.length; attempt++) {
         if (attempt > MAX_PLAN_CORRECTIONS) throw new RunFailure(`planner did not provide a usable plan after ${MAX_PLAN_CORRECTIONS} corrections: ${problems.join("; ")}`, "failed", false);
         await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting bounded correction ${attempt} of ${MAX_PLAN_CORRECTIONS}`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
         const corrected = await this.turn(planner,
-          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : ""));
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : "") + graphGuide);
         if (corrected.error) throw new RunFailure(`planner failed: ${corrected.error}`, "failed", true);
         proposed = parsePlan(corrected.text, this.state.task);
         // P-10: an earlier frontend declaration cannot silently disappear in
@@ -1392,13 +1416,19 @@ class AutonomousRun {
           throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
         }
         const previous = problems;
-        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory, capacity);
+        problems = gate(proposed, Boolean(extractJson(corrected.text)));
         if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
       }
       const normalized = normalizeObligations(inventory, proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length));
       if (normalized.notes.length) await this.emit("plan-normalized", normalized.notes.join("; "), "planner");
       proposed = { ...proposed, acceptanceCriteria: [...normalized.obligations, ...STANDARD_CRITERIA] };
+      const tasks = graphMode ? parsePlanTasks(extractJson(proposed.raw)?.tasks).tasks : [];
+      proposed = tasks.length ? { ...proposed, tasks } : proposed;
       this.state.plan = proposed;
+      if (tasks.length) {
+        const waves = executionWaves(tasks);
+        await this.emit("plan-graph", `${tasks.length} tasks in ${waves.length} waves (critical path ${waves.length}, widest wave ${Math.max(...waves.map(w => w.length))}): ${waves.map(w => w.join("+")).join(" -> ")}`, "planner");
+      }
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
