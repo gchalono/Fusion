@@ -131,4 +131,7 @@ Work in the current directory, which is a git checkout of the project. Implement
   delivered="$work"
 fi
 echo "{\"wall_seconds\": $(( $(date +%s) - t0 )), \"delivered_checkout\": \"$delivered\"}" > "$OUT/timing.json"
+if git -C "$delivered" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  python3 "$here/preserve-candidate.py" --repo "$delivered" --base "$BASE" --metadata "$OUT/arm.json" --out "$OUT/candidate-artifact" > "$OUT/candidate-preservation.json"
+fi
 echo "done: $OUT (score with harness/score.py --task $TASK --checkout $delivered --sealed SEALED_DIR)"
