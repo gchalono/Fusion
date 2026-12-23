@@ -115,6 +115,10 @@ jobs:
           sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           H=harness/evals/practical-v1/harness; out="$RUNNER_TEMP/eval"; mkdir -p "$out"
           git config --global user.name eval-runner; git config --global user.email eval-runner@invalid
+          # Records are published after every task (fast-forward commits to one ref) so each result can be scored as soon as it exists.
+          mkdir -p harness-results && git -C harness-results init -q -b r
+          publish() { (cd harness-results && git add -A && git commit -q -m "run records ${{ steps.d.outputs.id }}: $1" && \
+              git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/eval-results/${{ steps.d.outputs.id }}/_records") || echo "records push failed after $1"; }
           for task in ${{ steps.d.outputs.tasks }}; do for arm in ${{ steps.d.outputs.arms }}; do
             o="$out/$task-$arm"
             auth=""; [ "${{ steps.d.outputs.live }}" = 1 ] && auth="SPEND-AT-MOST-${{ steps.d.outputs.ceiling }}-USD-ON-$task-$arm"
@@ -153,8 +157,13 @@ jobs:
                   if t: last=t
           open(sys.argv[2],"w").write(last[-2000:])' "$o/direct.jsonl" "harness-results/$task-$arm/final-message.txt"
             fi
+            publish "$task-$arm"
+            # Live runs abort early on a shared infrastructure defect, so one broken credential or network path cannot consume every task:
+            # a provider/credential/network signature in stderr, or (direct arm) a run that recorded no model usage at all.
+            if [ "${{ steps.d.outputs.live }}" = 1 ]; then
+              bad=""
+              if grep -q -E "No API key|Incorrect API key|invalid_api_key|insufficient_quota|\b401\b|ENOTFOUND|getaddrinfo|ECONNREFUSED" "$o"/*.stderr 2>/dev/null; then bad="provider/credential/network signature in $task-$arm stderr"; fi
+              if [ "$arm" = direct ] && ! python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(0 if g.get("messages",0) > 0 and g.get("input",0) > 0 else 1)' "$o/direct-guard.json" 2>/dev/null; then bad="${bad:-$task-$arm recorded no model usage}"; fi
+              if [ -n "$bad" ]; then echo "::error::aborting remaining tasks: $bad"; echo "| ABORTED | $bad |" >> "$GITHUB_STEP_SUMMARY"; break 2; fi
+            fi
           done; done
-          if [ -d harness-results ]; then
-            cd harness-results && git init -q -b r && git add -A && git commit -q -m "run records ${{ steps.d.outputs.id }}" && \
-              git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/eval-results/${{ steps.d.outputs.id }}/_records" || true
-          fi
