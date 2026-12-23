@@ -1,0 +1,5 @@
+Fixed the overflow path by using direct timedelta negation for negative deltas, which avoids constructing out-of-range datetimes while preserving normal behavior. Added regression tests covering far-future datetimes and large negative timedeltas, including equality of positive/negative outputs for `precisedelta`.
+
+I couldn’t run the project test suite in this environment because `pytest` and the package itself aren’t installed in the current interpreter.
+
+REPORT: INCOMPLETE: test runner/package not available in environment
