@@ -1,10 +1,10 @@
 {
-  "mode": "validate",
+  "mode": "build-only",
   "candidate_sha": "374192597730d64bbae7c1f6cf9687deec1b7b28",
   "candidate_tree": "4108c2e657fa84a1a57ab2ee626cb6f4d9edff27",
-  "source_scope_sha256": "9c5ddc1150a7bd7c1e4b1c0d95386f6d4ba0389d4257999746774e226b5fdc90",
+  "source_scope_sha256": "4ed2a4bae51f1d37f8ded657cd99f37f29f53ae5181a7aa679d21300b22acae7",
   "confirm": "",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "Non-billable validate run after build-only passed. Runs installed CLI refusal check and generated-payload/effective-scope assertScope positive and negative checks. No provider request."
+  "note": "Credential-free build-only pass for scope 4ed2a4ba (3 operator behavioral checks added; SPEC 61f802f8 and candidate 37419259 unchanged). Build job runs payload generation, installed-CLI zero-spend refusal and negative control. No provider request."
 }
