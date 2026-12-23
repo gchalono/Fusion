@@ -369,7 +369,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("refuses a request whose worst-case cost exceeds the remaining budget before it is sent", () => {
     const r = runScenario("budget");
     expect(r.state.outcome).toBe("budget_exhausted");
-    expect(r.requestCount).toBe(1);
+    // The refusal reason states the refused reservation and the remaining budget, so a calibration drift is diagnosable from the failure alone.
+    expect(r.requestCount, r.state.failureReason).toBe(1);
     expect(r.leftover.coder).toBe(2);
     // A refusal is deterministic: the runtime must not retry it (each retry would be refused again).
     expect(r.state.budget.refused).toBe(1);
@@ -383,7 +384,7 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.failureReason).toMatch(/limit \$0\.0500/);
     expect(r.state.outcome).toBe("budget_exhausted");
     expect(r.state.budget.refused).toBe(1);
-    expect(r.requestCount).toBe(1);
+    expect(r.requestCount, r.state.failureReason).toBe(1);
     expect(r.remoteBranches).toEqual(["main"]);
   });
 

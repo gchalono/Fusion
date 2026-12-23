@@ -58,12 +58,7 @@ function validateToolCalls(value: unknown): asserts value is ToolCall[] {
       throw new Error("unsupported provider tool");
     }
     ids.add(call.id);
-    const args: unknown = JSON.parse(call.function.arguments);
-    if (!args || typeof args !== "object" || Array.isArray(args)
-        || Object.keys(args).length !== 1 || !("command" in args)
-        || typeof args.command !== "string" || !args.command.trim()) {
-      throw new Error("invalid worker command");
-    }
+    // FNXC:AutonomousRunProvider 2026-12-23-08:29: M1-B live run 51284781456 failed its first coder turn because the model sent {"command", "timeout"}; argument shape is now judged by the agent loop (workerCallProblem), which answers an invalid call with an error tool result and executes nothing from that batch. Structure (ids, type, tool name, string arguments) stays fatal here.
   }
 }
 

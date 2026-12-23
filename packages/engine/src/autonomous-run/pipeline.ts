@@ -31,15 +31,18 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type Plan, type ReviewVerdict,
-} from "./prompts.js";
+  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
-import { planDiagnostics, planCorrectionPrompt } from "./plan-quality.js";
+import { planCorrectionPrompt } from "./plan-quality.js";
+import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, normalizeObligations, planGate, structureFailure } from "./requirement-inventory.js";
+import { reviewVerdictBudget } from "./review-capacity.js";
+/** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
+const MAX_PLAN_CORRECTIONS = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -55,7 +58,7 @@ import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, ren
 import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
 import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
-import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
+import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
@@ -179,6 +182,8 @@ export interface ReviewRecord {
   escalation?: string;
   /** SHA-256 of the diff this round reviewed (stagnation detection). */
   diffSha256?: string;
+  /** Justified reversals of criteria an earlier round judged unmet on this same diff. */
+  reversals?: Array<{ criterion: number; evidence: string }>;
 }
 
 export interface RunState {
@@ -1336,6 +1341,31 @@ class AutonomousRun {
       return;
     }
     await this.enter("planning");
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-03:56:
+    The requirement inventory is built from the assignment before any planner request. An assignment that cannot be represented within the bounded review contract fails here explicitly, with no model call, instead of failing after paid planning turns.
+    Plan diagnostics then combine the structural plan checks with deterministic traceability (missing, unknown and over-grouped identifiers), and the single correction names each one.
+    */
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+    Claude-2 review R3: an assignment whose structure would make the inventory lose requirements (an unclosed code fence) is refused here, before any planner request, for every assignment and not only traced ones: an unclosed fence can collapse a multi-requirement assignment into one requirement, which would also switch traceability off.
+    */
+    const malformed = structureFailure(this.state.task);
+    if (malformed) throw new RunFailure(malformed, "failed", false);
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+    Operator directive after M1 live run 51257291642: limits are derived from the reviewer's actual capacity, bookkeeping is the controller's, and corrections see every constraint at once.
+    The inventory exempts the section that only restates the source scope's allowlist (checkSourceTree enforces it). The capacity refusal and the plan gate size the reviewer's verdict for the real criteria against half the run's per-call output cap (review-capacity.ts).
+    A plan is accepted when it is structurally usable and its normalized obligations (normalizeObligations: unknown identifiers removed, repeated entries merged, uncited requirements added verbatim) fit that verdict; it is never refused for citation bookkeeping.
+    Up to MAX_PLAN_CORRECTIONS corrections are requested, each with all current problems; a correction that returns exactly the same problems ends planning, since repeating the request would only spend.
+    */
+    const scope = this.options.sourceScope;
+    const inventory = buildRequirementInventory(this.state.task, scope ? Object.keys(scope.changes) : []);
+    const capacity = { operatorChecks: behavioralContract(scope!).map(check => check.criterion), standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(this.options.budget?.maxOutputTokensPerCall) };
+    const overCapacity = capacityFailure(inventory, capacity);
+    if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
+    const traced = isTraced(inventory);
+    const operatorChecks = traced ? capacity.operatorChecks : [];
     const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
     const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
@@ -1343,15 +1373,17 @@ class AutonomousRun {
       // appends planner review obligations. Never map browser IDs by position
       // in the planner-authored acceptance list.
       const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
-      let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
-      if (problems.length) {
-        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
+      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory, capacity);
+      for (let attempt = 1; problems.length; attempt++) {
+        if (attempt > MAX_PLAN_CORRECTIONS) throw new RunFailure(`planner did not provide a usable plan after ${MAX_PLAN_CORRECTIONS} corrections: ${problems.join("; ")}`, "failed", false);
+        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting bounded correction ${attempt} of ${MAX_PLAN_CORRECTIONS}`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
         const corrected = await this.turn(planner,
-          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined));
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : ""));
+        if (corrected.error) throw new RunFailure(`planner failed: ${corrected.error}`, "failed", true);
         proposed = parsePlan(corrected.text, this.state.task);
         // P-10: an earlier frontend declaration cannot silently disappear in
         // a structural correction; that would skip Claude-3's browser gate.
@@ -1359,14 +1391,19 @@ class AutonomousRun {
         if (frontendBeforeCorrection && !proposed.frontend) {
           throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
         }
-        problems = planDiagnostics(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length);
-        if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
+        const previous = problems;
+        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory, capacity);
+        if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
       }
+      const normalized = normalizeObligations(inventory, proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length));
+      if (normalized.notes.length) await this.emit("plan-normalized", normalized.notes.join("; "), "planner");
+      proposed = { ...proposed, acceptanceCriteria: [...normalized.obligations, ...STANDARD_CRITERIA] };
       this.state.plan = proposed;
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
-      this.state.requirements = createRequirements(operator, plannerObligations);
+      this.state.requirements = createRequirements(operator, plannerObligations, inventory);
+      if (traced) this.state.plan.requirementInventory = inventory;
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
       this.state.plan.acceptanceCriteria = [...operator, ...plannerObligations, ...STANDARD_CRITERIA];
@@ -1590,6 +1627,31 @@ class AutonomousRun {
     return record;
   }
 
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-07:45:
+   * One file-scope repair step of verifyWithRepairs: true when the work tree violates the operator scope and a repair turn was run (the caller re-verifies), false when it is within scope.
+   * The violation spends the shared repair budget and feeds the shared stagnation rules; `verifyCommand` names the verification that just passed, so the coder is told the files came from running it.
+   */
+  private async scopeRepair(ws: Workspace, iteration: number, maxRepairs: number, attempts: RepairAttempt[], verifyCommand?: string): Promise<boolean> {
+    const scope = this.options.sourceScope;
+    if (!scope) return false;
+    const violations = await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree);
+    if (!violations.length) return false;
+    const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
+    await this.emit("scope-violation", `file scope refused the change ${verifyCommand ? `after verification (${verifyCommand})` : "after the coder turn"}: ${listed}`, "coder");
+    attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
+    const stall = detectRepairStagnation(attempts);
+    if (stall) await this.stall(stall);
+    if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
+    const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand);
+    this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
+    await this.enter("coding");
+    await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
+    await this.coderTurn(repairInstruction);
+    await this.enter("verifying");
+    return true;
+  }
+
   /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
@@ -1599,10 +1661,21 @@ class AutonomousRun {
     const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
     // Repair turns already used by this verification step before an interruption still count toward the limit.
     for (let iteration = this.state.cursor?.repairs ?? 0; ; iteration++) {
+      /*
+      FNXC:AutonomousRunScope 2026-12-23-07:45:
+      Operator directive after M1 live run 51277139284: check file scope right after every coder turn (first turn, repairs and post-review revisions all enter here), before verification and before the reviewer.
+      A violation goes back to the coder with each offending path, its kind and the permitted paths, as a repair that spends the same repair budget; the attempts list feeds the existing stagnation rules, so a repeated or oscillating violation stalls instead of looping.
+      Approval, commit and the delivery clone still refuse through checkSourceTree; the coder has only the shell worker tool, so this post-turn check also covers files created indirectly by commands.
+      */
+      if (await this.scopeRepair(ws, iteration, maxRepairs, attempts)) continue;
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
-      if ((!record || record.passed) && (!differential || differential.passed)) return record;
+      if ((!record || record.passed) && (!differential || differential.passed)) {
+        // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1 review (R1-a): verification runs in the writable workspace, so a file the verify command creates (e.g. a default ./data.json) is re-checked here, before review, instead of failing at approval.
+        if (record && await this.scopeRepair(ws, iteration, maxRepairs, attempts, record.command)) continue;
+        return record;
+      }
       const failingTests = Boolean(record && !record.passed);
       const measurement = failingTests ? measureFailure(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
       attempts.push({
@@ -1758,6 +1831,8 @@ class AutonomousRun {
 
   /** Files left out of the current review round's diff; an approval must attest inspecting each (see review-diff.ts). */
   private reviewMustInspect: string[] = [];
+  /** Criteria an earlier round of this session judged unmet on the identical diff; an approval of them needs a justified reversal (see ReversalGuard). */
+  private reviewReversal: ReversalGuard | undefined;
   /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
   private reviewedFingerprint: string | undefined;
 
@@ -1780,7 +1855,7 @@ class AutonomousRun {
         this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
         this.state.pendingDecision = undefined;
       } else {
-        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) +
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined, this.options.sourceScope?.changes) +
           (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
       }
       await this.save();
@@ -1833,6 +1908,7 @@ class AutonomousRun {
         ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}),
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
+        ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
       });
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
@@ -1983,6 +2059,11 @@ class AutonomousRun {
     const diffForReview = partition.text;
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
+    // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
+    const currentDiff = await diffFingerprint(ws);
+    const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
+    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
     const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
@@ -2025,8 +2106,8 @@ class AutonomousRun {
         ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
         : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${legend}${assessment}${browserText}`);
-      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect));
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
+      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
         /*
@@ -2048,10 +2129,11 @@ class AutonomousRun {
       if (missing.ids.length) {
         browser.noteEvidenceRequest(missing.ids);
         await this.emit("browser-evidence-requested", `criteria ${missing.ids.join(", ")} judged met without verified browser evidence; asking the reviewer to exercise them`, "reviewer");
-        const retry = await this.turn(reviewer, evidenceRequest(missing.issues));
+        const retryGuard = this.reversalAfter(verdict);
+        const retry = await this.turn(reviewer, `${evidenceRequest(missing.issues)}${reversalNote(retryGuard)}`);
         let parsed: ReturnType<typeof parseReview> | undefined;
         try {
-          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect) : undefined;
+          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, retryGuard) : undefined;
           // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
           if (parsed?.malformed?.length) parsed = undefined;
         } catch {
@@ -2117,10 +2199,22 @@ class AutonomousRun {
     }
     await this.emit("review-malformed", `${first.malformed.join("; ")}; asking the reviewer once to restate its verdict`, "reviewer");
     const retry = await this.turn(reviewer, malformedReviewRequest(first.malformed));
-    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect);
+    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
     if (!second.malformed?.length) return second;
     await this.emit("review-malformed", `still not a usable verdict: ${second.malformed.join("; ")}; escalating to the operator`, "reviewer");
     return escalate(second, true);
+  }
+
+  /**
+   * FNXC:AutonomousRunReview 2026-12-23-08:11:
+   * Guard for a same-round second answer (findings re-check or browser evidence retry): the criteria the answer before it judged unmet join any same-diff guard, so a revise-to-approve flip inside a round needs explicit evidence too (Claude-2 review of 78e19ad8, run 51277139284 round 3).
+   */
+  private reversalAfter(before: ReviewVerdict): ReversalGuard | undefined {
+    if (before.verdict === "approve") return this.reviewReversal;
+    const unmet = (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => before.criteria.find((c) => c.id === id)?.met !== true);
+    if (!unmet.length) return this.reviewReversal;
+    const prior = this.reviewReversal;
+    return { ...(prior ? { round: prior.round } : {}), criteria: [...new Set([...(prior?.criteria ?? []), ...unmet])].sort((a, b) => a - b), firstAnswer: true };
   }
 
   private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
@@ -2143,9 +2237,10 @@ class AutonomousRun {
     if ((needsRecheck(assessment) && !(verdict.verdict === "approve" && assessment.problems.length === 0)) || unexplained(assessment, verdict)) {
       recheck = true;
       await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding${unexplained(assessment, verdict) ? ", rejection without findings" : ""}; asking the reviewer to re-check`, "reviewer");
-      const retry = await this.turn(reviewer, recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : []));
+      const recheckGuard = this.reversalAfter(verdict);
+      const retry = await this.turn(reviewer, `${recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : [])}${reversalNote(recheckGuard)}`);
       // Re-check ids use their own round label so they never collide with the first answer's ids.
-      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect) : undefined;
+      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect, recheckGuard) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
       if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
         ({ verdict, assessment } = await check(parsed));

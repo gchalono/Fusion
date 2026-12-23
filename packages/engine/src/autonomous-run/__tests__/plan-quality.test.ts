@@ -11,15 +11,13 @@ describe("planner completeness and correction", () => {
     expect(problems).toContain("no parseable plan JSON object");
     expect(problems.join(" ")).toMatch(/step/);
     expect(problems.join(" ")).toMatch(/file/);
-    expect(problems.join(" ")).toMatch(/review obligation/);
+    expect(problems.join(" ")).toMatch(/acceptanceCriteria must contain verifiable entries/);
     expect(planCorrectionPrompt(problems, "Keep API compatible")).toContain("Keep API compatible");
   });
-  it("requests bounded correction instead of consuming an unbounded review prompt", () => {
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: the fixed 24-entry cap and the duplicate refusal left this gate; capacity is derived from the reviewer's verdict (plan-capacity.test.ts) and repeated entries are merged by normalizeObligations.
+  it("leaves entry count and repeats to the capacity gate and the controller's normalization", () => {
     const many = Array.from({ length: 25 }, (_, i) => `criterion ${i}`);
-    expect(planDiagnostics({ ...plan, acceptanceCriteria: [...many, "standard 1", "standard 2"] }, true, 2).join(" ")).toMatch(/24 distinct/);
-  });
-
-  it("rejects duplicate review obligations instead of inflating review counts", () => {
-    expect(planDiagnostics({ ...plan, acceptanceCriteria: ["Validate error", " validate ERROR ", "standard 1", "standard 2"] }, true, 2)).toContain("review obligations must be distinct, not duplicates");
+    expect(planDiagnostics({ ...plan, acceptanceCriteria: [...many, "standard 1", "standard 2"] }, true, 2)).toEqual([]);
+    expect(planDiagnostics({ ...plan, acceptanceCriteria: ["Validate error", " validate ERROR ", "standard 1", "standard 2"] }, true, 2)).toEqual([]);
   });
 });

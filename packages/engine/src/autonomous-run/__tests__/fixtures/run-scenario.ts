@@ -3,7 +3,7 @@
  * Shared launcher for the offline `fn run` end-to-end scenarios in e2e-driver.ts, so a scenario can live in its own test file (and be quarantined alone) without duplicating the child-process harness.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,9 @@ export function scenarioRunner(driverFile = "e2e-driver.ts"): { runScenario: (na
       timeout: timeoutMs,
     });
     if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new Error(`scenario ${name} exceeded its ${timeoutMs} ms budget and was killed (${child.signal})`);
+    // FNXC:AutonomousRun 2026-12-23-06:50: prefer the result file the driver writes synchronously before exit; stdout can be truncated when the process exits mid-flush (run 51268960572).
+    const resultFile = join(scratch, "e2e-result.json");
+    if (child.status === 0 && existsSync(resultFile)) return JSON.parse(readFileSync(resultFile, "utf8"));
     const line = `${child.stdout}`.split("\n").find((l) => l.includes("E2E_RESULT "));
     if (!line) throw new Error(`scenario ${name} produced no result (exit ${child.status}):\n${child.stdout}\n${child.stderr}`);
     return JSON.parse(line.slice(line.indexOf("E2E_RESULT ") + "E2E_RESULT ".length));

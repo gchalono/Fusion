@@ -8,7 +8,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assertScope, checkSourceTree, type SourceScope } from "../source-scope.js";
+import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "../source-scope.js";
+import { scopeRepairPrompt } from "../prompts.js";
+import { detectRepairStagnation } from "../stagnation.js";
 import type { Workspace } from "../workspace.js";
 
 const BASE = { "app.py": "print(1)\n", "value.txt": "1\n", "protected/oracle.txt": "frozen answer 42\n" };
@@ -35,7 +37,7 @@ function repo() {
   };
   const ws = { dir, baseCommit } as Workspace;
   const scope: SourceScope = { task: "t", baseCommit, baseFiles: Object.keys(BASE).sort(), changes: { "value.txt": "M", "notes.txt": "A" } };
-  return { ws, scope, tree };
+  return { ws, scope, tree, git };
 }
 
 describe("production delivery gate (checkSourceTree)", () => {
@@ -66,3 +68,45 @@ describe("production delivery gate (checkSourceTree)", () => {
     expect(() => assertScope({ ...scope, baseFiles: [...scope.baseFiles, "app.py\n"] }, ws, "t")).toThrow("missing or mismatched operator source scope");
   });
 });
+
+/*
+FNXC:AutonomousRunScope 2026-12-23-07:45:
+The post-coder-turn check reports every violation with its kind (M1 live run 51277139284 surfaced only the first, and only at approval); the delivery gate above keeps its exact refusals.
+*/
+describe("post-coder-turn scope check (sourceScopeViolations)", () => {
+  it("reports nothing for an authorized change", async () => {
+    const { ws, scope, tree } = repo();
+    await expect(sourceScopeViolations(ws, scope, tree({ "value.txt": "42\n", "notes.txt": "new notes\n" }))).resolves.toEqual([]);
+  });
+
+  it("reports every offending path with its kind, deletions first", async () => {
+    const { ws, scope, tree, git } = repo();
+    const t = tree({ "notes.txt": BASE["protected/oracle.txt"], "service.js": "x\n", "value.txt": "42\n" });
+    git("read-tree", t);
+    git("rm", "-q", "--cached", "app.py");
+    await expect(sourceScopeViolations(ws, scope, git("write-tree"))).resolves.toEqual([
+      { path: "app.py", kind: "deleted" },
+      { path: "notes.txt", kind: "copy" },
+      { path: "service.js", kind: "unauthorized-path" },
+    ]);
+  });
+
+  it("leaves the delivery gate's first refusal unchanged when several violations exist", async () => {
+    const { ws, scope, tree } = repo();
+    await expect(checkSourceTree(ws, scope, tree({ "service.js": "x\n", "zz.js": "y\n", "value.txt": "42\n" }))).rejects.toThrow("unauthorized change, copy or mode at service.js");
+  });
+
+  it("builds a repair instruction with each offending path, its kind and every permitted path", () => {
+    const prompt = scopeRepairPrompt([{ path: "src/service.js", kind: "unauthorized-path" }], { "src/app.js": "A", "README.md": "M" });
+    expect(prompt).toContain("- src/service.js: unauthorized-path");
+    expect(prompt).toContain("- README.md (M)\n- src/app.js (A)");
+    expect(prompt).toContain("this list will not be extended");
+  });
+
+  it("stalls a scope violation that a repair leaves unchanged, like any other repair loop", () => {
+    const attempt = { diffSha256: "d".repeat(64), outcome: "scope" as const, signature: "s" };
+    expect(detectRepairStagnation([attempt, attempt])).toBeUndefined();
+    expect(detectRepairStagnation([attempt, attempt, attempt])).toMatchObject({ kind: "unchanged_patch", phase: "repair", evidence: expect.arrayContaining(["failing check: scope"]) });
+  });
+});
+

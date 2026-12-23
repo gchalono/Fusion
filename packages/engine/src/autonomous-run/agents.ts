@@ -87,6 +87,34 @@ export interface RoleAgent {
   dispose(): Promise<void>;
 }
 
+/**
+ * FNXC:AutonomousRunProvider 2026-12-23-08:29:
+ * M1-B live run 51284781456 (Claude-2, DealSpec #23): the model sent worker arguments {"command": ..., "timeout": 120000}; the tool is declared additionalProperties:false but not strict, so the provider does not enforce it, and the extra key failed the whole run.
+ * An invalid worker call is now answered with an error tool result naming the contract, nothing in that batch is executed, and the request shape is unchanged. At most MAX_INVALID_WORKER_BATCHES invalid batches are answered per turn; the next one fails the turn as before.
+ */
+export const MAX_INVALID_WORKER_BATCHES = 3;
+
+/** Why worker arguments are unusable, or undefined when they are exactly {"command": "<non-empty string>"}. */
+export function workerCallProblem(argumentsText: string): string | undefined {
+  let args: unknown;
+  try {
+    args = JSON.parse(argumentsText);
+  } catch {
+    return "arguments are not valid JSON";
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "arguments are not a JSON object";
+  const extra = Object.keys(args).filter((key) => key !== "command");
+  if (extra.length) return `unsupported argument(s) ${extra.map((key) => JSON.stringify(key.slice(0, 40))).join(", ")}`;
+  const command = (args as { command?: unknown }).command;
+  if (typeof command !== "string" || !command.trim()) return "\"command\" must be a non-empty string";
+  return undefined;
+}
+
+/** Tool result for an invalid worker call: names the contract so the model can resend it. */
+export function invalidWorkerCallResult(problem: string): string {
+  return `invalid worker call: ${problem}. The worker tool takes exactly {"command": "<shell command>"} and nothing else (no timeout or other keys; the controller limits each command to 120 seconds). Nothing in this batch was executed; send the calls again.`;
+}
+
 export interface AgentEventSink {
   (event: { role: AgentRole; type: "tool" | "text" | "continuation" | "error" | "compaction"; detail: string }): void;
 }
@@ -511,6 +539,7 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
     async dispose() { shutdown.abort(); },
     async prompt(text) {
       let toolCalls = 0;
+      let invalidBatches = 0;
       const deadline = Date.now() + options.turnTimeoutMs;
       const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(options.turnTimeoutMs)]);
       try {
@@ -535,11 +564,19 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
           if (!message.tool_calls) {
             return { text: message.content!, stopReason: "stop", toolCalls, continuations: 0 };
           }
+          const problems = message.tool_calls.map((call) => workerCallProblem(call.function.arguments));
+          if (problems.some(Boolean)) {
+            if (++invalidBatches > MAX_INVALID_WORKER_BATCHES) throw new Error(`invalid worker command: ${problems.find(Boolean)}`);
+            options.onEvent?.({ role, type: "error", detail: `invalid worker call (${invalidBatches}/${MAX_INVALID_WORKER_BATCHES}): ${problems.find(Boolean)}; nothing in the batch was executed` });
+            for (const [i, call] of message.tool_calls.entries()) {
+              history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: problems[i] ? invalidWorkerCallResult(problems[i]!) : "not executed: another call in the same batch was invalid; send it again." }) });
+            }
+            continue;
+          }
           for (const call of message.tool_calls) {
             signal.throwIfAborted();
             if (++toolCalls > options.maxToolCallsPerTurn) throw new Error("tool call limit exceeded");
-            const input = JSON.parse(call.function.arguments) as { command?: unknown };
-            if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 || typeof input.command !== "string" || !input.command.trim()) throw new Error("invalid worker command");
+            const input = JSON.parse(call.function.arguments) as { command: string };
             totals.toolCalls++;
             options.onEvent?.({ role, type: "tool", detail: "worker" });
             const toolStart = Date.now();
