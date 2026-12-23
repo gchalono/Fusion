@@ -424,6 +424,50 @@ export function runDiscoveryCommand(argv: string[], root = defaultRunsRoot()): n
   }
 }
 
+/** Grace period for the final candidate/state checkpoint after SIGINT/SIGTERM before the process exits anyway. */
+export const RUN_CANCEL_CHECKPOINT_TIMEOUT_MS = 15_000;
+
+type SignalSource = Pick<NodeJS.Process, "on" | "off">;
+
+/**
+ * FNXC:AutonomousRunPersistence 2026-12-23-22:55:
+ * Ctrl-C or a cancelled GitHub Actions job (SIGINT, then SIGTERM, then SIGKILL after a grace period) previously killed `fn run` without any final checkpoint, losing up to one snapshot interval of candidate edits and leaving the manifest "in_progress".
+ * The first SIGINT/SIGTERM aborts the run's cancellation signal; the pipeline writes the candidate snapshot and state, then the process exits with 128+signal. A second signal, or a checkpoint exceeding the grace period, exits immediately. The run directory remains resumable.
+ */
+export function installRunCancellation(source: SignalSource, exit: (code: number) => void, log: (message: string) => void, timeoutMs = RUN_CANCEL_CHECKPOINT_TIMEOUT_MS): { options: NonNullable<AutonomousRunOptions["cancellation"]>; dispose(): void } {
+  const controller = new AbortController();
+  const codes: Record<string, number> = { SIGINT: 130, SIGTERM: 143 };
+  let received: string | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let exited = false;
+  const exitOnce = (code: number) => { if (exited) return; exited = true; if (timer) clearTimeout(timer); exit(code); };
+  const handler = (signal: NodeJS.Signals) => {
+    if (received) { exitOnce(codes[signal] ?? 130); return; }
+    received = signal;
+    log(`received ${signal}: preserving the candidate and run state before exiting (send again to exit now)`);
+    timer = setTimeout(() => { log(`candidate checkpoint did not finish within ${timeoutMs} ms; exiting`); exitOnce(codes[signal] ?? 130); }, timeoutMs);
+    timer.unref?.();
+    controller.abort(signal);
+  };
+  source.on("SIGINT", handler);
+  source.on("SIGTERM", handler);
+  return {
+    options: {
+      signal: controller.signal,
+      onCheckpoint: (result) => {
+        if (!received || exited) return;
+        log(result.persisted ? "candidate and run state preserved; resume with fn run --resume" : `candidate checkpoint failed: ${result.error ?? "unknown error"}`);
+        exitOnce(codes[received] ?? 130);
+      },
+    },
+    dispose() {
+      if (timer) clearTimeout(timer);
+      source.off("SIGINT", handler);
+      source.off("SIGTERM", handler);
+    },
+  };
+}
+
 export async function runRunCommand(argv: string[]): Promise<number> {
   if (argv[0] === "list" || argv[0] === "status") return runDiscoveryCommand(argv);
   const parsed = parseRunArgs(argv);
@@ -457,9 +501,11 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     }
   }
   let result: Awaited<ReturnType<typeof runAutonomousTask>>;
+  const cancellation = installRunCancellation(process, (code) => process.exit(code), (message) => console.error(message));
   try {
     result = await runAutonomousTask({
       ...options,
+      cancellation: cancellation.options,
       onEvent: parsed.quiet || parsed.json ? undefined : printEvent,
     });
   } catch (error) {
@@ -469,6 +515,8 @@ export async function runRunCommand(argv: string[]): Promise<number> {
       return 2;
     }
     throw error;
+  } finally {
+    cancellation.dispose();
   }
   const { state } = result;
   if (parsed.json) {
