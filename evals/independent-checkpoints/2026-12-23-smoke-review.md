@@ -54,3 +54,8 @@ Full Linux logs are available. Candidate `9c5592ebb2510e2f0ab1bae602023e31dc963d
 ### Candidate fix checkpoint
 
 Exact pushed fix: `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Static diff review confirms it skips targeted completion when the initial reviewer assessment has no missing criteria and adds a focused one-turn regression test. No workflow run was attached when checked; independent focused validation is pending. The prior candidate remains a confirmed failure pending this fix's validation. Ledger comment #23 `8009091417`.
+
+
+### Fix validation in progress
+
+Run [51439534319](https://github.com/gchalono/Fusion/actions/runs/51439534319) is validating exact commit `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Typecheck/build, unit fault injection, and sandbox setup passed; offline E2E is running. No acceptance verdict yet. Ledger comment #23 `8009144404`.
