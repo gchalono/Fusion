@@ -73,6 +73,12 @@ const SEED = CALC_SEED;
 const TASK = CALC_TASK;
 // Multi-requirement assignment: its inventory is S-001 (the introductory paragraph) and S-002..S-004 (the three bullets).
 const TRACE_TASK = "Calculator changes:\n- Add a subtract(a, b) function to the calculator that returns a - b.\n- Add unit tests for subtract.\n- Document subtract usage in README.md.";
+/*
+FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+Operator directive: the failed planner outputs of M1 live run 51236857612 are a regression fixture. trace-recorded-m1 replays both recorded contents verbatim through the real controller on the exact M1 execution payload (browser review off, as in the authorized M1 command), so the successor's correction and refusal are observed end to end.
+*/
+const M1_PAYLOAD = readFileSync(fileURLToPath(new URL("./ledgerline-execution-task.md", import.meta.url)), "utf8");
+const M1_RECORDED = (JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorded-plans.json", import.meta.url)), "utf8")) as { responses: { content: string }[] }).responses.map((r) => say(r.content));
 const tracedPlan = (verifyCommand: string) => ({ text: plan(verifyCommand).text.replace("\"acceptanceCriteria\":[\"", "\"acceptanceCriteria\":[\"[S-001, S-002, S-003, S-004] ") });
 
 interface Scenario {
@@ -172,6 +178,12 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
+  },
+  "trace-recorded-m1": {
+    seed: SEED, task: M1_PAYLOAD,
+    scripts: { planner: M1_RECORDED, coder: [], reviewer: [] },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, browserReview: false },
   },
   "trace-over-capacity": {
     seed: SEED, task: `Calculator changes:\n${Array.from({ length: 97 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
@@ -849,6 +861,8 @@ const result = {
   coderKeptAssignment: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes(selected.task)),
   roleSequence: seen,
   requestCount: server.requests.length,
+  // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
+  plannerLastPrompts: scenario === "trace-recorded-m1" ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
   pythonEnv: state.pythonEnv ?? null,
   verifyLog: existsSync(join(state.runDir, "verify-1.log")) ? readFileSync(join(state.runDir, "verify-1.log"), "utf8") : "",
