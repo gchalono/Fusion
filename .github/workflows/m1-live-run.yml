@@ -538,7 +538,11 @@ jobs:
           umask 077
           cp -R "$RUNS" "$EV/runs" 2>/dev/null || true
           cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
-          id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2)"
+          # FNXC:M1LiveRun 2026-12-23-03:30: Claude-5 outcome audit. The run is the single non-hidden directory under $RUNS: the engine keeps its behavioral challenge store in $RUNS/.behavior-challenges, which the newest-mtime pick could select.
+          # Outcome, phase, commit and PR come from the run's full state.json: `fn run status --json` prints the RunSummary (run-discovery.ts), which has no `commit`, so a receipt built from it never names the delivered commit.
+          mapfile -t ids < <(find "$RUNS" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort)
+          id=""; [[ "${#ids[@]}" == 1 ]] && id="${ids[0]}"
+          echo "run directories: ${ids[*]:-(none)}"
           [[ -n "$id" ]] && "$PREFIX/bin/fn" run status "$id" --runs-dir "$RUNS" --json > "$EV/run-status.json" 2>&1 || true
           python3 -I - "$EV" "$id" <<'PY'
           import json, os, pathlib, subprocess, sys
@@ -546,7 +550,9 @@ jobs:
           def load(p):
               try: return json.loads(p.read_text())
               except Exception: return None
-          status = load(ev / "run-status.json") or {}
+          state = (load(ev / "runs" / run_id / "state.json") if run_id else None) or {}
+          if state.get("runId") != run_id: state = {}
+          status = state
           ledger = load(ev / "ledger.json")
           pr_url = status.get("prUrl")
           receipt = {
@@ -574,8 +580,16 @@ jobs:
           if [[ "$url" =~ ^https://github\.com/gchalono/test-app/pull/([0-9]+)$ ]]; then
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \
               "https://api.github.com/repos/$TEST_APP/pulls/${BASH_REMATCH[1]}" \
-              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"]},sort_keys=True))' \
+              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"],"createdAt":d["created_at"]},sort_keys=True))' \
               | tee "$EV/pull-request.json"
+          fi
+          # GitHub's view of the delivered commit: its tree must be the approved, behaviorally verified tree and its only parent the run's base (m1-verdict.py delivered()).
+          commit="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("deliveredCommit") or "")' "$EV/m1-receipt.json")"
+          if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$TEST_APP/git/commits/$commit" \
+              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"sha":d["sha"],"tree":d["tree"]["sha"],"parents":[p["sha"] for p in d["parents"]]},sort_keys=True))' \
+              | tee "$EV/delivered-commit.json"
           fi
       - name: Refuse to publish evidence containing a credential
         if: always()

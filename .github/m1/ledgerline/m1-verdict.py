@@ -8,6 +8,9 @@ Operator directive: a successful workflow requires affirmative evidence of succe
     Success only when fn exited 0, the receipt says outcome=success at phase=done with a delivered commit and a gchalono/test-app pull request,
     GitHub reports that pull request as an open draft whose head is exactly the delivered commit from the test-app repository into main,
     the fn run record agrees, and the ledger shows committed spend within the ceiling, nothing pending and no overrun.
+    It also requires (Claude-5 outcome audit): model calls and a non-empty exchange recording for this run, spend > 0 that the run state and a single-run ledger agree on,
+    a non-empty change inside the source scope with an approved tree carrying the controller's behavioral evidence for every operator check,
+    GitHub's delivered commit at exactly that tree on the run's base and branch, and a passing behavioral-acceptance.json bound to that commit and tree.
     Env: TEST_APP, MAX_COST_USD.
 
   preflight EXIT_CODE RUN_JSON LEDGER RECORDING RUNS_DIR
@@ -81,7 +84,88 @@ def live(ev_dir, env):
     need(isinstance(committed, (int, float)) and 0 <= committed <= ceiling, f"ledger committed spend {committed} is outside [0, {ceiling}]")
     need(pending == 0, f"ledger pending spend is {pending}")
     need(not entry.get("overrunUsd"), f"ledger records an overrun of {entry.get('overrunUsd')}")
-    return f"success: run {run_id} delivered {commit[:12]} as draft {url}; committed ${committed:.6f} of ${ceiling:g}"
+    calls = executed(ev, last, receipt.get("ledger"), run_id, committed)
+    tree = completed(ev, last)
+    delivered(ev, last, pr, commit, tree)
+    probes = accepted(ev, commit, tree)
+    return (f"success: run {run_id} executed {calls} model call(s), delivered {commit[:12]} (tree {tree[:12]}) as draft {url}, "
+            f"behavioral acceptance passed {probes} probe(s); committed ${committed:.6f} of ${ceiling:g}")
+
+
+# FNXC:M1LiveRun 2026-12-23-03:30:
+# Claude-5 outcome audit (operator directive: success requires affirmative evidence of execution, a completed candidate, candidate-bound behavioral verification and verified delivery, with consistent receipts).
+# The checks above accept a run whose state says success without proving any of those: zero model calls at $0, an empty recording, an empty or out-of-scope change,
+# a delivered commit whose tree is not the approved and behaviorally verified tree, and no behavioral acceptance at all. Each helper below closes one of those paths, from the full RunState (`fn run --json`), never from the `fn run status` summary.
+def executed(ev, state, ledger, run_id, committed):
+    usage = state.get("usage")
+    need(isinstance(usage, dict) and usage, "run state has no usage record: no evidence the assignment executed")
+    calls = sum(u.get("modelCalls", 0) for u in usage.values() if isinstance(u, dict) and isinstance(u.get("modelCalls", 0), int))
+    need(calls >= 1, f"run state records {calls} model calls: no evidence the assignment executed")
+    rec = load(ev / "exchanges.json", "exchange recording")
+    need(isinstance(rec, dict) and rec.get("schema") == "fusion-recorded-chat-v1" and rec.get("runId") == run_id,
+         f"exchange recording is not this run's (schema={rec.get('schema') if isinstance(rec, dict) else None} runId={rec.get('runId') if isinstance(rec, dict) else None})")
+    exchanges = rec.get("exchanges")
+    need(isinstance(exchanges, list) and exchanges, "exchange recording holds no exchanges: no evidence a model request was answered")
+    runs = ledger.get("runs") if isinstance(ledger, dict) else None
+    need(isinstance(runs, dict) and set(runs) == {run_id}, f"ledger runs are {sorted(runs) if isinstance(runs, dict) else runs}, expected only {run_id}")
+    need(committed > 0, "ledger records $0 committed: no billed model request")
+    budget = state.get("budget")
+    need(isinstance(budget, dict) and isinstance(budget.get("committedUsd"), (int, float)) and abs(budget["committedUsd"] - committed) <= 1e-6,
+         f"run state committed spend {budget.get('committedUsd') if isinstance(budget, dict) else None} disagrees with the ledger's {committed}")
+    need(budget.get("pendingUsd") == 0, f"run state pending spend is {budget.get('pendingUsd')}")
+    return calls
+
+
+def completed(ev, state):
+    scope = load(ev / "effective-source-scope.json", "effective source scope")
+    allowed = scope.get("changes") if isinstance(scope, dict) else None
+    need(isinstance(allowed, dict) and allowed, "effective source scope has no permitted changes")
+    files = state.get("filesChanged")
+    need(isinstance(files, list) and files, "run state records no changed files: the candidate is unchanged")
+    outside = sorted(f for f in files if f not in allowed)
+    need(not outside, f"changed files outside the source scope: {outside}")
+    approval = state.get("approval")
+    tree = approval.get("tree") if isinstance(approval, dict) else None
+    need(isinstance(tree, str) and SHA.fullmatch(tree), "run state has no approved tree: the candidate was not approved")
+    evidence = state.get("behaviorEvidence")
+    need(isinstance(evidence, dict) and evidence.get("tree") == tree,
+         f"controller behavioral evidence is not bound to the approved tree ({evidence.get('tree') if isinstance(evidence, dict) else None} != {tree})")
+    need(evidence.get("policyDigest") and evidence.get("policyDigest") == state.get("scopeDigest"), "controller behavioral evidence is not bound to this source scope")
+    checks = scope.get("checks")
+    need(isinstance(checks, list) and checks, "effective source scope has no behavioral checks")
+    observed = {o.get("criterion") for o in evidence.get("observations") or [] if isinstance(o, dict)}
+    missing = [c.get("criterion") for c in checks if not isinstance(c, dict) or c.get("criterion") not in observed]
+    need(not missing, f"controller behavioral evidence has no observation for: {missing}")
+    return tree
+
+
+def delivered(ev, state, pr, commit, tree):
+    obj = load(ev / "delivered-commit.json", "delivered-commit.json (GitHub's view of the delivered commit)")
+    need(isinstance(obj, dict) and obj.get("sha") == commit, f"delivered commit record is for {obj.get('sha') if isinstance(obj, dict) else None}, not {commit}")
+    need(obj.get("tree") == tree, f"delivered commit tree {obj.get('tree')} is not the approved, behaviorally verified tree {tree}")
+    ws = state.get("workspace")
+    base = ws.get("baseCommit") if isinstance(ws, dict) else None
+    need(isinstance(base, str) and SHA.fullmatch(base) and obj.get("parents") == [base],
+         f"delivered commit parents {obj.get('parents')} are not exactly the run's base {base}")
+    branch = ws.get("branch")
+    need(isinstance(branch, str) and branch and pr.get("headRef") == branch, f"pull request head branch {pr.get('headRef')} is not the run's branch {branch}")
+
+
+ACCEPTANCE_SCHEMA = "fusion-m1-behavioral-acceptance-v1"
+
+
+def accepted(ev, commit, tree):
+    # Written by the workflow's credential-free behavioral acceptance step against the delivered PR head; the engine's own evidence above is not a substitute.
+    acc = load(ev / "behavioral-acceptance.json", "behavioral-acceptance.json (candidate-bound behavioral verification of the delivered commit)")
+    need(isinstance(acc, dict) and acc.get("schema") == ACCEPTANCE_SCHEMA, f"behavioral acceptance schema is {acc.get('schema') if isinstance(acc, dict) else None}")
+    need(acc.get("commit") == commit and acc.get("tree") == tree,
+         f"behavioral acceptance verified {acc.get('commit')} (tree {acc.get('tree')}), not the delivered {commit} (tree {tree})")
+    probes = acc.get("probes")
+    need(isinstance(probes, list) and probes, "behavioral acceptance ran no probes")
+    bad = [(p.get("id"), p.get("verdict")) if isinstance(p, dict) else (None, p) for p in probes if not (isinstance(p, dict) and p.get("verdict") == "pass")]
+    need(not bad, f"behavioral acceptance probes did not all pass: {bad}")
+    need(acc.get("verdict") == "pass", f"behavioral acceptance verdict is {acc.get('verdict')}")
+    return len(probes)
 
 
 def preflight(rc, run_json, ledger_path, recording_path, runs_dir):
