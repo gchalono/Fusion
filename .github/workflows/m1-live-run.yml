@@ -264,7 +264,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          sparse-checkout: .github/m1
+          # The workflow file is included so the wiring regression tests check the configuration under test.
+          sparse-checkout: |
+            /.github/m1/
+            /.github/workflows/m1-live-run.yml
+          sparse-checkout-cone-mode: false
           path: m1-inputs
       - name: Evidence, install and run directories (same layout as m1-run)
         run: |
@@ -313,14 +317,6 @@ jobs:
           tail -n 40 "$EV/run-1.stderr"
           cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
           python3 -I "$d/m1-verdict.py" preflight "$rc" "$EV/run-1.json" "$LEDGER" "$EV/exchanges.json" "$RUNS"
-      - name: Upload preflight evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: m1-preflight-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/m1-evidence/
-          retention-days: 90
-          if-no-files-found: warn
       # FNXC:M1BehaviorChecks 2026-12-23-01:24: the operator probes are first exercised at approval (after paid work); prove here, credential-free, that each runs in the real sandbox as observeBehavior launches it.
       - name: Operator behavioral probes in the real sandbox (empty base and SPEC-following fixture)
         run: |
@@ -329,6 +325,32 @@ jobs:
           c="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/checks"; fx="$RUNNER_TEMP/probe-fixture"; mkdir -p "$fx"
           cp "$c/discrimination/fixture-server.js" "$fx/server.js"; cp "$c/discrimination/fixture-package.json" "$fx/package.json"
           pnpm --filter @fusion/engine exec tsx "$c/sandbox-probe-check.mts" "$c/../source-scope.json" "$fx" "$RUNNER_TEMP/probe-scratch"
+      # FNXC:M1LiveRun 2026-12-23-02:38: the post-delivery acceptance gate (m1-acceptance job) is itself proven here before any approval, on the same scripts and sandbox:
+      # the SPEC-following fixture must pass, the empty base (fetched anonymously by SHA, the same path the acceptance job uses for the delivered head) must fail, and a defect caught only by generated inputs must fail.
+      - name: Behavioral acceptance gate controls (credential-free)
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          c="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/checks"; r="$RUNNER_TEMP/m1-evidence/acceptance-controls"; mkdir -p "$r"
+          bash "$c/fetch-commit.sh" "$TEST_APP" "$TEST_APP_BASE" "$RUNNER_TEMP/ctl/empty-base" || exit 1
+          for m in spec-fixture table-404; do
+            mkdir -p "$RUNNER_TEMP/ctl/$m"; cp "$c/discrimination/fixture-server.js" "$RUNNER_TEMP/ctl/$m/server.js"; cp "$c/discrimination/fixture-package.json" "$RUNNER_TEMP/ctl/$m/package.json"
+          done
+          echo table-404 > "$RUNNER_TEMP/ctl/table-404/mode.txt"
+          for m in spec-fixture empty-base table-404; do
+            rc=0
+            pnpm --filter @fusion/engine exec tsx "$c/acceptance.mts" "$c/../source-scope.json" "$RUNNER_TEMP/ctl/$m" "$TEST_APP_BASE" "$RUNNER_TEMP/ctl-scratch/$m" "$r/$m.json" > "$r/$m.log" 2>&1 || rc=$?
+            echo "$rc" > "$r/$m.exit"; echo "control $m: exit $rc"; tail -n 3 "$r/$m.log"
+          done
+          python3 -I "$c/../m1-verdict.py" controls "$r"
+      - name: Upload preflight evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-preflight-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-evidence/
+          retention-days: 90
+          if-no-files-found: warn
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
@@ -628,3 +650,97 @@ jobs:
           # FNXC:M1LiveRun 2026-12-23-01:56: operator directive: preserve all evidence for subsequent independent verification; keep the maximum artifact retention.
           retention-days: 90
           if-no-files-found: error
+
+  # FNXC:M1LiveRun 2026-12-23-02:38:
+  # Operator directive: a successful workflow requires affirmative execution, behavioral acceptance and delivery evidence; GitHub workflow completion alone is not proof.
+  # After m1-run, this job (no secrets, no protected environment) re-confirms delivery from the uploaded evidence, fetches the delivered PR head anonymously by SHA,
+  # and runs the operator's three SPEC-derived probes on it in the candidate's real sandbox: fixed cases plus fresh generated inputs drawn now, judged against the trusted references.
+  # Any failure fails the workflow. Supervised operator-check evidence only; Merlin's independent acceptance runs separately and is never fetched here.
+  m1-acceptance:
+    name: M1 behavioral acceptance of the delivered PR head (no secrets)
+    needs: [preflight, build, m1-run]
+    if: ${{ always() && needs.preflight.outputs.mode == 'live' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.candidate_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: true
+      - name: Exact source identity
+        env:
+          IN_SHA: ${{ needs.preflight.outputs.candidate_sha }}
+          IN_TREE: ${{ needs.preflight.outputs.candidate_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$IN_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$IN_TREE"
+          git lfs install --local
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build candidate (as in the build job; no pack)
+        run: |
+          set -euo pipefail
+          pnpm build
+          test -z "$(git status --porcelain)"
+      - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Checkout spec and source scope (PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/m1
+          path: m1-inputs
+      - name: Download M1 live evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-live-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-evidence
+      - name: Re-confirm delivery from the evidence
+        id: head
+        env:
+          IN_SCOPE: ${{ needs.preflight.outputs.source_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"
+          echo "$IN_SCOPE  $d/source-scope.json" | sha256sum -c -
+          python3 -I "$d/m1-verdict.py" live "$RUNNER_TEMP/m1-evidence"
+          head="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head"])' "$RUNNER_TEMP/m1-evidence/pull-request.json")"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Behavioral acceptance of the delivered head (real sandbox, fresh generated inputs)
+        env:
+          HEAD_SHA: ${{ steps.head.outputs.head }}
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; out="$RUNNER_TEMP/m1-acceptance"; mkdir -p "$out"
+          bash "$d/checks/fetch-commit.sh" "$TEST_APP" "$HEAD_SHA" "$RUNNER_TEMP/delivered" || exit 1
+          set +e
+          pnpm --filter @fusion/engine exec tsx "$d/checks/acceptance.mts" "$d/source-scope.json" "$RUNNER_TEMP/delivered" "$HEAD_SHA" "$RUNNER_TEMP/acc-scratch" "$out/acceptance.json" 2>&1 | tee "$out/acceptance.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > "$out/acceptance.exit"
+          [[ "$rc" == 0 ]] || { echo "::error::behavioral acceptance failed (exit $rc)"; exit 1; }
+          python3 -I "$d/m1-verdict.py" acceptance "$out/acceptance.json" "$HEAD_SHA" "$d/source-scope.json"
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-acceptance-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-acceptance/
+          retention-days: 90
+          if-no-files-found: warn

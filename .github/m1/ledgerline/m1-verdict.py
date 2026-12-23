@@ -7,8 +7,16 @@ Operator directive: a successful workflow requires affirmative evidence of succe
   live EVIDENCE_DIR
     Success only when fn exited 0, the receipt says outcome=success at phase=done with a delivered commit and a gchalono/test-app pull request,
     GitHub reports that pull request as an open draft whose head is exactly the delivered commit from the test-app repository into main,
-    the fn run record agrees, and the ledger shows committed spend within the ceiling, nothing pending and no overrun.
+    the fn run record agrees, the run's own behavioral evidence covers every operator criterion with every observation matching,
+    and the ledger shows committed spend within the ceiling, nothing pending and no overrun.
     Env: TEST_APP, MAX_COST_USD.
+
+  acceptance ACCEPTANCE_JSON DELIVERED_COMMIT SOURCE_SCOPE
+    The post-delivery credential-free behavioral acceptance (checks/acceptance.mts, real sandbox, fresh generated inputs) must have passed on exactly the delivered commit,
+    with every operator criterion observed on its fixed cases and its full generated-input count, and no failed observation.
+
+  controls RESULTS_DIR
+    Build-job controls for the acceptance gate itself: the SPEC-following fixture must pass, and the empty base and a defect caught only by generated inputs must fail.
 
   preflight EXIT_CODE RUN_JSON LEDGER RECORDING RUNS_DIR
     The credential-free run of the exact live command (dummy key, sub-request ceiling) must pass every startup prerequisite and stop at the first reservation:
@@ -69,6 +77,7 @@ def live(ev_dir, env):
     last = load(run_files[-1], run_files[-1].name)
     need(last.get("runId") == run_id and last.get("outcome") == "success" and last.get("commit") == commit,
          f"{run_files[-1].name} disagrees with the receipt (runId={last.get('runId')} outcome={last.get('outcome')} commit={last.get('commit')})")
+    behavioral_evidence(last, load(ev / "source-scope.json", "source scope"))
     pr = load(ev / "pull-request.json", "pull-request.json (GitHub's view of the delivered pull request)")
     need(pr.get("url") == url, f"pull request URL {pr.get('url')} is not the receipt's {url}")
     need(pr.get("draft") is True, "pull request is not a draft")
@@ -82,6 +91,61 @@ def live(ev_dir, env):
     need(pending == 0, f"ledger pending spend is {pending}")
     need(not entry.get("overrunUsd"), f"ledger records an overrun of {entry.get('overrunUsd')}")
     return f"success: run {run_id} delivered {commit[:12]} as draft {url}; committed ${committed:.6f} of ${ceiling:g}"
+
+
+def criteria_of(scope):
+    checks = scope.get("checks") if isinstance(scope, dict) else None
+    need(isinstance(checks, list) and checks, "source scope has no operator behavioral checks")
+    return checks
+
+
+def behavioral_evidence(run, scope):
+    ev = run.get("behaviorEvidence")
+    need(isinstance(ev, dict), "run record has no behavioral evidence")
+    obs = ev.get("observations")
+    need(isinstance(obs, list) and obs, "behavioral evidence has no observations")
+    bad = [o for o in obs if not isinstance(o, dict) or o.get("actual") != o.get("expected")]
+    need(not bad, f"{len(bad)} behavioral observation(s) did not match")
+    # observeBehavior records one observation per fixed case (procedure = entry) and one per generated or replayed input (procedure = "property:" + entry); actual/expected are digests.
+    for c in criteria_of(scope):
+        mine = [o for o in obs if o.get("criterion") == c.get("criterion")]
+        cases = sum(1 for o in mine if not str(o.get("procedure", "")).startswith("property:"))
+        generated = len(mine) - cases
+        label = str(c.get("criterion"))[:60]
+        need(cases == len(c.get("cases") or []), f"behavioral evidence has {cases} fixed-case observation(s) for {label!r}, expected {len(c.get('cases') or [])}")
+        need(generated >= (c.get("property") or {}).get("count", 1), f"behavioral evidence has {generated} generated observation(s) for {label!r}")
+
+
+def acceptance(path, commit, scope_path):
+    acc = load(path, "behavioral acceptance record")
+    need(acc.get("schema") == "fusion-m1-behavioral-acceptance-v1", "unexpected acceptance record schema")
+    need(SHA.fullmatch(commit or "") and acc.get("commit") == commit, f"acceptance ran on {acc.get('commit')}, not the delivered commit {commit}")
+    obs = acc.get("observations")
+    need(isinstance(obs, list) and obs and all(isinstance(o, dict) and o.get("ok") is True and o.get("actual") == o.get("expected") for o in obs),
+         "acceptance has failed, missing or inconsistent observations")
+    for k, c in enumerate(criteria_of(load(scope_path, "source scope")), 1):
+        mine = [o for o in obs if o.get("check") == k and o.get("criterion") == c.get("criterion")]
+        cases = sum(1 for o in mine if o.get("kind") == "case")
+        generated = sum(1 for o in mine if o.get("kind") == "generated")
+        need(cases == len(c.get("cases") or []), f"check {k}: {cases} fixed-case observation(s), expected {len(c.get('cases') or [])}")
+        need(generated == (c.get("property") or {}).get("count"), f"check {k}: {generated} generated observation(s), expected {(c.get('property') or {}).get('count')}")
+    need(acc.get("passed") is True, "acceptance record does not report a pass")
+    return f"acceptance: {len(obs)} sandboxed observations passed on {commit[:12]} (supervised operator checks, not independent acceptance)"
+
+
+def controls(results_dir):
+    d = pathlib.Path(results_dir)
+    expect = {"spec-fixture": 0, "empty-base": 1, "table-404": 1}
+    for name, want in expect.items():
+        f = d / f"{name}.exit"
+        need(f.is_file(), f"control {name} did not run")
+        rc = int(f.read_text().strip() or "-1")
+        need(rc == want, f"control {name} exited {rc}, expected {want}")
+        acc = load(d / f"{name}.json", f"control {name} record")
+        need(acc.get("passed") is (want == 0), f"control {name} record passed={acc.get('passed')}")
+    gen_fail = [o for o in load(d / "table-404.json", "control table-404 record").get("observations", []) if not o.get("ok")]
+    need(gen_fail and all(o.get("kind") == "generated" for o in gen_fail), "table-404 control was not caught by generated inputs only")
+    return "controls: SPEC-following fixture passes; empty base and generated-input-only defect fail"
 
 
 def preflight(rc, run_json, ledger_path, recording_path, runs_dir):
@@ -118,8 +182,12 @@ def main(argv, env):
             msg = live(argv[1], env)
         elif argv[:1] == ["preflight"] and len(argv) == 6:
             msg = preflight(*argv[1:])
+        elif argv[:1] == ["acceptance"] and len(argv) == 4:
+            msg = acceptance(*argv[1:])
+        elif argv[:1] == ["controls"] and len(argv) == 2:
+            msg = controls(argv[1])
         else:
-            print("usage: m1-verdict.py live EV_DIR | preflight EXIT_CODE RUN_JSON LEDGER RECORDING RUNS_DIR", file=sys.stderr)
+            print("usage: m1-verdict.py live EV_DIR | preflight EXIT_CODE RUN_JSON LEDGER RECORDING RUNS_DIR | acceptance ACCEPTANCE_JSON COMMIT SCOPE | controls DIR", file=sys.stderr)
             return 2
     except Refused as e:
         print(f"::error::M1 {argv[0]} verdict: FAILED: {e}")

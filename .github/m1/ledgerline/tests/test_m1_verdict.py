@@ -18,6 +18,24 @@ ENV = {"TEST_APP": "gchalono/test-app", "MAX_COST_USD": "4"}
 RUN = "20261223-030000-ledgerline-milestone-1-a-0001"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 URL = "https://github.com/gchalono/test-app/pull/7"
+SCOPE = json.loads((LEDGERLINE / "source-scope.json").read_text())
+
+
+def engine_evidence(scope=SCOPE):
+    """Observations shaped as observeBehavior records them: one per fixed case, one per generated input (procedure "property:<entry>"), digests only."""
+    obs = []
+    for c in scope["checks"]:
+        obs += [{"criterion": c["criterion"], "procedure": c["entry"], "input": "i", "base": "b", "actual": "d", "expected": "d"} for _ in c["cases"]]
+        obs += [{"criterion": c["criterion"], "procedure": "property:" + c["entry"], "input": "i", "base": "", "actual": "d", "expected": "d"} for _ in range(c["property"]["count"])]
+    return {"tree": "t" * 40, "baseCommit": "b" * 40, "policyDigest": "p", "challenge": {"secretDigest": "s", "replayed": 0}, "observations": obs}
+
+
+def acceptance_record(commit=COMMIT, scope=SCOPE):
+    obs = []
+    for k, c in enumerate(scope["checks"], 1):
+        obs += [{"check": k, "criterion": c["criterion"], "kind": "case", "argv": t["argv"], "expected": t["expected"], "actual": t["expected"], "exitCode": 0, "timedOut": False, "ok": True} for t in c["cases"]]
+        obs += [{"check": k, "criterion": c["criterion"], "kind": "generated", "argv": [str(i)], "expected": "x", "actual": "x", "exitCode": 0, "timedOut": False, "ok": True} for i in range(c["property"]["count"])]
+    return {"schema": "fusion-m1-behavioral-acceptance-v1", "commit": commit, "passed": True, "observations": obs}
 
 
 def write(path, obj):
@@ -31,7 +49,7 @@ class LiveVerdict(unittest.TestCase):
         self.ev = pathlib.Path(self.tmp.name) / "ev"
         self.receipt = {"fnExitCode": "0", "outcome": "success", "phase": "done", "runId": RUN, "deliveredCommit": COMMIT,
                         "pullRequestUrl": URL, "ledger": {"runs": {RUN: {"committedUsd": 1.25, "pendingUsd": 0}}}}
-        self.run = {"runId": RUN, "outcome": "success", "phase": "done", "commit": COMMIT, "prUrl": URL}
+        self.run = {"runId": RUN, "outcome": "success", "phase": "done", "commit": COMMIT, "prUrl": URL, "behaviorEvidence": engine_evidence()}
         self.pr = {"url": URL, "draft": True, "state": "open", "head": COMMIT, "headRef": "fusion/x", "headRepo": "gchalono/test-app", "base": "main", "baseSha": "a" * 40}
         self.rc = "0"
 
@@ -43,6 +61,7 @@ class LiveVerdict(unittest.TestCase):
         if "receipt" not in skip: write(self.ev / "m1-receipt.json", self.receipt)
         if "run" not in skip: write(self.ev / "run-1.json", self.run)
         if "pr" not in skip: write(self.ev / "pull-request.json", self.pr)
+        if "scope" not in skip: write(self.ev / "source-scope.json", SCOPE)
 
     def verdict(self, skip=()):
         self.materialize(skip)
@@ -139,6 +158,21 @@ class LiveVerdict(unittest.TestCase):
         self.receipt["ledger"] = None
         self.refused("no runs table")
 
+    def test_missing_or_failed_engine_behavioral_evidence_fails(self):
+        del self.run["behaviorEvidence"]
+        self.refused("no behavioral evidence")
+        self.tearDown(); self.setUp()
+        self.run["behaviorEvidence"]["observations"][0]["actual"] = "other"
+        self.refused("did not match")
+        self.tearDown(); self.setUp()
+        self.run["behaviorEvidence"]["observations"] = [o for o in self.run["behaviorEvidence"]["observations"] if o["criterion"] != SCOPE["checks"][2]["criterion"]]
+        self.refused("fixed-case observation(s)")
+        self.tearDown(); self.setUp()
+        self.run["behaviorEvidence"]["observations"] = [o for o in self.run["behaviorEvidence"]["observations"] if not o["procedure"].startswith("property:")]
+        self.refused("generated observation(s)")
+        self.tearDown(); self.setUp()
+        self.refused("source scope missing", skip=("scope",))
+
     def test_cli_exit_status(self):
         self.materialize()
         script = str(LEDGERLINE / "m1-verdict.py")
@@ -148,6 +182,57 @@ class LiveVerdict(unittest.TestCase):
         bad = subprocess.run([sys.executable, "-I", script, "live", str(self.ev)], env={**os.environ, **ENV}, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("::error::", bad.stdout)
+
+
+class AcceptanceVerdict(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        write(self.dir / "scope.json", SCOPE)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def judge(self, record, commit=COMMIT):
+        write(self.dir / "acc.json", record)
+        try:
+            return verdict.acceptance(str(self.dir / "acc.json"), commit, str(self.dir / "scope.json"))
+        except verdict.Refused as e:
+            return "REFUSED: " + str(e)
+
+    def test_passing_acceptance_on_the_delivered_commit(self):
+        self.assertTrue(self.judge(acceptance_record()).startswith("acceptance: "))
+
+    def test_failed_acceptance_fails(self):
+        r = acceptance_record(); r["observations"][-1].update(ok=False, actual="y"); r["passed"] = False
+        self.assertIn("failed, missing or inconsistent", self.judge(r))
+
+    def test_acceptance_on_another_commit_fails(self):
+        self.assertIn("not the delivered commit", self.judge(acceptance_record(commit="f" * 40)))
+
+    def test_missing_generated_or_case_observations_fail(self):
+        r = acceptance_record(); r["observations"] = [o for o in r["observations"] if o["kind"] != "generated"]
+        self.assertIn("generated observation(s)", self.judge(r))
+        r = acceptance_record(); r["observations"] = [o for o in r["observations"] if o["check"] != 1]
+        self.assertIn("fixed-case observation(s)", self.judge(r))
+
+    def test_missing_record_or_pass_flag_fails(self):
+        r = acceptance_record(); r["passed"] = None
+        self.assertIn("does not report a pass", self.judge(r))
+        self.assertEqual(verdict.main(["acceptance", str(self.dir / "absent.json"), COMMIT, str(self.dir / "scope.json")], ENV), 1)
+
+    def test_controls(self):
+        good = acceptance_record()
+        bad_gen = acceptance_record(); bad_gen["passed"] = False
+        bad_gen["observations"][len(SCOPE["checks"][0]["cases"]) + SCOPE["checks"][0]["property"]["count"] + 3].update(kind="generated", ok=False)
+        bad_case = acceptance_record(); bad_case["passed"] = False; bad_case["observations"][0].update(ok=False)
+        for name, rc, rec in (("spec-fixture", 0, good), ("empty-base", 1, bad_case), ("table-404", 1, bad_gen)):
+            write(self.dir / "c" / f"{name}.exit", f"{rc}\n"); write(self.dir / "c" / f"{name}.json", rec)
+        self.assertTrue(verdict.controls(str(self.dir / "c")).startswith("controls: "))
+        write(self.dir / "c" / "empty-base.exit", "0\n")
+        with self.assertRaises(verdict.Refused): verdict.controls(str(self.dir / "c"))
+        write(self.dir / "c" / "empty-base.exit", "1\n"); write(self.dir / "c" / "table-404.json", bad_case)
+        with self.assertRaises(verdict.Refused): verdict.controls(str(self.dir / "c"))
 
 
 class PreflightVerdict(unittest.TestCase):
@@ -314,6 +399,26 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("m1-verdict.py\" preflight", pre)
         self.assertNotIn("secrets.", pre)
         self.assertNotIn("secrets.", self.jobs["build"])
+
+    def test_acceptance_job_gates_the_workflow(self):
+        job = self.jobs["m1-acceptance"]
+        self.assertIn("needs: [preflight, build, m1-run]", job)
+        self.assertIn("always()", job)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("environment:", job)
+        self.assertNotIn("continue-on-error", job)
+        acc = self.step("m1-acceptance", "Behavioral acceptance of the delivered head")
+        for needle in ("fetch-commit.sh", "acceptance.mts", "m1-verdict.py\" acceptance", "exit 1"):
+            self.assertIn(needle, acc)
+        self.assertIn("m1-verdict.py\" live", self.step("m1-acceptance", "Re-confirm delivery"))
+        order = [self.index("m1-acceptance", t) for t in ("Download M1 live evidence", "Re-confirm delivery", "Behavioral acceptance of the delivered head", "Upload acceptance evidence")]
+        self.assertEqual(order, sorted(order))
+
+    def test_acceptance_gate_controls_run_before_approval(self):
+        ctl = self.step("build", "Behavioral acceptance gate controls")
+        for needle in ("fetch-commit.sh", "acceptance.mts", "m1-verdict.py\" controls", "table-404", "empty-base", "spec-fixture"):
+            self.assertIn(needle, ctl)
+        self.assertLess(self.index("build", "Behavioral acceptance gate controls"), self.index("build", "Upload preflight evidence"))
 
     def test_same_runner_layout(self):
         line = '{ echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; echo "LEDGER=$RUNNER_TEMP/m1-ledger/ledger.json"; } >> "$GITHUB_ENV"'
