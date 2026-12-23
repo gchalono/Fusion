@@ -11,6 +11,28 @@ import { authorizedModelIdentity } from "./model-authorization.js";
 import type { ExchangeRecorder } from "./exchange-recorder.js";
 
 const endpoint = "https://api.openai.com/v1/chat/completions";
+
+/**
+ * FNXC:AutonomousRunProviderRecovery 2026-12-23-09:47:
+ * Structured transport failure so recovery (provider-retry.ts) decides on facts, not wording.
+ * The message text is exactly what this transport threw before ("<status>: <body>", the fetch error, "incomplete provider response"), so classification, run state and recorded failures are unchanged.
+ * `network`: fetch rejected without our abort. `http`: non-2xx with status and any Retry-After. `truncated`: finish_reason length.
+ */
+export class ProviderTransportError extends Error {
+  constructor(message: string, readonly kind: "network" | "http" | "truncated", readonly status?: number, readonly retryAfterMs?: number) {
+    super(message);
+    this.name = "ProviderTransportError";
+  }
+}
+
+/** Retry-After as delta-seconds or an HTTP date, in ms; undefined when absent or unparseable. */
+function retryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : undefined;
+}
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 export type Message = { role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_call_id?: string; tool_calls?: ToolCall[] };
 interface Completion {
@@ -101,12 +123,13 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
           });
         } catch (error) {
           recorder?.failure(body, null);
-          throw error;
+          if (signal.aborted || !(error instanceof Error)) throw error;
+          throw new ProviderTransportError(error.message, "network");
         }
         const text = await response.text();
         if (!response.ok) {
           recorder?.failure(body, response.status, text);
-          throw new Error(String(response.status) + ": " + text.slice(0, 2000));
+          throw new ProviderTransportError(String(response.status) + ": " + text.slice(0, 2000), "http", response.status, retryAfter(response.headers.get("retry-after")));
         }
         try {
           data = JSON.parse(text) as Completion;
@@ -130,6 +153,7 @@ export function controllerTransport(model: ModelRef, guard: BudgetGuard, record:
         signal.throwIfAborted();
         return { role: "assistant", content: null, tool_calls: message.tool_calls };
       }
+      if (choice?.finish_reason === "length") throw new ProviderTransportError("incomplete provider response", "truncated");
       if (choice?.finish_reason !== "stop" || message.tool_calls?.length || typeof message.content !== "string" || !message.content.trim()) {
         throw new Error("incomplete provider response");
       }

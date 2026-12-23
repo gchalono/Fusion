@@ -7,6 +7,8 @@ export interface UsageCounters {
   toolCalls: number;
   /** Actual runtime tool execution durations; excludes provider latency. */
   toolExecutionMs?: number;
+  /** Extra provider requests sent by in-turn recovery (provider-retry.ts). */
+  providerRetries?: number;
   inputTokens: number;
   cachedInputTokens: number;
   cacheWriteTokens?: number;
@@ -81,6 +83,7 @@ export function executionMetrics(state: MetricsState) {
     ...Object.fromEntries(keys.map((key) => [key, state.usage[r]?.[key] ?? 0])),
     ...(state.usage[r]?.runtimeReportedCostUsd !== undefined ? { runtimeReportedCostUsd: state.usage[r].runtimeReportedCostUsd } : {}),
     ...(state.usage[r]?.toolExecutionMs !== undefined ? { toolExecutionMs: state.usage[r].toolExecutionMs } : {}),
+    ...(state.usage[r]?.providerRetries !== undefined ? { providerRetries: state.usage[r].providerRetries } : {}),
   }]));
   const total = Object.fromEntries(keys.map((key) => [key, sum(roles.map((role) => state.usage[role]?.[key] ?? 0))])) as Record<(typeof keys)[number], number>;
   const accountedCost = total.costUsd as number;
@@ -112,7 +115,8 @@ export function executionMetrics(state: MetricsState) {
     wallMs: state.durationMs ?? null,
     perRole: roleUsage,
     perStageAndRole: [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage) || a.role.localeCompare(b.role)),
-    totals: { ...total, runtimeReportedCostUsd, toolExecutionMs },
+    // FNXC:AutonomousRunProviderRecovery 2026-12-23-09:47: null when no role recorded recovery (older state files), so "never retried" and "not measured" stay distinguishable.
+    totals: { ...total, runtimeReportedCostUsd, toolExecutionMs, providerRetries: roles.some((r) => state.usage[r]?.providerRetries !== undefined) ? sum(roles.map((r) => state.usage[r]?.providerRetries ?? 0)) : null },
     time: {
       modelTurnWallMs: sum((state.turns ?? []).map((x) => x.wallMs)),
       verificationWallMs: sum(state.verifications.map((v) => v.durationMs)),
