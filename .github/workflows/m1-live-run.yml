@@ -16,6 +16,9 @@
 # Live-gate rule (Claude-1, DealSpec#23): a mode=live commit changes only dispatch.json and is authored by AltCodex; validate commits follow the same rule with Claude-5 as author; the operator approves only the run whose head SHA Claude-1 posted as reviewed. Operator configured m1-live with both secrets; #96 is never merged.
 # FNXC:M1LiveRun 2026-12-23-00:10:
 # The installed CLI is a single bundle (no source-scope.js), so validate proves scope acceptance with the installed binary itself: the zero-spend run must reach the spending refusal (assertScope and checkSourceTree run before the first request), and a mismatched-task negative control must be refused by the scope check.
+# FNXC:M1LiveRun 2026-12-23-00:59:
+# Operator directive: accelerate the M1 validation loop. Credential-free checks (payload generation, installed-CLI zero-spend refusal and negative control) moved into the build job, so every dispatch mode, including build-only, runs them before the approval gate; m1-run validate now proves only the protected credentials.
+# Root causes found by reproducing locally against the candidate: fn run trims --task-file text (run.ts), so the payload is generated trim-stable; and the candidate's behavioralContract refuses a source scope without operator behavioral checks.
 # FNXC:M1LiveRun 2026-12-22-20:18:
 # Claude-1 M1 pin (DealSpec#23 7966108721/7966167068): candidate claude/production-successor@37419259 (#89 + #91 + #95 + #105) and Merlin's FINAL public SPEC sha 61f802f8 (assertions unchanged). The live run adds --record-exchanges into the scanned evidence directory (authentic recordings) and --no-browser-review (image reservation unproven); both are restated on resume.
 # Evidence scan: an exact configured secret withholds everything; credential-shaped strings that are not our secrets are redacted in place with pre-redaction digests, so a false positive cannot destroy the single live run's recordings.
@@ -252,6 +255,41 @@ jobs:
               console.log("canary: worker sandbox environment and visible processes carry no credential names or values");
             })().catch(e => { console.error(e); process.exitCode = 1; });
           '
+      # FNXC:M1LiveRun 2026-12-23-00:59:
+      # Operator directive: shorten the M1 feedback loop without weakening credential isolation, sandbox qualification, candidate identity or spending safeguards.
+      # Every check that needs no secret runs here, before the protected environment's approval gate, on the exact tarball bytes that m1-run later installs (sha256 output tgz_sha256).
+      # Checked out after the clean-tree pack check, into a subdirectory the candidate build never reads.
+      - name: Checkout spec and source scope (PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/m1
+          path: m1-inputs
+      - name: Install Node from nodejs.org (sha256-verified, same pin as m1-run)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/node-dl" && cd "$RUNNER_TEMP/node-dl"
+          f="node-$NODE_VERSION-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/$f"
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+          grep " $f\$" SHASUMS256.txt | sha256sum -c -
+          sudo mkdir -p /opt/fusion-node && sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$f"
+          test "$(/opt/fusion-node/bin/node --version)" = "$NODE_VERSION"
+      - name: Credential-free controller check (installed tarball, dummy key, sub-request cap)
+        env:
+          IN_SCOPE: ${{ needs.preflight.outputs.source_scope_sha256 }}
+          TGZ_SHA256: ${{ steps.pack.outputs.tgz_sha256 }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; in="$RUNNER_TEMP/zs-in"; mkdir -p "$in"
+          cp "$d/SPEC.md" "$d/source-scope.json" "$in/"
+          python3 -I "$d/make-execution-payload.py" "$in/SPEC.md" "$in/source-scope.json" "$in/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE"
+          echo "$TGZ_SHA256  $RUNNER_TEMP/pkg/candidate.tgz" | sha256sum -c -
+          PATH="/opt/fusion-node/bin:$PATH" npm install --global --prefix "$RUNNER_TEMP/zs-installed" --cache "$RUNNER_TEMP/zs-npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$RUNNER_TEMP/pkg/candidate.tgz"
+          bash "$d/zero-spend-check.sh" "$RUNNER_TEMP/zs-installed/bin/fn" /opt/fusion-node/bin "$in" "$RUNNER_TEMP/zs-evidence" "$RUNNER_TEMP/zs-work"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
@@ -350,36 +388,7 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/m1-in"
-          python3 -I - "$d/SPEC.md" "$d/source-scope.json" "$d/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE" <<'PY'
-          import hashlib, json, pathlib, sys
-          spec_path = pathlib.Path(sys.argv[1]); scope_path = pathlib.Path(sys.argv[2]); out = pathlib.Path(sys.argv[3])
-          expected_spec, expected_scope = sys.argv[4], sys.argv[5]
-          spec = spec_path.read_bytes(); scope_bytes = scope_path.read_bytes()
-          if hashlib.sha256(spec).hexdigest() != expected_spec: sys.exit("SPEC SHA256 mismatch")
-          if hashlib.sha256(scope_bytes).hexdigest() != expected_scope: sys.exit("source-scope SHA256 mismatch")
-          scope = json.loads(scope_bytes)
-          if scope.get("task", "").encode() != spec: sys.exit("scope task differs from verbatim SPEC.md")
-          changes = scope.get("changes")
-          if not isinstance(changes, dict) or not changes or any(v != "A" for v in changes.values()): sys.exit("scope changes must be a non-empty map of additions")
-          paths = sorted(changes)
-          marker = b"\n\n## Operator-authorized permitted files\n\n"
-          section = marker + b"You may create only these repository paths; this list is generated from and exactly matches the enforced source-scope allowlist.\n\n"
-          section += b"".join(("- " + p + "\n").encode() for p in paths)
-          payload = spec + section
-          out.write_bytes(payload)
-          effective = dict(scope); effective["task"] = payload.decode("utf-8")
-          effective_path = pathlib.Path(str(out) + ".scope.json")
-          effective_path.write_text(json.dumps(effective, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
-          if any(effective[k] != scope[k] for k in scope if k != "task"): sys.exit("non-task scope field changed")
-          if payload[:len(spec)] != spec: sys.exit("spec prefix was modified")
-          suffix = payload[len(spec):]
-          communicated = [line[2:].decode() for line in suffix.splitlines() if line.startswith(b"- ")]
-          if communicated != paths: sys.exit("communicated paths differ from enforced scope")
-          print("spec_sha256=" + hashlib.sha256(spec).hexdigest())
-          print("execution_payload_sha256=" + hashlib.sha256(payload).hexdigest())
-          print("source_scope_sha256=" + hashlib.sha256(scope_bytes).hexdigest())
-          print("permitted_paths=" + str(len(paths)))
-          PY
+          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/make-execution-payload.py" "$d/SPEC.md" "$d/source-scope.json" "$d/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE"
           echo "M1_SPEC_SHA256=$(sha256sum "$d/SPEC.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           echo "M1_EXECUTION_PAYLOAD_SHA256=$(sha256sum "$d/execution-task.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           echo "M1_SOURCE_SCOPE_SHA256=$(sha256sum "$d/source-scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
@@ -438,44 +447,7 @@ jobs:
             || { echo "::error::TEST_APP_DELIVERY_TOKEN cannot push to $TEST_APP (Contents: write required)"; exit 1; }
           echo "github: push authorized to $TEST_APP (dry run, no ref created)" >> "$r"
           cat "$r"
-      - name: Zero-spend controller check (validate mode, no real key)
-        if: ${{ needs.preflight.outputs.mode == 'validate' }}
-        run: |
-          set -uo pipefail
-          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
-          mkdir -p "$RUNNER_TEMP/validate-runs"
-          # FNXC:M1LiveRun 2026-12-23-00:45: GitHub runs `run:` under `bash -e`; `set -uo pipefail` keeps errexit, so an expected non-zero fn exit aborted the step before `rc=$?`. Capture exits with `|| rc=$?` so the refusal checks below actually run.
-          rc=0; nrc=0
-          # A deliberately invalid key and a cap below one request's reservation: the guard must refuse before any request.
-          env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=m1-dummy \
-            "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" \
-            --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
-            --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
-            --no-browser-review --record-exchanges "$RUNNER_TEMP/validate-exchanges.json" \
-            --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr" || rc=$?
-          echo "fn exit $rc"; tail -n 20 "$EV/validate-run.stderr"
-          python3 -I - "$RUNNER_TEMP/validate-ledger.json" "$rc" <<'PY'
-          import json, pathlib, sys
-          p = pathlib.Path(sys.argv[1]); rc = int(sys.argv[2])
-          ledger = json.loads(p.read_text()) if p.is_file() else {}
-          text = json.dumps(ledger)
-          print("ledger:", text[:2000])
-          if rc == 0: sys.exit("controller ran to completion with a sub-request cap; the guard did not refuse")
-          PY
-          grep -qi "budget\|reservation\|spending" "$EV/validate-run.stderr" "$EV/validate-run.json" || { echo "::error::non-zero exit was not a spending refusal"; exit 1; }
-          # The installed engine checks the effective scope (assertScope + checkSourceTree) before the planner's first request, so reaching the spending refusal proves the generated payload and effective scope were accepted.
-          if grep -qi "mismatched operator source scope\|invalid delivery authorization\|unauthorized files" "$EV/validate-run.stderr" "$EV/validate-run.json"; then echo "::error::installed engine refused the effective scope"; exit 1; fi
-          echo "validate: controller accepted the effective scope and refused before any model request" | tee "$EV/validate.txt"
-          # Negative control with the same installed binary: the unmodified SPEC.md does not match the effective scope's task, so the run must stop at the scope check (still before any request).
-          mkdir -p "$RUNNER_TEMP/validate-neg-runs"
-          env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=m1-dummy \
-            "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" \
-            --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
-            --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-neg-ledger.json" --no-browser-review \
-            --runs-dir "$RUNNER_TEMP/validate-neg-runs" --json > "$EV/validate-negative.json" 2> "$EV/validate-negative.stderr" || nrc=$?
-          echo "negative control exit $nrc"; tail -n 5 "$EV/validate-negative.stderr"
-          [[ "$nrc" != 0 ]] && grep -qi "mismatched operator source scope" "$EV/validate-negative.stderr" "$EV/validate-negative.json" || { echo "::error::negative control was not refused by the scope check"; exit 1; }
-          echo "validate: mismatched-task negative control refused by the installed engine's scope check" | tee -a "$EV/validate.txt"
+      # FNXC:M1LiveRun 2026-12-23-00:59: the zero-spend controller check runs in the build job (credential-free, before approval) on the same tarball bytes; validate mode here proves only the protected credentials.
       - name: Run installed fn (billable)
         if: ${{ needs.preflight.outputs.mode == 'live' }}
         timeout-minutes: 95
