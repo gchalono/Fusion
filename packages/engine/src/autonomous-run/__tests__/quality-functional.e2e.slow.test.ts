@@ -42,7 +42,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.requirements?.[1]).toMatchObject({ id: "REQ-001", covers: ["S-001", "S-002", "S-003", "S-004"] });
     const correction = r.events.find((e: string) => e.startsWith("plan-correction:")) ?? "";
     expect(correction).toMatch(/cites no requirement identifier/);
-    expect(correction).toMatch(/4 requirement\(s\) are not covered by any review obligation: S-001/);
+    expect(correction).toMatch(/4 requirement\(s\) are not cited by any acceptanceCriteria entry: S-001/);
     expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
@@ -50,7 +50,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   it("refuses an assignment beyond planning capacity before any planner request", () => {
     const r = runScenario("trace-over-capacity");
     expect(r.state.outcome).not.toBe("success");
-    expect(r.state.failureReason).toMatch(/exceeds supported planning capacity: 98 requirements need at least 25 review obligations/);
+    expect(r.state.failureReason).toMatch(/exceeds supported planning capacity: 98 requirements need at least 25 acceptance criteria/);
     expect(r.roleSequence).toEqual([]);
     expect(r.state.commit).toBeUndefined();
   });

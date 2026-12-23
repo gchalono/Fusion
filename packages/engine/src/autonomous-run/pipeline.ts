@@ -1346,6 +1346,7 @@ class AutonomousRun {
     const overCapacity = capacityFailure(inventory);
     if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
     const traced = isTraced(inventory);
+    const operatorChecks = traced ? behavioralContract(this.options.sourceScope!).map(check => check.criterion) : [];
     const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
     const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
@@ -1353,7 +1354,7 @@ class AutonomousRun {
       // appends planner review obligations. Never map browser IDs by position
       // in the planner-authored acceptance list.
       const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
       let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory);
@@ -1361,7 +1362,7 @@ class AutonomousRun {
         await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
         const corrected = await this.turn(planner,
-          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory) : ""));
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : ""));
         proposed = parsePlan(corrected.text, this.state.task);
         // P-10: an earlier frontend declaration cannot silently disappear in
         // a structural correction; that would skip Claude-3's browser gate.

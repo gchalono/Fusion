@@ -74,7 +74,7 @@ describe("M1 planning gate (reproduces run 51236857612's failure mode on the pay
   it("refuses the ungrouped one-criterion-per-requirement plan the old prompt asked for, reporting its size", () => {
     const perRequirement = required.map((r) => `[${r.id}] ${r.text}`);
     const issues = gate(perRequirement).join(" ");
-    expect(issues).toMatch(/the plan lists 65 review obligations; limit the plan to 24 distinct, concrete review obligations/);
+    expect(issues).toMatch(/acceptanceCriteria has 65 entries but at most 24 are allowed \(the limit applies only to acceptanceCriteria; steps are not limited and do not count\)/);
   });
 
   it("accepts a grouped plan that cites every requirement within the bound, and records the traceability", () => {
@@ -89,11 +89,11 @@ describe("M1 planning gate (reproduces run 51236857612's failure mode on the pay
     const obligations = groupedPlan(MAX_REQUIREMENTS_PER_OBLIGATION);
     const dropped = obligations.slice(0, -1);
     const missingIds = required.slice(16 * 4).map((r) => r.id);
-    expect(gate(dropped).join(" ")).toContain(`${missingIds.length} requirement(s) are not covered by any review obligation: ${missingIds[0]} (line `);
-    expect(gate([...obligations, "[S-099, S-000] invented requirement"]).join(" ")).toMatch(/review obligation 18 cites unknown requirement identifier\(s\) S-099, S-000/);
-    expect(gate(["All requirements of the specification are met", ...obligations]).join(" ")).toMatch(/review obligation 1 cites no requirement identifier/);
+    expect(gate(dropped).join(" ")).toContain(`${missingIds.length} requirement(s) are not cited by any acceptanceCriteria entry: ${missingIds[0]} (line `);
+    expect(gate([...obligations, "[S-099, S-000] invented requirement"]).join(" ")).toMatch(/acceptanceCriteria entry 18 cites unknown requirement identifier\(s\) S-099, S-000/);
+    expect(gate(["All requirements of the specification are met", ...obligations]).join(" ")).toMatch(/acceptanceCriteria entry 1 cites no requirement identifier/);
     const overGrouped = groupedPlan(5);
-    expect(gate(overGrouped).join(" ")).toMatch(/review obligation 1 groups 5 requirements \(S-001, S-002, S-003, S-004, S-005\); an obligation may cover at most 4/);
+    expect(gate(overGrouped).join(" ")).toMatch(/acceptanceCriteria entry 1 groups 5 requirements \(S-001, S-002, S-003, S-004, S-005\); one entry may cite at most 4/);
     expect(gate(dropped)).toEqual(gate(dropped));
   });
 
@@ -108,10 +108,10 @@ describe("M1 planning gate (reproduces run 51236857612's failure mode on the pay
     const correction = planCorrectionPrompt(gate(groupedPlan(4).slice(0, -1)), PAYLOAD, undefined, inventoryPlanningSection(inventory));
     for (const prompt of [first, correction]) {
       expect(prompt).toContain(formatInventory(inventory));
-      expect(prompt).toMatch(/MUST begin with the identifiers of the requirements it covers/);
-      expect(prompt).toContain(`at most ${MAX_REQUIREMENTS_PER_OBLIGATION} per criterion`);
+      expect(prompt).toMatch(/acceptanceCriteria entry MUST begin with the identifiers of the requirements it covers/);
+      expect(prompt).toContain(`at most ${MAX_REQUIREMENTS_PER_OBLIGATION} per entry`);
     }
-    expect(correction).toMatch(/requirement\(s\) are not covered by any review obligation/);
+    expect(correction).toMatch(/requirement\(s\) are not cited by any acceptanceCriteria entry/);
   });
 
   it("leaves a single-requirement assignment untraced: no inventory section, uncited obligations accepted", () => {

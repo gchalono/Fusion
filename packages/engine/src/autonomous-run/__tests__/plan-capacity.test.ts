@@ -19,7 +19,7 @@ const inventoryOf = (spec: readonly SpecRequirement[]) => buildRequirementInvent
 const gateFor = (spec: readonly SpecRequirement[]) => (obligations: readonly string[]) => planGate(planWith(obligations), true, S, inventoryOf(spec));
 /** Cite the inventory identifier of every witness an obligation names (bullet n of specText is S-n). */
 const cite = (obligation: string) => `[${[...new Set(obligation.match(/\bW\d{3}\b/g) ?? [])].map((w) => `S-${w.slice(1)}`).join(", ")}] ${obligation}`;
-const CAP = /24 distinct/;
+const CAP = /at most 24 are allowed \(the limit applies only to acceptanceCriteria; steps are not limited/;
 
 describe("planning capacity: oracle self-checks", () => {
   it("the oracle accepts one witnessed obligation per requirement and flags every loss pattern", () => {
@@ -88,12 +88,12 @@ describe("planning capacity: superficially compliant plans (converted P3 gaps)",
     const cited = oneObligationPerRequirement(spec).slice(0, 24).map(cite);
     const issues = gateFor(spec)(cited).join(" ");
     expect(coverage(spec, cited).missing).toHaveLength(25);
-    expect(issues).toMatch(/25 requirement\(s\) are not covered/);
+    expect(issues).toMatch(/25 requirement\(s\) are not cited/);
     for (let n = 25; n <= 49; n++) expect(issues).toContain(`S-0${n}`);
     // The same omission without identifiers is refused for citing nothing, and every requirement is reported uncovered.
     const uncited = gateFor(spec)(oneObligationPerRequirement(spec).slice(0, 24));
     expect(uncited.filter((x) => /cites no requirement identifier/.test(x))).toHaveLength(24);
-    expect(uncited.join(" ")).toMatch(/49 requirement\(s\) are not covered/);
+    expect(uncited.join(" ")).toMatch(/49 requirement\(s\) are not cited/);
   });
 
   it("converted gap: merging more than the supported number of requirements into one obligation is refused; merges within the bound are attributed per requirement by the reviewer", () => {
@@ -113,13 +113,13 @@ describe("planning capacity: superficially compliant plans (converted P3 gaps)",
     const issues = gateFor(spec)(sections);
     expect(coverage(spec, sections).missing).toHaveLength(49);
     expect(issues.filter((x) => /cites no requirement identifier/.test(x))).toHaveLength(sections.length);
-    expect(issues.join(" ")).toMatch(/49 requirement\(s\) are not covered/);
+    expect(issues.join(" ")).toMatch(/49 requirement\(s\) are not cited/);
   });
 
   it("converted gap: near-duplicates differing only in punctuation are detected", () => {
     const spec = atomicSpec(1);
-    expect(gateFor(spec)(["W001 returns 200", "W001 returns 200."])).toContain("review obligations must be distinct, not duplicates");
-    expect(gateFor(spec)(["W001 returns 200", " w001 RETURNS 200 "])).toContain("review obligations must be distinct, not duplicates");
+    expect(gateFor(spec)(["W001 returns 200", "W001 returns 200."])).toContain("acceptanceCriteria entries must be distinct, not duplicates");
+    expect(gateFor(spec)(["W001 returns 200", " w001 RETURNS 200 "])).toContain("acceptanceCriteria entries must be distinct, not duplicates");
   });
 });
 
@@ -128,14 +128,14 @@ describe("planning capacity: corrections that trade one defect for another", () 
     const spec = atomicSpec(30);
     const all = oneObligationPerRequirement(spec).map(cite);
     expect(gateFor(spec)(all).join(" ")).toMatch(CAP);
-    expect(gateFor(spec)([...all.slice(0, 23), all[0]!])).toContain("review obligations must be distinct, not duplicates");
+    expect(gateFor(spec)([...all.slice(0, 23), all[0]!])).toContain("acceptanceCriteria entries must be distinct, not duplicates");
   });
 
   it("converted gap: a correction that fixes the count by dropping requirements is refused", () => {
     const spec = atomicSpec(30);
     const corrected = oneObligationPerRequirement(spec).slice(0, 24).map(cite);
     expect(coverage(spec, corrected).missing).toEqual(["R-025", "R-026", "R-027", "R-028", "R-029", "R-030"]);
-    expect(gateFor(spec)(corrected).join(" ")).toMatch(/6 requirement\(s\) are not covered by any review obligation: S-025 .*S-030/);
+    expect(gateFor(spec)(corrected).join(" ")).toMatch(/6 requirement\(s\) are not cited by any acceptanceCriteria entry: S-025 .*S-030/);
     expect(() => createRequirements(["OP check"], corrected, inventoryOf(spec))).toThrow(/do not trace/);
   });
 });
@@ -153,6 +153,6 @@ describe("planning capacity: specifications beyond supported capacity", () => {
 
   it("a specification beyond 24 obligations of the supported grouping fails explicitly before planning, instead of being compressed", () => {
     expect(capacityFailure(inventoryOf(atomicSpec(24 * MAX_REQUIREMENTS_PER_OBLIGATION)))).toBeUndefined();
-    expect(capacityFailure(inventoryOf(atomicSpec(24 * MAX_REQUIREMENTS_PER_OBLIGATION + 1)))).toMatch(/exceeds supported planning capacity: 97 requirements need at least 25 review obligations/);
+    expect(capacityFailure(inventoryOf(atomicSpec(24 * MAX_REQUIREMENTS_PER_OBLIGATION + 1)))).toMatch(/exceeds supported planning capacity: 97 requirements need at least 25 acceptance criteria/);
   });
 });
