@@ -1,0 +1,124 @@
+# FNXC:SandboxQualifiedCI 2026-12-23-11:31: reused for Claude-2's consolidated request (DealSpec#23 7989506597).
+# FNXC:SandboxQualifiedCI 2026-12-23-10:06:
+# Targeted sandbox-qualified run requested on DealSpec #23 (Claude-2, comments 7988028876 / 7988106767): run the named slow e2e cases of
+# quality-functional.e2e.slow.test.ts against candidate 51b7a78f4 (gchalono/Fusion#122), whose base branch has no sandbox-qualified hosted workflow.
+# Runs only on pushes to claude/qual-run-* branches owned by the CI/qualification owner. Free ubuntu-24.04 runner; no paid inference, no secrets.
+# Identity: HEAD^ must equal the pinned candidate and HEAD may differ from it only by this workflow file, so the tested tree is the candidate's.
+# Sandbox provisioning and the commandSandbox() probe are copied from artifex-integration-validation.yml (qualified configuration, run 51068467191) and fail closed.
+# Acceptance: every selected case executed and passed; zero skipped, zero selected-but-missing; missing evidence never counts as a pass.
+name: Targeted sandbox qualification
+on:
+  push:
+    branches: ["claude/qual-run-*"]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: 51b7a78f49a27bffc06f7e2ed6110380db7875ec
+  TEST_FILE: src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts
+  TEST_PATTERN: "expansion|unauthorized file|written by the test command"
+  MIN_SELECTED: "3"
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Candidate identity (fail closed)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE_SHA"
+          changed="$(git diff --name-only HEAD^ HEAD)"
+          test "$changed" = ".github/workflows/targeted-sandbox-qualification.yml"
+          test -z "$(git status --porcelain)"
+          echo "candidate=$CANDIDATE_SHA tree=$(git rev-parse "$CANDIDATE_SHA^{tree}") head=$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Setup pinned package manager
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          test -f "$profile"
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build
+        run: pnpm build
+      - name: Probe sandbox and run selected cases (fail closed)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          out="$RUNNER_TEMP/qualification"
+          mkdir -p "$out"
+          {
+            printf 'head=%s\n' "$(git rev-parse HEAD)"
+            printf 'candidate=%s\n' "$CANDIDATE_SHA"
+            printf 'kernel=%s\n' "$(uname -r)"
+            printf 'apparmor_restrict_unprivileged_userns=%s\n' "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
+            printf 'bwrap_version=%s\n' "$(bwrap --version 2>&1)"
+            if unshare -Urn true 2>/dev/null; then echo 'raw_unprivileged_userns=allowed'; else echo 'raw_unprivileged_userns=refused'; fi
+            printf 'controller_cgroup=%s\n' "$(cat /proc/self/cgroup)"
+            printf 'delegated_controllers=%s\n' "$(cat /sys/fs/cgroup/fusion-workers/cgroup.subtree_control)"
+          } | tee "$out/host.txt"
+          PROBE_OUT="$out/command-sandbox.json" pnpm --filter @fusion/engine exec tsx -e '
+            import { writeFileSync } from "node:fs";
+            import { commandSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const c = await commandSandbox();
+              const verdict = { kind: c.kind, executable: c.executable ?? null, limits: c.limits ? { version: c.limits.version } : null, reason: c.reason ?? null, qualified: c.kind === "bwrap" && !!c.limits };
+              console.log("commandSandbox() " + JSON.stringify(verdict));
+              writeFileSync(process.env.PROBE_OUT, JSON.stringify(verdict, null, 2) + "\n");
+              if (!verdict.qualified) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+          status=0
+          pnpm --filter @fusion/engine exec vitest run --project=engine-slow "$TEST_FILE" -t "$TEST_PATTERN" \
+            --reporter=default --reporter=json --outputFile.json="$out/vitest.json" || status=$?
+          python3 -I - "$out/vitest.json" "$MIN_SELECTED" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          path, minimum = sys.argv[1], int(sys.argv[2])
+          try:
+              report = json.load(open(path))
+          except Exception as exc:
+              print(f"FAIL: no readable vitest JSON ({exc})"); sys.exit(1)
+          cases = [a for f in report.get("testResults", []) for a in f.get("assertionResults", [])]
+          ran = [a for a in cases if a.get("status") in ("passed", "failed")]
+          skipped = [a for a in cases if a.get("status") not in ("passed", "failed")]
+          print("| case | status |\n|---|---|")
+          for a in cases:
+              print(f"| {a.get('fullName') or a.get('title')} | {a.get('status')} |")
+          failed = [a for a in ran if a["status"] == "failed"]
+          import os, re
+          pattern = re.compile(os.environ["TEST_PATTERN"])
+          selected_not_passed = [a for a in cases if pattern.search(a.get("fullName") or "") and a.get("status") != "passed"]
+          problems = []
+          if selected_not_passed: problems.append(f"{len(selected_not_passed)} case(s) matching the selection did not pass (skipped, pending or failed)")
+          if len(ran) < minimum: problems.append(f"only {len(ran)} selected case(s) executed, expected >= {minimum}")
+          if failed: problems.append(f"{len(failed)} failed")
+          # Cases filtered out by -t are reported as skipped/pending; they are not part of the selection and are listed above, not counted as qualification.
+          print(f"\nexecuted={len(ran)} passed={len(ran)-len(failed)} failed={len(failed)} not-selected-or-skipped={len(skipped)}")
+          if problems:
+              print("FAIL: " + "; ".join(problems)); sys.exit(1)
+          print("PASS: every selected case executed and passed under the qualified sandbox")
+          PY
+          exit "$status"
+      - name: Upload qualification evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: targeted-sandbox-qualification-${{ github.sha }}
+          path: ${{ runner.temp }}/qualification/
+          retention-days: 14
+          if-no-files-found: error
