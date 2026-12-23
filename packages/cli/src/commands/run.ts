@@ -35,7 +35,7 @@ Options:
   --install <command>       Dependency install command run before verification
   --branch <name>           Branch to create (default: fusion/<task-slug>-<id>)
   --base <branch>           Base branch to clone and target (default: remote default branch)
-  --max-repairs <n>         Verify/repair iterations (default 3)
+  --max-repairs <n>         Verify/repair iterations (default 6; stagnation detection stops earlier)
   --max-review-rounds <n>   Independent review rounds (default 2)
   --no-review               Skip the independent review
   --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)

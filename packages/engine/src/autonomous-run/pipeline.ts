@@ -44,6 +44,7 @@ import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, i
 import { reviewVerdictBudget } from "./review-capacity.js";
 /** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
 const MAX_PLAN_CORRECTIONS = 2;
+export const DEFAULT_MAX_REPAIRS = 6;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -1778,7 +1779,11 @@ class AutonomousRun {
   /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
-    const maxRepairs = this.options.maxRepairIterations ?? 3;
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-23-18:10:
+    Operator direction: one unsuccessful repair is not an inability to complete. The default repair budget is 6 (was 3): the stagnation rules (unchanged, oscillating or repeated failures, non-improving measurements) stop hopeless loops, so a fixed small cap mostly cut off repairs that were still progressing. Spend and time remain bounded by the run's cost and duration limits.
+    */
+    const maxRepairs = this.options.maxRepairIterations ?? DEFAULT_MAX_REPAIRS;
     const outcomes: Array<"tests" | "differential" | "pass"> = [];
     // FNXC:AutonomousRunStagnation 2026-12-21-09:33: patch hash and failure signature after each verification of this loop; a stall stops the loop before the next repair turn is spent.
     const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
