@@ -375,7 +375,22 @@ async function runGitCommand(
   }
 }
 
+/**
+ * FNXC:InstallPreflight 2026-12-23-00:41:
+ * An operator on a host without a usable Git must be told the missing prerequisite, not shown `spawn /usr/bin/git EACCES`.
+ * A spawn-level ENOENT/EACCES of git means the binary is absent or not executable; any other failure keeps git's own message.
+ */
+export function missingGitPrerequisiteMessage(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const { code, syscall, path } = error as { code?: unknown; syscall?: unknown; path?: unknown };
+  if ((code !== "ENOENT" && code !== "EACCES") || typeof syscall !== "string" || !syscall.startsWith("spawn")) return undefined;
+  if (!/(?:^|[\\/])git(?:\.exe)?$/i.test(typeof path === "string" ? path : syscall.slice("spawn".length).trim())) return undefined;
+  return `Git is required but could not be run (${syscall} ${String(code)}). Install Git (https://git-scm.com/downloads), make sure \`git\` is on PATH and executable, and re-run.`;
+}
+
 function extractCommandErrorMessage(error: unknown): string {
+  const missingGit = missingGitPrerequisiteMessage(error);
+  if (missingGit) return missingGit;
   if (error && typeof error === "object") {
     const maybe = error as { stderr?: unknown; stdout?: unknown; message?: unknown; code?: unknown };
     for (const value of [maybe.stderr, maybe.stdout, maybe.message]) {
