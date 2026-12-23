@@ -331,7 +331,7 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.frontend.disabledReason).toBe("--no-browser-review");
     expect(r.state.plan.acceptanceCriteria.some((c: string) => c.startsWith("Frontend behavior"))).toBe(false);
     expect(r.state.browserReviews).toBeUndefined();
-    expect(r.state.outcome, `${r.state.failureReason}; events: ${r.events.slice(-6).join(" | ")}`).toBe("success");
+    expect(r.state.outcome, `${r.state.failureReason}; verifySource: ${r.state.verifySource}; verifications: ${JSON.stringify((r.state.verifications ?? []).map((v: any) => ({ command: v.command, exit: v.exitCode, noTests: v.noTests, tail: String(v.outputTail ?? "").slice(-400) })))}; events: ${r.events.filter((e: string) => !e.startsWith("usage:")).slice(0, 14).join(" | ")}`).toBe("success");
   });
 
   it("treats a CONFLICT status without a well-formed claim as done", () => {
