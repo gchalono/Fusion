@@ -50,6 +50,7 @@ describe("candidate artifact reconstruction", () => {
       expect(snapshot.patchSizeBytes).toBeGreaterThan(0);
       const patch = readFileSync(snapshot.patchPath!, "utf8");
       expect(patch).toContain("GIT binary patch");
+      expect(patch).toMatch(/index [a-f0-9]{40}\.\.[a-f0-9]{40}/);
       expect(patch).toContain("new.bin");
       expect(patch).toContain("new.txt");
 

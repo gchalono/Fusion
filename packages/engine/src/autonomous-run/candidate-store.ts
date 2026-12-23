@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { access, open, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { replaceCheckpoint } from "./checkpoint-store.js";
-import { baseTreeSha, binaryDiffAgainstBase, stagedCandidate, type Workspace } from "./workspace.js";
+import { baseTreeSha, stagedCandidateArtifact, type Workspace } from "./workspace.js";
 
 export type CandidateDisposition = "in_progress" | "success" | "failed" | "blocked" | "unapproved" | "review_escalated" | "stalled" | "budget_exhausted" | "timed_out" | "tradeoff_required";
 
@@ -91,27 +91,13 @@ export async function replaceCandidatePatch(path: string, contents: string, hook
   }
 }
 
-/** Persist a stable patch/fingerprint pair; retry if the workspace changes between the two private Git reads. */
+/** Persist a patch and tree identity captured from one private Git staging. */
 export async function persistCandidateSnapshot(input: CandidateSnapshotInput): Promise<CandidateSnapshot> {
-  let patch = "";
-  let candidateSha256 = "";
-  let recordedBaseTreeSha = "";
-  let candidateTreeSha = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const [candidatePatch, staged, baseTree] = await Promise.all([
-      binaryDiffAgainstBase(input.workspace),
-      stagedCandidate(input.workspace),
-      baseTreeSha(input.workspace),
-    ]);
-    const patchSha256 = createHash("sha256").update(candidatePatch).digest("hex");
-    if (patchSha256 !== staged.fingerprint) continue;
-    patch = candidatePatch;
-    candidateSha256 = staged.fingerprint;
-    recordedBaseTreeSha = baseTree;
-    candidateTreeSha = staged.tree;
-    break;
-  }
-  if (!candidateSha256) throw new Error("candidate changed while its persistent snapshot was being captured");
+  const [staged, recordedBaseTreeSha] = await Promise.all([
+    stagedCandidateArtifact(input.workspace),
+    baseTreeSha(input.workspace),
+  ]);
+  const { patch, fingerprint: candidateSha256, tree: candidateTreeSha } = staged;
 
   const runExitCode = input.disposition === "success" ? 0 : input.disposition === "in_progress" ? null : 1;
   const modelConfigSha256 = createHash("sha256").update(canonicalJson({ models: input.models, ...input.modelConfig })).digest("hex");
