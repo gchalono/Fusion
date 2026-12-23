@@ -13,7 +13,7 @@ import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.j
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
 import { M1_MAX_OUTPUT_TOKENS, M1_PERMITTED_PATHS } from "./m1-scope.js";
-import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
+import { CALC, CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
 /** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
@@ -54,6 +54,13 @@ const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck
 // Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
 const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
 const INSTALL_CALCDEP_SCRIPT = "import os, sysconfig\nopen(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\n";
+/*
+FNXC:AutonomousRunStagnation 2026-12-23-10:47:
+A repair that leaves the patch byte-identical while the same assertion fails is refused as stalled (detectUnchangedFailingRepair, detectRepairStagnation's unchanged_patch).
+Scenarios that need a failed repair (escalation, repair exhaustion) therefore script a real but still-wrong change, never a no-op "looks fine" turn.
+*/
+const CALC_STILL_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
+const failedRepair = (): FakeTurn[] => [writeFile("calc.py", CALC_STILL_BUGGY), say("Changed subtract.\nSTATUS: DONE")];
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
 const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
@@ -691,7 +698,8 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
-      reviewer: [webVerdict(false, WEB_FRONTEND_CRITERION - 1)],
+      // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION criteria and the verdict must cover all of them.
+      reviewer: [webVerdict(false)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },
@@ -851,7 +859,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair(), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
       reviewer: [verdict("approve")],
     },
     options: { reviewMode: "static", thinkingLadder: ["low", "high"] },
@@ -862,7 +870,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_REGRESSED), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair(), writeFile("calc.py", CALC_REGRESSED), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
       reviewer: [assess(false), verdict("approve")],
     },
     options: { reviewMode: "static", maxReviewRounds: 2, thinkingLadder: ["low", "medium", "high"] },
@@ -918,7 +926,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("I think it is fine.\nSTATUS: DONE")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair()],
       reviewer: [],
     },
     options: { maxRepairIterations: 1, push: true },

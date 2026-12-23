@@ -81,8 +81,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("answers a stalled review with one redesign round and gives coder and reviewer the unmodified base checkout", () => {
     const r = runScenario("stall");
     expect(r.state.outcome).toBe("success");
-    // One scripted finding plus one issue per unmet criterion (the scope's behavioral criterion and the two standard criteria): a flat 4 -> 4 trend.
-    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([4, 4, 0]);
+    // One scripted finding plus one issue per unmet criterion (the scope's behavioral criterion, the planner's obligation and the two standard criteria): a flat 5 -> 5 trend.
+    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([5, 5, 0]);
     expect(r.events.some((e: string) => e.startsWith("review-grace:") && e.includes("redesign"))).toBe(true);
     expect(r.state.redesignRounds).toBe(1);
     // Only the revision after the stall is a redesign, and it carries every earlier finding.
