@@ -8,6 +8,8 @@ This guide walks you from install to your first task in Fusion.
 
 Choose one of these install methods from the [README quick start](../README.md#quick-start):
 
+Fusion requires Node.js 22.19.0 or newer and Git, and should run as an ordinary (non-root) user. Installation has been tested on Linux x86_64 only; see [Installation evidence and portability limits](./restricted-runtime/install-portability.md).
+
 ### Zero install (recommended)
 
 Run Fusion directly from npm without a global install:

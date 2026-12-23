@@ -395,6 +395,39 @@ describe("ensureGitRepositoryForProjectPath", () => {
     ).rejects.toBeInstanceOf(GitRepositoryInitializationError);
   });
 
+  /*
+   * FNXC:InstallPreflight 2026-12-23-00:41:
+   * Real spawn failures (absent and non-executable git binaries) must surface as a named missing prerequisite.
+   */
+  it.each([
+    ["absent", (dir: string) => join(dir, "no-such-dir", "git")],
+    ["not executable", (dir: string) => {
+      const file = join(dir, "git");
+      writeFileSync(file, "#!/bin/sh\n", { mode: 0o644 });
+      return file;
+    }],
+  ])("names Git as a missing prerequisite when the git binary is %s", async (_label, makeGit) => {
+    const projectPath = tempDir("fusion-git-missing-");
+    const gitBinary = makeGit(tempDir("fusion-git-bin-"));
+    const runner: GitRepositoryCommandRunner = async (_command, args, options) => {
+      const { stdout, stderr } = await execFileAsync(gitBinary, args, { cwd: options.cwd, timeout: options.timeout, encoding: "utf-8" });
+      return { stdout, stderr };
+    };
+
+    const failure = await ensureProjectGitReadiness(projectPath, { runner }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(GitRepositoryInitializationError);
+    expect((failure as GitRepositoryInitializationError).causeMessage).toMatch(/^Git is required but could not be run \(spawn .*git (ENOENT|EACCES)\)\. Install Git/);
+  });
+
+  it("keeps the original message when a spawn failure is not the git binary", async () => {
+    const projectPath = tempDir("fusion-git-other-");
+    const runner: GitRepositoryCommandRunner = async () => {
+      throw Object.assign(new Error("spawn helper ENOENT"), { code: "ENOENT", syscall: "spawn helper", path: "helper" });
+    };
+
+    await expect(ensureProjectGitReadiness(projectPath, { runner })).rejects.toMatchObject({ causeMessage: "spawn helper ENOENT" });
+  });
+
   it("keeps a configured workspace root non-Git while preparing every member", async () => {
     const projectPath = tempDir("fusion-git-workspace-");
     const firstRepo = join(projectPath, "repo-a");

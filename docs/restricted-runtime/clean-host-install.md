@@ -126,6 +126,10 @@ The bundled WhatsApp Chat plugin is excluded from this distribution's pnpm works
 - **Known residual behavior.** The PostgreSQL schema hook `whatsappPluginSchemaInit` still runs on every schema apply. Its DDL is idempotent, and it protects existing operator data and the sqlite→pg migration, so it is kept on purpose.
 - **How it could return.** A patched Baileys release that resolves from the npm registry with integrity, followed by re-adding the workspace entry, the CLI bundle entry and the registry entries, and a full clean-host revalidation.
 
+## Recorded environments
+
+Each tested environment, its artifact hashes and the remaining portability limits are recorded in [Installation evidence and portability limits](./install-portability.md).
+
 ## Not verifiable on the verified host
 
 cgroup v2 enforcement and IPv6. The host has a hybrid cgroup layout with v1 controllers, and its unified hierarchy carries only `hugetlb`. It has no IPv6 stack (`/proc/net/if_inet6` is absent). Both remain open for a host that has them.
