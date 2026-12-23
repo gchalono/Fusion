@@ -114,8 +114,18 @@ under V2; only exponent notation fails. V1's 16/16 result remains unchanged.
 
 The corrected direct-agent baseline dispatch already exists as workflow 51424430265:
 gate, checkout, build, and sandbox provisioning succeeded; the approved `Run arms`
-step is still in progress after its `m1-live` approval. No new dispatch was
-initiated. Existing keyless preflight 51423582347 reached the intended
+step subsequently completed, and all seven task runs exited 0 with recorded model
+usage. No new dispatch was initiated. However, five of seven result-branch pushes
+were rejected because candidate commits touched `.github/workflows/` and the
+workflow token lacks permission to update workflow files. The records branch keeps
+metadata, timing, sanitized event types, and final self-reports, but the candidate
+patches for H-BUG, H-PAR, S-FEAT, T-DISC, and T-RECOV were not retained. Two
+candidate branches (F-FULL and F-DEP) persisted. There are no independent functional
+scores yet; the five absent candidates cannot be scored, and the two retained
+candidates require an independent test environment. Per-task elapsed seconds were
+19, 19, 118, 94, 32, 25, and 46 (353 seconds summed); reported estimated usage
+costs total $0.3977, diagnostic only. No task reported hitting its $2 ceiling.
+Existing keyless preflight 51423582347 reached the intended
 placeholder-key 401; its published old verdict misclassified the one reservation
 settlement ($0.1660565625) as an error. The updated verifier was run locally against
 the sanitized run state and returned `pass` while marking the amount as rejected
