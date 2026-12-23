@@ -1,0 +1,59 @@
+/** FNXC:AutonomousRunPersistence 2026-12-23-21:00: Candidate files must remain complete across interruption and retain exact base, patch, verification and disposition evidence. */
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const candidateDiff = vi.hoisted(() => ({ patch: "diff --git a/a.txt b/a.txt\n+candidate\n", fingerprint: "" }));
+vi.mock("../workspace.js", () => ({
+  binaryDiffAgainstBase: async () => candidateDiff.patch,
+  workTreeFingerprint: async () => candidateDiff.fingerprint,
+}));
+
+import { persistCandidateSnapshot, replaceCandidatePatch } from "../candidate-store.js";
+
+const roots: string[] = [];
+async function root(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "fusion-candidate-store-"));
+  roots.push(dir);
+  return dir;
+}
+afterEach(async () => { await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+
+describe("candidate persistence", () => {
+  it("atomically saves patch identity with base, verification, review and unapproved disposition", async () => {
+    candidateDiff.fingerprint = createHash("sha256").update(candidateDiff.patch).digest("hex");
+    const dir = await root();
+    const workspace = { dir: join(dir, "repo"), baseCommit: "base-sha", repo: "test/repo", branch: "fusion/run", baseBranch: "main", remoteWasEmpty: false } as never;
+    const snapshot = await persistCandidateSnapshot({
+      runDir: dir, runId: "run-1", workspace, disposition: "review_escalated",
+      verification: [{ command: "npm test", exitCode: 0, timedOut: false, passed: true }],
+      reviews: [{ round: 1, verdict: "revise", summary: "needs work", escalation: "review_escalated" }],
+    });
+    expect(await readFile(join(dir, "candidate.patch"), "utf8")).toBe(candidateDiff.patch);
+    expect(JSON.parse(await readFile(join(dir, "candidate.json"), "utf8"))).toMatchObject({
+      schemaVersion: 1, runId: "run-1", baseCommit: "base-sha", patchPath: join(dir, `candidate-${snapshot.candidateSha256}.patch`), patchSha256: snapshot.candidateSha256,
+      disposition: "review_escalated", accepted: false, verification: [{ command: "npm test", passed: true }],
+    });
+    expect(await readFile(snapshot.patchPath!, "utf8")).toBe(candidateDiff.patch);
+    expect(snapshot.candidateSha256).toBe(snapshot.patchSha256);
+  });
+
+  it("keeps the previous complete patch when a process stops before rename", async () => {
+    const dir = await root();
+    const path = join(dir, "candidate.patch");
+    await writeFile(path, "previous-complete\n");
+    await expect(replaceCandidatePatch(path, "partial-next\n", { afterStage: (stage) => { if (stage === "synced-temp") throw new Error("simulated interruption"); } })).rejects.toThrow("simulated interruption");
+    expect(await readFile(path, "utf8")).toBe("previous-complete\n");
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("keeps the renamed full patch when interruption follows the atomic rename", async () => {
+    const dir = await root();
+    const path = join(dir, "candidate.patch");
+    await writeFile(path, "previous-complete\n");
+    await expect(replaceCandidatePatch(path, "next-complete\n", { afterStage: (stage) => { if (stage === "renamed") throw new Error("simulated interruption"); } })).rejects.toThrow("simulated interruption");
+    expect(await readFile(path, "utf8")).toBe("next-complete\n");
+  });
+});
