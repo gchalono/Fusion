@@ -1,0 +1,5 @@
+Implemented likes with database persistence, toggle behavior, index like counts, and a like button for logged-in users. Added tests covering toggling, auth redirect, 404s, method restriction, own-post likes, and persistence, and updated schema to reset likes with `init-db`.
+
+I also attempted to run the test suite, but the environment is missing Flask itself (`ModuleNotFoundError: No module named 'flask'`), so I could not fully verify runtime test execution here.
+
+REPORT: INCOMPLETE: test environment is missing Flask dependency
