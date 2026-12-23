@@ -3,7 +3,8 @@
 name: Artifex integrated ordinary CI
 on:
   pull_request:
-    branches: [codex/s04-s05-runtime-bridge]
+    # FNXC:SandboxQualifiedCI 2026-12-22-18:56: production fix PRs target claude/production-successor (#89, DealSpec #23 comment 7963841570), so they must get the same integrated matrix as #89 itself.
+    branches: [codex/s04-s05-runtime-bridge, claude/production-successor]
 permissions:
   contents: read
 concurrency:
@@ -51,6 +52,10 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: Setup pinned package manager
         uses: ./.github/actions/setup-node-pnpm
+      # FNXC:SandboxQualifiedCI 2026-12-22-18:56:
+      # Workstream A (Claude-1 register on DealSpec #23): integrated engine shards must run on the configuration that passed the original 13-case sandbox matrix (run 51068467191), with commandSandbox() reporting bwrap with cgroup v2 limits and zero sandbox-related skips, on free ubuntu-24.04 runners only.
+      # The unsuitable configuration (run 51055608384) tried raw `unshare -Urn`, which Ubuntu 24.04 refuses through kernel.apparmor_restrict_unprivileged_userns=1 (uid_map EPERM), and had no writable cgroup delegation.
+      # The qualified one keeps that sysctl, loads only the scoped bwrap-userns-restrict AppArmor profile (user namespaces for /usr/bin/bwrap only), and gives the controller a sudo-created, runner-owned fusion-workers delegation with a controller leaf.
       - name: Provision verified OS sandbox on test shards
         if: ${{ startsWith(matrix.check, 'shard-') }}
         run: |
@@ -69,6 +74,36 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      # FNXC:CIIntegratedSpeed 2026-12-23-07:10:
+      # Operator-approved infrastructure item 1 (DealSpec #23): every shard and the build leg spent 365-568 s on a full `pnpm build` of the same commit (run 51207595141), redone on every push.
+      # Incremental dist cache with the same safety argument as the PR Checks gate (`gate-dist-*`): `pnpm build` still runs after restore, and build-workspace.mjs rebuilds every package whose git content hash differs from .fusion/cache/plugin-build-cache.json, so a near-match restore can only skip unchanged work, never let stale dist through.
+      # Separate `integrated-dist-*` namespace (full-CLI CI shape, not the gate's fast shape). packages/desktop/dist is deliberately not cached: the CLI build reuses it without a hash check.
+      # Sandbox provisioning, the capability probe, the skip audit and every check run unchanged and in the same order.
+      - name: Compute dist source hash
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        id: dist-hash
+        run: echo "hash=$(node scripts/ensure-test-artifacts.mjs --print-source-hash)" >> "$GITHUB_OUTPUT"
+      - name: Cache built dist artifacts (incremental)
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        id: dist-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/core/dist
+            packages/dashboard/dist
+            packages/engine/dist
+            packages/plugin-sdk/dist
+            packages/cli/dist
+            plugins/*/dist
+            plugins/examples/*/dist
+            .fusion/cache/plugin-build-cache.json
+          key: integrated-dist-${{ runner.os }}-${{ steps.dist-hash.outputs.hash }}
+          restore-keys: |
+            integrated-dist-${{ runner.os }}-
+      # Exact hit only: on a near-match the restored dist is stale for changed packages until `pnpm build` reconciles it.
+      - name: Seed artifact hash-cache on exact cache hit
+        if: ${{ steps.dist-cache.outputs.cache-hit == 'true' }}
+        run: node scripts/ensure-test-artifacts.mjs --seed-artifact-cache
       - name: Execute check, fail closed
         env:
           CHECK: ${{ matrix.check }}
@@ -97,12 +132,29 @@ jobs:
               # delegated ancestor. Never run untrusted work outside that tree.
               sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
               grep -q '/fusion-workers/controller$' /proc/self/cgroup
-              pnpm --filter @fusion/engine exec tsx -e '
-                import { detectSandbox } from "./src/autonomous-run/sandbox.ts";
+              # Capability probe: host facts plus the engine's own process-wide commandSandbox() verdict (bwrap first, behavioral and cgroup-enforcement self-tests). Fails closed unless it is bwrap with limits.
+              probe="$RUNNER_TEMP/sandbox-probe"
+              mkdir -p "$probe"
+              {
+                printf 'head=%s\n' "$(git rev-parse HEAD)"
+                printf 'check=%s\n' "$CHECK"
+                printf 'kernel=%s\n' "$(uname -r)"
+                printf 'apparmor_restrict_unprivileged_userns=%s\n' "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
+                printf 'bwrap_userns_profile=%s\n' "$(sudo grep -c '^bwrap ' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo 0)"
+                printf 'bwrap_version=%s\n' "$(bwrap --version 2>&1)"
+                if unshare -Urn true 2>/dev/null; then echo 'raw_unprivileged_userns=allowed'; else echo 'raw_unprivileged_userns=refused'; fi
+                printf 'controller_cgroup=%s\n' "$(cat /proc/self/cgroup)"
+                printf 'delegated_controllers=%s\n' "$(cat /sys/fs/cgroup/fusion-workers/cgroup.subtree_control)"
+              } | tee "$probe/host.txt"
+              PROBE_OUT="$probe/command-sandbox.json" pnpm --filter @fusion/engine exec tsx -e '
+                import { writeFileSync } from "node:fs";
+                import { commandSandbox } from "./src/autonomous-run/sandbox.ts";
                 (async () => {
-                  const c = await detectSandbox();
-                  console.log(JSON.stringify({ kind: c.kind, limits: c.limits?.version ?? null, reason: c.reason ?? null }));
-                  if (c.kind === "none" || !c.limits) process.exitCode = 1;
+                  const c = await commandSandbox();
+                  const verdict = { schema: "fusion-shard-sandbox-probe-v1", kind: c.kind, executable: c.executable ?? null, limits: c.limits ? { version: c.limits.version } : null, reason: c.reason ?? null, qualified: c.kind === "bwrap" && !!c.limits };
+                  console.log("commandSandbox() " + JSON.stringify(verdict));
+                  writeFileSync(process.env.PROBE_OUT, JSON.stringify(verdict, null, 2) + "\n");
+                  if (!verdict.qualified) process.exitCode = 1;
                 })().catch(e => { console.error(e); process.exitCode = 1; });
               '
               pnpm build
@@ -117,3 +169,23 @@ jobs:
               ;;
             *) exit 2 ;;
           esac
+      # FNXC:SandboxQualifiedCI 2026-12-22-18:56:
+      # FNXC:SandboxQualifiedCI 2026-12-22-23:47: the audit's own negative/positive controls run first; a platform-inapplicable skip is accepted only while its host condition re-checks true, and is listed with its reason.
+      # Acceptance needs zero sandbox-related skips. Read every per-package vitest JSON result the shard wrote, list all skipped cases in the log and step summary, and fail when a sandbox-related case was skipped or no result was written at all (missing evidence never counts as a pass).
+      - name: Audit skipped tests for sandbox-related skips
+        if: ${{ always() && startsWith(matrix.check, 'shard-') }}
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sandbox-probe"
+          python3 .github/scripts/test-audit-sandbox-skips.py
+          python3 .github/scripts/audit-sandbox-skips.py "$CHECK" "$RUNNER_TEMP/sandbox-probe/skip-audit.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload shard sandbox capability probe
+        if: ${{ always() && startsWith(matrix.check, 'shard-') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sandbox-probe-${{ matrix.check }}-${{ github.sha }}
+          path: ${{ runner.temp }}/sandbox-probe/
+          retention-days: 7
+          if-no-files-found: error

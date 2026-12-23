@@ -1043,3 +1043,39 @@ describe("Code signing — Scripts", () => {
     expect(script).toContain("signtool");
   });
 });
+
+/*
+FNXC:CIIntegratedSpeed 2026-12-23-07:11:
+The integrated workflow's incremental dist cache is safe only while a reconciling `pnpm build` runs after the restore on every leg that restores it, and while the content-hash file travels with the dist.
+Pin those invariants, plus the ordering that keeps sandbox provisioning ahead of everything shard-specific, so a future edit cannot turn the cache into stale-dist reuse.
+*/
+describe("Artifex integrated workflow incremental dist cache", () => {
+  const integrated = loadWorkflow("artifex-integration-validation.yml").parsed;
+  const steps: any[] = integrated.jobs?.ordinary?.steps ?? [];
+  const index = (name: string) => steps.findIndex((step) => step.name === name);
+  const cache = steps.find((step) => typeof step.uses === "string" && step.uses.startsWith("actions/cache"));
+  const execute = steps.find((step) => step.name === "Execute check, fail closed");
+
+  it("restores before the check, only on legs that rebuild, and keeps the hash file with the dist", () => {
+    expect(cache).toBeDefined();
+    expect(cache.with?.key).toContain("integrated-dist-");
+    expect(cache.with?.["restore-keys"]).toContain("integrated-dist-");
+    expect(cache.with?.path).toContain(".fusion/cache/plugin-build-cache.json");
+    expect(cache.with?.path).not.toContain("node_modules");
+    expect(cache.with?.path).not.toContain("packages/desktop/dist");
+    expect(cache.if).toContain("matrix.check == 'build'");
+    expect(cache.if).toContain("startsWith(matrix.check, 'shard-')");
+    expect(index("Provision verified OS sandbox on test shards")).toBeLessThan(steps.indexOf(cache));
+    expect(steps.indexOf(cache)).toBeLessThan(steps.indexOf(execute));
+  });
+
+  it("every restoring leg still runs the reconciling build, and the seed step fires only on an exact hit", () => {
+    const script = String(execute.run);
+    const legs = script.split(/\n\s*(?=[\w|-]+\)\s)/);
+    const leg = (name: string) => legs.find((part) => part.trimStart().startsWith(`${name})`) || part.trimStart().startsWith(`${name}|`)) ?? "";
+    expect(leg("build")).toMatch(/pnpm build/);
+    const shard = leg("shard-1");
+    expect(shard).toMatch(/pnpm build[\s\S]*pnpm test:ci:shard/);
+    expect(steps.find((step) => typeof step.run === "string" && step.run.includes("--seed-artifact-cache"))?.if).toContain("cache-hit == 'true'");
+  });
+});
