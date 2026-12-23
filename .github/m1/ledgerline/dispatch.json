@@ -1,11 +1,10 @@
 {
-  "mode": "live",
-  "candidate_sha": "84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6",
-  "candidate_tree": "86887278a2ff7839860e3f092bc208d3a70704ea",
+  "mode": "build-only",
+  "candidate_sha": "5f59d96b308e14c0cd06ae27b564a1d556766b59",
+  "candidate_tree": "21984cf13136f8457c085fc5e39c97a47bc3af4a",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
-  "supersede_run_id": "51275045790",
+  "supersede_run_id": "51277139284",
   "interrupt_after_minutes": 0,
-  "note": "Operator-authorized supervised live M1 attempt (option A): candidate 84b4dbb1 (Claude-2 PASS, #115), reusing qualification 51269867961. gpt-5.4-mini-2026-03-17, reasoning disabled (THINKING off: no reasoning_effort sent), 32000 output tokens per call (accepted by the operator as live-unproven), $40 internal reservation ceiling, 80-minute deadline. Supersedes 51275045790. The operator waived the separate build-only check (51276480583, cancelled); this run's build job repeats every per-run check, including the dispatch boundary. No automatic paid rerun.",
-  "qualified_run_id": "51269867961"
+  "note": "Fresh build-only qualification of R1 candidate 5f59d96b: the file scope is checked after every coder turn, and violations are returned as repairs. It runs the build plus the planning regression, including the new scope e2e scenarios and the offline replay of M1 run 51277139284, and produces qualification.json for the next live attempt to reuse. Reasoning off, 32000 tokens, $40, 80 minutes (unchanged). No live job runs in build-only mode."
 }
