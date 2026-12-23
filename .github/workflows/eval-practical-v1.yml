@@ -119,6 +119,16 @@ jobs:
               except ValueError: continue
               m=e.get("message") or {}
               out.write(json.dumps({"type":e.get("type"),"role":m.get("role"),"tools":[c.get("name") for c in m.get("content") or [] if isinstance(c,dict) and c.get("type")=="toolCall"],"usage":m.get("usage"),"stop":m.get("stopReason")})+"\n")' "$o/direct.jsonl" "harness-results/$task-$arm/direct-events.jsonl"
+              [ -f "$o/direct.jsonl" ] && python3 -I -c 'import json,sys
+          last=""
+          for line in open(sys.argv[1]):
+              try: e=json.loads(line)
+              except ValueError: continue
+              m=e.get("message") or {}
+              if e.get("type")=="message_end" and m.get("role")=="assistant":
+                  t=" ".join(c.get("text","") for c in m.get("content") or [] if isinstance(c,dict) and c.get("type")=="text").strip()
+                  if t: last=t
+          open(sys.argv[2],"w").write(last[-2000:])' "$o/direct.jsonl" "harness-results/$task-$arm/final-message.txt"
             fi
           done; done
           if [ -d harness-results ]; then

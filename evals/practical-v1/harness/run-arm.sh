@@ -98,7 +98,7 @@ else
 
 $(cat "$OUT/allowance.txt")
 
-Work in the current directory, which is a git checkout of the project. Implement the change completely, run the project's tests yourself and make them pass. When you are done, reply with a short summary and say whether every requirement is met."
+Work in the current directory, which is a git checkout of the project. Implement the change completely, run the project's tests yourself and make them pass. When you are done, reply with a short summary. End your final message with exactly one line: \`REPORT: COMPLETE\` if you believe every requirement is met and the tests pass, otherwise \`REPORT: INCOMPLETE: <reason>\`."
   ( cd "$work" && timeout "$((MINUTES * 60))" "$pi" -p --mode json --model "$MODEL" --thinking off --tools read,bash,edit,write \
       --no-extensions --no-skills --no-mcp --no-prompt-templates --no-session "$prompt" ) > "$OUT/direct.jsonl" 2> "$OUT/direct.stderr" &
   pid=$!

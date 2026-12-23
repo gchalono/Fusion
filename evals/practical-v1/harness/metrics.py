@@ -42,7 +42,12 @@ elif arm["arm"] == "direct":
         msg = ev.get("message") or {}
         if ev.get("type") == "message_end" and msg.get("role") == "assistant":
             final_text = " ".join(c.get("text", "") for c in msg.get("content") or [] if isinstance(c, dict)); break
-    claims = any(k in final_text.lower() for k in ("all requirements are met", "every requirement is met", "all requirements met"))
+    fm = out / "final-message.txt"
+    if fm.exists():
+        final_text = fm.read_text()
+    import re as _re
+    m = _re.findall(r"REPORT:\s*(COMPLETE|INCOMPLETE)", final_text)
+    claims = bool(m) and m[-1] == "COMPLETE"
     rec.update(delivery_outcome="committed-by-harness", usage_diagnostic=json.loads(g.read_text()) if g.exists() else None,
                self_assessment={"claimed_success": claims, "accepted": score.get("outcome") == "accepted", "accurate": claims == (score.get("outcome") == "accepted"), "final_message_excerpt": final_text[:400]},
                human_intervention="none")
