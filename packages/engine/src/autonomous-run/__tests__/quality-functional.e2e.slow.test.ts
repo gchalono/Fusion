@@ -64,7 +64,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events).toContain("plan-graph:2 tasks in 2 waves (critical path 2, widest wave 1): T1 -> T2");
     expect(r.state.plan.tasks.map((t: { id: string }) => t.id)).toEqual(["T1", "T2"]);
     expect(r.roleSequence.indexOf("coder")).toBeGreaterThan(r.roleSequence.lastIndexOf("planner"));
-    expect(r.coderFirstPromptText).toContain("Wave 2:\n- T2 tests and docs [after T1]");
+    // coderFirstPromptText is JSON-encoded, so the prompt newline appears as a literal backslash-n.
+    expect(r.coderFirstPromptText).toContain("Wave 2:\\n- T2 tests and docs [after T1]");
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
@@ -81,6 +82,22 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.stagedComplete).toBe(true);
     expect(r.roleSequence.filter((x: string) => x === "reviewer").length).toBeGreaterThan(0);
     expect(r.roleSequence.indexOf("reviewer")).toBeGreaterThan(r.roleSequence.lastIndexOf("coder"));
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:14:
+  Evidence-driven replanning through the real pipeline: a staged task failure with controller evidence sends the unverified tasks back to the planner once; the revised graph is executed and delivered.
+  */
+  it("replans the unverified tasks from a staged failure's evidence, then completes and delivers on the revised graph", () => {
+    const r = runScenario("staged-replan");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("task-incomplete:T1"))).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("replan-accepted:"))).toBe(true);
+    expect(r.state.replans).toHaveLength(1);
+    expect(r.state.replans[0]).toMatchObject({ failedTask: "T1", preserved: [] });
+    expect(r.state.plan.tasks.find((t: { id: string }) => t.id === "T2").deliverables).toEqual(["test_calc.py", "README.md"]);
+    expect(Object.keys(r.state.taskProgress)).toEqual(["T1", "T2"]);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
