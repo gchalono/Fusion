@@ -21,7 +21,7 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -1520,9 +1520,10 @@ class AutonomousRun {
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
-  /** Met criteria whose evidence cites no non-trivial probe this reviewer session actually executed. */
+  /** Met criteria whose evidence cites no successful, behavior-exercising probe this reviewer session actually executed (see isEvidenceProbe). */
   private unsupportedCriteria(reviewer: RoleAgent, verdict: ReviewVerdict): number[] {
-    const probes = new Set((reviewer.executedCommands?.() ?? []).filter((p) => !isTrivialCommand(p.command)).map((p) => p.id));
+    // FNXC:AutonomousRunReviewEvidence 2026-12-23-17:53: a cited probe must have exited 0 without timing out and be more than a listing; presence of a citation alone let a failed probe or `ls -la` approve (Claude-3, run 51314230674).
+    const probes = new Set((reviewer.executedCommands?.() ?? []).filter(isEvidenceProbe).map((p) => p.id));
     return verdict.criteria.filter((c) => c.met && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
   }
 

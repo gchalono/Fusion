@@ -16,6 +16,28 @@ export function isTrivialCommand(command: string): boolean {
   return steps.length > 0 && steps.every((step) => TRIVIAL_STEP.test(step.replace(/^\(+|\)+$/g, "").trim()));
 }
 
+/*
+FNXC:AutonomousRunReviewEvidence 2026-12-23-17:53:
+Claude-3 independent qualification of #127 (run 51314230674): a cited probe that exited non-zero, or a cited `ls -la`, substantiated a criterion as met and the change was delivered.
+A probe demonstrates a met criterion only when it completed successfully (exit 0, not timed out), is not a bare exit-status command, and is not only a read-only listing or file dump: reading files is inspection, not exercising behavior.
+A negative probe still counts when it exits 0 after checking the rejection itself (for example comparing the HTTP status), so a probe expressing "this must fail" stays possible.
+*/
+const READ_ONLY_STEP = /^(?:ls|ll|pwd|tree|find|stat|du|file|cat|head|tail|wc|less|more|realpath|readlink|basename|dirname)(?:\s|$)/;
+
+/** True when every step of the command only lists or dumps files. */
+export function isReadOnlyListing(command: string): boolean {
+  const steps = command.trim().split(/\s*(?:&&|\|\||;|\|)\s*/).filter(Boolean);
+  return steps.length > 0 && steps.every((step) => {
+    const s = step.replace(/^\(+|\)+$/g, "").trim().replace(/^cd\s+\S+$/, "pwd");
+    return READ_ONLY_STEP.test(s) || TRIVIAL_STEP.test(s);
+  });
+}
+
+/** A reviewer probe that can substantiate a met criterion: completed successfully and exercised more than an exit status or a file listing. */
+export function isEvidenceProbe(probe: { command: string; exitCode: number | null; timedOut: boolean }): boolean {
+  return probe.exitCode === 0 && !probe.timedOut && !isTrivialCommand(probe.command) && !isReadOnlyListing(probe.command);
+}
+
 /** Names a probe may use to reach the repository: top-level files and directories, and their module stems. */
 export function repositoryNames(workspaceDir: string): Set<string> {
   const names = new Set<string>();

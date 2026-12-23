@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { parseFindings, validateFindings } from "../findings.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
-import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests } from "../probes.js";
+import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests, isEvidenceProbe, isReadOnlyListing } from "../probes.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
@@ -172,5 +172,28 @@ describe("pipeline: verification must demonstrate something", () => {
     expect(r.state.verifications[0]).toMatchObject({ passed: false, exitCode: 0, noTests: true });
     expect(r.state.verifications.some((v) => v.passed)).toBe(false);
     expect(r.state.outcome).not.toBe("success");
+  });
+});
+
+describe("reviewer evidence probes (Claude-3 run 51314230674)", () => {
+  const probe = (command: string, exitCode: number | null = 0, timedOut = false) => ({ command, exitCode, timedOut });
+
+  it("accepts a successful probe that exercises behavior, including a negative probe that checks the rejection itself", () => {
+    expect(isEvidenceProbe(probe("python3 -c 'import calc; print(calc.subtract(5, 3))'"))).toBe(true);
+    expect(isEvidenceProbe(probe("node --test test/api.test.js"))).toBe(true);
+    expect(isEvidenceProbe(probe(`test "$(curl -s -o /dev/null -w '%{http_code}' -X PATCH localhost:3000/api/expenses/1 -d '{"id":9}')" = 400`))).toBe(true);
+  });
+
+  it("refuses a cited probe that failed or timed out", () => {
+    expect(isEvidenceProbe(probe("python3 -c 'import calc; raise SystemExit(3)'", 3))).toBe(false);
+    expect(isEvidenceProbe(probe("node --test", null, true))).toBe(false);
+    expect(isEvidenceProbe(probe("node --test", 0, true))).toBe(false);
+  });
+
+  it("refuses listings, file dumps and exit-status commands", () => {
+    for (const command of ["ls -la", "cat src/router.js", "cd src && ls", "find . -name '*.js' | wc -l", "head -n 40 README.md; tail test/api.test.js", "echo ok", "true"]) {
+      expect(isEvidenceProbe(probe(command)), command).toBe(false);
+    }
+    expect(isReadOnlyListing("ls -la && node -e 'require(\"./calc\")'")).toBe(false);
   });
 });
