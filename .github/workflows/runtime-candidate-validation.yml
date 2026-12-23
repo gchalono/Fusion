@@ -1,10 +1,11 @@
 # FNXC:AutonomousRunPersistence 2026-12-23-22:55:
+# Control run (fp2 A/B): same stack without the fingerprint change.
 # Runtime-lane gate for candidate preservation, exact-base acquisition, publication rejection and cancellation.
 # Every test here uses runtime-owned seams and real Git only: no model provider, no reviewer, no sandbox, no secrets. It runs while the review stack is still being repaired, so the full delivery/e2e suites (which depend on review convergence) are deliberately NOT run from this workflow.
 name: Runtime candidate validation (credential-free)
 on:
   push:
-    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec]
+    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/runtime-fp2-control]
 permissions:
   contents: read
 concurrency:
@@ -64,4 +65,4 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
           cd packages/engine
-          npx vitest run --project engine-default src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts
+          npx vitest run --project engine-default src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts src/autonomous-run/__tests__/review-snapshot.test.ts src/autonomous-run/__tests__/redundant-repair.test.ts
