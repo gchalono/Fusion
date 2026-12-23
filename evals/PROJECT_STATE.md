@@ -157,8 +157,10 @@ even when the initial reviewer assessment had no missing criteria, exhausting
 scripted responses and producing unintended failures. The implementation Codex
 reported and pushed fix `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Static review
 confirms it initializes the completed verdict from the initial response only when
-no criteria are missing and adds a one-turn regression test. No workflow run is
-attached to the new commit yet and focused results are pending. The hosted
+no criteria are missing and adds a one-turn regression test. Hosted run
+[51439534319](https://github.com/gchalono/Fusion/actions/runs/51439534319) is now
+validating that exact commit; typecheck/build, unit fault injection, and sandbox
+setup passed, and offline E2E is in progress. Focused/hosted results are pending. The hosted
 candidate is not accepted. The live review loop was exercised and failed on this
 candidate; static routing alone is insufficient evidence. No engine code was
 changed by this evaluation.
