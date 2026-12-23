@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # Reviewed constants; deliberately not dispatch inputs.
-  CANDIDATE_BRANCH: claude/production-successor
+  CANDIDATE_BRANCH: claude/m1-planner-obligations
   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
   TEST_APP: gchalono/test-app
   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
@@ -382,6 +382,89 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  # FNXC:M1LiveRun 2026-12-23-04:08:
+  # Operator directive after run 51236857612: run the requirement-traceability e2e scenarios on the qualified runner and compare individual failing test identities
+  # of the autonomous-run suite (default and slow projects) against the unchanged base 37419259, not aggregate counts. Credential-free; never touches the protected environment.
+  planning-regression:
+    name: Planning traceability regression vs base (no secrets)
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      BASE_SHA: 374192597730d64bbae7c1f6cf9687deec1b7b28
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.candidate_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          lfs: true
+      - name: Exact source identity
+        env:
+          IN_SHA: ${{ needs.preflight.outputs.candidate_sha }}
+          IN_TREE: ${{ needs.preflight.outputs.candidate_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$IN_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$IN_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          echo "changed vs base:"; git diff --stat "$BASE_SHA" HEAD | tail -n 3
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build
+        run: pnpm build
+      - name: Provision the qualified OS sandbox (13/13 configuration, run 51068467191)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Traceability e2e scenarios (trace-plan-corrects, trace-over-capacity) and quality gates
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          mkdir -p "$RUNNER_TEMP/pr"
+          cd packages/engine && timeout 1500 npx vitest run --project engine-slow src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts --reporter=verbose --reporter=json --outputFile="$RUNNER_TEMP/pr/quality-functional.json" 2>&1 | tail -n 60
+          exit "${PIPESTATUS[0]}"
+      - name: Candidate autonomous-run suite (default + slow)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine && timeout 2700 npx vitest run --project engine-default --project engine-slow src/autonomous-run --reporter=dot --reporter=json --outputFile="$RUNNER_TEMP/pr/candidate.json" > "$RUNNER_TEMP/pr/candidate.log" 2>&1; echo "exit $?"; tail -n 15 "$RUNNER_TEMP/pr/candidate.log"
+      - name: Base autonomous-run suite (37419259, same runner)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- packages/engine/src/autonomous-run | xargs -r rm -f
+          git checkout "$BASE_SHA" -- packages/engine/src/autonomous-run
+          cd packages/engine && timeout 2700 npx vitest run --project engine-default --project engine-slow src/autonomous-run --reporter=dot --reporter=json --outputFile="$RUNNER_TEMP/pr/base.json" > "$RUNNER_TEMP/pr/base.log" 2>&1; echo "exit $?"; tail -n 15 "$RUNNER_TEMP/pr/base.log"
+      - name: Checkout identity checker (PR head)
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: m1-inputs
+          persist-credentials: false
+          sparse-checkout: .github/m1
+      - name: Failing test identities, candidate vs base
+        if: ${{ !cancelled() }}
+        run: python3 -I m1-inputs/.github/m1/ledgerline/checks/failing-identities.py "$RUNNER_TEMP/pr/base.json" "$RUNNER_TEMP/pr/candidate.json" "$RUNNER_TEMP/pr/identities.txt"
+      - name: Upload planning regression evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-planning-regression-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pr/
+          retention-days: 90
+          if-no-files-found: warn
   m1-run:
     name: M1 ${{ needs.preflight.outputs.mode }} (protected environment)
     needs: [preflight, build]
