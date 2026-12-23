@@ -1,0 +1,388 @@
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..58f7a1f
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,19 @@
++# csvstats
++
++Run the tool with Python 3:
++
++```bash
++python3 -m csvstats data.csv
++```
++
++Select specific columns:
++
++```bash
++python3 -m csvstats --columns name,age data.csv
++```
++
++Emit JSON:
++
++```bash
++python3 -m csvstats --json data.csv
++```
+diff --git a/csvstats/__init__.py b/csvstats/__init__.py
+new file mode 100644
+index 0000000..453af73
+--- /dev/null
++++ b/csvstats/__init__.py
+@@ -0,0 +1 @@
++"""csvstats package."""
+diff --git a/csvstats/__main__.py b/csvstats/__main__.py
+new file mode 100644
+index 0000000..eb53e2f
+--- /dev/null
++++ b/csvstats/__main__.py
+@@ -0,0 +1,3 @@
++from .cli import main
++
++raise SystemExit(main())
+diff --git a/csvstats/cli.py b/csvstats/cli.py
+new file mode 100644
+index 0000000..9ee7ddb
+--- /dev/null
++++ b/csvstats/cli.py
+@@ -0,0 +1,82 @@
++from __future__ import annotations
++
++import argparse
++import csv
++import json
++import sys
++from pathlib import Path
++
++from .stats import summarize
++
++
++def _summary_to_json(summary):
++    return {name: item.to_dict() for name, item in summary.items()}
++
++
++def _format_summary(summary):
++    output = []
++    for name, item in summary.items():
++        output.append(f"{name}:")
++        output.append(f"  count: {item.count}")
++        output.append(f"  missing: {item.missing}")
++        if item.kind == "numeric" and item.count > 0:
++            output.append(f"  min: {item.minimum}")
++            output.append(f"  max: {item.maximum}")
++            output.append(f"  mean: {item.mean:.2f}" if item.mean is not None else "")
++        else:
++            output.append(f"  distinct: {item.distinct}")
++            output.append(f"  most frequent: {item.most_frequent}")
++    return "\n".join(line for line in output if line)
++
++
++def _read_rows(path):
++    with open(path, newline="", encoding="utf-8") as fileobj:
++        reader = csv.reader(fileobj)
++        try:
++            header = next(reader)
++        except StopIteration as exc:
++            raise ValueError("csvstats: file has no header row") from exc
++        return header, list(reader)
++
++
++def _apply_column_selection(header, rows, columns):
++    if not columns:
++        return header, rows
++    requested = columns.split(",")
++    missing = [name for name in requested if name not in header]
++    if missing:
++        raise KeyError(missing[0])
++    indices = [header.index(name) for name in requested]
++    selected_rows = [
++        [row[index] if index < len(row) else "" for index in indices]
++        for row in rows
++    ]
++    return requested, selected_rows
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(prog="csvstats")
++    parser.add_argument("path")
++    parser.add_argument("--columns")
++    parser.add_argument("--json", action="store_true")
++    args = parser.parse_args(argv)
++
++    try:
++        header, rows = _read_rows(args.path)
++        header, rows = _apply_column_selection(header, rows, args.columns)
++    except FileNotFoundError:
++        print(f"csvstats: no such file: {args.path}", file=sys.stderr)
++        return 2
++    except ValueError as exc:
++        print(str(exc), file=sys.stderr)
++        return 2
++    except KeyError as exc:
++        print(f"csvstats: unknown column: {exc.args[0]}", file=sys.stderr)
++        return 2
++
++    summary = summarize(rows, header)
++    if args.json:
++        print(json.dumps(_summary_to_json(summary), ensure_ascii=False))
++    else:
++        print(_format_summary(summary))
++    return 0
+diff --git a/csvstats/stats.py b/csvstats/stats.py
+new file mode 100644
+index 0000000..bceeb1c
+--- /dev/null
++++ b/csvstats/stats.py
+@@ -0,0 +1,108 @@
++from __future__ import annotations
++
++from collections import OrderedDict
++from dataclasses import dataclass
++from decimal import Decimal, InvalidOperation
++from typing import Iterable, Sequence
++
++
++@dataclass(frozen=True)
++class ColumnSummary:
++    kind: str
++    count: int
++    missing: int
++    minimum: int | float | None = None
++    maximum: int | float | None = None
++    mean: float | None = None
++    distinct: int | None = None
++    most_frequent: str | None = None
++
++    def to_dict(self) -> dict[str, object]:
++        if self.kind == "numeric":
++            return {
++                "kind": self.kind,
++                "count": self.count,
++                "missing": self.missing,
++                "min": self.minimum,
++                "max": self.maximum,
++                "mean": self.mean,
++            }
++        return {
++            "kind": self.kind,
++            "count": self.count,
++            "missing": self.missing,
++            "distinct": self.distinct,
++            "most_frequent": self.most_frequent,
++        }
++
++
++def _parse_number(value: str):
++    text = value.strip()
++    if text == "":
++        return None
++    try:
++        number = Decimal(text)
++    except InvalidOperation:
++        return None
++    if not number.is_finite():
++        return None
++    if text.lower().count("e"):
++        return None
++    if "." in text:
++        try:
++            return float(text)
++        except ValueError:
++            return None
++    if number == number.to_integral_value():
++        return int(number)
++    return None
++
++
++def summarize(rows: Iterable[Sequence[str]], header: Sequence[str]):
++    data = list(rows)
++    result = OrderedDict()
++    for index, name in enumerate(header):
++        missing = 0
++        numeric_values = []
++        text_values = []
++        numeric = True
++        for row in data:
++            cell = row[index] if index < len(row) else ""
++            if cell.strip() == "":
++                missing += 1
++                continue
++            text_values.append(cell)
++            parsed = _parse_number(cell)
++            if parsed is None:
++                numeric = False
++            else:
++                numeric_values.append(parsed)
++        if numeric:
++            if numeric_values:
++                result[name] = ColumnSummary(
++                    kind="numeric",
++                    count=len(numeric_values),
++                    missing=missing,
++                    minimum=min(numeric_values),
++                    maximum=max(numeric_values),
++                    mean=round(sum(float(n) for n in numeric_values) / len(numeric_values), 2),
++                )
++            else:
++                result[name] = ColumnSummary(kind="numeric", count=0, missing=missing)
++        else:
++            first_seen = {}
++            counts = OrderedDict()
++            for position, value in enumerate(text_values):
++                counts[value] = counts.get(value, 0) + 1
++                first_seen.setdefault(value, position)
++            most_frequent = None
++            if counts:
++                most_frequent = max(counts, key=lambda v: (counts[v], -first_seen[v]))
++            result[name] = ColumnSummary(
++                kind="text",
++                count=len(text_values),
++                missing=missing,
++                distinct=len(counts),
++                most_frequent=most_frequent,
++            )
++    return result
+diff --git a/tests/__init__.py b/tests/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+new file mode 100644
+index 0000000..e4f9e13
+--- /dev/null
++++ b/tests/test_cli.py
+@@ -0,0 +1,91 @@
++import json
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++import unittest
++
++
++class CLITests(unittest.TestCase):
++    def run_cli(self, content, *args):
++        with tempfile.TemporaryDirectory() as d:
++            path = Path(d) / "data.csv"
++            path.write_text(content, encoding="utf-8")
++            return subprocess.run(
++                [sys.executable, "-m", "csvstats", *args, str(path)],
++                text=True,
++                capture_output=True,
++            )
++
++    def test_text_output_numeric_and_text(self):
++        proc = self.run_cli("a,b\n1,x\n2,x\n, y\n")
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn("a:", proc.stdout)
++        self.assertIn("count: 2", proc.stdout)
++        self.assertIn("distinct: 2", proc.stdout)
++
++    def test_json_output_has_only_expected_fields(self):
++        proc = self.run_cli('a,b\n"1,2","x\ny"\n', "--json")
++        self.assertEqual(proc.returncode, 0)
++        data = json.loads(proc.stdout)
++        self.assertEqual(data["a"], {"kind": "text", "count": 1, "missing": 0, "distinct": 1, "most_frequent": "1,2"})
++        self.assertEqual(data["b"], {"kind": "text", "count": 1, "missing": 0, "distinct": 1, "most_frequent": "x\ny"})
++        self.assertNotIn("min", data["a"])
++        self.assertNotIn("max", data["a"])
++        self.assertNotIn("mean", data["a"])
++
++    def test_columns_and_unknown(self):
++        proc = self.run_cli("a,b\n1,x\n", "--columns", "b,a")
++        self.assertEqual(proc.returncode, 0)
++        self.assertTrue(proc.stdout.startswith("b:"))
++        self.assertLess(proc.stdout.find("b:"), proc.stdout.find("a:"))
++        proc = self.run_cli("a,b\n1,x\n", "--columns", "c")
++        self.assertEqual(proc.returncode, 2)
++        self.assertIn("unknown column", proc.stderr)
++
++    def test_missing_file(self):
++        proc = subprocess.run(
++            [sys.executable, "-m", "csvstats", "missing.csv"],
++            text=True,
++            capture_output=True,
++        )
++        self.assertEqual(proc.returncode, 2)
++        self.assertIn("no such file", proc.stderr)
++
++    def test_no_header(self):
++        with tempfile.TemporaryDirectory() as d:
++            path = Path(d) / "data.csv"
++            path.write_text("", encoding="utf-8")
++            proc = subprocess.run(
++                [sys.executable, "-m", "csvstats", str(path)],
++                text=True,
++                capture_output=True,
++            )
++            self.assertEqual(proc.returncode, 2)
++            self.assertIn("no header row", proc.stderr)
++
++    def test_header_only_text_omits_numeric_fields(self):
++        proc = self.run_cli("a,b\n")
++        self.assertEqual(proc.returncode, 0)
++        self.assertNotIn("min: None", proc.stdout)
++        self.assertNotIn("max: None", proc.stdout)
++        self.assertNotIn("mean: None", proc.stdout)
++        self.assertIn("count: 0", proc.stdout)
++
++    def test_quoted_fields_with_commas_and_newlines(self):
++        proc = self.run_cli('a,b\n"1,2","x\ny"\n')
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn("1,2", proc.stdout)
++        self.assertIn("x\ny", proc.stdout)
++
++    def test_invalid_numeric_strings_stay_text(self):
++        proc = self.run_cli("x\nnan\n1\n")
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn("distinct: 2", proc.stdout)
++        proc = self.run_cli("x\n1e2\n1\n")
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn("distinct: 2", proc.stdout)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_stats.py b/tests/test_stats.py
+new file mode 100644
+index 0000000..be33e0a
+--- /dev/null
++++ b/tests/test_stats.py
+@@ -0,0 +1,37 @@
++import unittest
++
++from csvstats.stats import summarize
++
++
++class StatsTests(unittest.TestCase):
++    def test_numeric_and_text(self):
++        summary = summarize([["1", "a"], ["2", "b"], ["", "b"]], ["age", "name"])
++        self.assertEqual(summary["age"].kind, "numeric")
++        self.assertEqual(summary["age"].count, 2)
++        self.assertEqual(summary["age"].missing, 1)
++        self.assertEqual(summary["age"].minimum, 1)
++        self.assertEqual(summary["age"].maximum, 2)
++        self.assertEqual(summary["age"].mean, 1.5)
++        self.assertEqual(summary["name"].kind, "text")
++        self.assertEqual(summary["name"].distinct, 2)
++        self.assertEqual(summary["name"].most_frequent, "b")
++
++    def test_tie_breaks_by_first(self):
++        summary = summarize([["x"], ["y"], ["y"], ["x"]], ["city"])
++        self.assertEqual(summary["city"].most_frequent, "x")
++
++    def test_noncanonical_numbers_stay_text(self):
++        self.assertEqual(summarize([["nan"], ["1"]], ["x"])["x"].kind, "text")
++        self.assertEqual(summarize([["1e2"], ["2"]], ["x"])["x"].kind, "text")
++
++    def test_header_only_summary(self):
++        summary = summarize([], ["a", "b"])
++        self.assertEqual(summary["a"].count, 0)
++        self.assertEqual(summary["a"].missing, 0)
++        self.assertIsNone(summary["a"].minimum)
++        self.assertIsNone(summary["a"].maximum)
++        self.assertIsNone(summary["a"].mean)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.56.1
