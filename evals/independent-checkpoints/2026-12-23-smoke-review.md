@@ -49,3 +49,8 @@ F-FULL and F-DEP were reconstructed from the exact Flask tutorial subtree base a
 ## Review recovery cause — hosted run 51434761026
 
 Full Linux logs are available. Candidate `9c5592ebb2510e2f0ab1bae602023e31dc963d80` produced offline scripted E2E 47 failed / 20 passed, recovery E2E 12 failed / 1 passed, and autonomous-run unit 63 failed / 1,004 passed / 1 skipped; focused provider-errors + probes passed 117/117. A concrete defect explains extra reviewer calls and many queue-exhaustion failures: completion ran even when the initial assessment had no missing criteria. The implementation Codex reports a targeted fix, pending exact-commit and focused/hosted verification. Acceptance remains open. Ledger comment #23 `8009037853`.
+
+
+### Candidate fix checkpoint
+
+Exact pushed fix: `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Static diff review confirms it skips targeted completion when the initial reviewer assessment has no missing criteria and adds a focused one-turn regression test. No workflow run was attached when checked; independent focused validation is pending. The prior candidate remains a confirmed failure pending this fix's validation. Ledger comment #23 `8009091417`.
