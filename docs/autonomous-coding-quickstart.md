@@ -40,6 +40,26 @@ Create `scope.json` for the exact task. This is **operator authorization**, not 
 
 This sample matches only a specifically prepared base with `app.py`, `value.txt` and the described behavior. It is **not ready to run as-is**: fill the real `baseCommit`, full `baseFiles`, and task-specific operator cases/reference. A placeholder or mismatched base must be rejected. Review the actual repository before granting `changes` access; do not use model-proposed expected outputs as the evaluator's independent oracle.
 
+### Optional: controlled scope expansion
+
+On a larger repository you often cannot list every file a correct change needs: adding a field in an API handler can legitimately require editing the core model it imports. Without `expansion`, any unlisted file is returned to the coder as a scope repair and the run fails if the coder cannot avoid it. To let the controller grant such files within limits you set, add an envelope:
+
+```json
+"expansion": { "paths": ["packages/"], "maxFiles": 4, "deny": ["packages/db/migrations/"], "actions": ["A", "M"] }
+```
+
+- `paths`: exact files, or directory prefixes ending in `/`, where extra files may be granted. CI files, generated paths and `.git` are refused here and are never granted.
+- `maxFiles` (1–200): a hard cap on granted files for the whole run. Files beyond the cap go back to the coder as repairs.
+- `deny` (optional): paths that are never granted, even inside `paths`.
+- `actions` (optional, default both): `A` creates new files and `M` modifies base files.
+
+What the controller does with the envelope:
+- Paths listed in `changes` keep exactly their listed action.
+- Deleted files, mode changes, copies of base content and binary files are always refused.
+- Each grant is persisted in run state, so it survives `--resume`, and logged as a `scope-grant` event. The event says whether the plan anticipated the file (`planned`) or not (`unplanned`).
+- Approval, commit and delivery all check the operator's `changes` plus the grants.
+- Behavioral checks still validate against the operator's own scope only.
+
 The controller requires 2–16 distinguishing test cases, a failing base control, and a genuine property reference with 8–32 generated inputs. This adds setup effort, but avoids turning self-attested correctness into delivery approval.
 
 ## 3. Configure planning, coding, review and a bounded budget
