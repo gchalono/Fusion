@@ -290,6 +290,14 @@ jobs:
           echo "$TGZ_SHA256  $RUNNER_TEMP/pkg/candidate.tgz" | sha256sum -c -
           PATH="/opt/fusion-node/bin:$PATH" npm install --global --prefix "$RUNNER_TEMP/zs-installed" --cache "$RUNNER_TEMP/zs-npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$RUNNER_TEMP/pkg/candidate.tgz"
           bash "$d/zero-spend-check.sh" "$RUNNER_TEMP/zs-installed/bin/fn" /opt/fusion-node/bin "$in" "$RUNNER_TEMP/zs-evidence" "$RUNNER_TEMP/zs-work"
+      # FNXC:M1BehaviorChecks 2026-12-23-01:24: the operator probes are first exercised at approval (after paid work); prove here, credential-free, that each runs in the real sandbox as observeBehavior launches it.
+      - name: Operator behavioral probes in the real sandbox (empty base and SPEC-following fixture)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          c="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/checks"; fx="$RUNNER_TEMP/probe-fixture"; mkdir -p "$fx"
+          cp "$c/discrimination/fixture-server.js" "$fx/server.js"; cp "$c/discrimination/fixture-package.json" "$fx/package.json"
+          pnpm --filter @fusion/engine exec tsx "$c/sandbox-probe-check.mts" "$c/../source-scope.json" "$fx" "$RUNNER_TEMP/probe-scratch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: m1-candidate-tgz-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
