@@ -9,6 +9,26 @@ import { scenarioRunner } from "./fixtures/run-scenario.js";
 const { runScenario } = scenarioRunner();
 const { runPhases } = scenarioRunner("recovery-driver.ts");
 describe("quality integration: controller-level acceptance and refusal", () => {
+  it("replays M1-B's exact invalid first coder call, executes no batch member, then continues successfully", () => {
+    const r = runScenario("worker-extra-key");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const results = [...new Set(r.coderToolResults as string[])];
+    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
+    expect(r.remoteBranchFiles).not.toContain("package.json");
+    expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
+    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(2);
+  });
+
+  it("bounds persistent invalid worker batches and executes none of them", () => {
+    const r = runScenario("worker-invalid-persistent");
+    expect(r.state.outcome).not.toBe("success");
+    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "timeout"/);
+    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(4);
+    expect(r.state.commit).toBeUndefined();
+    expect(r.state.pushed).not.toBe(true);
+  });
+
   it("corrects one malformed plan and delivers through real verification and review", () => {
     const r = runScenario("quality-plan-corrects");
     expect(r.state.outcome).toBe("success");

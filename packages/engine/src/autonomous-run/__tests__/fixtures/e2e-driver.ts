@@ -18,6 +18,8 @@ import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_C
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
 /** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
 const RESULT_FILE = "e2e-result.json";
+// Exact first failing worker call preserved from M1-B live run 51284781456.
+const M1B_INVALID_WORKER_CALL = JSON.parse(readFileSync(new URL("./m1b-invalid-worker-call.json", import.meta.url), "utf8")) as { command: string; timeout: number };
 // Post-release requirement trace adds exactly one planner review obligation;
 // the operator behavioral criterion and all STANDARD_CRITERIA remain unchanged.
 const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
@@ -194,6 +196,30 @@ const scenarios: Record<string, Scenario> = {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
       reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunProvider 2026-12-23: exact preserved M1-B coder response (14 KB package.json write + unsupported timeout) is rejected atomically; the next valid worker command proceeds.
+  "worker-extra-key": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [{ text: "```json\\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "worker-invalid-persistent": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", timeout: 120000 } }] })),
+      reviewer: [],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
