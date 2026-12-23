@@ -1,10 +1,10 @@
 {
-  "mode": "live",
-  "candidate_sha": "b85892eaf5d29c995ee3150a7810e667b96f117a",
-  "candidate_tree": "abc0d1408cc35ecf581f196465ef8e6fd9faec6d",
+  "mode": "build-only",
+  "candidate_sha": "40c4c71c387df361b06be169b37ba6a79f8570ea",
+  "candidate_tree": "504ce80a43ceb4fb3f5e71fb13789c9a00b7f388",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
-  "supersede_run_id": "51236857612",
+  "supersede_run_id": "51257291642",
   "interrupt_after_minutes": 0,
-  "note": "Live M1 run of reviewed candidate b85892ea (Claude-2 PASS DealSpec#23 7980825457); operator-authorized 2026-12-23; supersedes failed run 51236857612."
+  "note": "Build-only, credential-free validation of the derived-capacity successor 40c4c71c (claude/m1-planner-capacity): reviewer-verdict capacity instead of fixed 24x4 caps, controller-completed coverage, file-scope items enforced, R8. No live job runs in build-only mode."
 }
