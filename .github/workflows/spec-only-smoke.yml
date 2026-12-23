@@ -144,3 +144,23 @@ jobs:
           # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
           echo "::group::candidate patch (base..HEAD)"; git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" 2>&1 || true; echo "::endgroup::"
           python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+      - name: Preserve candidate and diagnostics independently of delivery
+        if: ${{ always() && env.RUN_DIR != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fusion-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RUN_DIR }}/candidate.json
+            ${{ env.RUN_DIR }}/candidate.patch
+            ${{ env.RUN_DIR }}/candidate-*.patch
+            ${{ env.RUN_DIR }}/state.json
+            ${{ env.RUN_DIR }}/events.jsonl
+            ${{ env.RUN_DIR }}/report.md
+            ${{ env.RUN_DIR }}/provenance.json
+            ${{ env.RUN_DIR }}/verify-*.log
+            ${{ env.RUN_DIR }}/clean-verify.log
+            ${{ runner.temp }}/ev/run.json
+            ${{ runner.temp }}/ev/run.stderr
+            ${{ runner.temp }}/ev/fn-exit-code
+          if-no-files-found: warn
+          retention-days: 14
