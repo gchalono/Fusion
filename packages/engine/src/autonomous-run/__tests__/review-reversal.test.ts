@@ -4,7 +4,7 @@
  * These cases pin the parser contract (parseReview with a ReversalGuard) and the instructions each role receives; the end-to-end paths are in quality-functional.e2e.slow.test.ts.
  */
 import { describe, expect, it } from "vitest";
-import { CODER_SYSTEM_PROMPT, codingPrompt, MIN_REVERSAL_EVIDENCE_CHARS, parseReview, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, reviewPrompt, REVIEWER_SYSTEM_PROMPT, STANDARD_CRITERIA, TEST_QUALITY_RULES, type Plan } from "../prompts.js";
+import { CODER_SYSTEM_PROMPT, codingPrompt, MIN_REVERSAL_EVIDENCE_CHARS, parseReview, PLANNER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, reviewPrompt, REVIEWER_SYSTEM_PROMPT, reversalNote, scopeRepairPrompt, STANDARD_CRITERIA, TEST_QUALITY_RULES, type Plan } from "../prompts.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const CRITERIA = ["GET /items returns the stored items", "POST /items rejects a body over 1 KB with 413", ...STANDARD_CRITERIA];
@@ -37,6 +37,20 @@ describe("parseReview: reversing a same-diff rejection needs explicit evidence",
     const v = parseReview(revise, CRITERIA, 2, [], { round: 1, criteria: [2] });
     expect(v.verdict).toBe("revise");
     expect(v.malformed).toBeUndefined();
+  });
+
+  // FNXC:AutonomousRunReview 2026-12-23-08:11: a same-round second answer is held to the first answer's unmet criteria (Claude-2 review of 78e19ad8).
+  it("applies to a same-round re-check that flips the first answer, with or without a same-diff round", () => {
+    expect(parseReview(approve(), CRITERIA, "2r", [], { criteria: [2], firstAnswer: true }).malformed?.join(" ")).toMatch(/approves criteria 2 that your first answer in this round judged unmet/);
+    expect(parseReview(approve(), CRITERIA, "2r", [], { round: 1, criteria: [1, 2], firstAnswer: true }).malformed?.join(" ")).toMatch(/approves criteria 1, 2 that round 1 \(on this identical diff\) or your first answer in this round judged unmet/);
+    expect(parseReview(approve({ reversals: [{ criterion: 2, evidence: EVIDENCE }] }), CRITERIA, "2r", [], { criteria: [2], firstAnswer: true }).verdict).toBe("approve");
+    expect(reversalNote({ criteria: [2], firstAnswer: true })).toContain("Criteria 2 were judged unmet: your first answer in this round judged unmet");
+    expect(reversalNote(undefined)).toBe("");
+  });
+
+  it("never asks the coder to change a default the assignment specifies to keep data out of the repository", () => {
+    expect(CODER_SYSTEM_PROMPT).toContain("Never change a default the assignment specifies");
+    expect(scopeRepairPrompt([{ path: "data.json", kind: "unauthorized-path" }], { "src/app.js": "A" }, "npm test")).toContain("without changing any default the assignment specifies");
   });
 
   it("tells the reviewer up front which criteria a reversal must justify", () => {

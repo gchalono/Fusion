@@ -104,6 +104,17 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  // FNXC:AutonomousRunReview 2026-12-23-08:11: Claude-2 review of 78e19ad8: the live flip happened inside one round (first answer revise, findings re-check approve), so the re-check is held to the first answer's unmet criteria.
+  it("keeps a first-answer rejection when the same round's re-check approves without justification", () => {
+    const r = runScenario("review-reversal-in-round");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("findings-recheck:"))).toBe(true);
+    expect(r.reviewerPrompts[1]).toContain("your first answer in this round judged unmet");
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
+    expect(r.state.reviews[1].reversals).toEqual([{ criterion: 1, evidence: "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point" }]);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("approves a justified reversal of the previous same-diff rejection and records its evidence", () => {
     const r = runScenario("review-reversal-justified");
     expect(r.state.outcome, r.state.failureReason).toBe("success");

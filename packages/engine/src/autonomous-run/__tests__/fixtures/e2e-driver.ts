@@ -95,10 +95,11 @@ const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("hel
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
-const withReversal = (turn: { text: string }, criterion: number, evidence: string) => {
+const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
   const body = JSON.parse(turn.text.replace(/^```json\n|\n```$/g, ""));
-  return { text: "```json\n" + JSON.stringify({ ...body, reversals: [{ criterion, evidence }] }) + "\n```" };
+  return { text: "```json\n" + JSON.stringify({ ...body, ...fields }) + "\n```" };
 };
+const withReversal = (turn: { text: string }, criterion: number, evidence: string) => withFields(turn, { reversals: [{ criterion, evidence }] });
 /*
 FNXC:AutonomousRunPlanning 2026-12-23-05:54:
 Operator directive after M1 live run 51257291642: exercise the actual production planning path on both failed M1 exchanges and the transition into coding.
@@ -266,6 +267,17 @@ const scenarios: Record<string, Scenario> = {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
       reviewer: [REVERSAL_REJECTION, withReversal(SCOPE_APPROVAL, 1, "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point")],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReview 2026-12-23-08:11: the run 51277139284 shape: a structured first answer rejects without a finding, and the findings re-check approves the same diff without evidence; the in-round guard keeps the rejection, and the next same-diff round must justify its approval.
+  "review-reversal-in-round": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [withFields(REVERSAL_REJECTION, { findings: [], issues: [] }), withFields(SCOPE_APPROVAL, { findings: [] }), withReversal(SCOPE_APPROVAL, 1, "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point")],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },

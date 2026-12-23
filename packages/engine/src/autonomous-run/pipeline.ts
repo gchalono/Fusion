@@ -31,7 +31,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, scopeRepairPrompt } from "./prompts.js";
+  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -2129,10 +2129,11 @@ class AutonomousRun {
       if (missing.ids.length) {
         browser.noteEvidenceRequest(missing.ids);
         await this.emit("browser-evidence-requested", `criteria ${missing.ids.join(", ")} judged met without verified browser evidence; asking the reviewer to exercise them`, "reviewer");
-        const retry = await this.turn(reviewer, evidenceRequest(missing.issues));
+        const retryGuard = this.reversalAfter(verdict);
+        const retry = await this.turn(reviewer, `${evidenceRequest(missing.issues)}${reversalNote(retryGuard)}`);
         let parsed: ReturnType<typeof parseReview> | undefined;
         try {
-          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, this.reviewReversal) : undefined;
+          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, retryGuard) : undefined;
           // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
           if (parsed?.malformed?.length) parsed = undefined;
         } catch {
@@ -2204,6 +2205,18 @@ class AutonomousRun {
     return escalate(second, true);
   }
 
+  /**
+   * FNXC:AutonomousRunReview 2026-12-23-08:11:
+   * Guard for a same-round second answer (findings re-check or browser evidence retry): the criteria the answer before it judged unmet join any same-diff guard, so a revise-to-approve flip inside a round needs explicit evidence too (Claude-2 review of 78e19ad8, run 51277139284 round 3).
+   */
+  private reversalAfter(before: ReviewVerdict): ReversalGuard | undefined {
+    if (before.verdict === "approve") return this.reviewReversal;
+    const unmet = (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => before.criteria.find((c) => c.id === id)?.met !== true);
+    if (!unmet.length) return this.reviewReversal;
+    const prior = this.reviewReversal;
+    return { ...(prior ? { round: prior.round } : {}), criteria: [...new Set([...(prior?.criteria ?? []), ...unmet])].sort((a, b) => a - b), firstAnswer: true };
+  }
+
   private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.findings || first.verdict === "tradeoff") return first;
     const criteria = this.state.plan!.acceptanceCriteria ?? [];
@@ -2224,9 +2237,10 @@ class AutonomousRun {
     if ((needsRecheck(assessment) && !(verdict.verdict === "approve" && assessment.problems.length === 0)) || unexplained(assessment, verdict)) {
       recheck = true;
       await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding${unexplained(assessment, verdict) ? ", rejection without findings" : ""}; asking the reviewer to re-check`, "reviewer");
-      const retry = await this.turn(reviewer, recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : []));
+      const recheckGuard = this.reversalAfter(verdict);
+      const retry = await this.turn(reviewer, `${recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : [])}${reversalNote(recheckGuard)}`);
       // Re-check ids use their own round label so they never collide with the first answer's ids.
-      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect, this.reviewReversal) : undefined;
+      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect, recheckGuard) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
       if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
         ({ verdict, assessment } = await check(parsed));

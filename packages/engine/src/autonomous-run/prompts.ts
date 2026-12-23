@@ -78,10 +78,29 @@ export interface ReviewVerdict {
  * The controller passes the criteria an earlier round of this session judged unmet on the byte-identical diff; an approval that now marks any of them met must give a "reversals" entry with the new evidence, or the verdict is malformed (one restate, then operator escalation).
  */
 export interface ReversalGuard {
-  /** The latest earlier round that reviewed the identical diff. */
-  round: number;
-  /** Criteria that round judged unmet or did not assess. */
+  /** The latest earlier round that reviewed the identical diff; absent when only this round's first answer applies. */
+  round?: number;
+  /** Criteria that round (or this round's first answer) judged unmet or did not assess. */
   criteria: number[];
+  /**
+   * FNXC:AutonomousRunReview 2026-12-23-08:11:
+   * Claude-2 review of 78e19ad8: in run 51277139284 the flip happened inside round 3 (first answer revise with no findings, findings re-check approve) on a new diff, which a completed-round guard cannot see.
+   * Set when a re-check or evidence retry follows a first answer that judged these criteria unmet; the diff cannot change within a round, so the reversal needs the same explicit evidence.
+   */
+  firstAnswer?: boolean;
+}
+
+/** Why a reversal needs justification, for the reviewer's instructions and the malformed-verdict reason. */
+export function reversalBasis(g: ReversalGuard): string {
+  if (g.round !== undefined && g.firstAnswer) return `round ${g.round} (on this identical diff) or your first answer in this round judged unmet, with no implementation or test change since`;
+  if (g.round !== undefined) return `round ${g.round} judged unmet on this identical diff (no implementation or test change since)`;
+  return "your first answer in this round judged unmet (the diff has not changed since)";
+}
+
+/** Instruction naming the criteria whose reversal must carry a "reversals" entry; empty without a guard. */
+export function reversalNote(g?: ReversalGuard): string {
+  if (!g?.criteria.length) return "";
+  return `\n\nCriteria ${g.criteria.join(", ")} were judged unmet: ${reversalBasis(g)}. To mark any of them met now, add "reversals": [{"criterion": <id>, "evidence": "<the new evidence: a command you ran and its observed output, or the concrete reason the earlier judgement was wrong>"}] to your verdict.`;
 }
 
 /** Minimum length of a reversal justification: a command and its observed result, or a concrete reason the earlier finding was wrong. */
@@ -149,7 +168,7 @@ Rules:
 - Every acceptance criterion in the plan will be checked one by one by an independent reviewer; satisfy all of them.
 - Write or update tests for the behavior you add, run them, read failures carefully, fix the root cause and rerun.
 - Test quality: ${TEST_QUALITY_RULES}. In-process calls to handlers may supplement real-interface tests but never replace them. For every limit, validation rule, error response and permission rule in the assignment, test the violating input, not only the valid one.
-- Never let tests or the application write runtime data (databases, JSON stores, logs) into the repository: use a temporary directory, and only create or modify the files the controller permits.
+- Tests and verification must not leave runtime data (databases, JSON stores, logs) in the repository: point them at a temporary location through the configuration the assignment defines (an environment variable, option or constructor argument) and clean it up. Never change a default the assignment specifies (for example a default data file path) to achieve this. Only create or modify the files the controller permits; if a permitted .gitignore exists, generated data may be listed there.
 - Never delete, skip or weaken existing tests to make them pass. Never fake results.
 - Do not run git commit, git push, or change git configuration: the controller commits for you.
 - Do not stop early. Keep working until the implementation is complete and verified, or you are genuinely blocked.
@@ -248,7 +267,7 @@ export function scopeRepairPrompt(violations: ReadonlyArray<{ path: string; kind
   const offending = violations.map(v => `- ${v.path}: ${v.kind} (${reason[v.kind] ?? v.kind})`).join("\n");
   const allowed = permittedList(permitted);
   // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1-a: when the files appeared while verification ran, deleting them is not enough; the tests or the app must stop writing them into the repository.
-  const origin = verifyCommand ? ` These files appeared while the controller ran the verification command \`${verifyCommand}\`: make the tests and the application write runtime data only to a temporary directory (or another location outside the repository), then delete the files.` : "";
+  const origin = verifyCommand ? ` These files appeared while the controller ran the verification command \`${verifyCommand}\`: make the tests and the verification point the application at a temporary location through the configuration the assignment defines, without changing any default the assignment specifies, then delete the files.` : "";
   return `The controller's file-scope check refused the current change ${verifyCommand ? "after verification, before review" : "before verification and review"}.${origin} Only the operator-permitted paths below may be created or modified; nothing else is deliverable, and this list will not be extended.\nOffending paths:\n${offending}\nPermitted paths (A = create, M = modify):\n${allowed}\nFix every offending path (move code into permitted files, delete files that are not permitted with rm, restore anything deleted), keep the implementation working, rerun the tests yourself, and finish with the STATUS line.`;
 }
 
@@ -534,7 +553,7 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
     if (blocking.length) malformed.push(`the verdict is "approve" but it reports ${blocking.length} blocking finding(s) (${blocking.map((f) => f.id).join(", ")})`);
     const reversed = (reversal?.criteria ?? []).filter((id) => results.find((r) => r.id === id)?.met === true);
     const unjustified = reversed.filter((id) => !reversals.some((r) => r.criterion === id));
-    if (unjustified.length) malformed.push(`the verdict approves criteria ${unjustified.join(", ")} that round ${reversal!.round} judged unmet on this identical diff (no implementation or test change since); for each, add "reversals": [{"criterion": <id>, "evidence": "<the new evidence: a command you ran and its observed output, or the concrete reason round ${reversal!.round}'s judgement was wrong>"}] (at least ${MIN_REVERSAL_EVIDENCE_CHARS} characters), or keep the criterion unmet`);
+    if (unjustified.length) malformed.push(`the verdict approves criteria ${unjustified.join(", ")} that ${reversalBasis(reversal!)}; for each, add "reversals": [{"criterion": <id>, "evidence": "<the new evidence: a command you ran and its observed output, or the concrete reason the earlier judgement was wrong>"}] (at least ${MIN_REVERSAL_EVIDENCE_CHARS} characters), or keep the criterion unmet`);
   }
   const malformedField = malformed.length ? { malformed, ...(json ? {} : { noVerdictJson: true }) } : {};
   // A trade-off verdict counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives); otherwise it fails closed to revise.
