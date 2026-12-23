@@ -82,7 +82,7 @@ harness/selftest.sh <dir with clones of humanize, tablib, slugify, flask> <seale
 | Command sandbox | bwrap, no network, cgroup limits. Dependencies only through Fusion's install path. | Unsandboxed shell on the ephemeral runner, with network (`pip`/`npm` available). | The direct agent can install anything at any time. Fusion's dependency handling is part of what is measured (T-RECOV in particular). |
 | Verification and review | Controller-run verification, independent reviewer, delivery gate | None beyond what the agent chooses to do | This is the orchestration being evaluated. |
 | Browser | `--no-browser-review` (no Playwright Chromium on the runner) | none | Neutral |
-| Output cap | `--max-output-tokens 32000` (M1 setting) | Pi default | Minor |
+| Output cap and transport | `--max-output-tokens 32000`, Chat Completions | the same snapshot registered as a custom Pi model (`harness/pi-agent/models.json`): Chat Completions, 32000 cap, no reasoning effort | Neutral |
 | Delivery | `--push` to the local start repo, behind Fusion's gates | The harness commits whatever is in the tree | Fusion "delivery" is a gated claim. Direct delivery is unconditional, so its *reported success* is taken from its final message. |
 | Spend guard | Fusion's ledger (reserve, then settle) | Harness guard over streamed usage, which kills at the ceiling | The direct guard stops a run after the ceiling is crossed, not before, so the last call can overshoot it. |
 

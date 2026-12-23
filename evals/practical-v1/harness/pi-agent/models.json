@@ -1,0 +1,10 @@
+{
+  "providers": {
+    "openai-snapshot": {
+      "baseUrl": "https://api.openai.com/v1",
+      "api": "openai-completions",
+      "apiKey": "$OPENAI_API_KEY",
+      "models": [{"id": "gpt-5.4-mini-2026-03-17", "contextWindow": 400000, "maxTokens": 32000, "reasoning": false, "input": ["text"]}]
+    }
+  }
+}
