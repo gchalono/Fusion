@@ -40,7 +40,7 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt } from "./plan-quality.js";
-import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, planGate } from "./requirement-inventory.js";
+import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, planGate, structureFailure } from "./requirement-inventory.js";
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -1342,6 +1342,12 @@ class AutonomousRun {
     The requirement inventory is built from the assignment before any planner request. An assignment that cannot be represented within the bounded review contract fails here explicitly, with no model call, instead of failing after paid planning turns.
     Plan diagnostics then combine the structural plan checks with deterministic traceability (missing, unknown and over-grouped identifiers), and the single correction names each one.
     */
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+    Claude-2 review R3: an assignment whose structure would make the inventory lose requirements (an unclosed code fence) is refused here, before any planner request, for every assignment and not only traced ones: an unclosed fence can collapse a multi-requirement assignment into one requirement, which would also switch traceability off.
+    */
+    const malformed = structureFailure(this.state.task);
+    if (malformed) throw new RunFailure(malformed, "failed", false);
     const inventory = buildRequirementInventory(this.state.task);
     const overCapacity = capacityFailure(inventory);
     if (overCapacity) throw new RunFailure(overCapacity, "failed", false);

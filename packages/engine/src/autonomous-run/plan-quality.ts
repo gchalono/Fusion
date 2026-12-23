@@ -36,6 +36,8 @@ export interface PlanShape {
   files: string[];
   acceptanceCriteria: string[];
 }
+/** Duplicate-detection key: case, whitespace and punctuation are ignored; letters, digits and comparison operators are kept. */
+export const duplicateKey = (criterion: string) => criterion.toLowerCase().replace(/!=/g, "≠").replace(/[^\p{L}\p{N}<>=≤≥≠]+/gu, " ").trim();
 export function planDiagnostics(plan: PlanShape, jsonPresent: boolean, standardCriteriaCount: number): string[] {
   const issues: string[] = [];
   if (!jsonPresent) issues.push("no parseable plan JSON object");
@@ -49,7 +51,8 @@ export function planDiagnostics(plan: PlanShape, jsonPresent: boolean, standardC
     issues.push("acceptanceCriteria must contain verifiable entries covering the task requirements");
   if (planned.length > MAX_REVIEW_OBLIGATIONS) issues.push(`acceptanceCriteria has ${planned.length} entries but at most ${MAX_REVIEW_OBLIGATIONS} are allowed (the limit applies only to acceptanceCriteria; steps are not limited and do not count): reduce acceptanceCriteria to at most ${MAX_REVIEW_OBLIGATIONS} distinct entries by grouping related requirements into one entry that states each of them, and keep every operator requirement`);
   // FNXC:AutonomousRunPlanning 2026-12-23-03:56: Claude-2 P3 gap: obligations that differ only in case, whitespace or punctuation are duplicates.
-  if (new Set(planned.map(x => typeof x === "string" ? x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() : x)).size !== planned.length)
+  // FNXC:AutonomousRunPlanning 2026-12-23-04:49: Claude-2 review R4: comparison operators (<, >, =, !=, <=, >=, and their Unicode forms) carry meaning and are kept, so "amountCents < 0" and "amountCents > 0" stay distinct; a false duplicate refusal is terminal after the one correction.
+  if (new Set(planned.map(x => typeof x === "string" ? duplicateKey(x) : x)).size !== planned.length)
     issues.push("acceptanceCriteria entries must be distinct, not duplicates");
   return issues;
 }

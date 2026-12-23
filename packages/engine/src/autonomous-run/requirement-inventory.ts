@@ -9,6 +9,14 @@
  * FNXC:AutonomousRunPlanning 2026-12-23-03:56:
  * Structural versus semantic coverage: the gate here proves only that every requirement identifier is cited by some obligation, that no unknown identifier is cited and that no obligation groups more than the supported number.
  * A cited identifier is not proof that the obligation preserves the requirement's meaning. Semantic coverage is delegated to the reviewer, who judges each cited requirement against its verbatim inventory text, not against the planner's wording, and must mark every one of them met.
+ *
+ * FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+ * Claude-2 review R1 (PR #113): an introducer can carry substantive requirements of its own (the M1 request body shapes of register and login, "which combine" for the list filters) that no child restates.
+ * An introducer stays exempt from citation, but every nested requirement is presented and judged as its full context: the text of each enclosing introducer followed by its own text (requirementText). Citing any child therefore puts the introducer's content under judgement, and the required count of the M1 payload stays 65.
+ * Claude-2 review R3: structures that would silently merge separate requirements into one identifier are either parsed as separate items or refused.
+ * Table rows, lettered list items (a. / a)) and blockquoted list items are separate requirements; a table's header row introduces its rows.
+ * A code fence that never closes is refused before planning (inventoryStructureProblems) instead of swallowing every following line; its opening line is kept as ordinary text so the inventory itself never loses the lines after it.
+ * A fence closes only on a line holding nothing but the same fence character repeated at least as often as the opener (CommonMark), so an inner "```json" line cannot end a block early.
  */
 import { MAX_REQUIREMENTS_PER_OBLIGATION, MAX_REVIEW_OBLIGATIONS, planDiagnostics, type PlanShape } from "./plan-quality.js";
 
@@ -29,20 +37,38 @@ export interface InventoryItem {
   introducer: boolean;
 }
 
-const BULLET = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/;
+// Bullets: -, *, +, numbered (1. / 1)) and lettered (a. / a)) items.
+const BULLET = /^(\s*)(?:[-*+]|\d+[.)]|[A-Za-z][.)])\s+(.*)$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
-const FENCE = /^\s*(```|~~~)/;
+const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})(.*)$/;
+// Blockquote markers ("> ", nested "> > ") are removed before a line is classified.
+const QUOTE = /^\s{0,3}(?:>\s?)+/;
+const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 export const REQUIREMENT_ID = /\bS-\d{3,}\b/g;
 
-/** Deterministic inventory of an assignment. An empty or whitespace-only assignment yields no requirements. */
-export function buildRequirementInventory(task: string): InventoryItem[] {
+/** Index of the line closing the fence opened at `start`, or -1 when it never closes. */
+function fenceEnd(lines: readonly string[], start: number, marker: string): number {
+  const char = marker[0]!;
+  for (let j = start + 1; j < lines.length; j++) {
+    const run = /^\s*([`~]+)\s*$/.exec(lines[j]!.replace(QUOTE, ""));
+    if (run && run[1]![0] === char && [...run[1]!].every((c) => c === char) && run[1]!.length >= marker.length) return j;
+  }
+  return -1;
+}
+
+const isTableRow = (line: string) => line.includes("|") && line.trim().length > 1;
+
+function parseInventory(task: string): { items: InventoryItem[]; problems: string[] } {
   const lines = task.split(/\r?\n/);
   type Open = { item: InventoryItem; indent: number; parts: string[] };
   const items: Open[] = [];
+  const problems: string[] = [];
   let section = "";
   let stack: Open[] = [];
   let current: Open | undefined;
   let blankSince = false;
+  /** Header row of the table being read; its rows are nested under it. */
+  let table: Open | undefined;
   const create = (line: number, depth: number, indent: number, parent: Open | undefined, first: string): Open => {
     const open: Open = {
       item: { id: `S-${String(items.length + 1).padStart(3, "0")}`, text: "", line, section, depth, introducer: false, ...(parent ? { parent: parent.item.id } : {}) },
@@ -53,22 +79,46 @@ export function buildRequirementInventory(task: string): InventoryItem[] {
     return open;
   };
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i]!;
-    if (FENCE.test(raw)) {
-      const start = i + 1;
-      const block = [raw.trim()];
-      const marker = raw.trim().slice(0, 3);
-      const fenceIndent = raw.length - raw.trimStart().length;
-      while (++i < lines.length) {
-        block.push(lines[i]!.slice(Math.min(fenceIndent, lines[i]!.length - lines[i]!.trimStart().length)).trimEnd());
-        if (lines[i]!.trim().startsWith(marker)) break;
+    const quoted = QUOTE.test(lines[i]!);
+    const raw = lines[i]!.replace(QUOTE, "");
+    const opener = FENCE_OPEN.exec(raw);
+    // A backtick fence's info string cannot contain a backtick (CommonMark).
+    if (opener && !(opener[2]![0] === "`" && opener[3]!.includes("`"))) {
+      const end = fenceEnd(lines, i, opener[2]!);
+      if (end < 0) {
+        problems.push(`the code fence opened at line ${i + 1} (${raw.trim().slice(0, 40)}) is never closed, so the lines after it cannot be separated into requirements; close the fence`);
+      } else {
+        table = undefined;
+        const fenceIndent = opener[1]!.length;
+        const block = [raw.trim()];
+        for (let j = i + 1; j <= end; j++) {
+          // Only the quote marker of the enclosing blockquote is removed; ">" characters inside the code are content.
+          const content = quoted ? lines[j]!.replace(/^\s{0,3}>\s?/, "") : lines[j]!;
+          block.push(content.slice(Math.min(fenceIndent, content.length - content.trimStart().length)).trimEnd());
+        }
+        const owner = current ?? items[items.length - 1] ?? (current = create(i + 1, 0, 0, undefined, ""));
+        owner.parts.push(`\n${block.join("\n")}\n`);
+        i = end;
+        blankSince = false;
+        continue;
       }
-      const owner = current ?? items[items.length - 1] ?? (current = create(start, 0, 0, undefined, ""));
-      owner.parts.push(`\n${block.join("\n")}\n`);
+    }
+    if (!raw.trim()) { blankSince = true; table = undefined; continue; }
+    // A table: a header row followed by a delimiter row; each later row containing "|" is one requirement under the header.
+    if (table && isTableRow(raw)) {
+      current = create(i + 1, table.item.depth + 1, table.indent + 1, table, raw.trim());
       blankSince = false;
       continue;
     }
-    if (!raw.trim()) { blankSince = true; continue; }
+    table = undefined;
+    // The delimiter row must contain a pipe, so a paragraph line followed by a "---" rule is not taken for a table.
+    if (isTableRow(raw) && i + 1 < lines.length && TABLE_DELIMITER.test(lines[i + 1]!.replace(QUOTE, "")) && /\|/.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
+      stack = [];
+      table = current = create(i + 1, 0, 0, undefined, raw.trim());
+      i++;
+      blankSince = false;
+      continue;
+    }
     const heading = HEADING.exec(raw);
     if (heading) {
       section = heading[1]!.trim();
@@ -96,9 +146,35 @@ export function buildRequirementInventory(task: string): InventoryItem[] {
     }
     blankSince = false;
   }
-  return items
-    .map(({ item, parts }) => ({ ...item, text: parts.filter(Boolean).join(" ").replace(/ \n/g, "\n").replace(/\n /g, "\n").trim() }))
-    .filter(item => item.text);
+  return {
+    items: items
+      .map(({ item, parts }) => ({ ...item, text: parts.filter(Boolean).join(" ").replace(/ \n/g, "\n").replace(/\n /g, "\n").trim() }))
+      .filter(item => item.text),
+    problems,
+  };
+}
+
+/** Deterministic inventory of an assignment. An empty or whitespace-only assignment yields no requirements. */
+export const buildRequirementInventory = (task: string): InventoryItem[] => parseInventory(task).items;
+
+/** Structural problems that would make the inventory lose requirements (an unclosed code fence); the pipeline refuses the assignment before planning when any exist. */
+export const inventoryStructureProblems = (task: string): string[] => parseInventory(task).problems;
+
+/** Explicit refusal text for an assignment whose structure cannot be inventoried, raised before any planner request. */
+export function structureFailure(task: string): string | undefined {
+  const problems = inventoryStructureProblems(task);
+  return problems.length ? `assignment cannot be split into requirements without losing some: ${problems.join("; ")}` : undefined;
+}
+
+/**
+ * Text a requirement is presented and judged by: the text of every enclosing introducer, outermost first, followed by its own text.
+ * A child such as "Success: 201." is thereby judged together with "POST /api/register with JSON body {...}:" (Claude-2 review R1).
+ */
+export function requirementText(inventory: readonly InventoryItem[], item: InventoryItem): string {
+  const byId = new Map(inventory.map((entry) => [entry.id, entry]));
+  const chain: string[] = [item.text];
+  for (let parent = item.parent ? byId.get(item.parent) : undefined; parent; parent = parent.parent ? byId.get(parent.parent) : undefined) chain.unshift(parent.text);
+  return chain.join(" ");
 }
 
 /** Requirements an obligation must cite: every requirement except an introducer, which is implied by its nested requirements. */
@@ -117,13 +193,16 @@ export function planningCapacity(inventory: readonly InventoryItem[]) {
 /** Identifiers cited by a criterion, unique, in order of first citation. */
 export const citedRequirements = (criterion: string): string[] => [...new Set(criterion.match(REQUIREMENT_ID) ?? [])];
 
-/** Outline of the inventory for prompts: one line per requirement, nested items indented under their introducer. */
+/**
+ * Outline of the inventory for prompts: one line per requirement, nested items indented under their introducer.
+ * FNXC:AutonomousRunPlanning 2026-12-23-04:49: each nested requirement is shown with its full context (requirementText), so the planner, the coder and the reviewer judge it together with its introducer's content.
+ */
 export function formatInventory(inventory: readonly InventoryItem[]): string {
   let section: string | undefined;
   const out: string[] = [];
   for (const item of inventory) {
     if (item.section !== section) { section = item.section; if (section) out.push(`[${section}]`); }
-    out.push(`${"  ".repeat(item.depth)}${item.id}${item.introducer ? " (introduces the items below it)" : ""}: ${item.text.replace(/\n/g, "\n" + "  ".repeat(item.depth + 1))}`);
+    out.push(`${"  ".repeat(item.depth)}${item.id}${item.introducer ? " (introduces the items below it; each of them repeats this text)" : ""}: ${requirementText(inventory, item).replace(/\n/g, "\n" + "  ".repeat(item.depth + 1))}`);
   }
   return out.join("\n");
 }
