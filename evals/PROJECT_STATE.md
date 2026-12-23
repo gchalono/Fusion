@@ -148,14 +148,16 @@ End-to-end recovery is not accepted yet. The combined findings/probes run passed
 Linux sandbox and the pipeline's lease tests require Linux `flock`. Reproduction
 classification was therefore unverified locally. Hosted Linux run
 [51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026) is now
-validating the exact candidate: typecheck/build, unit fault injection, and OS
-sandbox provisioning passed; offline sandbox E2E is running, and recovery,
-provider-failure, and full-suite steps were pending at the first status read.
-Offline sandbox E2E has since failed; interrupted-run recovery is in progress.
-The job-log endpoint currently returns 404 BlobNotFound, so cause remains unknown.
-This is a concrete Linux E2E blocker but not a causal finding or acceptance verdict.
-It has not resolved whether the eight local failures are stale fixture behavior or
-Linux blockers. Static control flow routes unresolved omissions/unsupported
+validating the exact candidate. Typecheck/build, unit fault injection, and sandbox
+setup passed; offline scripted E2E failed **47/67**, interrupted-run recovery failed
+**12/13**, and the full autonomous-run suite reported **63 failed / 1,004 passed / 1
+skipped**. The focused provider-errors + probes suite passed **117/117**. Hosted
+logs became available and established a real cause: review completion was called
+even when the initial reviewer assessment had no missing criteria, exhausting
+scripted responses and producing unintended failures. The implementation Codex
+reported a targeted fix, but that fix has not yet been independently checked at a
+new exact commit/run. The hosted candidate is not accepted. Static control flow
+routes unresolved omissions/unsupported
 judgments to operator escalation, and supported candidate-bound failures to coder
 repair, but the real review loop has not been independently exercised. No engine
 code was changed by this evaluation.
