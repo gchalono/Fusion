@@ -140,6 +140,24 @@ class Binding(unittest.TestCase):
     def test_a_newer_runner_image_version_still_binds(self):
         self.assertEqual(self.verify(self.qualification(), env={"ImageOS": "ubuntu24", "ImageVersion": "20261221.2"}), [])
 
+    def test_image_version_drift_is_reported_as_a_warning_and_in_the_step_summary(self):
+        out = pathlib.Path(self.tmp.name) / "qualification.json"
+        summary = pathlib.Path(self.tmp.name) / "summary.md"
+        base = [sys.executable, "-I", str(LEDGERLINE / "qualification.py")]
+        common = ["--sha", SHA, "--tree", TREE, "--tgz", str(self.tgz), "--recipe", "r" * 64, "--node", "v24.11.0", "--pnpm", "10.33.0"]
+        subprocess.run(base + ["record", str(out)] + common + ["--run-id", RUN_ID], env={**os.environ, **self.env}, check=True, capture_output=True)
+        same = subprocess.run(base + ["verify-binding", str(out)] + common, env={**os.environ, **self.env, "GITHUB_STEP_SUMMARY": str(summary)}, capture_output=True, text=True)
+        self.assertEqual(same.returncode, 0)
+        self.assertNotIn("::warning::", same.stdout)
+        self.assertFalse(summary.exists())
+        drifted = subprocess.run(base + ["verify-binding", str(out)] + common, env={**os.environ, "ImageOS": "ubuntu24", "ImageVersion": "20261221.2", "GITHUB_STEP_SUMMARY": str(summary)}, capture_output=True, text=True)
+        self.assertEqual(drifted.returncode, 0)
+        self.assertIn("::warning::runner ImageVersion differs: qualified '20261214.1' (ubuntu24), current '20261221.2'", drifted.stdout)
+        self.assertIn("20261221.2", summary.read_text())
+        other_os = subprocess.run(base + ["verify-binding", str(out)] + common, env={**os.environ, "ImageOS": "ubuntu26", "ImageVersion": "20261221.2"}, capture_output=True, text=True)
+        self.assertEqual(other_os.returncode, 1)
+        self.assertIn("imageOS", other_os.stdout)
+
     def test_any_bound_input_change_refuses(self):
         record = self.qualification()
         for label, changes in {"candidate": {"sha": "0" * 40}, "tree": {"tree": "0" * 40}, "recipe": {"recipe_sha": "s" * 64},
@@ -215,14 +233,43 @@ class Wiring(unittest.TestCase):
                 self.assertNotIn("qualified_run_id", self.step(build, name))
 
     def test_execution_acceptance_and_verdict_jobs_are_path_independent(self):
-        for name, nxt in (("m1-run", "m1-acceptance"), ("m1-acceptance", "m1-verdict")):
-            with self.subTest(name):
-                self.assertNotIn("qualified_run_id", self.job(name, nxt))
-        self.assertNotIn("qualified_run_id", self.wf[self.wf.index("\n  m1-verdict:"):])
         run = self.job("m1-run", "m1-acceptance")
-        self.assertIn("needs: [preflight, build]", run)
+        # m1-run's job-level condition names the path (it gates on qualification); none of its steps do.
+        self.assertNotIn("qualified_run_id", run[run.index("    steps:"):])
+        self.assertNotIn("qualified_run_id", self.job("m1-acceptance", "m1-verdict"))
+        self.assertNotIn("qualified_run_id", self.wf[self.wf.index("\n  m1-verdict:"):])
         self.assertIn("sha256sum -c -", self.step(run, "Install the exact candidate tarball"))
         self.assertIn("engine build stamp does not attest the clean candidate commit", run)
+
+    def test_paid_run_starts_only_after_qualification_passes_on_either_path(self):
+        run = self.job("m1-run", "m1-acceptance")
+        header = run[:run.index("    steps:")]
+        self.assertIn("needs: [preflight, build, planning-regression, planning-gate]", header)
+        cond = " ".join(header[header.index("    if: >-"):header.index("environment: m1-live")].split())
+        self.assertIn("!cancelled()", cond)
+        self.assertIn("needs.preflight.result == 'success' && needs.build.result == 'success'", cond)
+        # Fresh build: only a successful identity gate admits the run, so a skipped, failed or cancelled gate blocks.
+        self.assertIn("(needs.preflight.outputs.qualified_run_id == '' && needs.planning-gate.result == 'success')", cond)
+        self.assertIn("(needs.preflight.outputs.qualified_run_id != '' && needs.build.result == 'success')", cond)
+        self.assertNotIn("planning-gate.result != 'failure'", cond)
+        self.assertNotIn("always()", cond)
+        # build-only never reaches the protected environment.
+        self.assertIn("(needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live')", cond)
+
+    def test_run_digest_is_scanned_before_it_is_shown(self):
+        run = self.job("m1-run", "m1-acceptance")
+        write = run.index("- name: Run digest (written into the evidence before the scan)")
+        scan = run.index("- name: Refuse to publish evidence containing a credential")
+        show = run.index("- name: Run digest (job log and step summary)")
+        self.assertLess(write, scan)
+        self.assertLess(scan, show)
+        written = self.step(run, "Run digest (written into the evidence before the scan)")
+        self.assertIn('> "$EV/run-digest.md"', written)
+        self.assertNotIn("GITHUB_STEP_SUMMARY", written)
+        self.assertNotIn("secrets.", written)
+        shown = self.step(run, "Run digest (job log and step summary)")
+        self.assertNotIn("run-digest.py", shown)
+        self.assertIn('$EV/WITHHELD', shown)
 
     def test_only_planning_regression_is_skipped_on_reuse(self):
         self.assertIn("if: ${{ needs.preflight.outputs.qualified_run_id == '' }}", self.job("planning-regression", "planning-gate")[:600])

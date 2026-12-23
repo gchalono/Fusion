@@ -3,6 +3,9 @@ FNXC:M1Diagnostics 2026-12-23-05:54:
 Operator directive (qualification and execution efficiency): a failed M1 run must explain itself in the job log and step summary, so the operator never has to download and reconstruct the evidence artifact by hand.
 Motivating incident: run 51236857612 failed at planning with an empty fn stderr; the reason, the spend and the call counts were only in the uploaded artifact, which the coordinating agent could not download.
 The digest reads ONLY the evidence directory after the credential scan (exact secrets withhold everything; credential-shaped strings are redacted), and redacts credential-shaped strings again as defense in depth.
+FNXC:M1Diagnostics 2026-12-23-06:17:
+Integration owner's condition for #116: the digest itself must pass the existing credential scan before it reaches the step summary, the log or the artifact. The workflow now writes it into the evidence BEFORE the scan and shows only the scanned copy; this script's own redaction stays as defense in depth.
+Consequence: in the live workflow the delivery verdict and REDACTIONS.json do not exist yet when the digest is written, so those two sections appear only when the script is run on downloaded evidence; the verdict is printed by its own step and the scan reports redactions as a ::warning::.
 It is advisory: it never decides success. m1-verdict.py remains the only judge, and this script always exits 0 so it cannot mask or replace a verdict.
 Free text (failure reasons, event messages) can contain model- or repository-influenced content, so the summary renders it HTML-escaped inside <pre>, and the workflow prints the log copy between ::stop-commands:: markers so it cannot issue workflow commands.
 Usage: run-digest.py EVIDENCE_DIR [TITLE]

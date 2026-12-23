@@ -590,11 +590,19 @@ jobs:
           if-no-files-found: warn
   m1-run:
     name: M1 ${{ needs.preflight.outputs.mode }} (protected environment)
-    needs: [preflight, build]
+    needs: [preflight, build, planning-regression, planning-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     # build-only never references the protected environment, so GitHub cannot auto-create it unprotected before the operator configures it.
-    if: ${{ needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live' }}
+    # FNXC:M1Qualification 2026-12-23-06:17:
+    # Integration owner's condition for #116 (operator-approved): a paid run never starts before qualification passes, on a fresh or a reused build, independent of the m1-live environment approval.
+    # Fresh build: the planning identity gate must have succeeded; a skipped, failed or cancelled gate blocks. Reuse: preflight's verify-run and the build job's verify-binding must have succeeded (both fail their job on refusal).
+    # !cancelled() is needed only so a skipped planning job on the reuse path does not skip this job implicitly; every result is then checked explicitly.
+    if: >-
+      ${{ !cancelled() && (needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live')
+      && needs.preflight.result == 'success' && needs.build.result == 'success'
+      && ((needs.preflight.outputs.qualified_run_id == '' && needs.planning-gate.result == 'success')
+      || (needs.preflight.outputs.qualified_run_id != '' && needs.build.result == 'success')) }}
     # Secrets exist only here. The environment must require the operator's approval and allow only the ci/m1-live-run branch.
     environment: m1-live
     permissions:
@@ -849,6 +857,16 @@ jobs:
               | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"sha":d["sha"],"tree":d["tree"]["sha"],"parents":[p["sha"] for p in d["parents"]]},sort_keys=True))' \
               | tee "$EV/delivered-commit.json"
           fi
+      # FNXC:M1Diagnostics 2026-12-23-06:17:
+      # Integration owner's condition for #116: the digest passes the existing credential scan before it reaches the evidence artifact, the step summary or the log.
+      # It is therefore written into the evidence here, before the scan, and the display step after the delivery verdict prints only the scanned copy (withheld with the rest of the evidence on an exact-secret hit, redacted in place on a credential-shaped match).
+      # No secrets in this step's environment.
+      - name: Run digest (written into the evidence before the scan)
+        if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$EV"
+          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/run-digest.py" "$EV" "M1 live digest (workflow run $GITHUB_RUN_ID)" > "$EV/run-digest.md" || true
       - name: Refuse to publish evidence containing a credential
         if: always()
         env:
@@ -898,16 +916,15 @@ jobs:
           cat "$EV/delivery-verdict.txt"; exit $rc
       # FNXC:M1Diagnostics 2026-12-23-05:54:
       # Operator directive (qualification and execution efficiency): the job log and step summary must state why a run ended (outcome, phase, failure reason and class, spend, per-role calls, turns, last events) so nobody reconstructs it from the artifact; run 51236857612's fn stderr was empty.
-      # Runs after the credential scan and reads only the scanned evidence. Advisory: it always exits 0 and never replaces the delivery verdict. The log copy is printed between ::stop-commands:: markers so evidence text cannot issue workflow commands.
+      # Prints only the digest the credential scan has already processed. Advisory: it always exits 0 and never replaces the delivery verdict (printed by the step above). The log copy is printed between ::stop-commands:: markers so evidence text cannot issue workflow commands.
       - name: Run digest (job log and step summary)
         if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
         run: |
           set -uo pipefail
-          mkdir -p "$EV"
-          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/run-digest.py" "$EV" "M1 live digest (workflow run $GITHUB_RUN_ID)" > "$RUNNER_TEMP/run-digest.md" || true
-          cp "$RUNNER_TEMP/run-digest.md" "$EV/run-digest.md" || true
-          cat "$RUNNER_TEMP/run-digest.md" >> "$GITHUB_STEP_SUMMARY" || true
-          token="$(openssl rand -hex 16)"; echo "::stop-commands::$token"; cat "$RUNNER_TEMP/run-digest.md" || true; echo "::$token::"
+          d="$EV/run-digest.md"
+          if [[ -f "$EV/WITHHELD" || ! -f "$d" ]]; then echo "run digest withheld with the evidence (see the credential scan step)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          cat "$d" >> "$GITHUB_STEP_SUMMARY" || true
+          token="$(openssl rand -hex 16)"; echo "::stop-commands::$token"; cat "$d" || true; echo "::$token::"
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

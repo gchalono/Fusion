@@ -8,6 +8,9 @@ Qualification is bound to every input that determines the tarball bytes:
 - the toolchain that ran the pack step: node and pnpm versions, and the runner OS (ImageOS);
 - the tarball's own sha256.
 The runner image version is recorded for audit but not bound: runtime conditions are re-proven on every dispatch by the per-run checks (sandbox canary, zero-spend, exact command, dispatch boundary, probes, acceptance controls, credentials), and m1-run re-checks the installed bytes' build stamp.
+FNXC:M1Qualification 2026-12-23-06:17:
+Integration owner's condition for #116: a different runner ImageVersion is accepted only when ImageOS, node, pnpm and the tarball sha256 all match, and the drift is reported as a ::warning:: and in the step summary; a different ImageOS refuses.
+No ImageVersion component is bound, deliberately. Its leading component is the image's weekly build date (for example 20261214.1), so binding any "major series" would expire every qualification within a week without adding a check: node is installed from nodejs.org at a pinned, sha256-verified version (not the image's), pnpm's version is bound, the tarball bytes are bound, and the reuse path's own build job re-runs every per-run check on the current image before m1-run may start.
 A qualified run must have passed the build job and the planning-regression gate steps (traceability e2e, zero new failing identities) for the same candidate, from this repository's M1 workflow on the dedicated branch.
 Subcommands:
   recipe WORKFLOW                                   print the build-recipe sha256
@@ -92,6 +95,11 @@ def verify_binding(q: dict, sha, tree, tgz, recipe_sha, node, pnpm) -> list:
     return problems
 
 
+def image_drift(q: dict) -> str:
+    """Report (never refuse) a runner ImageVersion that differs from the qualified run's; ImageOS itself is bound in verify_binding."""
+    qualified, current = q.get("imageVersion", ""), os.environ.get("ImageVersion", "")
+    return "" if qualified == current else f"runner ImageVersion differs: qualified {qualified!r} ({q.get('imageOS', '')}), current {current!r}; accepted because ImageOS, node, pnpm and the tarball sha256 match"
+
 def main(argv) -> int:
     p = argparse.ArgumentParser(prog="qualification.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -125,6 +133,13 @@ def main(argv) -> int:
     if problems:
         print("drop qualified_run_id from dispatch.json to rebuild and requalify this candidate")
         return 1
+    if a.cmd == "verify-binding":
+        drift = image_drift(json.loads(pathlib.Path(a.qualification).read_text(encoding="utf-8")))
+        if drift:
+            print(f"::warning::{drift}")
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary, "a", encoding="utf-8") as f: f.write(f"**Qualified tarball reused across runner images:** {drift}\n")
     print(f"qualification ok: {a.cmd}")
     return 0
 

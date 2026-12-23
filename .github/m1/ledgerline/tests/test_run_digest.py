@@ -106,20 +106,29 @@ class Wiring(unittest.TestCase):
         nxt = self.job.find("\n      - ", start + 1)
         return self.job[start:nxt if nxt > 0 else len(self.job)]
 
-    def test_digest_runs_after_the_scan_and_verdict(self):
-        self.assertLess(self.job.index("- name: Refuse to publish evidence containing a credential"), self.job.index("- name: Run digest"))
-        self.assertLess(self.job.index("- name: Delivery verdict"), self.job.index("- name: Run digest"))
-        self.assertLess(self.job.index("- name: Run digest"), self.job.index("- name: Upload M1 evidence"))
+    def test_digest_is_written_before_the_scan_and_shown_after_it_and_the_verdict(self):
+        written = self.job.index("- name: Run digest (written into the evidence before the scan)")
+        scan = self.job.index("- name: Refuse to publish evidence containing a credential")
+        shown = self.job.index("- name: Run digest (job log and step summary)")
+        self.assertLess(written, scan)
+        self.assertLess(scan, shown)
+        self.assertLess(self.job.index("- name: Delivery verdict"), shown)
+        self.assertLess(shown, self.job.index("- name: Upload M1 evidence"))
 
     def test_digest_is_advisory_and_command_safe(self):
+        w = self.step("Run digest (written into the evidence before the scan)")
+        self.assertIn("always()", w)
+        self.assertIn("run-digest.py", w)
+        self.assertIn("|| true", w)
+        self.assertNotIn("GITHUB_STEP_SUMMARY", w)
         s = self.step("Run digest (job log and step summary)")
         self.assertIn("always()", s)
-        self.assertIn("run-digest.py", s)
+        self.assertNotIn("run-digest.py", s)
         self.assertIn("GITHUB_STEP_SUMMARY", s)
-        self.assertRegex(s, r'::stop-commands::\$token"; cat [^\n]*run-digest\.md[^\n]*; echo "::\$token::"')
-        self.assertNotIn("secrets.", s)
-        self.assertNotRegex(s, r"\$\{\{\s*github\.(event|head_ref)")
-
+        self.assertRegex(s, r'::stop-commands::\$token"; cat "\$d"[^\n]*; echo "::\$token::"')
+        for step in (w, s):
+            self.assertNotIn("secrets.", step)
+            self.assertNotRegex(step, r"\$\{\{\s*github\.(event|head_ref)")
 
 if __name__ == "__main__":
     unittest.main()
