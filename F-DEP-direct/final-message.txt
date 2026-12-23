@@ -1,0 +1,3 @@
+Implemented tag support end-to-end: schema/storage, create/edit parsing and persistence, index/tag links, tag listing page, and cleanup on delete. Added focused tests for all requested behaviors, and the full suite passes.
+
+REPORT: COMPLETE
