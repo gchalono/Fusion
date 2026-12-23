@@ -2,11 +2,17 @@ import { defineConfig } from "tsup";
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuildBuild } from "esbuild";
 import { ALL_STAGED_BUNDLED_IDS, RUNTIME_PLUGIN_IDS } from "./src/plugins/staged-bundled-plugin-ids";
 import { engineBuildStampPlugin } from "./build/engine-build-stamp";
+import {
+  DESKTOP_RUNTIME_STAMP,
+  computeDesktopRuntimeSourceHash,
+  evaluateDesktopRuntimeReuse,
+  writeDesktopRuntimeStamp,
+} from "../../scripts/lib/desktop-runtime-stamp.mjs";
 
 export { ALL_STAGED_BUNDLED_IDS };
 
@@ -352,8 +358,21 @@ function runWorkspaceCommand(command: string, args: string[], cwd: string, timeo
 }
 
 async function ensureDesktopRuntimeAssetsBuilt() {
-  if (existsSync(desktopRuntimeSrc)) {
+  /*
+   * FNXC:DesktopPackaging 2026-12-23-09:48:
+   * Reuse an existing desktop dist only when its build stamp matches the current desktop source hash (scripts/lib/desktop-runtime-stamp.mjs).
+   * Existence alone let a dist from an earlier checkout, branch or cache restore be packaged as current, and kept CI from caching desktop dist.
+   * A stale or unstamped dist is removed and rebuilt; the stamp is written only after a successful build, from the hash taken before it.
+   */
+  const desktopSourceHash = computeDesktopRuntimeSourceHash(workspaceRoot);
+  const reuse = evaluateDesktopRuntimeReuse({ distDir: desktopRuntimeSrc, currentHash: desktopSourceHash });
+  if (reuse.reuse) {
+    console.log("Desktop runtime assets current (source hash matches build stamp); reusing packages/desktop/dist.");
     return;
+  }
+  if (reuse.reason !== "missing") {
+    console.log(`Desktop runtime assets not reusable (${reuse.reason}); rebuilding @fusion/desktop.`);
+    rmSync(desktopRuntimeSrc, { recursive: true, force: true });
   }
 
   /*
@@ -373,6 +392,9 @@ async function ensureDesktopRuntimeAssetsBuilt() {
 
   if (!existsSync(desktopRuntimeSrc)) {
     throw new Error(`[tsup] Desktop runtime build did not create expected assets at ${desktopRuntimeSrc}`);
+  }
+  if (desktopSourceHash) {
+    writeDesktopRuntimeStamp(desktopRuntimeSrc, desktopSourceHash);
   }
 }
 
@@ -552,7 +574,11 @@ const cliBuildConfig = {
      * Published `@runfusion/fusion` desktop launches must resolve Electron runtime assets from the installed package, not from the operator's current directory. Stage the private @fusion/desktop dist output under CLI dist/desktop so npm installs can launch without pnpm workspace discovery or host JSON parsing.
      */
     mkdirSync(desktopRuntimeDest, { recursive: true });
-    cpSync(desktopRuntimeSrc, desktopRuntimeDest, { recursive: true });
+    // FNXC:DesktopPackaging 2026-12-23-09:48: the build stamp is repository build state, not a runtime asset; keep it out of the published package.
+    cpSync(desktopRuntimeSrc, desktopRuntimeDest, {
+      recursive: true,
+      filter: (src) => basename(src) !== DESKTOP_RUNTIME_STAMP,
+    });
     console.log("Copied desktop runtime assets to dist/desktop/");
 
     // Stage the vendored pi-claude-cli pi extension into dist/. It can't

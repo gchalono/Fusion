@@ -77,7 +77,7 @@ jobs:
       # FNXC:CIIntegratedSpeed 2026-12-23-07:10:
       # Operator-approved infrastructure item 1 (DealSpec #23): every shard and the build leg spent 365-568 s on a full `pnpm build` of the same commit (run 51207595141), redone on every push.
       # Incremental dist cache with the same safety argument as the PR Checks gate (`gate-dist-*`): `pnpm build` still runs after restore, and build-workspace.mjs rebuilds every package whose git content hash differs from .fusion/cache/plugin-build-cache.json, so a near-match restore can only skip unchanged work, never let stale dist through.
-      # Separate `integrated-dist-*` namespace (full-CLI CI shape, not the gate's fast shape). packages/desktop/dist is deliberately not cached: the CLI build reuses it without a hash check.
+      # Separate `integrated-dist-*` namespace (full-CLI CI shape, not the gate's fast shape). packages/desktop/dist is cached separately below, keyed by its own source hash.
       # Sandbox provisioning, the capability probe, the skip audit and every check run unchanged and in the same order.
       - name: Compute dist source hash
         if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
@@ -104,6 +104,21 @@ jobs:
       - name: Seed artifact hash-cache on exact cache hit
         if: ${{ steps.dist-cache.outputs.cache-hit == 'true' }}
         run: node scripts/ensure-test-artifacts.mjs --seed-artifact-cache
+      # FNXC:CIIntegrated 2026-12-23-09:55:
+      # Desktop runtime dist is reused only when its .fusion-desktop-build.json stamp equals the current desktop source hash (packages/cli/tsup.config.ts); any mismatch deletes and rebuilds it, so a restore-key fallback cannot ship a stale runtime.
+      # Same desktop-dist-* namespace as PR Checks: entries are keyed by source content, not by workflow.
+      - name: Compute desktop runtime source hash
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        id: desktop-hash
+        run: echo "hash=$(node scripts/lib/desktop-runtime-stamp.mjs --print-source-hash)" >> "$GITHUB_OUTPUT"
+      - name: Cache desktop runtime dist (stamp-verified)
+        if: ${{ matrix.check == 'build' || startsWith(matrix.check, 'shard-') }}
+        uses: actions/cache@v6
+        with:
+          path: packages/desktop/dist
+          key: desktop-dist-${{ runner.os }}-${{ steps.desktop-hash.outputs.hash }}
+          restore-keys: |
+            desktop-dist-${{ runner.os }}-
       - name: Execute check, fail closed
         env:
           CHECK: ${{ matrix.check }}
