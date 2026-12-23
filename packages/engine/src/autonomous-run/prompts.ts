@@ -38,6 +38,8 @@ export interface CriterionResult {
   browser?: string[];
   /** Per-requirement judgement for a criterion that cites inventory identifiers; only a literal true counts as met. */
   requirements?: Record<string, boolean>;
+  /** Spec-only frontend criteria: page state the reviewer read back after acting, checked against the browser log (checkBrowserEvidence requireObserved). */
+  observed?: Array<{ command: string; text: string }>;
 }
 
 export interface ReviewVerdict {
@@ -291,14 +293,18 @@ FNXC:AutonomousRunBrowserReview 2026-12-21-02:12:
 Reviewer instructions for frontend changes: exercise every frontend criterion through the browser wrapper (open, snapshot, click/fill, screenshots at desktop and 375px widths, console and errors), look at the screenshots with the read tool, and cite the exact commands in the criterion's "browser" list.
 The controller already ran a smoke pass; its findings are evidence, and its uncaught page errors or phone-width overflow are authoritative failures of the standard frontend criterion.
 */
-export function browserReviewAddendum(options: { wrapper: string; url: string; screenshotDir: string; smoke: string; criteria: readonly number[] }): string {
+export function browserReviewAddendum(options: { wrapper: string; url: string; screenshotDir: string; smoke: string; criteria: readonly number[]; requireObserved?: boolean }): string {
+  // FNXC:AutonomousRunBrowserReview 2026-12-23-19:55: spec-only runs have no oracle, so each requirement criterion must state the page state read back after acting (checkBrowserEvidence requireObserved).
+  const observedRule = options.requireObserved && options.criteria.length > 1
+    ? `\nThere is no operator test oracle for this task, so the browser is the evidence. For each of criteria ${options.criteria.slice(0, -1).join(", ")} marked met, also add "observed": [{"command": "<a cited get, is, find, snapshot or eval command>", "text": "<exact text from that command's output showing the required result>"}]. The command must have run after the interaction it checks (open/back/forward/reload count for multi-page flows), and the text must appear in its output; the controller rejects any other claim. Prefer \`get text <selector>\`, \`get value <selector>\` or \`is visible <selector>\` for the decisive state, and judge a criterion unmet when the page does not reach the required state after the real workflow.`
+    : "";
   return `
 
 FRONTEND REVIEW: this change has a web frontend, already running at ${options.url}. Drive a real browser with the command \`${options.wrapper}\` (agent-browser; it is bound to your own browser session and to localhost):
 - \`${options.wrapper} open ${options.url}\`, then \`${options.wrapper} snapshot -i\` lists interactive elements as @eN refs; \`click @e3\`, \`fill @e2 "text"\`, \`select @e4 "value"\`, \`press Enter\`, \`wait --load networkidle\`, \`get text @e1\`.
 - \`${options.wrapper} set viewport 1280 800\` and \`set viewport 375 812\` for desktop and phone layouts; \`screenshot ${options.screenshotDir}/<name>.png\` saves a screenshot (use that directory), and you can LOOK at it with your read tool.
 - \`${options.wrapper} console\` and \`errors\` show console messages and uncaught page errors; \`eval "<js>"\` evaluates JavaScript.
-Acceptance criteria ${options.criteria.join(", ")} are frontend behavior: exercise each one in the browser (the real workflow, including invalid input and error states, on desktop and at 375px), look at screenshots, and add to that criterion's JSON entry "browser": ["<each agent-browser command you ran for it, without the program path, e.g. open ${options.url}>"]. The controller executes and records every command you run through that program. Only these commands are available: open, snapshot, click, dblclick, fill, type, press, select, check, uncheck, hover, focus, scroll, get, is, find, wait, screenshot, set viewport, console, errors, eval, back, forward, reload, close. A frontend criterion marked met is rejected unless its cited commands ran successfully after you opened the app and include an interaction (click, fill, press, ...) followed by an observation of its result (get, snapshot, screenshot, eval, ...); for criterion ${options.criteria.at(-1)} cite a phone-width \`set viewport\` (width 480 or less) followed by an observation.
+Acceptance criteria ${options.criteria.join(", ")} are frontend behavior: exercise each one in the browser (the real workflow, including invalid input and error states, on desktop and at 375px), look at screenshots, and add to that criterion's JSON entry "browser": ["<each agent-browser command you ran for it, without the program path, e.g. open ${options.url}>"]. The controller executes and records every command you run through that program. Only these commands are available: open, snapshot, click, dblclick, fill, type, press, select, check, uncheck, hover, focus, scroll, get, is, find, wait, screenshot, set viewport, console, errors, eval, back, forward, reload, close. A frontend criterion marked met is rejected unless its cited commands ran successfully after you opened the app and include an interaction (click, fill, press, ...) followed by an observation of its result (get, snapshot, screenshot, eval, ...); for criterion ${options.criteria.at(-1)} cite a phone-width \`set viewport\` (width 480 or less) followed by an observation.${observedRule}
 ${options.smoke}
 Close nothing you did not open; the controller stops the app and the browser afterwards.`;
 }
@@ -478,7 +484,11 @@ function parseCriteria(value: unknown, problems: string[] = []): CriterionResult
     }
     const requirements = record.requirements && typeof record.requirements === "object" && !Array.isArray(record.requirements)
       ? Object.fromEntries(Object.entries(record.requirements as Record<string, unknown>).map(([key, value]) => [key, value === true])) : undefined;
-    results.push({ id, met, evidence: str(record.evidence) ?? "", ...(browser.length ? { browser } : {}), ...(requirements ? { requirements } : {}) });
+    const observed = Array.isArray(record.observed)
+      ? record.observed.flatMap((item) => item && typeof item === "object" && typeof (item as Record<string, unknown>).command === "string" && typeof (item as Record<string, unknown>).text === "string"
+        ? [{ command: (item as Record<string, string>).command!, text: (item as Record<string, string>).text! }] : [])
+      : [];
+    results.push({ id, met, evidence: str(record.evidence) ?? "", ...(browser.length ? { browser } : {}), ...(requirements ? { requirements } : {}), ...(observed.length ? { observed } : {}) });
   }
   return results;
 }

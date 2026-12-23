@@ -1430,6 +1430,8 @@ class AutonomousRun {
         if (problems.length && problems.join("\n") === previous.join("\n") && compactable()) break;
         if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
       }
+      // FNXC:AutonomousRunBrowser 2026-12-23-19:55: a spec-only planner's frontend ids name these entries as it wrote them; setupFrontend maps them through compaction and normalization by text.
+      const declaredObligations = proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (problems.length) {
         const compact = normalizeObligations(inventory, []).obligations;
         await this.emit("plan-compacted", `planner obligations still exceeded the reviewer's verdict budget after correction; the controller substituted ${compact.length} compact obligation(s) citing every required requirement once (planner-added judgements discarded)`, "planner");
@@ -1455,7 +1457,7 @@ class AutonomousRun {
       await this.rejectTrivialVerifyCommand();
       this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
       await this.setupDifferential(ws, planner);
-      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, operator.length);
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, operator.length, { declared: declaredObligations, final: plannerObligations });
       if (frontend) {
         this.refuseUnrunnableFrontend(frontend);
         this.state.frontend = frontend;

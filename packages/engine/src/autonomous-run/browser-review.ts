@@ -37,6 +37,8 @@ export interface FrontendState {
   disabledReason?: string;
   /** Why the planner's frontend ids were replaced by every operator criterion (fail closed, R-06). */
   criteriaFallback?: string;
+  /** Spec-only run (no operator oracle): each browser criterion other than the standard one needs a stated, controller-verified observed state (checkBrowserEvidence). */
+  requireObserved?: boolean;
 }
 
 export interface BrowserReviewRecord {
@@ -83,8 +85,17 @@ R-06 (release blocker, DealSpec #23 register): pipeline.plan() replaces the plan
 Frontend ids now refer only to the operator criteria, which occupy ids 1..operatorCriteria and are shown to the planner numbered (frontendCriteriaGuide); ids are never retargeted by number from another list.
 Fail closed: a missing, empty, out-of-range or malformed id list makes every operator criterion a frontend criterion (more browser evidence, never less) and is reported in `criteriaFallback`.
 */
-export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }, operatorCriteria: number): FrontendState | undefined {
+/*
+FNXC:AutonomousRunBrowser 2026-12-23-19:53:
+Operator directive "Spec-Only Frontend Verification": without an operator oracle (operatorCriteria 0), only the generic frontend criterion was browser-gated, so a page's own requirements could be approved without being exercised.
+In a spec-only run the planner's frontend ids name its OWN acceptanceCriteria entries (frontendCriteriaGuide says so); they are mapped by text to the normalized obligations, which occupy review ids 1..n because there are no operator rows.
+Fail closed for honesty, never for execution: ids that are missing, invalid or no longer map after normalization make every planner obligation a browser criterion, reported in criteriaFallback; the run still executes.
+Each such criterion then needs a controller-verified observed state (requireObserved), so a page that only loads, or whose controls do nothing, cannot be approved on a screenshot.
+*/
+export function setupFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }, operatorCriteria: number, planner?: { declared: readonly string[]; final: readonly string[] }): FrontendState | undefined {
   if (!plan.frontend) return undefined;
+  const specOnly = operatorCriteria === 0 && planner !== undefined && planner.final.length > 0;
+  if (specOnly) return setupSpecOnlyFrontend(plan, options, planner!);
   const parsed = parseFrontendSpec(plan.frontend, operatorCriteria);
   const criteriaFallback = parsed?.criteriaRejected
     ? `the planner's frontend criteria ids are not all valid operator criteria (1-${operatorCriteria}); every operator criterion needs browser evidence`
@@ -103,8 +114,35 @@ export function setupFrontend(plan: Plan, options: { browserReview?: boolean; re
   return { spec, criteria: [...spec.criteria, standardCriterion], standardCriterion, ...(criteriaFallback ? { criteriaFallback } : {}) };
 }
 
+function frontendDisabledReason(options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }): string | undefined {
+  return options.browserReview === false ? "--no-browser-review"
+    : options.skipReview ? "review is disabled"
+    : options.reviewMode === "static" ? "static review has no shell to drive a browser"
+    : undefined;
+}
+
+function setupSpecOnlyFrontend(plan: Plan, options: { browserReview?: boolean; reviewMode?: "probe" | "static"; skipReview?: boolean }, planner: { declared: readonly string[]; final: readonly string[] }): FrontendState {
+  const parsed = parseFrontendSpec(plan.frontend, planner.declared.length);
+  if (!parsed) return { criteria: [], disabledReason: "the planner's frontend declaration is invalid (needs a start command and an http://127.0.0.1:{port}/ or http://localhost:{port}/ URL)" };
+  const all = planner.final.map((_, i) => i + 1);
+  const mapped = parsed.criteriaRejected ? undefined : parsed.criteria.map((id) => planner.final.indexOf(planner.declared[id - 1]!) + 1);
+  const valid = mapped !== undefined && mapped.every((id) => id > 0);
+  const criteria = valid ? [...new Set(mapped!)].sort((a, b) => a - b) : all;
+  const criteriaFallback = valid ? undefined
+    : parsed.criteriaRejected ? `the planner's frontend criteria ids are not all valid positions in its acceptanceCriteria (1-${planner.declared.length}); every planner obligation needs browser evidence`
+    : "the planner's frontend criteria no longer match its normalized obligations; every planner obligation needs browser evidence";
+  const spec = { start: parsed.start, url: parsed.url, criteria };
+  const disabledReason = frontendDisabledReason(options);
+  if (disabledReason) return { spec, criteria: [], disabledReason };
+  plan.acceptanceCriteria.push(FRONTEND_CRITERION);
+  const standardCriterion = plan.acceptanceCriteria.length;
+  return { spec, criteria: [...criteria, standardCriterion], standardCriterion, requireObserved: true, ...(criteriaFallback ? { criteriaFallback } : {}) };
+}
+
 /** Planning-prompt addition (only when the frontend guide is given): the authoritative numbered operator criteria that "frontend".criteria ids must reference. */
 export function frontendCriteriaGuide(operatorCriteria: readonly string[]): string {
+  // FNXC:AutonomousRunBrowser 2026-12-23-19:53: spec-only runs have no operator criteria, so the ids name the planner's own acceptanceCriteria entries (setupFrontend maps them).
+  if (!operatorCriteria.length) return `\n\nThere are no operator-supplied acceptance criteria. In "frontend".criteria list the 1-based positions of YOUR OWN acceptanceCriteria entries that are user-visible frontend behavior (pages, forms, navigation, displayed results). Each listed entry must be exercised in a real browser and its resulting page state read back; entries you omit are judged without the browser.`;
   return `\n\nThe acceptance criteria the reviewer will judge are fixed by the operator and numbered as follows; in "frontend".criteria use ONLY these numbers (the ids of the ones that are frontend behavior), never numbers from your own acceptanceCriteria list:\n${operatorCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`;
 }
 
@@ -163,7 +201,7 @@ export function enforceBrowserEvidence(verdict: ReviewVerdict, frontend: Fronten
     for (const id of frontend.criteria) downgraded.add(id);
     issues.push(`The app could not be exercised in a browser, so the frontend criteria (${frontend.criteria.join(", ")}) are unmet: ${(input.error ?? "no server").slice(0, 400)}`);
   } else {
-    const evidence = checkBrowserEvidence(frontend.criteria, verdict.criteria, input.log, input.url, frontend.standardCriterion);
+    const evidence = checkBrowserEvidence(frontend.criteria, verdict.criteria, input.log, input.url, frontend.standardCriterion, { requireObserved: frontend.requireObserved });
     evidence.downgraded.forEach((id) => downgraded.add(id));
     issues.push(...evidence.issues);
     const std = frontend.standardCriterion;
@@ -360,7 +398,7 @@ async function keepRegularFiles(sources: readonly string[], dir: string, rename:
 
 export function browserReviewAddendumFor(session: BrowserReviewSession, frontend: FrontendState): string {
   if (!session.wrapper || !session.url) return `\n\nFRONTEND REVIEW: ${session.smokeText}`;
-  return browserReviewAddendum({ wrapper: session.wrapper, url: session.url, screenshotDir: session.screenshotDir, smoke: session.smokeText, criteria: frontend.criteria });
+  return browserReviewAddendum({ wrapper: session.wrapper, url: session.url, screenshotDir: session.screenshotDir, smoke: session.smokeText, criteria: frontend.criteria, requireObserved: frontend.requireObserved });
 }
 
 /*
