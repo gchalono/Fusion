@@ -1,0 +1,3 @@
+In this Python tabular-data library, a Dataset that contains Python booleans can be exported to ODS (`dataset.ods`), but importing that ODS back fails. The booleans are written as numeric cells holding the text "True"/"False", and import then crashes. Make booleans round-trip through ODS export and import as real `bool` values, in both Dataset and Databook exports. Integers such as `0` and `1`, floats and dates must keep round-tripping as they do now.
+
+Add tests. The project's full test suite, including the format tests that need the optional dependencies listed in `tests/requirements.txt`, must pass.

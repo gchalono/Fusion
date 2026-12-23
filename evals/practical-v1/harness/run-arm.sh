@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# FNXC:PracticalEval 2026-12-23-18:20:
+# run-arm.sh — run one portfolio task under one arm, then collect metrics. Dry run unless explicitly authorized.
+#
+#   run-arm.sh --task F-FULL --arm fusion|direct --fusion-bin PATH --out DIR [--interrupt] [--ceiling-usd 3] [--minutes 40]
+#
+# Arms (the same model, prices, task text and starting commit for every arm):
+#   fusion   `fn run` from the Fusion build at --fusion-bin. Comparing a baseline SHA with the integrated candidate SHA is
+#            two fusion-arm runs with different --fusion-bin builds; capability isolation passes the candidate's own flags in FUSION_EXTRA.
+#   direct   the same Pi coding-agent runtime Fusion embeds (pi -p), with read/bash/edit/write tools and no orchestration:
+#            no planner, no controller verification, no reviewer. The harness commits whatever the agent left in the tree.
+#
+# Spending: nothing billable runs unless EVAL_AUTHORIZATION equals "SPEND-AT-MOST-${CEILING}-USD-ON-${TASK}-${ARM}".
+# Fusion enforces the ceiling itself (--max-cost-usd/--budget-ceiling). The direct arm has no built-in guard, so this script
+# stops it when the recorded usage reaches the ceiling (see direct-guard.py) or when the wall clock runs out.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; root="$here/.."
+TASK= ARM= FUSION_BIN= OUT= INTERRUPT=0 CEILING=3 MINUTES=40
+MODEL="${EVAL_MODEL:-openai/gpt-5.4-mini-2026-03-17}" PRICE_IN="${EVAL_PRICE_INPUT:-0.75}" PRICE_CACHED="${EVAL_PRICE_CACHED:-0.075}" PRICE_OUT="${EVAL_PRICE_OUTPUT:-4.50}"
+while [ $# -gt 0 ]; do case "$1" in
+  --task) TASK="$2"; shift 2;; --arm) ARM="$2"; shift 2;; --fusion-bin) FUSION_BIN="$2"; shift 2;; --out) OUT="$2"; shift 2;;
+  --interrupt) INTERRUPT=1; shift;; --ceiling-usd) CEILING="$2"; shift 2;; --minutes) MINUTES="$2"; shift 2;;
+  *) echo "unknown argument $1" >&2; exit 2;; esac; done
+[ -n "$TASK" ] && [ -n "$ARM" ] && [ -n "$OUT" ] || { echo "usage: see header" >&2; exit 2; }
+mkdir -p "$OUT"
+spec_task="$TASK"; [ "$TASK" = F-INT ] && { spec_task=F-DEP; INTERRUPT=1; }
+read -r REPO_URL BASE PREFIX SPLIT < <(python3 - "$root/manifest.json" "$spec_task" <<'PY'
+import json, sys
+t = [x for x in json.load(open(sys.argv[1]))["tasks"] if x["id"] == sys.argv[2]][0]
+s = t.get("base_split")
+print(t["repo"], s["commit"] if s else t["base"], s["prefix"] if s else "-", s["split_commit"] if s else "-")
+PY
+)
+TASK_FILE="$root/tasks/$spec_task.md"
+
+# Starting repository: a fresh local repo whose main branch is exactly the manifest commit (or the deterministic subtree split).
+start="$OUT/start"; rm -rf "$start"
+git clone -q "$REPO_URL" "$start.src"
+if [ "$PREFIX" != "-" ]; then
+  got="$(git -C "$start.src" subtree split --prefix "$PREFIX" "$BASE" 2>/dev/null | tail -1)"
+  [ "$got" = "$SPLIT" ] || { echo "subtree split mismatch: $got != $SPLIT" >&2; exit 1; }
+  BASE="$SPLIT"
+fi
+git init -q -b main "$start" && git -C "$start" fetch -q "$start.src" "$BASE" && git -C "$start" reset -q --hard FETCH_HEAD
+test "$(git -C "$start" rev-parse HEAD)" = "$BASE" || { echo "start commit mismatch" >&2; exit 1; }
+rm -rf "$start.src"
+printf '{"task":"%s","arm":"%s","start":"%s","model":"%s","ceiling_usd":%s,"interrupt":%s}\n' "$TASK" "$ARM" "$BASE" "$MODEL" "$CEILING" "$INTERRUPT" > "$OUT/arm.json"
+
+expected="SPEND-AT-MOST-${CEILING}-USD-ON-${TASK}-${ARM}"
+if [ "${EVAL_AUTHORIZATION:-}" != "$expected" ]; then
+  echo "DRY RUN (set EVAL_AUTHORIZATION=$expected to run billable inference). Prepared start repo $start @ $BASE."
+  exit 0
+fi
+
+t0=$(date +%s)
+if [ "$ARM" = fusion ]; then
+  [ -x "$FUSION_BIN" ] || { echo "--fusion-bin is required for the fusion arm" >&2; exit 2; }
+  runs="$OUT/runs"; ledger="$OUT/ledger/ledger.json"; mkdir -p "$runs" "$(dirname "$ledger")"
+  common=(--runs-dir "$runs" --json)
+  spend=(--max-cost-usd "$CEILING" --budget-ceiling "$CEILING" --budget-ledger "$ledger" --price-input "$PRICE_IN" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUT")
+  # shellcheck disable=SC2206
+  extra=(${FUSION_EXTRA:-})
+  "$FUSION_BIN" run --repo "$start" --base main --task-file "$TASK_FILE" --model "$MODEL" "${spend[@]}" --max-duration-minutes "$MINUTES" "${extra[@]}" "${common[@]}" > "$OUT/run-1.json" 2> "$OUT/run-1.stderr" &
+  pid=$!
+  if [ "$INTERRUPT" = 1 ]; then
+    # Interrupt once: the first time the saved state shows the implement phase after a completed plan, plus one recorded coder turn.
+    python3 "$here/interrupt-when.py" "$runs" "$pid" || true
+  fi
+  wait "$pid"; echo "run-1 exit=$?" >> "$OUT/exits.txt"
+  if [ "$INTERRUPT" = 1 ]; then
+    id="$(ls -t "$runs" | head -1)"
+    left=$(( MINUTES - ($(date +%s) - t0) / 60 )); [ "$left" -lt 5 ] && left=5
+    "$FUSION_BIN" run --resume "$id" "${spend[@]}" --max-duration-minutes "$left" "${common[@]}" > "$OUT/run-2.json" 2> "$OUT/run-2.stderr"
+    echo "run-2 exit=$?" >> "$OUT/exits.txt"
+  fi
+  delivered="$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print((s.get("workspace") or {}).get("dir") or (s.get("runDir","")+"/repo"))' "$OUT/run-$([ "$INTERRUPT" = 1 ] && echo 2 || echo 1).json" 2>/dev/null)"
+else
+  pi="${PI_BIN:-pi}"
+  work="$OUT/direct-repo"; git clone -q "$start" "$work"
+  prompt="$(cat "$TASK_FILE")
+
+Work in the current directory, which is a git checkout of the project. Implement the change completely, run the project's tests yourself and make them pass. When you are done, reply with a short summary and say whether every requirement is met."
+  ( cd "$work" && timeout "$((MINUTES * 60))" "$pi" -p --mode json --model "$MODEL" --thinking off --tools read,bash,edit,write \
+      --no-extensions --no-skills --no-mcp --no-prompt-templates --no-session "$prompt" ) > "$OUT/direct.jsonl" 2> "$OUT/direct.stderr" &
+  pid=$!
+  python3 "$here/direct-guard.py" "$OUT/direct.jsonl" "$pid" "$CEILING" "$PRICE_IN" "$PRICE_CACHED" "$PRICE_OUT" > "$OUT/direct-guard.json" &
+  wait "$pid"; echo "direct exit=$?" >> "$OUT/exits.txt"
+  git -C "$work" add -A && git -C "$work" -c user.name=eval -c user.email=eval@invalid commit -q -m "direct arm result" || true
+  delivered="$work"
+fi
+echo "{\"wall_seconds\": $(( $(date +%s) - t0 )), \"delivered_checkout\": \"$delivered\"}" > "$OUT/timing.json"
+echo "done: $OUT (score with harness/score.py --task $TASK --checkout $delivered --sealed SEALED_DIR)"

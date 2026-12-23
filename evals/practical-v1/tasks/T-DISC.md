@@ -1,0 +1,3 @@
+Users report that this Python tabular-data library gives different values for the same `.xls` file depending on how it is loaded. `tablib.Dataset().load(fh, 'xls')` returns proper `datetime` objects for date cells and Excel error text such as `#N/A` or `#DIV/0!` for error cells. `tablib.Databook().load(fh, 'xls')` returns raw Excel date serial numbers and numeric error codes for the very same sheet.
+
+Make Databook (multi-sheet) XLS import convert cell values exactly as Dataset import does, for every sheet, with and without headers. Prevent the two import paths from drifting apart again. Dataset import behaviour must not change. Add tests. The existing test suite must keep passing.

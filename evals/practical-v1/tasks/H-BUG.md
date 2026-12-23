@@ -1,0 +1,3 @@
+In this Python library, `humanize.naturaltime()` and `humanize.precisedelta()` crash with `OverflowError: date value out of range` for datetimes far in the future or very large negative timedeltas. For example, `humanize.naturaltime(datetime.datetime(9999, 12, 31))` and `humanize.naturaltime(datetime.timedelta(days=-800_000))` both raise, though both should return a human-readable "... years from now" string. `naturaldelta`/`precisedelta` should give the same text for a timedelta and its negation.
+
+Fix the bug without changing output for ordinary values. Add regression tests. The existing test suite must keep passing.

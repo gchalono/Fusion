@@ -1,0 +1,5 @@
+Fix these three independent defects in this Python library. Each is self-contained, so they can be worked on separately. Add regression tests for each. The existing test suite must keep passing.
+
+1. `humanize.intcomma()` raises `OverflowError: int too large to convert to float` for very large Python integers, e.g. `intcomma(10**400 + 123)`. It should format them exactly, with commas, keeping the sign for negatives.
+2. `humanize.natural_list()` only accepts lists. It should accept any iterable, including tuples, `dict` keys, generators and `range`, and produce the same output as for the equivalent list. An empty iterable gives `""`.
+3. `humanize.intword()` fails to carry to the next unit for very large values that round up. For example, `intword(10**24 - 1)` returns `"1000.0 sextillion"` instead of `"1.0 septillion"`. It should carry correctly for every named unit up to decillion, for both the default format and `"%.0f"`. Values beyond decillion that have no dedicated unit (e.g. `10**36` → `"1000.0 decillion"`) and `googol` must keep their current behaviour.
