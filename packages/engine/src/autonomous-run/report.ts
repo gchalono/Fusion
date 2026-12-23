@@ -12,6 +12,20 @@ function usd(value: number): string {
   return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
 }
 
+/**
+ * FNXC:AutonomousRunSpecOnly 2026-12-23-19:25:
+ * The report distinguishes passing available tests and internal review from independently established correctness, so a spec-only delivery is never read as oracle-proven.
+ * Spec-only: no operator checks were planned (no OP requirement rows) or the approval evidence records oracle "none".
+ */
+function verificationBasis(state: RunState): string[] {
+  const operatorRows = state.requirements?.filter(r => r.source === "operator").length ?? 0;
+  if (state.behaviorEvidence?.oracle === "none" || (state.requirements && operatorRows === 0)) {
+    return ["- **Verification basis:** spec-only — repository and generated tests run by the controller plus internal review; no operator oracle was supplied, so correctness is not independently established"];
+  }
+  if (operatorRows) return [`- **Verification basis:** operator oracle — ${operatorRows} operator behavioral check(s) observed by the controller, plus repository tests and internal review`];
+  return [];
+}
+
 export function renderReport(state: RunState, options: { forPullRequest?: boolean } = {}): string {
   const lines: string[] = [];
   const title = state.plan?.title ?? state.task.split("\n")[0];
@@ -26,6 +40,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     `- **Outcome:** ${outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`,
     ...(state.provenance ? [`- **Provenance:** engine ${state.provenance.engineVersion ?? "unknown"} @ ${state.provenance.engineRevision}; task sha256 ${state.provenance.taskSha256.slice(0, 16)}…${state.provenance.parentRunId ? `; parent run ${state.provenance.parentRunId}` : ""}${options.forPullRequest ? "" : `; manifest ${state.provenance.manifest}`}`] : []),
     ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}${evidenceNote(state.failureEvidence)}`] : []),
+    ...verificationBasis(state),
     `- **Run:** \`${state.runId}\``,
     `- **Repository:** ${state.repo}`,
   );
@@ -74,7 +89,11 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   The operator behavioral check is what authorizes delivery, so the report states it: per criterion, how many operator cases and generated inputs the candidate tree matched, and the policy, tree and challenge digests that bind the evidence.
   Inputs and outputs stay as digests (the challenge-derived inputs are private); a failed check never reaches approval and is reported as the run's failure reason.
   */
-  if (state.behaviorEvidence) {
+  if (state.behaviorEvidence?.oracle === "none") {
+    const evidence = state.behaviorEvidence;
+    lines.push("## Operator behavioral check", "");
+    lines.push(`- none supplied (spec-only run): the approved tree \`${evidence.tree.slice(0, 12)}\` passed controller verification and the evidence-validated review, which is not independently established correctness`, "");
+  } else if (state.behaviorEvidence) {
     const evidence = state.behaviorEvidence;
     lines.push("## Operator behavioral check (run by the controller on the approved tree)", "");
     lines.push(`- tree \`${evidence.tree.slice(0, 12)}\`, base \`${evidence.baseCommit.slice(0, 12)}\`, operator policy \`${evidence.policyDigest.slice(0, 12)}\`, post-freeze challenge \`${evidence.challenge.secretDigest.slice(0, 12)}\` (${evidence.challenge.replayed} earlier failing input(s) replayed)`);

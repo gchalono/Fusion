@@ -160,6 +160,23 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */
+  /*
+  FNXC:AutonomousRunSpecOnly 2026-12-23-19:25:
+  D-EVAL-1 (release-blocking): a scope without operator behavioral checks is a supported, first-class run; it is verified by repository tests and review, delivered, and reported as not independently established.
+  */
+  it("runs a spec-only assignment (no operator checks) to delivery and reports its verification basis", () => {
+    const r = runScenario("spec-only");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("verification-basis:spec-only"))).toBe(true);
+    expect(r.state.requirements.filter((x: { source: string }) => x.source === "operator")).toEqual([]);
+    expect(r.state.behaviorEvidence).toMatchObject({ oracle: "none", observations: [] });
+    expect(r.state.behaviorEvidence.tree).toBe(r.state.approval.tree);
+    expect(r.report).toContain("**Verification basis:** spec-only");
+    expect(r.report).toContain("correctness is not independently established");
+    expect(r.remoteBranchFiles).toEqual(expect.arrayContaining(["calc.py", "test_calc.py", "README.md"]));
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("returns an unauthorized file to the coder before review, then reviews and delivers the repaired change", () => {
     const r = runScenario("scope-repair");
     expect(r.state.outcome, r.state.failureReason).toBe("success");

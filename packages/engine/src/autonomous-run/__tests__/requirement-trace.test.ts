@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assertRequirementMapping, createRequirements, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
 import { buildRequirementInventory } from "../requirement-inventory.js";
+import { operatorChecks } from "../behavior-evidence.js";
 
 describe("stable operator and planner requirement identity", () => {
   const operator = ["API returns correct value", "CLI returns appropriate error"];
@@ -45,4 +46,22 @@ describe("stable operator and planner requirement identity", () => {
     expect(createRequirements(operator, ["[S-001, S-002, S-003] a"], inventory)[2]!.covers).toEqual(["S-001", "S-002", "S-003"]);
   });
 
+  // FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: zero operator rows are allowed only for an explicitly spec-only run; blank operator criteria stay refused.
+  it("allows zero operator criteria only in spec-only mode", () => {
+    expect(() => createRequirements([], ["Update the REST client"])).toThrow(/operator behavioral criteria missing/);
+    const rows = createRequirements([], ["Update the REST client"], [], { specOnly: true });
+    expect(rows.map(r => [r.id, r.source, r.reviewIndex])).toEqual([["REQ-001", "planner", 1]]);
+    expect(() => assertRequirementMapping(["Update the REST client"], rows, [])).not.toThrow();
+    expect(() => createRequirements([" "], [], [], { specOnly: true })).toThrow(/operator behavioral criteria missing/);
+  });
+});
+
+// FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: an absent or empty check list is spec-only; supplied checks are still validated (a malformed oracle is refused, not ignored).
+describe("operator checks are optional", () => {
+  const base = { task: "t", baseCommit: "a".repeat(40), baseFiles: ["x.py"], changes: { "x.py": "M" as const } };
+  it("treats absent or empty checks as spec-only and still validates supplied checks", () => {
+    expect(operatorChecks(base)).toEqual([]);
+    expect(operatorChecks({ ...base, checks: [] })).toEqual([]);
+    expect(() => operatorChecks({ ...base, checks: [{ criterion: "", entry: "x.py", cases: [] } as never] })).toThrow();
+  });
 });

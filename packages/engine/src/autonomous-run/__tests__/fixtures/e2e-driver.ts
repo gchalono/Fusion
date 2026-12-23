@@ -104,6 +104,8 @@ const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.co
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+// Spec-only approval: no operator criterion leads the plan, so one fewer criterion, with the planner obligation's requirement map one position earlier.
+const SPEC_ONLY_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 // The same approval with every criterion citing the reviewer's first controller probe (P1).
 const PROBED_APPROVAL = { text: SCOPE_APPROVAL.text.replace(/"evidence":"/g, '"evidence":"P1 printed 2; ') };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
@@ -351,6 +353,21 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), expansion: { paths: ["helper.py"], maxFiles: 1 } }),
     options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged" },
+  },
+  /*
+  FNXC:AutonomousRunSpecOnly 2026-12-23-19:25:
+  D-EVAL-1 (release-blocking): a repository, a natural-language task and a file scope without operator behavioral checks must run to delivery.
+  Approval rests on the controller's repository-test verification and the review; there is no operator criterion, so the review answers one fewer criterion.
+  */
+  "spec-only": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("Done.\nSTATUS: DONE")],
+      reviewer: [SPEC_ONLY_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => { const { checks: _checks, ...scope } = calcScope(baseCommit, baseFiles, task); return scope; },
+    options: { push: true, reviewMode: "static" },
   },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {

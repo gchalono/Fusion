@@ -82,7 +82,7 @@ import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFai
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
 import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
-import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
+import { judgeBehavior, observeBehavior, operatorChecks as suppliedOperatorChecks, type BehaviorEvidence } from "./behavior-evidence.js";
 import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
@@ -1131,7 +1131,7 @@ class AutonomousRun {
       await this.openExchangeRecording(ws);
       const scope = this.options.sourceScope;
       assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
-      behavioralContract(scope);
+      if (!suppliedOperatorChecks(scope).length && !this.resumed) await this.emit("verification-basis", "spec-only: no operator behavioral checks; verification uses repository and generated tests plus internal review, and correctness is not independently established");
       const digest = sha256(canonicalJson(scope));
       if (this.resumed && (this.state.scopeDigest || this.state.plan) && this.state.scopeDigest !== digest) throw new RunFailure("source authorization missing or changed on resume");
       await checkSourceTree(ws, scope);
@@ -1459,7 +1459,7 @@ class AutonomousRun {
     */
     const scope = this.options.sourceScope;
     const inventory = buildRequirementInventory(this.state.task, scope ? Object.keys(scope.changes) : []);
-    const capacity = { operatorChecks: behavioralContract(scope!).map(check => check.criterion), standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(this.options.budget?.maxOutputTokensPerCall) };
+    const capacity = { operatorChecks: suppliedOperatorChecks(scope!).map(check => check.criterion), standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(this.options.budget?.maxOutputTokensPerCall) };
     const overCapacity = capacityFailure(inventory, capacity);
     if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
     const traced = isTraced(inventory);
@@ -1534,10 +1534,10 @@ class AutonomousRun {
         const waves = executionWaves(tasks);
         await this.emit("plan-graph", `${tasks.length} tasks in ${waves.length} waves (critical path ${waves.length}, widest wave ${Math.max(...waves.map(w => w.length))}): ${waves.map(w => w.join("+")).join(" -> ")}`, "planner");
       }
-      const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+      const operator = suppliedOperatorChecks(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
-      this.state.requirements = createRequirements(operator, plannerObligations, inventory);
+      this.state.requirements = createRequirements(operator, plannerObligations, inventory, { specOnly: !operator.length });
       if (traced) this.state.plan.requirementInventory = inventory;
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
@@ -2717,7 +2717,9 @@ class AutonomousRun {
     if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
-    const authoritative = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+    const authoritative = suppliedOperatorChecks(this.options.sourceScope!).map(check => check.criterion);
+    // FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: a run planned against operator checks never degrades to spec-only; removing the oracle after planning is refused (the same refusal behavioralContract raised before spec-only existed), not waived.
+    if (!authoritative.length && (this.state.requirements ?? []).some(r => r.source === "operator")) throw new Error("missing or ambiguous behavioral criteria");
     const reviewable = criteria.slice(0, end);
     try {
       if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));
@@ -2725,6 +2727,14 @@ class AutonomousRun {
         throw new Error("legacy criteria do not match operator checks");
     } catch (error) {
       throw new RunFailure(`unmapped or substituted requirement identity: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
+    /*
+    FNXC:AutonomousRunSpecOnly 2026-12-23-19:25:
+    Without an operator oracle there is nothing to observe: approval rests on controller verification and the evidence-validated review.
+    The evidence still binds the exact tree, base and policy, so commit and delivery revalidate the same approval; oracle "none" keeps the report from claiming independent proof.
+    */
+    if (!authoritative.length) {
+      return { tree, baseCommit: ws.baseCommit, policyDigest: this.state.scopeDigest!, challenge: { secretDigest: "", replayed: 0 }, observations: [], oracle: "none" };
     }
     // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
     const runsRoot = dirname(this.runDir);

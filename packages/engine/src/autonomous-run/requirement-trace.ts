@@ -23,8 +23,9 @@ const id = (prefix: string, number: number) => `${prefix}-${String(number).padSt
  * FNXC:AutonomousRunPlanning 2026-12-23-03:56: with an inventory, an untraceable obligation set is refused here too, so no caller can record obligations that skip the plan gate.
  * FNXC:AutonomousRunPlanning 2026-12-23-05:54: the fixed 24-obligation bound is gone (the plan gate sizes the reviewer's verdict instead); the obligations reaching here are normalized (normalizeObligations), so a required identifier left uncited or an unknown identifier cited is a controller defect and still refused.
  */
-export function createRequirements(operator: readonly string[], planner: readonly string[], inventory: readonly InventoryItem[] = []): RequirementRecord[] {
-  if (!operator.length || operator.some(x => !x.trim())) throw new Error("operator behavioral criteria missing");
+/** FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: `specOnly` permits zero operator rows (no operator oracle); every requirement is then a planner obligation traced to the inventory. */
+export function createRequirements(operator: readonly string[], planner: readonly string[], inventory: readonly InventoryItem[] = [], options: { specOnly?: boolean } = {}): RequirementRecord[] {
+  if ((!operator.length && !options.specOnly) || operator.some(x => !x.trim())) throw new Error("operator behavioral criteria missing");
   if (!planner.length || planner.some(x => !x.trim())) throw new Error("planner review obligations missing");
   if (isTraced(inventory)) {
     const known = new Set(inventory.map(item => item.id));

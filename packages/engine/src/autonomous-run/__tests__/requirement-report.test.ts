@@ -46,4 +46,20 @@ describe("requirement proof provenance in final report", () => {
     expect(text).toContain("- **Execution outcome:** partial_delivery");
     expect(text).toContain("- **Staged tasks:** 1/2 verified (T1); not verified: T2");
   });
+  // FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: a spec-only run states that its verification is repository tests and internal review, never independent correctness.
+  it("reports a spec-only run's verification basis and claims no operator proof", () => {
+    const state = fixture();
+    const tree = "a".repeat(40);
+    state.requirements = withReviewAssessments(createRequirements([], ["update the public API client"], [], { specOnly: true }), 1, [{ id: 1, met: true, evidence: "read" }]);
+    state.approval = { tree, diffSha256: "0".repeat(64), round: 1, at: "" };
+    state.behaviorEvidence = { tree, baseCommit: "b".repeat(40), policyDigest: "c".repeat(64), challenge: { secretDigest: "", replayed: 0 }, observations: [], oracle: "none" };
+    const text = renderReport(state);
+    expect(text).toContain("- **Verification basis:** spec-only");
+    expect(text).toContain("correctness is not independently established");
+    expect(text).not.toContain("OP-001");
+    expect(text).not.toContain("operator behavior on");
+  });
+  it("reports an oracle-backed run's verification basis with its operator check count", () => {
+    expect(renderReport(fixture())).toContain("- **Verification basis:** operator oracle — 1 operator behavioral check(s)");
+  });
 });

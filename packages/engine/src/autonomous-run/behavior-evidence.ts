@@ -76,10 +76,23 @@ export interface BehaviorEvidence {
    * Absent otherwise, so a run without an install command produces exactly the evidence it did before dependency environments existed.
    */
   environments?: { base: OperatorEnvRecord; candidate: OperatorEnvRecord };
+  /** FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: "none" when no operator oracle was supplied: no observations, bound to the tree like oracle evidence. Absent means an operator oracle was observed. */
+  oracle?: "none";
 }
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+
+/**
+ * FNXC:AutonomousRunSpecOnly 2026-12-23-19:25:
+ * Operator directive (release-blocking usability defect D-EVAL-1): a repository plus a natural-language specification must yield an attempt; operator-authored behavioral checks and trusted reference programs are optional.
+ * No checks (absent or empty) is spec-only execution: verification rests on repository and generated tests plus the evidence-validated review, and is reported as not independently established.
+ * Supplied checks are validated exactly as before (behavioralContract), so a malformed oracle is still refused rather than silently ignored.
+ */
+export function operatorChecks(scope: SourceScope): BehaviorCheck[] {
+  if (scope.checks === undefined || (Array.isArray(scope.checks) && scope.checks.length === 0)) return [];
+  return behavioralContract(scope);
+}
 
 export function behavioralContract(scope: SourceScope): BehaviorCheck[] {
   const checks = scope.checks;

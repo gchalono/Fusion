@@ -422,9 +422,13 @@ Some assignments contain requirements that no reasonable implementation can sati
 
 The pause/resume pattern follows LangGraph's `interrupt()` / `Command(resume=...)` (MIT): a payload for the human, a deterministic interrupt id, a response schema, validation before the resume value is stored, and resumption from the persisted checkpoint (`state.json`).
 
+## Spec-only runs (no operator checks)
+
+Behavioral checks are optional. A source scope without `checks` (or with an empty list) is a spec-only run: Fusion discovers the repository's tests, derives acceptance criteria from the task, implements the change, writes regression tests, reviews its work and repairs failures, then delivers. The `verification-basis` event and the report's **Verification basis** line say that correctness was not independently established: approval rests on the controller's test runs and the evidence-validated review, with no operator oracle. The approval evidence still binds the exact tree, so approval, commit and delivery cannot diverge. A run planned with operator checks never degrades to spec-only: removing the checks after planning is refused. Malformed checks are refused, not ignored.
+
 ## Operator behavioral checks and the post-freeze challenge
 
-Every approving run observes the operator scope's behavioral checks on the exact candidate tree, at approval, at commit and at delivery. Each check has listed cases (argument arrays, the base output, the expected output) and a property: a trusted reference program and an argument domain.
+When checks are supplied, every approving run observes the operator scope's behavioral checks on the exact candidate tree, at approval, at commit and at delivery. Each check has listed cases (argument arrays, the base output, the expected output) and a property: a trusted reference program and an argument domain.
 
 - **Order of judgment:** the base controls must reproduce, then the reference must agree with every listed case. Only then is the candidate judged. An invalid control or reference makes the run abstain as an operator-material problem; it is never reported as a candidate failure.
 - **Mandatory Node/TypeScript runtime preflight:** before any planner/coder/reviewer model request, the controller checks whether its immutable operator scope requires a Node or TypeScript entry or private probe. A qualified read-only Node runtime must exist; TypeScript probes require Node v22.6.0 or newer for native `--experimental-strip-types`. A missing runtime, unwired controller wrapper or unsupported Node version fails closed as infrastructure unavailability, not as a candidate behavioral regression. The controller never downloads a runtime or executes an unverified PATH shim. Ordinary CI unit coverage validates the selection/refusal logic; a qualified host still must prove real sandbox mount and process execution.

@@ -23,7 +23,7 @@ export const RUN_USAGE = `Usage: fn run --repo <url|owner/repo|path> --task "<as
 Options:
   --repo <spec>             Git URL, GitHub owner/repo, or local path to clone
   --config <file.json>      Optional versioned run settings; explicit CLI flags override config
-  --source-scope <json>     Required file with task, original base, readable files, permitted edits and behavioral checks (cases plus a trusted reference property)
+  --source-scope <json>     Required file with task, original base, readable files and permitted edits; behavioral checks (cases plus a trusted reference property) are optional: without them the run is spec-only, verified by repository tests and review, and reported as not independently established
   --task <text>             Natural-language assignment (or --task-file <path>)
   --model <provider/model>  Explicit OpenAI chat model for all roles (one price schedule)
   --planner-model <p/m>     Override the planning model
