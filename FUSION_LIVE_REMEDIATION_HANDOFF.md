@@ -39,7 +39,9 @@ Updated: 2026-12-23 (America/Los_Angeles)
 - An unmet criterion with no actionable finding now becomes an unsubstantiated review escalation after the existing reviewer re-check, rather than a coder repair request.
 - Requirement parsing tests now exercise the actual csvstats smoke specification plus Markdown headings, nested/mixed lists and substantive colon-ending requirements.
 - Targeted test result before browser integration: requirement and review-assessment suites **22/22 passed**. Engine typecheck passed. A broader run including host sandbox integration tests produced unrelated macOS failures (`run ownership requires Linux flock`, unavailable OS sandbox behavior); these are environment constraints, not accepted product results.
-- Pending: push the integrated browser + convergence checkpoint, update the shared ledger, and request fresh live authorization before another paid smoke run. A separate practical direct-agent baseline dispatch is already waiting for its own `m1-live` approval; it does not authorize the next Fusion smoke run.
+- Integrated browser + convergence checkpoint is pushed at `262ce5d80` on `codex/fusion-live-remediation`; shared ledger update is comment `8007863854`. Browser evidence mappings preserve `browser` and `observed` fields through targeted assessment recovery, and valid browser-only requirement evidence is no longer incorrectly rejected for lacking worker probe IDs.
+- Latest focused combined review/requirements suite passed **27 tests** (43 skipped by test-name filters); engine typecheck and `git diff --check` passed. Attempted to rerun locally in this session, but the checkout has no usable Vitest executable and Corepack cannot start its local service under current network sandboxing. Existing results are from the completed prior focused run, not a new validation claim.
+- A fresh live-run request for an $8 cap and `m1-live` approval is pending in the shared ledger. No paid run has been dispatched. The separate practical direct-agent baseline dispatch is waiting for its own approval and does not authorize another Fusion smoke run.
 
 ## Next actions
 
