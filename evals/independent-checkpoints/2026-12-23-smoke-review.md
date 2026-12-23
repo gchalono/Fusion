@@ -22,3 +22,10 @@
 - Compare functional acceptance, delivery, recovery, repair cycles, wall time, and operator intervention; report cost as a secondary diagnostic.
 
 The detailed local report is in the Fusion evaluation workspace. Sealed next-candidate acceptance expectations remain private and are not included here.
+
+
+## Hosted update — 2026-12-23
+
+- Fusion review candidate hosted run [51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026): typecheck/build, unit fault injection, and OS sandbox provisioning passed; offline sandbox E2E is running, with interrupted-run recovery, provider failure classification, and full-suite checks pending. End-to-end acceptance remains unverified. The local eight macOS-limited failures cannot yet be classified as stale fixtures or Linux blockers.
+- Direct-agent practical baseline [51424430265](https://github.com/gchalono/Fusion/actions/runs/51424430265): gate, checkout, build, and sandbox provisioning passed; its approved `Run arms` step is in progress. No independent task score is ready and no additional dispatch was started.
+- Shared DealSpec ledger issue #23 was updated in comment `8008572018`.
