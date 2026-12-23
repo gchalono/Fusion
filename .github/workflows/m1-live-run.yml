@@ -317,6 +317,21 @@ jobs:
           tail -n 40 "$EV/run-1.stderr"
           cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
           python3 -I "$d/m1-verdict.py" preflight "$rc" "$EV/run-1.json" "$LEDGER" "$EV/exchanges.json" "$RUNS"
+      # FNXC:M1LiveRun 2026-12-23-03:01: operator directive: demonstrate successful verdict classification on realistic engine-generated state and delivery evidence, and rejection of incomplete execution, failed acceptance and missing delivery.
+      # The candidate's offline e2e happy scenario runs the real controller in this sandbox and cgroup (only the model is scripted) and pushes to a local bare remote; checks/realistic-verdict.py assembles evidence with the workflow's own receipt code,
+      # requires `delivery` and `live` to pass on it, and requires every negative control (including this job's real preflight refusal state) to be refused. Synthesized parts are listed in realistic-verdict.json.
+      - name: Realistic verdict classification (engine-generated state and delivery, credential-free)
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; s="$RUNNER_TEMP/e2e-happy"; mkdir -p "$s/home"
+          rc=0
+          (cd "$GITHUB_WORKSPACE/packages/engine" && HOME="$s/home" FUSION_QUIET=1 PI_OFFLINE=1 timeout 600 node --import tsx src/autonomous-run/__tests__/fixtures/e2e-driver.ts happy "$s") > "$s/e2e.out" 2> "$s/e2e.err" || rc=$?
+          tail -n 20 "$s/e2e.err"
+          [[ "$rc" == 0 ]] || { echo "::error::offline e2e happy scenario exited $rc"; exit 1; }
+          id="$(python3 -I -c 'import json,sys; print(next(json.loads(l[11:]) for l in open(sys.argv[1]) if l.startswith("E2E_RESULT "))["state"]["runId"])' "$s/e2e.out")" || exit 1
+          pnpm --filter @fusion/engine exec tsx "$d/checks/e2e-scope.mts" "$s/runs/$id/state.json" "$s/remote.git" "$s/scope.json" || exit 1
+          python3 -I "$d/checks/realistic-verdict.py" "$s" "$s/e2e.out" "$s/scope.json" "$EV/run-1.json" "$EV/fn-exit-code" "$GITHUB_WORKSPACE/m1-inputs/.github/workflows/m1-live-run.yml" "$EV/realistic-verdict"
       # FNXC:M1BehaviorChecks 2026-12-23-01:24: the operator probes are first exercised at approval (after paid work); prove here, credential-free, that each runs in the real sandbox as observeBehavior launches it.
       - name: Operator behavioral probes in the real sandbox (empty base and SPEC-following fixture)
         run: |
@@ -339,10 +354,10 @@ jobs:
           echo table-404 > "$RUNNER_TEMP/ctl/table-404/mode.txt"
           for m in spec-fixture empty-base table-404; do
             rc=0
-            pnpm --filter @fusion/engine exec tsx "$c/acceptance.mts" "$c/../source-scope.json" "$RUNNER_TEMP/ctl/$m" "$TEST_APP_BASE" "$RUNNER_TEMP/ctl-scratch/$m" "$r/$m.json" > "$r/$m.log" 2>&1 || rc=$?
+            pnpm --filter @fusion/engine exec tsx "$c/acceptance.mts" "$c/../source-scope.json" "$RUNNER_TEMP/ctl/$m" "$TEST_APP_BASE" - "$RUNNER_TEMP/ctl-scratch/$m" "$r/$m.json" > "$r/$m.log" 2>&1 || rc=$?
             echo "$rc" > "$r/$m.exit"; echo "control $m: exit $rc"; tail -n 3 "$r/$m.log"
           done
-          python3 -I "$c/../m1-verdict.py" controls "$r"
+          python3 -I "$c/../m1-verdict.py" controls "$r" "$c/../source-scope.json" "$TEST_APP_BASE"
       - name: Upload preflight evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -558,9 +573,16 @@ jobs:
         run: |
           set -uo pipefail
           umask 077
-          cp -R "$RUNS" "$EV/runs" 2>/dev/null || true
+          # FNXC:M1LiveRun 2026-12-23-03:01: the engine keeps its post-freeze behavioral challenge store (secrets and private replay counterexamples) in $RUNS/.behavior-challenges.
+          # It is confidential challenge material and never enters uploaded evidence; every hidden entry under $RUNS is excluded, and the scan step below refuses evidence that still contains one.
+          mkdir -p "$EV/runs"
+          tar -C "$RUNS" --exclude='./.*' -cf - . 2>/dev/null | tar -C "$EV/runs" -xf - 2>/dev/null || true
           cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
-          id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2)"
+          # FNXC:M1LiveRun 2026-12-23-03:01: Claude-5 outcome audit (gchalono/Fusion#110). The run is the single non-hidden directory under $RUNS (the newest-mtime pick could select .behavior-challenges).
+          # Outcome, phase, commit and PR come from the run's full state.json: `fn run status --json` prints the RunSummary (run-discovery.ts), which has no `commit`, so a receipt built from it never names the delivered commit.
+          mapfile -t ids < <(find "$RUNS" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort)
+          id=""; [[ "${#ids[@]}" == 1 ]] && id="${ids[0]}"
+          echo "run directories: ${ids[*]:-(none)}"
           [[ -n "$id" ]] && "$PREFIX/bin/fn" run status "$id" --runs-dir "$RUNS" --json > "$EV/run-status.json" 2>&1 || true
           python3 -I - "$EV" "$id" <<'PY'
           import json, os, pathlib, subprocess, sys
@@ -568,7 +590,9 @@ jobs:
           def load(p):
               try: return json.loads(p.read_text())
               except Exception: return None
-          status = load(ev / "run-status.json") or {}
+          state = (load(ev / "runs" / run_id / "state.json") if run_id else None) or {}
+          if state.get("runId") != run_id: state = {}
+          status = state
           ledger = load(ev / "ledger.json")
           pr_url = status.get("prUrl")
           receipt = {
@@ -585,7 +609,7 @@ jobs:
             "ceilingUsd": os.environ["MAX_COST_USD"], "ceilingKind": "internal controller reservation ceiling (operator-authorized); not a provider-enforced limit",
             "runId": run_id or None, "fnExitCode": (ev / "fn-exit-code").read_text().strip() if (ev / "fn-exit-code").is_file() else None,
             "phase": status.get("phase"), "outcome": status.get("outcome"), "deliveredCommit": status.get("commit"), "ledger": ledger, "pullRequestUrl": pr_url,
-            "acceptance": "not run here: Merlin's independent suite runs separately, credential-free, against the delivered PR head",
+            "acceptance": "behavioral acceptance of the delivered head runs in the m1-acceptance job (behavioral-acceptance.json); Merlin's independent suite runs separately and is never fetched here",
             "modelRecordings": {"file": "exchanges.json", "format": "fusion-recorded-chat-v1", "writer": "fn run --record-exchanges (controller, bodies only, never headers or keys)",
                                 "sha256": (__import__("hashlib").sha256((ev / "exchanges.json").read_bytes()).hexdigest() if (ev / "exchanges.json").is_file() else None)},
           }
@@ -596,8 +620,16 @@ jobs:
           if [[ "$url" =~ ^https://github\.com/gchalono/test-app/pull/([0-9]+)$ ]]; then
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \
               "https://api.github.com/repos/$TEST_APP/pulls/${BASH_REMATCH[1]}" \
-              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"]},sort_keys=True))' \
+              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"],"createdAt":d["created_at"]},sort_keys=True))' \
               | tee "$EV/pull-request.json"
+          fi
+          # GitHub's view of the delivered commit: its tree must be the approved, behaviorally verified tree and its only parent the run's base (m1-verdict.py delivered()).
+          commit="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("deliveredCommit") or "")' "$EV/m1-receipt.json")"
+          if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$TEST_APP/git/commits/$commit" \
+              | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"sha":d["sha"],"tree":d["tree"]["sha"],"parents":[p["sha"] for p in d["parents"]]},sort_keys=True))' \
+              | tee "$EV/delivered-commit.json"
           fi
       - name: Refuse to publish evidence containing a credential
         if: always()
@@ -610,6 +642,10 @@ jobs:
           pats="$RUNNER_TEMP/.pats"; umask 077
           { [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true
           # An exact secret value anywhere withholds all evidence. A credential-SHAPED string that is not one of our secrets (for example a fixture the model wrote) is redacted in place and listed with the pre-redaction sha256, so the single live run's authentic recordings are not destroyed by a false positive.
+          if find "$EV" -name '.behavior-challenges' | grep -q .; then
+            rm -rf "$EV"; mkdir -p "$EV"; echo "evidence withheld: confidential behavioral challenge material was found" > "$EV/WITHHELD"
+            echo "::error::behavioral challenge store found in evidence; evidence withheld"; exit 1
+          fi
           hit=0
           if [[ -s "$pats" ]] && grep -rqlF -f "$pats" "$EV"; then hit=1; fi
           rm -f "$pats"
@@ -636,11 +672,12 @@ jobs:
           PY
       # FNXC:M1LiveRun 2026-12-23-02:26: run 51223296713 reported success although fn exited 2 at startup: the billable step exits 0 so evidence is always collected, and nothing judged the result.
       # Operator directive: a successful workflow requires affirmative evidence of successful execution and delivery. This step fails the job unless m1-verdict.py positively confirms fn exit 0, outcome success at phase done, a delivered commit, GitHub's open draft PR at exactly that commit, and ledger spend within the ceiling.
-      - name: M1 verdict (success requires execution and delivery evidence)
+      - name: Delivery verdict (execution, candidate and delivery evidence)
         if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
         run: |
           set -uo pipefail
-          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" live "$EV" | tee "$EV/m1-verdict.txt"
+          rc=0; python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" delivery "$EV" > "$EV/delivery-verdict.txt" || rc=$?
+          cat "$EV/delivery-verdict.txt"; exit $rc
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -659,7 +696,7 @@ jobs:
   m1-acceptance:
     name: M1 behavioral acceptance of the delivered PR head (no secrets)
     needs: [preflight, build, m1-run]
-    if: ${{ always() && needs.preflight.outputs.mode == 'live' && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.outputs.mode == 'live' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -718,24 +755,27 @@ jobs:
           set -euo pipefail
           d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"
           echo "$IN_SCOPE  $d/source-scope.json" | sha256sum -c -
-          python3 -I "$d/m1-verdict.py" live "$RUNNER_TEMP/m1-evidence"
+          python3 -I "$d/m1-verdict.py" delivery "$RUNNER_TEMP/m1-evidence"
           head="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head"])' "$RUNNER_TEMP/m1-evidence/pull-request.json")"
-          echo "head=$head" >> "$GITHUB_OUTPUT"
+          tree="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$RUNNER_TEMP/m1-evidence/delivered-commit.json")"
+          echo "head=$head" >> "$GITHUB_OUTPUT"; echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Behavioral acceptance of the delivered head (real sandbox, fresh generated inputs)
         env:
           HEAD_SHA: ${{ steps.head.outputs.head }}
+          HEAD_TREE: ${{ steps.head.outputs.tree }}
         run: |
           set -uo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; out="$RUNNER_TEMP/m1-acceptance"; mkdir -p "$out"
           bash "$d/checks/fetch-commit.sh" "$TEST_APP" "$HEAD_SHA" "$RUNNER_TEMP/delivered" || exit 1
+          [[ "$(git -C "$RUNNER_TEMP/delivered" rev-parse 'HEAD^{tree}')" == "$HEAD_TREE" ]] || { echo "::error::fetched delivered head does not have the delivered tree"; exit 1; }
           set +e
-          pnpm --filter @fusion/engine exec tsx "$d/checks/acceptance.mts" "$d/source-scope.json" "$RUNNER_TEMP/delivered" "$HEAD_SHA" "$RUNNER_TEMP/acc-scratch" "$out/acceptance.json" 2>&1 | tee "$out/acceptance.log"
+          pnpm --filter @fusion/engine exec tsx "$d/checks/acceptance.mts" "$d/source-scope.json" "$RUNNER_TEMP/delivered" "$HEAD_SHA" "$HEAD_TREE" "$RUNNER_TEMP/acc-scratch" "$out/behavioral-acceptance.json" 2>&1 | tee "$out/acceptance.log"
           rc=${PIPESTATUS[0]}
           set -e
           echo "$rc" > "$out/acceptance.exit"
           [[ "$rc" == 0 ]] || { echo "::error::behavioral acceptance failed (exit $rc)"; exit 1; }
-          python3 -I "$d/m1-verdict.py" acceptance "$out/acceptance.json" "$HEAD_SHA" "$d/source-scope.json"
+          python3 -I "$d/m1-verdict.py" acceptance "$out/behavioral-acceptance.json" "$HEAD_SHA" "$d/source-scope.json" "$HEAD_TREE"
       - name: Upload acceptance evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -744,3 +784,42 @@ jobs:
           path: ${{ runner.temp }}/m1-acceptance/
           retention-days: 90
           if-no-files-found: warn
+
+  # FNXC:M1LiveRun 2026-12-23-03:01:
+  # The single M1 result. Runs after m1-run and m1-acceptance whatever their results, joins the live evidence with behavioral-acceptance.json, and fails unless m1-verdict.py live
+  # positively confirms execution, a completed in-scope candidate, candidate-bound behavioral verification, delivery of exactly that candidate as a draft PR, behavioral acceptance of the delivered head,
+  # and spending within the ceiling. A green build-only or validate run, or any other job, is not an M1 result.
+  m1-verdict:
+    name: M1 verdict (execution, behavioral acceptance and delivery)
+    needs: [preflight, build, m1-run, m1-acceptance]
+    if: ${{ !cancelled() && needs.preflight.outputs.mode == 'live' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout verdict scripts (PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/m1
+          path: m1-inputs
+      - name: Download M1 live evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-live-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-verdict
+      - name: Download behavioral acceptance evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-acceptance-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-acceptance
+      - name: M1 verdict
+        run: |
+          set -uo pipefail
+          v="$RUNNER_TEMP/m1-verdict"
+          cp "$RUNNER_TEMP/m1-acceptance/behavioral-acceptance.json" "$v/behavioral-acceptance.json" || { echo "::error::no behavioral-acceptance.json"; exit 1; }
+          rc=0; python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" live "$v" > "$RUNNER_TEMP/m1-verdict.txt" || rc=$?
+          cat "$RUNNER_TEMP/m1-verdict.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $rc

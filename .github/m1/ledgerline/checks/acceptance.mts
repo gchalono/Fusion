@@ -7,7 +7,8 @@ Uses the operator's three SPEC-derived probes from the pinned source scope, insi
 - Every fixed case on the delivered checkout must equal `expected`.
 - `property.count` generated inputs per check, drawn with a fresh random secret created now (after the model finished, so it cannot be anticipated), must equal the trusted reference's output.
 Any mismatch, timeout, non-zero exit or missing observation fails. This is supervised evidence from operator-controlled checks, not independent acceptance.
-Usage (from packages/engine of the candidate): tsx acceptance.mts <source-scope.json> <delivered-checkout> <delivered-commit> <scratch-dir> <out.json>
+Output: behavioral-acceptance.json in the contract m1-verdict.py checks (schema fusion-m1-behavioral-acceptance-v1: commit, tree, probes[{id, criterion, verdict}], verdict, observations).
+Usage (from packages/engine of the candidate): tsx acceptance.mts <source-scope.json> <delivered-checkout> <delivered-commit> <delivered-tree|-> <scratch-dir> <out.json>
 */
 import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, cpSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -18,7 +19,9 @@ const { commandSandbox, runSandboxed } = await import(join(engine, "sandbox.ts")
 const { prepareNodeRuntime } = await import(join(engine, "runtimes.ts"));
 const { behaviorProbeCommand, probeFilename } = await import(join(engine, "behavior-runtime.ts"));
 const { behavioralContract, propertyInputs } = await import(join(engine, "behavior-evidence.ts"));
-const [scopeFile, deliveredDir, commit, scratch, outFile] = process.argv.slice(2);
+const [scopeFile, deliveredDir, commit, treeArg, scratch, outFile] = process.argv.slice(2);
+const tree = treeArg === "-" ? null : treeArg;
+if (tree !== null && !/^[0-9a-f]{40}$/.test(tree)) throw new Error("delivered tree must be a full SHA or -");
 if (!/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("delivered commit must be a full SHA");
 const scopeText = readFileSync(scopeFile, "utf8");
 const checks = behavioralContract(JSON.parse(scopeText));
@@ -53,9 +56,13 @@ for (const [k, check] of checks.entries()) {
   }
 }
 const failed = observations.filter(o => !o.ok).length;
-const perCheck = checks.map((c, k) => ({ check: k + 1, criterion: c.criterion, observations: observations.filter(o => o.check === k + 1).length, failed: observations.filter(o => o.check === k + 1 && !o.ok).length }));
-const passed = failed === 0 && perCheck.every(p => p.observations >= 2);
-writeFileSync(outFile, JSON.stringify({ schema: "fusion-m1-behavioral-acceptance-v1", kind: "supervised operator-check acceptance; not independent acceptance", commit,
-  scopeSha256: policy, secretSha256: createHash("sha256").update(secret).digest("hex"), passed, perCheck, observations }, null, 2) + "\n");
+const probes = checks.map((c, k) => {
+  const mine = observations.filter(o => o.check === k + 1);
+  return { id: `check-${k + 1}`, criterion: c.criterion, observations: mine.length, failed: mine.filter(o => !o.ok).length, verdict: mine.length >= 2 && mine.every(o => o.ok) ? "pass" : "fail" };
+});
+const passed = failed === 0 && probes.every(p => p.verdict === "pass");
+// Only the secret's digest is published: the generated inputs themselves are recorded per observation, the secret that drew them is not.
+writeFileSync(outFile, JSON.stringify({ schema: "fusion-m1-behavioral-acceptance-v1", kind: "supervised operator-check acceptance; not independent acceptance", commit, tree,
+  scopeSha256: policy, secretSha256: createHash("sha256").update(secret).digest("hex"), verdict: passed ? "pass" : "fail", probes, observations }, null, 2) + "\n");
 if (!passed) { console.error(`behavioral acceptance FAILED: ${failed} observation(s) did not match`); process.exit(1); }
 console.log(`behavioral acceptance passed: ${observations.length} sandboxed observations on ${commit}`);
