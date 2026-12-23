@@ -1017,5 +1017,9 @@ Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, w
   - Passed: `e3f0b33e` in run 51413269696, the previous run.
   - `888a42be` changes only the approval-time contract classification (which raises only when the operator contract is invalid) and the `browser-review` fixture. Neither is on this scenario's path.
 - **Reproduction data:** `outcome: "unapproved"` instead of `success`. That run recorded no failure reason; the assertion now carries the reason, reviews, browser records and events.
-- **Suspected cause, unverified:** timing in the operator behavioral observation or the browser round on a loaded runner. Not established.
-- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
+- **Diagnosis (run 51419075518, with the new assertion message):** the same mechanism then failed a different scenario, "does not deliver after failed operator observation".
+  - All 9 reviewer commands succeeded.
+  - Final health failed with `bridgeFaults {"pipe": 1}`, and the run refused to commit.
+  - The browser relay counted every socket error as a bridge fault, including the browser side resetting or closing its own kept-alive connection, which Chrome does routinely.
+- **Root-cause fix:** in `browser.ts` `RELAY_SOURCE` `bridge_pipe`, a peer-closed error (ECONNRESET/EPIPE/ECONNABORTED) on the *client* socket is no longer a fault. Every upstream-socket error and every other error still counts. The forward-loss and app-death controls (browser-evidence-integrity 2d/2e) rely on resolution/connect faults and final health, not on client resets.
+- **Handling:** a root-cause fix, not stabilization. No timeout, retry or assertion changed. If the scenario fails again after the fix, it is quarantined on sight.
