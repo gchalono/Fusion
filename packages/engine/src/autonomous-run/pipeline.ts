@@ -1600,6 +1600,8 @@ class AutonomousRun {
       if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
     } finally {
       await agent.dispose();
+      // FNXC:AutonomousRunPlanning 2026-12-23-10:52: the main coder session never saw this concurrent work; its next turn (typically the wave's repair) carries the assignment and criteria through the existing recovery wrapping.
+      this.coderNeedsRecovery = true;
     }
   }
 
