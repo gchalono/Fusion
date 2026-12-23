@@ -451,6 +451,9 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     const r = runScenario("reasoning-noop-repair");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
     expect(r.events.some((e: string) => e.startsWith("stall-deferred:"))).toBe(true);
+    // The escalated repair is told its predecessor changed nothing and asked for a different fix.
+    expect(r.coderRepairHistoryPrompts).toHaveLength(1);
+    expect(r.coderRepairHistoryPrompts[0]).toContain("left the change byte-identical");
     expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "high"]]);
     expect(r.efforts.filter((e: string) => e.startsWith("coder:")).slice(-2)).toEqual(["coder:high", "coder:high"]);
   });

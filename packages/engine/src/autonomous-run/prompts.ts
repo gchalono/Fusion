@@ -246,6 +246,17 @@ function permittedList(permitted: Readonly<Record<string, "A" | "M">>): string {
   return Object.entries(permitted).sort(([a], [b]) => a.localeCompare(b)).map(([path, action]) => `- ${path} (${action})`).join("\n");
 }
 
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-23-18:22:
+ * Operator direction: a repair after a failed repair must attempt a different solution, not repeat the same one.
+ * Appended to the repair instruction only when the latest attempt left the change byte-identical, or failed with the same failure signature as the attempt before it.
+ */
+export function repairHistoryNote(attempt: number, unchanged: boolean, sameFailure: boolean): string {
+  if (!unchanged && !sameFailure) return "";
+  const what = unchanged ? "your previous repair left the change byte-identical, so verification failed exactly as before" : "your previous repair changed the code but verification failed the same way";
+  return `\n\nRepair history: this is repair attempt ${attempt}, and ${what}. Do not repeat that approach. Re-read the failing test and the code path it exercises, run the smallest command that reproduces the failure, state the root cause in one sentence, then implement a different fix.`;
+}
+
 export function repairPrompt(command: string, output: string, exitCode: number | null, timedOut: boolean): string {
   return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\nDiagnose the root cause, fix the implementation (not the tests, unless a test you wrote is genuinely wrong), rerun the command yourself, and finish with the STATUS line.`;
 }
