@@ -23,8 +23,8 @@ Do not change review logic or evaluator expectations here. Do not spend inferenc
 ### Candidate-preservation follow-up WIP
 
 - Branch: `codex/runtime-candidate-preservation-20261223`
-- Latest commit: `9350aa84f09a7c2fd91023023b060bc08ff1d13a`
-- Latest commit tree: `e0769dfd51a0ac696ba240c7eaefd28556675166`
+- Latest commit: `8278b411a09878181b890d351edffed5b2e4f2d7`
+- Latest commit tree: `1520c9343afcb340f699b3429bd284f328c5a011`
 - Exact base: `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a`
 - Worktree: `/Users/gillan/fusion-runtime-candidate-preservation`
 - Status: isolated follow-up for additive candidate tree identity and reconstruction tests. Keep it separate from the runtime branch and from the implementation lane until a common integration candidate is selected.
@@ -59,7 +59,7 @@ Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artif
 
 Checkpoint `9350aa84f09a7c2fd91023023b060bc08ff1d13a` extends candidate manifests with exact base and candidate Git tree IDs and patch byte size. Its real-repository round-trip test reconstructs text, binary, and untracked changes from the content-addressed patch against the pinned base and verifies the reconstructed Git tree ID. Current WIP uses a one-staging `--binary --full-index` patch so the stored diff digest, binary bytes, and candidate tree describe the same tree.
 
-Current isolated, not-yet-committed WIP also adds candidate manifest schema v2 run metadata: task and task hash, `arm: fusion`, run creation time, current phase, derived process exit status, model names, a canonical model/config digest, and repository identity. Pipeline mapping is only at the candidate persistence save seam; review logic remains untouched.
+Checkpoint `8278b411a09878181b890d351edffed5b2e4f2d7` adds candidate manifest schema v2 run metadata: task and task hash, `arm: fusion`, run creation time, current phase, derived process exit status, model names, a canonical model/config digest, and repository identity. Pipeline mapping is only at the candidate persistence save seam; review logic remains untouched. The artifact uses a single private-Git staging with `--binary --full-index`, so patch digest and candidate tree are from the same tree.
 
 ## Validation status
 
@@ -69,7 +69,7 @@ Current isolated, not-yet-committed WIP also adds candidate manifest schema v2 r
 - Focused deterministic tests at `f6b784c`: engine 15/15; CLI 2/2.
 - Read-only acquisition of `gchalono/test-app` at exact commit `a8257eec7f306e452f62bc7308f5143e72ab4f46` returned exactly that commit.
 - `actionlint .github/workflows/spec-only-smoke.yml .github/workflows/recovery-resilience-validation.yml` passed on `eedb9e5`.
-- Candidate-store unit and real-repository round-trip tests passed **4/4** on `9350aa8`; engine typecheck passed.
+- Candidate-store unit and real-repository round-trip tests passed **4/4** on `8278b41`; engine typecheck passed.
 - Hosted run `51442223775` on `8eefbd3`: build/typecheck, candidate persistence + exact-base tests, unit fault injection, and Linux sandbox provisioning passed.
 
 ### Failed or incomplete
