@@ -39,3 +39,8 @@ Hosted run [51434761026](https://github.com/gchalono/Fusion/actions/runs/5143476
 ## Direct baseline delivery checkpoint — 2026-12-23
 
 Approved workflow [51424430265](https://github.com/gchalono/Fusion/actions/runs/51424430265) completed all seven direct task runs with exit 0 and recorded model use. Five candidate branch pushes were rejected because commits touched `.github/workflows/` and the token lacked workflow-file write permission: H-BUG, H-PAR, S-FEAT, T-DISC, T-RECOV. Their records preserve elapsed time, usage summaries, sanitized event types, and final self-reports, but not candidate patches; independent functional scoring is blocked for those five. F-FULL and F-DEP branches persisted, but local pytest/Flask dependencies are absent. Per-task seconds: 19, 19, 118, 94, 32, 25, 46 (353 summed); telemetry estimates total $0.3977, diagnostic only; no task hit its $2 ceiling. No retry or permission expansion was attempted. Ledger comment #23 `8008854827` records the issue.
+
+
+### Retained direct candidates and test environment
+
+F-FULL and F-DEP were reconstructed from the exact Flask tutorial subtree base and the remote branch changed-file blobs. Their hidden acceptance scores are still unavailable. An isolated Python venv install was attempted for test execution, but pytest/Flask were absent and pip failed TLS certificate verification against PyPI while resolving `flit_core`; no test pass/fail is claimed. The other five patches remain unpersisted and cannot be reconstructed from sanitized run records. Direct-arm self-reports are not independent scores.
