@@ -20,6 +20,7 @@ import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
+import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
 import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
@@ -30,7 +31,7 @@ import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
-  blockedVerificationPrompt, codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
@@ -247,6 +248,8 @@ export interface RunState {
   conflictClaims?: number;
   /** BLOCKED conclusions sent back for workspace verification because rejected commands were never executed (at most one per run). */
   blockedChallenges?: number;
+  /** Specified HTTP endpoints and those with no exercising candidate test at the last passing verification (interface-coverage.ts); at most one coder correction per run. */
+  interfaceCoverage?: { endpoints: string[]; uncovered: string[]; corrections: number };
   /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
   reviewBase?: number;
   /** Thinking-level policy, escalations and per-level usage (see reasoning.ts). */
@@ -1517,6 +1520,52 @@ class AutonomousRun {
     if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
+  /** Met criteria whose evidence cites no non-trivial probe this reviewer session actually executed. */
+  private unsupportedCriteria(reviewer: RoleAgent, verdict: ReviewVerdict): number[] {
+    const probes = new Set((reviewer.executedCommands?.() ?? []).filter((p) => !isTrivialCommand(p.command)).map((p) => p.id));
+    return verdict.criteria.filter((c) => c.met && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
+  }
+
+  /**
+   * FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12:
+   * Evidence-backed approval for traced probe reviews: a criterion judged met must cite a controller-recorded probe id. Missing citations go back to the same reviewer once (the coder cannot supply them).
+   * A retry that marks a criterion unmet is honoured with its issues; a criterion still uncited becomes unmet, with an issue the coder can act on (make it demonstrable by a test through the real interface), so an unsupported approval turns into autonomous correction instead of delivery.
+   */
+  private async requireExecutedEvidence(reviewer: RoleAgent, verdict: ReviewVerdict): Promise<ReviewVerdict> {
+    let missing = this.unsupportedCriteria(reviewer, verdict);
+    if (!missing.length) return verdict;
+    await this.emit("probe-evidence-requested", `criteria ${missing.join(", ")} judged met without citing an executed probe; asking the reviewer to exercise them`, "reviewer");
+    const guard = this.reversalAfter(verdict);
+    const retry = await this.turn(reviewer, `${probeEvidenceRequest(missing)}${reversalNote(guard)}`);
+    let parsed: ReviewVerdict | undefined;
+    try {
+      parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, guard) : undefined;
+      if (parsed?.malformed?.length) parsed = undefined;
+    } catch {
+      parsed = undefined;
+    }
+    const issues = [...verdict.issues];
+    let criteria = verdict.criteria;
+    if (parsed) {
+      const supported = new Set(missing.filter((id) => !this.unsupportedCriteria(reviewer, parsed!).includes(id) && parsed!.criteria.find((c) => c.id === id)?.met));
+      const refuted = missing.filter((id) => parsed!.criteria.find((c) => c.id === id)?.met === false);
+      criteria = criteria.map((c) => {
+        const answer = parsed!.criteria.find((r) => r.id === c.id);
+        return answer && (supported.has(c.id) || refuted.includes(c.id)) ? { ...c, met: answer.met, evidence: answer.evidence } : c;
+      });
+      if (refuted.length) issues.push(...parsed.issues.filter((i) => !issues.includes(i)));
+      missing = missing.filter((id) => !supported.has(id) && !refuted.includes(id));
+      if (refuted.length) await this.emit("probe-evidence-refuted", `probing showed criteria ${refuted.join(", ")} unmet`, "reviewer");
+    }
+    if (missing.length) {
+      await this.emit("probe-evidence-missing", `criteria ${missing.join(", ")} still cite no executed probe; treated as unmet`, "reviewer");
+      criteria = criteria.map((c) => (missing.includes(c.id) ? { ...c, met: false, evidence: `${c.evidence} [controller: no executed probe cited]` } : c));
+      issues.push(`Criteria ${missing.join(", ")} could not be demonstrated by any executed probe. Make each demonstrable with tests that exercise it through the real interface, including its negative and boundary cases, and run them.`);
+    }
+    const unmet = criteria.some((c) => !c.met);
+    return { ...verdict, criteria, issues, ...(unmet && verdict.verdict === "approve" ? { verdict: "revise" as const, ...clearUnsubstantiated(verdict) } : {}) };
+  }
+
   /** The controller's own summary of the workspace: which files differ from the base commit (never model-reported). */
   private async observeWorkspace(): Promise<string> {
     const ws = this.state.workspace;
@@ -1686,6 +1735,34 @@ class AutonomousRun {
     return true;
   }
 
+  /**
+   * FNXC:AutonomousRunInterfaceCoverage 2026-12-23-10:20:
+   * After verification passes, every endpoint the assignment specifies must have an exercising candidate test; uncovered endpoints go back to the coder once (autonomous correction), and whatever stays uncovered is handed to the reviewer, who must probe it.
+   * A text heuristic never fails the run by itself (see interface-coverage.ts).
+   */
+  private async interfaceCoverageCorrection(ws: Workspace, iteration: number, attempts: RepairAttempt[], verifyCommand: string): Promise<boolean> {
+    const endpoints = specEndpoints(this.state.task);
+    if (!endpoints.length) return false;
+    const uncovered = uncoveredEndpoints(endpoints, await testSources(ws.dir));
+    const corrections = this.state.interfaceCoverage?.corrections ?? 0;
+    this.state.interfaceCoverage = { endpoints: endpoints.map(formatEndpoint), uncovered: uncovered.map(formatEndpoint), corrections };
+    await this.save();
+    if (!uncovered.length) return false;
+    if (corrections >= 1) {
+      await this.emit("interface-coverage-unresolved", `${uncovered.length} specified endpoint(s) still have no exercising test after the correction; the reviewer must probe them: ${uncovered.map(formatEndpoint).join(", ")}`, "coder");
+      return false;
+    }
+    this.state.interfaceCoverage.corrections = 1;
+    const instruction = interfaceCoveragePrompt(uncovered, verifyCommand);
+    this.state.cursor = { step: "code", kind: "repair", prompt: instruction, repairs: iteration + 1, attempts };
+    await this.save();
+    await this.emit("interface-coverage", `${uncovered.length} of ${endpoints.length} specified endpoint(s) have no exercising test: ${uncovered.map(formatEndpoint).join(", ")}`, "coder");
+    await this.enter("coding");
+    await this.coderTurn(instruction);
+    await this.enter("verifying");
+    return true;
+  }
+
   /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
@@ -1708,6 +1785,7 @@ class AutonomousRun {
       if ((!record || record.passed) && (!differential || differential.passed)) {
         // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1 review (R1-a): verification runs in the writable workspace, so a file the verify command creates (e.g. a default ./data.json) is re-checked here, before review, instead of failing at approval.
         if (record && await this.scopeRepair(ws, iteration, maxRepairs, attempts, record.command)) continue;
+        if (record && iteration < maxRepairs && await this.interfaceCoverageCorrection(ws, iteration, attempts, record.command)) continue;
         return record;
       }
       const failingTests = Boolean(record && !record.passed);
@@ -2105,7 +2183,9 @@ class AutonomousRun {
     const differentialText = this.state.differential?.disabledReason
       ? `\n\nBehavioral differential checking was DISABLED: ${this.state.differential.disabledReason}`
       : lastDifferential ? `\n\n${lastDifferential.text}\nFull differential spec (judge whether its generators exercise the changed code and whether every permitted rule is narrow and required by the assignment):\n${formatDifferentialSpec(this.state.differential!.spec!)}` : "";
-    const verificationText = `${testsText}${differentialText}`;
+    const coverage = this.state.interfaceCoverage;
+    const coverageText = coverage?.uncovered.length ? `\n\nSpecified endpoints with no exercising test in the candidate suite (controller text check of the test sources; probe each of them yourself, including negative requests): ${coverage.uncovered.join(", ")}` : "";
+    const verificationText = `${testsText}${differentialText}${coverageText}`;
     const probe = (this.options.reviewMode ?? "probe") === "probe";
     // Probe layout: <root>/work is a disposable copy of the workspace; <root>/base an unmodified checkout of the base commit for differential checks.
     const probeRoot = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
@@ -2138,11 +2218,12 @@ class AutonomousRun {
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
       const legend = this.state.requirements?.length
         ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
-          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
+          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
       const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
+      if (probe && this.state.requirements?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:

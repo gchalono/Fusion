@@ -184,6 +184,29 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12:
+  M1-A (test-app PR #6) was approved on "the diff and tests appeared adequate". A traced probe review must cite controller probe ids for every met criterion.
+  */
+  it("asks the reviewer once for executed evidence and delivers when the retry cites a real probe", () => {
+    const r = runScenario("review-evidence-recovered");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-requested:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("probe-evidence-missing:"))).toBe(false);
+    expect(r.reviewerPrompts[0]).toContain("cite the probe ids that demonstrate it");
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["approve"]);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("turns an approval that cites no non-trivial executed probe into a revision the coder acts on, then delivers on evidence", () => {
+    const r = runScenario("review-evidence-missing");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-missing:"))).toHaveLength(1);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
+    expect(r.state.reviews[0].issues.some((i: string) => i.includes("could not be demonstrated by any executed probe"))).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {
     const r = runScenario("scope-persistent");
     expect(r.state.outcome, r.state.failureReason).toBe("stalled");

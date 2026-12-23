@@ -95,6 +95,8 @@ const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.co
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+// The same approval with every criterion citing the reviewer's first controller probe (P1).
+const PROBED_APPROVAL = { text: SCOPE_APPROVAL.text.replace(/"evidence":"/g, '"evidence":"P1 printed 2; ') };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
 const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
@@ -351,6 +353,27 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12: M1-A approved on prose. In a traced probe review every met criterion must cite a controller probe id; one evidence request goes back to the reviewer, and an approval still uncited becomes a revision the coder acts on.
+  "review-evidence-recovered": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  "review-evidence-missing": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("test_calc.py", `${TEST}\n# subtract is exercised through the module interface by test_subtract\n`), say("Documented how the tests exercise subtract.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("echo looks fine"), SCOPE_APPROVAL, worker("python3 -m unittest -q"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
   },
   "scope-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,

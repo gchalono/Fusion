@@ -91,6 +91,8 @@ export interface RoleAgent {
   compactions?(): number;
   /** Refusal-guard counters of this session, when the runtime boundary is guarded. */
   refusalGuard?(): RefusalGuardReport;
+  /** Controller-recorded worker commands a reviewer session executed, in order, with the probe id its tool result carried. */
+  executedCommands?(): ExecutedCommand[];
   dispose(): Promise<void>;
 }
 
@@ -150,6 +152,18 @@ export function invalidWorkerCallResult(problem: string, command?: string): stri
 /** Tool result for a call skipped because a sibling call in its batch was invalid. */
 export function skippedWorkerCallResult(command?: string): string {
   return `not executed: another call in the same batch was invalid; send it again.${command ? ` NOT EXECUTED: ${JSON.stringify(commandPreview(command))}.` : ""}`;
+}
+
+/**
+ * FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12:
+ * M1-A (candidate 6d27f926, test-app PR #6): the reviewer approved a delivery whose suite had 2 tests, a shadowed summary route and a PATCH that persisted id and password, on evidence that "the supplied diff and tests appeared adequate".
+ * A reviewer's worker command is numbered by the controller (P1, P2, ...) and its tool result carries that id, so an approval can cite what it executed and the controller can check the citation against its own record instead of trusting prose.
+ */
+export interface ExecutedCommand {
+  id: string;
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
 }
 
 export interface AgentEventSink {
@@ -567,12 +581,15 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
   let history: Message[] = [system];
   let compactions = 0;
   let level = options.thinkingLevel;
+  /** Reviewer probes the controller executed (see ExecutedCommand). */
+  const executed: ExecutedCommand[] = [];
   /** Rejected commands not executed since, keyed by exact command text; session-scoped so a later turn still sees what never ran. */
   const unexecuted = new Map<string, string>();
   let failed = false;
   const shutdown = new AbortController();
   return {
     role, usage: () => ({ ...totals }), compactions: () => compactions,
+    executedCommands: () => executed.map((entry) => ({ ...entry })),
     setThinkingLevel(value) { return level = value; },
     thinkingLevel: () => level,
     async dispose() { shutdown.abort(); },
@@ -643,7 +660,9 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
               totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - toolStart);
             }
             signal.throwIfAborted();
+            const probe = role === "reviewer" ? `P${executed.push({ id: `P${executed.length + 1}`, command: input.command, exitCode: result.exitCode, timedOut: result.timedOut })}` : undefined;
             history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
+              ...(probe ? { probe } : {}),
               exit: result.exitCode, timedOut: result.timedOut, output: result.output,
               ...(input.ignored.length ? { note: `executed; the controller ignored unsupported argument(s) ${input.ignored.map((key) => JSON.stringify(key)).join(", ")} and limits each command to 120 seconds. Send only {"command": ...} next time.` } : {}),
             }) });

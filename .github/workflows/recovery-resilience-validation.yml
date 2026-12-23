@@ -40,7 +40,8 @@ jobs:
             src/autonomous-run/__tests__/worker-call-contract.test.ts \
             src/autonomous-run/__tests__/controller-transport.test.ts \
             src/autonomous-run/__tests__/execution-metrics.test.ts \
-            src/autonomous-run/__tests__/recovery.test.ts
+            src/autonomous-run/__tests__/recovery.test.ts \
+            src/autonomous-run/__tests__/interface-coverage.test.ts
       - name: Provision the OS sandbox (same configuration as the M1 live workflow)
         run: |
           set -euo pipefail
