@@ -985,6 +985,50 @@ export function extractFileDurations(report, packages, projectRoot = process.cwd
 }
 
 /**
+ * FNXC:CITestSharding 2026-12-23-10:04:
+ * Per-file `endTime - startTime` measures test execution only. It omits module import, collection and worker startup, and it double-counts files that ran in parallel, so its ratio to real wall time differs widely by package.
+ * Measured on one tree: engine files summed to 209 s and 311 s for two halves that took 617 s and 716 s of wall time, core 27 s for 123 s, while a dashboard lane summed to 97 s for 51 s.
+ * A snapshot built from raw file sums put all of core plus several dashboard lanes on one shard and under-weighted engine by 2x, making the slowest shard slower.
+ * Each vitest JSON report is one unit run and records its own `startTime`, so its wall time (latest file `endTime` minus report `startTime`) is the cost the planner must balance.
+ * Distribute that wall time across the report's attributed files in proportion to their measured durations (equally when all are zero), so per-file weights still drive engine slicing and dashboard lane sums while each unit's total matches what it actually cost.
+ * Reports without a report-level `startTime`, or with no attributed files, keep raw file durations.
+ *
+ * @param {unknown} report  Parsed JSON reporter output.
+ * @param {Map<string, Map<string, number>>} perFile  Output of extractFileDurations for this report; scaled in place.
+ * @returns {{ calibrated: boolean, wallMs: number|null, fileSumMs: number }}
+ */
+export function calibrateReportToWallTime(report, perFile) {
+  const results = report && typeof report === "object" ? report.testResults : null;
+  const reportStart = report && typeof report === "object" ? Number(report.startTime) : NaN;
+  let fileSumMs = 0;
+  let fileCount = 0;
+  for (const files of perFile.values()) {
+    for (const ms of files.values()) {
+      fileSumMs += ms;
+      fileCount += 1;
+    }
+  }
+  if (!Array.isArray(results) || !Number.isFinite(reportStart) || fileCount === 0) {
+    return { calibrated: false, wallMs: null, fileSumMs };
+  }
+  let latestEnd = -Infinity;
+  for (const entry of results) {
+    const end = Number(entry?.endTime);
+    if (Number.isFinite(end) && end > latestEnd) latestEnd = end;
+  }
+  const wallMs = latestEnd - reportStart;
+  if (!Number.isFinite(wallMs) || wallMs <= 0) {
+    return { calibrated: false, wallMs: null, fileSumMs };
+  }
+  for (const files of perFile.values()) {
+    for (const [file, ms] of files) {
+      files.set(file, fileSumMs > 0 ? (ms / fileSumMs) * wallMs : wallMs / fileCount);
+    }
+  }
+  return { calibrated: true, wallMs, fileSumMs };
+}
+
+/**
  * Build a fresh timing snapshot object from a set of per-shard JSON reporter
  * files. Missing/corrupt files are warned about and skipped (exit 0 path).
  *
@@ -1011,6 +1055,7 @@ export function buildTimingsSnapshot(outputFiles, options = {}) {
     }
 
     const perFile = extractFileDurations(report, packages, projectRoot);
+    calibrateReportToWallTime(report, perFile);
     for (const [pkg, files] of perFile) {
       if (!merged.has(pkg)) merged.set(pkg, new Map());
       const target = merged.get(pkg);

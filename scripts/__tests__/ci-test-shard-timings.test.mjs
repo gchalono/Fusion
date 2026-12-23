@@ -18,6 +18,7 @@ import {
   attributeTestFile,
   extractFileDurations,
   buildTimingsSnapshot,
+  calibrateReportToWallTime,
   pruneMissingTimingFiles,
   writeTimings,
   TIMINGS_SNAPSHOT_RELATIVE,
@@ -391,4 +392,61 @@ test("discoverWorkspaceTimingFiles finds root and per-package .timings files", (
     "packages/aaa/.timings/timings-shard1-0.json",
     "plugins/bbb/.timings/timings-shard2-0.json",
   ]);
+});
+
+/*
+ * FNXC:CITestSharding 2026-12-23-10:04:
+ * Snapshot weights must equal each unit's observed wall time, not the sum of per-file execution times, or the planner misweights packages whose import/collect cost or parallelism differs.
+ */
+test("buildTimingsSnapshot attributes each report's wall time to its files in proportion to file durations", () => {
+  const root = tmpRoot();
+  try {
+    const engineHalf = path.join(root, "engine-1.json");
+    // Two engine files ran in parallel for 300 ms of test time each; the unit took 6000 ms of wall time (import + collect).
+    writeFileSync(engineHalf, JSON.stringify({
+      startTime: 10_000,
+      testResults: [
+        { name: path.join(root, "packages/engine/src/__tests__/a.test.ts"), startTime: 15_000, endTime: 15_300 },
+        { name: path.join(root, "packages/engine/src/__tests__/b.test.ts"), startTime: 15_400, endTime: 16_000 },
+      ],
+    }));
+    const core = path.join(root, "core.json");
+    // Overlapping core files whose summed durations (3000 ms) exceed the unit's 1000 ms wall time.
+    writeFileSync(core, JSON.stringify({
+      startTime: 0,
+      testResults: [
+        { name: path.join(root, "packages/core/src/__tests__/c.test.ts"), startTime: 0, endTime: 1000 },
+        { name: path.join(root, "packages/core/src/__tests__/d.test.ts"), startTime: 0, endTime: 1000 },
+        { name: path.join(root, "packages/core/src/__tests__/e.test.ts"), startTime: 0, endTime: 1000 },
+      ],
+    }));
+    const snap = buildTimingsSnapshot([engineHalf, core], { projectRoot: root, packages: PACKAGES, capturedAt: "2026-06-03T00:00:00.000Z" });
+    const engine = snap.packages["@fusion/engine"].files;
+    // wall 6000 split 300:600 → 2000 / 4000
+    assert.equal(engine["packages/engine/src/__tests__/a.test.ts"], 2000);
+    assert.equal(engine["packages/engine/src/__tests__/b.test.ts"], 4000);
+    const coreFiles = snap.packages["@fusion/core"].files;
+    const coreTotal = Object.values(coreFiles).reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(coreTotal - 1000) <= 100, `core total ${coreTotal} should match its 1000 ms wall time`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("calibrateReportToWallTime splits wall time equally when every file measured zero, and leaves reports without a report startTime raw", () => {
+  const zero = new Map([["@fusion/core", new Map([["a", 0], ["b", 0]])]]);
+  const result = calibrateReportToWallTime(
+    { startTime: 0, testResults: [{ endTime: 800 }] },
+    zero,
+  );
+  assert.equal(result.calibrated, true);
+  assert.deepEqual([...zero.get("@fusion/core").values()], [400, 400]);
+
+  const raw = new Map([["@fusion/core", new Map([["a", 250]])]]);
+  assert.equal(calibrateReportToWallTime({ testResults: [{ startTime: 0, endTime: 250 }] }, raw).calibrated, false);
+  assert.equal(raw.get("@fusion/core").get("a"), 250);
+
+  const empty = new Map();
+  assert.equal(calibrateReportToWallTime({ startTime: 0, testResults: [{ endTime: 9 }] }, empty).calibrated, false);
+  assert.equal(calibrateReportToWallTime({ startTime: 100, testResults: [{ endTime: 50 }] }, new Map([["p", new Map([["a", 5]])]])).calibrated, false);
 });
