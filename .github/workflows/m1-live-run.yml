@@ -770,6 +770,18 @@ jobs:
           set -uo pipefail
           rc=0; python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" delivery "$EV" > "$EV/delivery-verdict.txt" || rc=$?
           cat "$EV/delivery-verdict.txt"; exit $rc
+      # FNXC:M1Diagnostics 2026-12-23-05:54:
+      # Operator directive (qualification and execution efficiency): the job log and step summary must state why a run ended (outcome, phase, failure reason and class, spend, per-role calls, turns, last events) so nobody reconstructs it from the artifact; run 51236857612's fn stderr was empty.
+      # Runs after the credential scan and reads only the scanned evidence. Advisory: it always exits 0 and never replaces the delivery verdict. The log copy is printed between ::stop-commands:: markers so evidence text cannot issue workflow commands.
+      - name: Run digest (job log and step summary)
+        if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$EV"
+          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/run-digest.py" "$EV" "M1 live digest (workflow run $GITHUB_RUN_ID)" > "$RUNNER_TEMP/run-digest.md" || true
+          cp "$RUNNER_TEMP/run-digest.md" "$EV/run-digest.md" || true
+          cat "$RUNNER_TEMP/run-digest.md" >> "$GITHUB_STEP_SUMMARY" || true
+          token="$(openssl rand -hex 16)"; echo "::stop-commands::$token"; cat "$RUNNER_TEMP/run-digest.md" || true; echo "::$token::"
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
