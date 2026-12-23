@@ -1,0 +1,176 @@
+# FNXC:AutonomousRunBrowser 2026-12-22-20:02:
+# Development-only frontend runtime validation for P-08/P-09 candidates (Claude-3). No provider calls, no secrets, no release qualification.
+# Job 1 (trusted, networked) resolves the pinned B3/B4 fixture lockfiles and builds the P-08 dependency caches with the candidate's own prepare script; nothing else from the candidate runs there.
+# Job 2 runs on a qualified host: bwrap with the scoped AppArmor profile and a delegated cgroup v2 tree, set up exactly like the WS-A sandbox-capabilities job (artifex-replay-focused.yml).
+# It runs the per-PR browser and sandbox suites and rejects any skipped or failed case, then installs B3/B4 offline in the worker sandbox and drives the real dev servers through the production browser-review path.
+name: Frontend runtime validation (P-08/P-09)
+on:
+  push:
+    branches: ["claude/frontend-runtime-ci/**"]
+permissions:
+  contents: read
+concurrency:
+  group: frontend-runtime-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  prepare-dependencies:
+    name: Trusted dependency preparation (network)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      stacks: ${{ steps.plan.outputs.stacks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - name: Decide which stacks this candidate can run
+        id: plan
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/fusion-prepare-dependency-cache.mjs ] || [ ! -f packages/engine/src/autonomous-run/dependency-cache.ts ]; then
+            echo "No P-08 offline dependency support in this candidate: stacks are not runnable here (suites still run)."
+            echo "stacks=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Without the writable execution copy, dev servers are expected to fail to start (negative control).
+          if grep -q "appWritable" packages/engine/src/autonomous-run/browser.ts; then expect=pass; else expect=start-failure; fi
+          echo "stacks=$expect" >> "$GITHUB_OUTPUT"
+          echo "stack expectation: $expect"
+      - name: Resolve pinned lockfiles and build offline caches
+        if: steps.plan.outputs.stacks != 'none'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/frontend-stacks"
+          mkdir -p "$out/apps" "$out/caches"
+          for stack in b3 b4; do
+            cp -a ".github/frontend-runtime/$stack" "$out/apps/$stack"
+            (cd "$out/apps/$stack" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund)
+            node scripts/fusion-prepare-dependency-cache.mjs --repo "$out/apps/$stack" --cache "$out/caches/$stack"
+            sha256sum "$out/apps/$stack/package-lock.json" | tee -a "$out/lockfiles.sha256"
+          done
+          du -sh "$out/caches/"* || true
+      - name: Upload prepared apps and caches
+        if: steps.plan.outputs.stacks != 'none'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-stacks-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-stacks
+          include-hidden-files: true
+          retention-days: 7
+
+  qualified:
+    name: Qualified sandbox suites and B3/B4 stacks
+    needs: prepare-dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: "1"
+      PI_OFFLINE: "1"
+      NODE_OPTIONS: "--max-old-space-size=8192"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Download prepared apps and caches
+        if: needs.prepare-dependencies.outputs.stacks != 'none'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: frontend-stacks-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-stacks
+      - name: Install bubblewrap with the scoped AppArmor profile (same as WS-A)
+        run: |
+          set -euo pipefail
+          echo "No global AppArmor restrictions are disabled."
+          sudo -n apt-get update -qq
+          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+      - name: Delegate cgroup v2, require engine enforcement, run suites and stacks
+        env:
+          STACKS: ${{ needs.prepare-dependencies.outputs.stacks }}
+        run: |
+          set -euo pipefail
+          test -f /sys/fs/cgroup/cgroup.controllers
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          if ! printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control; then
+            echo "::error::Cannot enable cpu, memory, and pids in fusion-workers"; exit 1
+          fi
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          pnpm --filter @fusion/engine exec tsx -e '
+            import { detectSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const capability = await detectSandbox();
+              console.log(JSON.stringify({ kind: capability.kind, cgroup: capability.limits?.version ?? null, reason: capability.reason ?? null }));
+              if (capability.kind !== "bwrap" || capability.limits?.version !== 2) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+          chromium_real="$(realpath "$(command -v chromium)")"
+          chromium_parent="$(dirname "$chromium_real")"
+          if [[ "$chromium_parent" == /usr/local/* ]]; then
+            cp -a "$chromium_parent" "$RUNNER_TEMP/frontend-chromium"
+            chromium_real="$RUNNER_TEMP/frontend-chromium/$(basename "$chromium_real")"
+          fi
+          export AGENT_BROWSER_EXECUTABLE_PATH="$chromium_real"
+          export FUSION_AGENT_BROWSER="$GITHUB_WORKSPACE/packages/cli/node_modules/agent-browser/bin/agent-browser.js"
+          ab_native="${FUSION_AGENT_BROWSER%agent-browser.js}agent-browser-linux-x64"
+          test -f "$ab_native" || { echo "::error::Locked agent-browser native binary absent"; exit 1; }
+          chmod u+x "$ab_native"
+          out="$RUNNER_TEMP/frontend-receipts"; mkdir -p "$out"
+          git rev-parse HEAD | tee "$out/candidate.sha"
+          sha256sum "$AGENT_BROWSER_EXECUTABLE_PATH" "$ab_native" | tee "$out/binaries.sha256"
+          failed=0
+          suite() {
+            local file="packages/engine/src/autonomous-run/__tests__/$1"
+            if [ ! -f "$file" ]; then echo "suite $1: not in this candidate"; return 0; fi
+            local name="${1%.test.ts}"; set +e
+            (cd packages/engine && pnpm exec vitest run "src/autonomous-run/__tests__/$1" --maxWorkers=1 --reporter=json --outputFile="$out/$name.json") > "$out/$name.log" 2>&1
+            local rc=$?; set -e
+            python3 - "$out/$name.json" "$rc" "$1" <<'PY' || failed=1
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); rc=int(sys.argv[2])
+          data=json.loads(p.read_text()) if p.is_file() else {}
+          cases=[a for s in data.get("testResults",[]) for a in s.get("assertionResults",[])]
+          n={k:sum(a.get("status")==k for a in cases) for k in ("passed","failed")}
+          skipped=sum(a.get("status") in ("pending","skipped","todo") for a in cases)
+          ok=rc==0 and n["failed"]==0 and skipped==0 and n["passed"]>0
+          print(json.dumps({"suite":sys.argv[3],"passed":n["passed"],"failed":n["failed"],"skipped":skipped,"vitestExit":rc,"ok":ok}))
+          if not ok:
+              for a in cases:
+                  if a.get("status")!="passed":
+                      print("  NOT PASSED:", a.get("status"), a.get("fullName"))
+                      for m in a.get("failureMessages") or []: print("    " + m[:3000].replace("\n", "\n    "))
+              sys.exit(1)
+          PY
+          }
+          for s in browser.test.ts sandbox.test.ts sandbox-runtime.test.ts sandbox-dependency-cache.test.ts \
+                   browser-sandbox.slow.test.ts browser-evidence-integrity.slow.test.ts browser-network-isolation.slow.test.ts \
+                   dependency-preflight.e2e.slow.test.ts; do suite "$s"; done
+          if [ "$STACKS" != "none" ]; then
+            for stack in b3 b4; do
+              set +e
+              (cd packages/engine && pnpm exec tsx ci/frontend-stacks.mts --stack "$stack" --app "$RUNNER_TEMP/frontend-stacks/apps/$stack" --cache "$RUNNER_TEMP/frontend-stacks/caches/$stack" --out "$out/stack-$stack.json" --expect "$STACKS") 2>&1 | tee "$out/stack-$stack.log"
+              rc=${PIPESTATUS[0]}; set -e
+              [ "$rc" -eq 0 ] || failed=1
+            done
+            cp "$RUNNER_TEMP/frontend-stacks/lockfiles.sha256" "$out/" || true
+          fi
+          echo "overall_failed=$failed"
+          exit "$failed"
+      - name: Retain receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-receipts-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-receipts
+          retention-days: 14
