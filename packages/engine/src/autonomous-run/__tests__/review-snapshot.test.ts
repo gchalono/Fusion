@@ -42,6 +42,8 @@ async function run(armed: boolean) {
     return { reviewerPrompts, ...(await runAutonomousTask({
       repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-rsnap-runs-")),
       isolatePython: false, repoMap: false, browserReview: false, differential: false,
+      // FNXC:AutonomousRunVerification 2026-12-23-23:04: the check is the operator's acceptance command; a planner-selected grep never counts as a pass (see delivery-fixture.ts).
+      verifyCommand: "grep -qx 42 value.txt",
       agentFactory: async (options) => ({
         role: options.role,
         prompt: async (text: string) => {

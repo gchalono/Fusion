@@ -16,7 +16,11 @@ import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 1 + STANDARD_CRITERIA.length;
-const NO_KEY = "No API key found for openai.\n\nUse /login to log into a provider via OAuth or API key.";
+/*
+FNXC:AutonomousRunRecovery 2026-12-23-23:04:
+The first attempt must fail recoverably. A missing credential used to stand in for that, but b9f66f1e made credential failures need an explicit operator correction (provider-errors.test.ts "ends a missing credential as an auth failure"), so every resume here was refused. A transient upstream error is the recoverable provider failure this suite means.
+*/
+const TRANSIENT = "503 Service Unavailable: upstream overloaded";
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const local = (role: string): ModelRef => ({ provider: "local", modelId: role });
@@ -31,10 +35,16 @@ function bareRemote(): string {
   return fx.remote;
 }
 
+/*
+FNXC:AutonomousRunVerification 2026-12-23-23:04:
+Since dd924d3f a planner-selected verifier that is not a recognizable test runner (here a grep of value.txt) never counts as a pass; only an operator-authorized custom verifier does (classifyVerification, pinned in probes.test.ts).
+These fixtures always meant their check as the operator's acceptance command, so they pass it as the operator's verifyCommand; without it verification could never pass, repairs looped into "stalled", and delivery never created the run branch (51439534319, 51444374564).
+*/
 /** One attempt with scripted sessions; `plannerFails` ends it with a recoverable provider error. Records the model each session was created with. */
 async function attempt(base: Partial<AutonomousRunOptions> & { repo: string; runsRoot: string }, plannerFails: boolean, seen: Array<[string, ModelRef | undefined]>) {
   const result = await runAutonomousTask({
     task: VALUE_TASK, sourceScope: scopes.get(base.repo), isolatePython: false, repoMap: false, browserReview: false, differential: false,
+    verifyCommand: "grep -qx 42 value.txt",
     ...base,
     agentFactory: async (options: CreateRoleAgentOptions) => {
       seen.push([options.role, options.model]);
@@ -42,7 +52,7 @@ async function attempt(base: Partial<AutonomousRunOptions> & { repo: string; run
         role: options.role,
         prompt: async () => {
           if (options.role === "planner") {
-            if (plannerFails) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: NO_KEY };
+            if (plannerFails) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: TRANSIENT };
             return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains 42"], verifyCommand: "grep -qx 42 value.txt", installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
           }
           if (options.role === "coder") {

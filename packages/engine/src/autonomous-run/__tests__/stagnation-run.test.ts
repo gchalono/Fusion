@@ -29,6 +29,11 @@ const finding = (over: Record<string, unknown> = {}) => ({
 const verdict = (v: "approve" | "revise", findings: unknown[] | undefined, unmet: number[] = v === "revise" ? [1] : [], issues: string[] = []) =>
   json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: allMet(unmet), issues, ...(findings ? { findings } : {}) });
 
+/*
+FNXC:AutonomousRunVerification 2026-12-23-23:04:
+Since dd924d3f a planner-selected verifier that is not a recognizable test runner (here a grep of value.txt) never counts as a pass; only an operator-authorized custom verifier does (classifyVerification, pinned in probes.test.ts).
+These fixtures always meant their check as the operator's acceptance command, so they pass it as the operator's verifyCommand; without it verification could never pass, repairs looped into "stalled", and delivery never created the run branch (51439534319, 51444374564).
+*/
 /** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
 async function run(script: { values: string[]; reviews: string[]; verify?: string; criteria?: string[]; coderTexts?: string[] }) {
   const coderPrompts: string[] = [];
@@ -45,6 +50,7 @@ async function run(script: { values: string[]; reviews: string[]; verify?: strin
     repoMap: false,
     browserReview: false,
     differential: false,
+    ...(script.verify ? { verifyCommand: script.verify } : {}),
     agentFactory: async (options) => {
       const agent = {
         role: options.role,
