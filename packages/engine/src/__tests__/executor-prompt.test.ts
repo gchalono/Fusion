@@ -1057,11 +1057,24 @@ describe("TaskExecutor pause behavior", () => {
       },
     }) as any);
 
-    const _executor = createRoutingExecutor(store, "/tmp/test");
+    const executor = createRoutingExecutor(store, "/tmp/test");
+
+    /*
+    FNXC:ExecutorPauseResumeQuarantine 2026-12-21-13:01:
+    The unpause listener hands the resumed run to a fire-and-forget execute(); the old fixed 50 ms real-timer sleep raced it, so under CPU starvation (shard/multi-file load) zero agents had been created yet.
+    Capture the handed-off execute() promise and await it plus the listener itself, so the assertion measures the completed resume instead of a wall-clock budget.
+    */
+    const originalExecute = executor.execute.bind(executor);
+    const resumedRuns: Promise<void>[] = [];
+    vi.spyOn(executor, "execute").mockImplementation((resumeTask: Task) => {
+      const run = originalExecute(resumeTask);
+      resumedRuns.push(run);
+      return run;
+    });
 
     // Simulate unpause of an in-progress task that has no active session
     // (e.g., engine restarted while task was paused in-progress)
-    store._trigger("task:updated", {
+    await store._triggerAsync("task:updated", {
       id: "FN-001",
       paused: undefined,
       column: "in-progress",
@@ -1075,8 +1088,8 @@ describe("TaskExecutor pause behavior", () => {
       updatedAt: new Date().toISOString(),
     });
 
-    // Wait for async execution to start
-    await new Promise((r) => setTimeout(r, 50));
+    expect(resumedRuns).toHaveLength(1);
+    await Promise.all(resumedRuns);
 
     // Agent created at least twice: initial resume + retry when agent finishes without fn_task_done
     // (async worktree validation may allow additional retry cycles within the timeout)

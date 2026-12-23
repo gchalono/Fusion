@@ -1,0 +1,2498 @@
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * `fn run` — one-shot autonomous coding pipeline: repository + natural-language assignment in, verified and independently reviewed branch (optionally a pull request) plus a report out, with no human intervention.
+ * Lifecycle: prepare workspace -> inspect -> plan -> implement -> verify/repair loop -> independent review (revise loop) -> commit to a dedicated branch -> push / PR -> report.
+ * Design decisions:
+ * - Runs standalone (no PostgreSQL task store, dashboard or scheduler) so it works from a plain checkout; it uses the controller transport for all model turns.
+ * - The controller, not the coder, decides success: it runs the verification command itself and a separate reviewer session (optionally a different model) must approve the diff.
+ * - Every phase transition is persisted to `<runDir>/state.json` and `events.jsonl`, so a crashed or interrupted run can be inspected and resumed (`fn run --resume <runId>`).
+ * - Nothing is pushed unless asked (`--push` / `--pr`), and only verified + approved work is pushed. Pushes never force.
+ * - Untrusted repository commands require a verified OS sandbox; unsupported command families are refused until their full process trees can use that boundary.
+ */
+import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
+import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
+import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
+import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
+import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
+import { isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { buildRepoMap } from "./repomap.js";
+import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
+import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
+import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCapability } from "./sandbox.js";
+import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, admitRun, bindRunGroup, retireRunGroup, withRunScope, type RunGroup, type WorkerLimits } from "./worker-limits.js";
+import { tailText, type CommandResult } from "./process.js";
+import {
+  CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
+  codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
+  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
+import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
+import { createPythonEnv, isPythonProject } from "./python-env.js";
+import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
+import { renderReport } from "./report.js";
+import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
+import { usageProgress } from "./progress.js";
+import { planCorrectionPrompt } from "./plan-quality.js";
+import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, normalizeObligations, planGate, structureFailure } from "./requirement-inventory.js";
+import { reviewVerdictBudget } from "./review-capacity.js";
+/** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
+const MAX_PLAN_CORRECTIONS = 2;
+import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
+import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
+import { replaceCheckpoint } from "./checkpoint-store.js";
+import { acquireRunLease, type RunLease } from "./run-lease.js";
+import { partitionReviewDiff } from "./review-diff.js";
+import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
+import { detectUnchangedFailingRepair } from "./redundant-repair.js";
+import { assessFindings, formatFindingIssue, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
+import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
+import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
+import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
+import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, renderTradeoff, validateDecision, type OperatorDecision, type PendingInterrupt, type TradeoffClaim, type TradeoffReport } from "./tradeoff.js";
+import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
+import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
+import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
+import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
+import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+
+export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
+/** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
+/*
+FNXC:AutonomousRunReviewFindings 2026-12-21-09:16:
+review_escalated: the reviewer rejected the change but the controller found no substantiated grounds the coder can act on (every reproducible finding was refuted after one re-check), or the only remaining grounds are judgment findings the reviewer escalated to the operator.
+The rejection is not converted into an approval: the change is committed locally, never pushed, and the report lists the findings and their validation.
+*/
+/*
+FNXC:AutonomousRunStagnation 2026-12-21-09:33:
+stalled: a repair or review loop stopped making measurable progress (unchanged or oscillating patch, the same failure or substantiated finding repeating, open problems not decreasing); see stagnation.ts.
+It is terminal: resuming would spend inference on the same loop.
+*/
+export type RunOutcome = "success" | "failed" | "blocked" | "unapproved" | "review_escalated" | "stalled" | "budget_exhausted" | "timed_out" | "tradeoff_required";
+
+export interface AutonomousRunOptions {
+  repo: string;
+  task: string;
+  /** Root for run directories. Default: ~/.fusion/runs */
+  runsRoot?: string;
+  runId?: string;
+  branch?: string;
+  baseBranch?: string;
+  verifyCommand?: string;
+  installCommand?: string;
+  sourceScope?: SourceScope;
+  models?: Partial<Record<AgentRole, ModelRef>>;
+  thinkingLevel?: string;
+  /** Adaptive reasoning: ordered thinking levels, starting cheap and escalating on review stalls, persistent regressions and conflict claims (see reasoning.ts). Only the coder escalates; planner and reviewer run at the first rung. Replaces thinkingLevel. */
+  thinkingLadder?: string[];
+  maxRepairIterations?: number;
+  maxReviewRounds?: number;
+  /** Per agent turn wall-clock limits. */
+  coderTurnTimeoutMs?: number;
+  plannerTurnTimeoutMs?: number;
+  maxToolCallsPerTurn?: number;
+  verifyTimeoutMs?: number;
+  skipReview?: boolean;
+  /** Per-run Python virtual environment for Python repositories (default true); false uses the worker system interpreter. */
+  isolatePython?: boolean;
+  /** "probe" (default): reviewer gets shell/write tools in a disposable copy of the workspace. "static": read-only reviewer on the workspace itself. */
+  reviewMode?: "probe" | "static";
+  /** Browser-enabled review of planner-declared frontends (default true); false is the no-browser baseline (see browser-review.ts). */
+  browserReview?: boolean;
+  /** P-07: approved Node/package manager sandbox runtime, enabled by default. */
+  sandboxRuntime?: boolean;
+  /** Ranked repository map for planner and coder (default true); false is the pre-map baseline (see repomap.ts). */
+  repoMap?: boolean;
+  /** Token budget for the repository map (default 1024, Aider's default). */
+  repoMapTokens?: number;
+  /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
+  agentBrowser?: { command: string; args: string[] };
+  /** Application-level spending guard shared by every role (see budget.ts). */
+  budget?: BudgetOptions;
+  /** FNXC:AutonomousRunProvider 2026-12-22-20:10: absolute file for `--record-exchanges` (controller-side provider body capture; exchange-recorder.ts). A resumed run continues the file stored in state. */
+  recordExchanges?: string;
+  /** Wall-clock limit for the whole run; agent turns and commands are clamped to the remaining time. */
+  maxDurationMs?: number;
+  push?: boolean;
+  pr?: boolean;
+  draftPr?: boolean;
+  /** Operator-provided differential spec (parsed JSON); authoritative over the planner's. */
+  differentialSpec?: unknown;
+  /** false disables planner-authored differential specs (baseline for controlled comparisons). Default true. */
+  differential?: boolean;
+  /** Operator decision (parsed JSON) answering the pending trade-off interrupt of a resumed run. */
+  decision?: unknown;
+  /** Test seam: interpreter with Hypothesis for the differential driver. */
+  differentialDriverPython?: string;
+  /** Test seam: replaces real model sessions. */
+  agentFactory?: RoleAgentFactory;
+  /** Run this one continues or re-attempts (recorded in provenance and commit trailers). */
+  parentRunId?: string;
+  /** The program that started the run (the CLI passes its name, version, entry and package directory); used for provenance and the resolution preflight. */
+  invoker?: InvokerIdentity;
+  /** Test seam: replaces the engine build stamp (null = unbundled). */
+  engineBuildStamp?: EngineBuildStamp | null;
+  onEvent?: (event: RunEvent) => void;
+}
+
+export interface RunEvent {
+  at: string;
+  phase: RunPhase;
+  type: string;
+  message: string;
+  role?: AgentRole;
+}
+
+export interface VerificationRecord {
+  iteration: number;
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  passed: boolean;
+  durationMs: number;
+  outputTail: string;
+  /** The command exited 0 but its output reports that no tests were collected or run, so it is not a pass. */
+  noTests?: boolean;
+  evidenceKind?: "tests" | "static" | "operator_custom" | "unsubstantiated";
+  testCountProven?: boolean;
+  evidenceNote?: string;
+}
+
+export interface ReviewRecord {
+  round: number;
+  verdict: ReviewVerdict["verdict"];
+  summary: string;
+  issues: string[];
+  criteria?: CriterionResult[];
+  /** Set when this round assessed a coder conflict claim. */
+  conflictGenuine?: boolean;
+  conflictAssessment?: string;
+  /** Structured findings after controller validation (absent for a legacy free-text verdict). */
+  findings?: ReviewFinding[];
+  /** Findings whose reproduction exited 0 on the candidate, from either pass of the round. */
+  falsePositives?: ReviewFinding[];
+  /** The reviewer was given one re-check turn this round. */
+  recheck?: boolean;
+  /** Why this round ended the run as review_escalated. */
+  escalation?: string;
+  /** SHA-256 of the diff this round reviewed (stagnation detection). */
+  diffSha256?: string;
+  /** Justified reversals of criteria an earlier round judged unmet on this same diff. */
+  reversals?: Array<{ criterion: number; evidence: string }>;
+}
+
+export interface RunState {
+  version: 1;
+  /** Why the run ended as stalled. */
+  stagnation?: StagnationDiagnostic;
+  runId: string;
+  runDir: string;
+  task: string;
+  /**
+   * FNXC:AutonomousRunScope 2026-12-22-02:43:
+   * The operator's original task, which the source scope is bound to. `task` grows an amendment for each operator decision (applyOperatorDecision), so a resumed run must check the scope against this text, not the amended one.
+   * Absent on runs created before this field existed; `task` is then still the original.
+   */
+  operatorTask?: string;
+  repo: string;
+  createdAt: string;
+  updatedAt: string;
+  phase: RunPhase;
+  completedPhases: RunPhase[];
+  workspace?: Workspace;
+  inspection?: Pick<RepoInspection, "fileCount" | "isEmpty" | "detectedVerifyCommand" | "detectedInstallCommand" | "languages">;
+  plan?: Plan;
+  verifyCommand?: string;
+  verifySource?: "operator" | "planner" | "detected";
+  installCommand?: string;
+  coderStatus?: { status: string; reason?: string };
+  verifications: VerificationRecord[];
+  reviews: ReviewRecord[];
+  filesChanged: string[];
+  commit?: string;
+  pushed?: boolean;
+  prUrl?: string;
+  outcome?: RunOutcome;
+  failureReason?: string;
+  usage: Record<AgentRole, UsageTotals>;
+  /** Redacted per-turn stage counters; optional for legacy saved runs. */
+  turns?: TurnMetric[];
+  models: Partial<Record<AgentRole, string>>;
+  budget?: BudgetSnapshot & { maxOutputTokensPerCall: number; pricing: BudgetOptions["pricing"] };
+  /** Canonical `--record-exchanges` file of this run; a resume keeps appending to it. */
+  recordExchanges?: string;
+  durationMs?: number;
+  /** Per-run Python virtual environment, when one was created. */
+  pythonEnv?: string;
+  /** Read-only checkout of the base commit offered to the coder for differential checks (see snapshotBase). */
+  baseSnapshot?: string;
+  /** Redesign revisions already requested after a stalled review (at most one per run). */
+  redesignRounds?: number;
+  /** Behavioral differential configuration (see differential/runner.ts). */
+  differential?: { source: "operator" | "planner"; spec?: DifferentialSpec; disabledReason?: string; selfCheck?: DifferentialSummary };
+  /** One entry per differential run against the candidate. */
+  differentials?: DifferentialSummary[];
+  /** Requirement conflict awaiting an operator decision (LangGraph-style interrupt); cleared when a valid decision is applied. */
+  interrupt?: PendingInterrupt;
+  /** Every trade-off raised in this run, in order. */
+  tradeoffs?: TradeoffReport[];
+  /** Operator decisions applied on resume, in order. */
+  decisions?: OperatorDecision[];
+  /** Coder conflict claims the reviewer refuted (bounded by MAX_CONFLICT_CLAIMS). */
+  conflictClaims?: number;
+  /** Index into reviews where the current review sequence starts (after the last operator decision); round limits, grace and stall detection count from here. */
+  reviewBase?: number;
+  /** Thinking-level policy, escalations and per-level usage (see reasoning.ts). */
+  reasoning?: ReasoningState;
+  /** Set by applyOperatorDecision; the next coder session starts from the decision instead of the original coding prompt. */
+  pendingDecision?: { interruptId: string; implementedAlready: boolean };
+  /** Planner-declared frontend and the criteria that need browser evidence (see browser-review.ts). */
+  frontend?: FrontendState;
+  /** Repository map given to planner and coder, with its cost (see repomap.ts). */
+  repoMap?: { text: string; tokens: number; tagCount: number; files: number; truncated?: boolean; seconds: number; topFiles: string[] } | { disabledReason: string };
+  /** Completed context compactions per role (absent on state files written before 2026-12-21). */
+  compactions?: Partial<Record<AgentRole, number>>;
+  /** Failed or aborted context compactions per role. */
+  compactionFailures?: Partial<Record<AgentRole, number>>;
+  /** One entry per browser-enabled review round. */
+  browserReviews?: BrowserReviewRecord[];
+  /** Position in the implement-verify-review loop; written before each step so an interrupted run continues at that step (see LoopCursor). */
+  cursor?: LoopCursor;
+  /** Whether a failed run may be resumed (`resumeDisposition`); absent on success and on state files written before 2026-12-21. */
+  failureRecoverable?: boolean;
+  /** Provider failure class when the run ended on a model/provider error (see provider-errors.ts); a policy refusal is terminal. */
+  failureClass?: ProviderFailureClass;
+  /** Which provider signal decided `failureClass` and what the session's refusal guard did (Pi retries vetoed, requests refused before transport). */
+  failureEvidence?: { basis: ProviderFailureBasis; detail?: string; retriesSuppressed?: number; requestsBlocked?: number };
+  provenance?: ProvenanceSummary;
+  /** One entry per resume of this run, in order. */
+  resumes?: ResumeRecord[];
+  /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
+  delivery?: { push: boolean; pr: boolean; draftPr: boolean };
+  /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
+  commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
+  /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
+  scopeDigest?: string;
+  /** Stable review obligations; reviewer citations are not independent proof. */
+  requirements?: RequirementRecord[];
+  behaviorEvidence?: BehaviorEvidence;
+  approval?: { tree?: string; diffSha256: string; round: number; at: string };
+  /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
+  cleanVerification?: CleanVerification;
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-21-19:12:
+ * Codex acceptance (F2): files ignored by the repository's .gitignore are neither fingerprinted nor delivered, so a workspace verification can pass only because of a file the delivered commit does not contain.
+ * The verification whose pass gates delivery is therefore re-run on a clean checkout of exactly the delivery commit (base commit + approved patch, no ignored or untracked files), written from the controller-owned delivery clone's objects.
+ * Generated dependency directories (node_modules, virtualenvs, caches) are not copied: the run's install command, if any, is re-run in the checkout so they are rebuilt from the delivered manifests. Inputs outside the tree are shared as-is and are not covered: the run's Python environment, package caches and toolchains.
+ * Ignored inputs present in the workspace are listed in the state and report as excluded from what was delivered and from the clean verification.
+ */
+export interface CleanVerification {
+  commit: string;
+  dir: string;
+  install?: { command: string; exitCode: number | null; timedOut: boolean };
+  record: VerificationRecord;
+  excluded: IgnoredInputs;
+}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Requirement: durable recovery of interrupted coder turns without duplicate execution of completed phases and without weakening independent verification or review.
+ * Adapted from LangGraph's checkpointer (MIT; idea only, no code): state is checkpointed before each step of the loop, and a resumed run re-executes only the step that was interrupted.
+ * - `code`: the coder instruction is stored verbatim and replayed in a fresh session after an interruption, prefixed with the assignment, the acceptance criteria and a note that the files on disk keep the interrupted turn's work.
+ * - `verify`: verification runs again from scratch; `repairs` keeps the repair turns already used, so the repair limit spans interruptions.
+ * - `review`: verification runs again (the workspace may have changed while the run was down), then a fresh independent reviewer reviews. A partial review is never reused.
+ * Review round numbers and limits derive from the recorded reviews, so a resume never grants extra rounds.
+ */
+export interface LoopCursor {
+  step: "code" | "verify" | "review";
+  /** Step `code`: the coder instruction being executed. */
+  prompt?: string;
+  kind?: "initial" | "decision" | "revision" | "redesign" | "repair";
+  /** Repair turns used by the current verification step. */
+  repairs?: number;
+  /** Step `verify`: patch hash and failure signature after each verification so far, so stagnation detection survives a resume. */
+  attempts?: RepairAttempt[];
+}
+
+export interface ProvenanceSummary {
+  /** Path of the machine-readable manifest (provenance.json in the run directory). */
+  manifest: string;
+  engineVersion?: string;
+  engineRevision: string;
+  taskSha256: string;
+  configSha256: string;
+  parentRunId?: string;
+}
+
+export interface ResumeRecord {
+  at: string;
+  /** Phase the interrupted attempt was in. */
+  phase: RunPhase;
+  /** How the previous attempt ended: its outcome, or "interrupted" when the process stopped without recording one (crash, kill, power loss). */
+  previous: RunOutcome | "interrupted";
+  reason?: string;
+  /** Loop step the run continued at, when it was inside the implement-verify-review loop. */
+  step?: LoopCursor["step"];
+}
+
+export interface DifferentialSummary {
+  passed: boolean;
+  checked: number;
+  seconds: number;
+  error?: string;
+  /** Driver/infrastructure failure (not attributable to the candidate's behavior). */
+  infrastructureError?: boolean;
+  /** Why the comparison could not detect changes, from the base outcome distribution. */
+  vacuity?: string;
+  /** Coder-facing summary: same evidence, replay snippet for the coder's checkout only (no base path). */
+  coderText: string;
+  /** Model-facing summary including counterexamples and repro command. */
+  text: string;
+  reportPath: string;
+}
+
+export interface AutonomousRunResult {
+  state: RunState;
+  reportPath: string;
+}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Requirement: explicitly distinguish recoverable interruptions from terminal failures.
+ * Recoverable: the same run can succeed if resumed (time limit, spending limit, provider or infrastructure errors, unexpected exceptions). Terminal: resuming would repeat a judged outcome or weaken a gate (repairs exhausted, no changes, a modified base checkout, a workspace changed after approval).
+ */
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:26:
+ * Recoverable: provider/model errors after Pi's retries, planner request failures, differential infrastructure errors, timeouts, spending limits and unexpected exceptions (git, filesystem, network); resuming re-checks every gate.
+ * Terminal: outcomes that resuming could only change by weakening a gate (repairs exhausted, no changes, a modified differential base, an unconfirmable conflict claim, a workspace that no longer matches the approved change).
+ *
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-05:56:
+ * A provider policy refusal is terminal too: resuming would re-send the refused request. Other provider errors stay recoverable and carry their class (provider-errors.ts).
+ */
+class RunFailure extends Error {
+  readonly recoverable: boolean;
+  constructor(message: string, readonly outcome: RunOutcome = "failed", recoverable?: boolean, readonly failureClass?: ProviderFailureClass) {
+    super(message);
+    this.recoverable = recoverable ?? (outcome === "timed_out" || outcome === "budget_exhausted");
+  }
+}
+
+/**
+ * FNXC:AutonomousRunProviderFailures 2026-12-21-06:03:
+ * State files written before provider failures were classified store a refusal as a recoverable "<role> model error: …"; classify that text so such a run (DealSpec DS-00 attempt ac01) cannot be resumed either.
+ */
+function effectiveFailureClass(state: Pick<RunState, "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "failureClass">>): ProviderFailureClass | undefined {
+  if (state.failureClass) return state.failureClass;
+  if (state.failureRecoverable && /^\w+ model error: /.test(state.failureReason ?? "")) return classifyProviderError(state.failureReason!);
+  return undefined;
+}
+
+/** The role models a stored run recorded ("provider/model", or "default"), for the spending policy of a resume. */
+function storedModels(runDir: string): AutonomousRunOptions["models"] {
+  try {
+    const stored = (JSON.parse(readFileSync(join(runDir, "state.json"), "utf8")) as { models?: Record<string, string> }).models ?? {};
+    return Object.fromEntries(Object.entries(stored).filter(([, ref]) => ref.includes("/")).map(([role, ref]) => [role, { provider: ref.slice(0, ref.indexOf("/")), modelId: ref.slice(ref.indexOf("/") + 1) }]));
+  } catch {
+    return undefined;
+  }
+}
+
+/*
+FNXC:AutonomousRunRecovery 2026-12-21-13:34:
+The CLI walkthrough found that `fn run --resume` dropped two parts of the original request.
+Models: the spending policy checked the stored models while the sessions used `options.models`, so an API resume without models passed the policy on the run's (offline) models and then ran on the configured default provider, which can be paid through the environment proxy with no ceiling; the CLI always passed `{}`, so the fallback never applied and a model-less resume failed with a misleading error.
+Delivery: a run started with --push was resumed without it, and delivery was silently skipped.
+A resume now takes every role model it does not override from the stored run, and the same effective models drive the policy check and the sessions.
+Delivery intent recorded at the start is sticky: a resume may add push/PR but never silently drops it.
+*/
+/** The options a resume actually runs with: role models not given fall back to the stored run's, and the stored delivery intent is kept. */
+export function inheritResumeOptions(options: AutonomousRunOptions, prior: Pick<RunState, "delivery">, stored: AutonomousRunOptions["models"]): AutonomousRunOptions {
+  const given = Object.fromEntries(Object.entries(options.models ?? {}).filter(([, ref]) => ref !== undefined));
+  const models = { ...(stored ?? {}), ...given };
+  const delivery = prior.delivery;
+  return {
+    ...options,
+    ...(Object.keys(models).length ? { models } : {}),
+    ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || (delivery.pr && delivery.draftPr)) } : {}),
+  };
+}
+
+/** A `--resume` of a run that may not continue; thrown before anything is saved. */
+/** Controller-observed grounds override only an unsubstantiated-rejection escalation; a judgment escalation stays for the operator. */
+function clearUnsubstantiated(v: ReviewVerdict): Pick<ReviewVerdict, "escalation" | "escalationKind"> {
+  return v.escalationKind === "judgment" ? { escalation: v.escalation, escalationKind: v.escalationKind } : { escalation: undefined, escalationKind: undefined };
+}
+
+export class ResumeRefusedError extends Error {}
+
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+ * Whether a stored run may be resumed, and why. A run without an outcome stopped mid-flight (crash or kill) and is resumable unless it reached `done`.
+ * success, unapproved and blocked are terminal: resuming an unapproved run would grant review rounds beyond the limit. tradeoff_required resumes only with an operator decision (handled by the caller).
+ * budget_exhausted resumes only once the operator raises the run's cap or ledger ceiling, because prior spend counts against it.
+ */
+export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "failureRecoverable" | "failureReason"> & Partial<Pick<RunState, "completedPhases" | "failureClass" | "failureEvidence">>): { resumable: boolean; reason: string } {
+  switch (state.outcome) {
+    case undefined:
+      return state.phase === "done" ? { resumable: false, reason: "the run already finished" } : { resumable: true, reason: `interrupted during ${state.phase}` };
+    case "success":
+      return { resumable: false, reason: "the run already succeeded" };
+    case "unapproved":
+      return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
+        ? { resumable: true, reason: "the reviewer did not approve; resuming only finishes the local commit and never pushes" }
+        : { resumable: false, reason: "the reviewer did not approve within the review round limit; resuming would grant extra rounds, so start a new run" };
+    case "review_escalated":
+      return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
+        ? { resumable: true, reason: "the review was escalated to the operator; resuming only finishes the local commit and never pushes" }
+        : { resumable: false, reason: "the review was escalated to the operator (unsubstantiated rejection or a judgment the operator must make); resolve it and start a new run" };
+    case "stalled":
+      return state.completedPhases?.includes("reviewing") && !state.completedPhases.includes("committing")
+        ? { resumable: true, reason: "the review loop stalled; resuming only finishes the local commit and never pushes" }
+        : { resumable: false, reason: `the run stopped making progress (${state.failureReason ?? "stalled"}); resuming would repeat the same loop, so change the assignment or approach and start a new run` };
+    case "blocked":
+      return { resumable: false, reason: `the coder reported the task blocked (${state.failureReason ?? "no reason"}); revise the assignment and start a new run` };
+    case "tradeoff_required":
+      return { resumable: true, reason: "waiting for an operator decision" };
+    case "timed_out":
+      return { resumable: true, reason: "the run's time limit was reached" };
+    case "budget_exhausted":
+      return { resumable: true, reason: "the spending limit was reached; prior spend counts against the run, so raise --max-cost-usd or the ledger ceiling to continue" };
+    case "failed":
+      if (providerFailureNeedsCorrection(effectiveFailureClass(state), state.failureEvidence?.detail, state.failureReason)) {
+        return { resumable: false, reason: "provider credentials or the account quota need an explicit operator correction; do not resend the same request with unchanged authorization; retain the workspace and inspect provider billing before starting a new run" };
+      }
+      if (effectiveFailureClass(state) === "policy_refusal") return { resumable: false, reason: `the model provider refused the request on policy grounds (${state.failureReason ?? "no detail"}); Fusion does not retry, rephrase or reroute a refused request: review the assignment with the operator and start a new run` };
+      return state.failureRecoverable
+        ? { resumable: true, reason: `recoverable failure: ${state.failureReason ?? "unknown"}` }
+        : { resumable: false, reason: `terminal failure: ${state.failureReason ?? "unknown"}; start a new run` };
+  }
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function defaultRunsRoot(): string {
+  return process.env.FUSION_RUNS_DIR ?? join(homedir(), ".fusion", "runs");
+}
+
+function slugify(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
+}
+
+export function newRunId(task: string): string {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-");
+  return `${stamp}-${slugify(task).slice(0, 24)}-${randomBytes(2).toString("hex")}`;
+}
+
+export async function loadRunState(runDir: string): Promise<RunState> {
+  const path = join(runDir, "state.json");
+  try {
+    const record = JSON.parse(await readFile(path, "utf8")) as RunState;
+    if (!record || typeof record !== "object" || typeof record.runId !== "string" || typeof record.phase !== "string" ||
+        !Array.isArray(record.completedPhases)) throw new Error("invalid checkpoint schema");
+    return record;
+  } catch {
+    throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (the raw parse/error detail is intentionally withheld)`);
+  }
+}
+
+/**
+ * FNXC:AutonomousRun 2026-12-20-21:27:
+ * Resolve a `--resume` argument: an absolute/relative run directory or a run id under the runs root.
+ */
+export function resolveRunDir(value: string, runsRoot = defaultRunsRoot()): string {
+  if (existsSync(join(value, "state.json"))) return value;
+  const candidate = join(runsRoot, value);
+  if (existsSync(join(candidate, "state.json"))) return candidate;
+  throw new Error(`No run found for "${value}" (looked in ${value} and ${candidate})`);
+}
+
+/** A missing, unexpected or invalid --decision; thrown before anything is saved so the operator can simply answer again. */
+export class DecisionError extends Error {}
+
+/** Once the reviewer has refuted this many coder conflict claims in a run, later CONFLICT statuses are treated as DONE. */
+export const MAX_CONFLICT_CLAIMS = 2;
+
+const PHASES_AFTER_PLANNING: RunPhase[] = ["coding", "verifying", "reviewing", "committing", "delivering", "done"];
+
+/*
+FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+Applying a decision is pure and all-or-nothing (LangGraph validates a resume value before writing it): the decision is validated against the pending interrupt's alternatives, and any operator-permitted differential rules are validated with the spec, before a new state is returned.
+The operator's ruling is recorded in the assignment and appended to each criterion the chosen alternative violates, so the fresh coder and every later reviewer judge against the decided requirement; acceptance is never relaxed without that recorded decision.
+"reject" ends the run as failed; any other choice re-opens coding from the preserved candidate.
+*/
+export function applyOperatorDecision(state: RunState, raw: unknown, now = new Date()): RunState {
+  const pending = state.interrupt;
+  if (!pending) throw new DecisionError(`run ${state.runId} is not waiting for a decision`);
+  let decision: OperatorDecision;
+  try {
+    decision = validateDecision(pending, raw, now);
+  } catch (error) {
+    throw new DecisionError(`invalid decision for ${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const next = structuredClone(state);
+  const report = pending.payload;
+  next.interrupt = undefined;
+  if (next.reasoning) closePendingEscalations(next.reasoning);
+  if (decision.choice === "reject") decision.permitted = undefined;
+  next.decisions = [...(next.decisions ?? []), decision];
+  if (decision.choice === "reject") {
+    next.outcome = "failed";
+    next.failureReason = `operator rejected every alternative for requirement conflict ${pending.id}${decision.note ? `: ${decision.note}` : ""}`;
+    return next;
+  }
+  const alternative = report.alternatives.find((a) => a.id === decision.choice)!;
+  // An accepted behavior change must be described to the controller's differential; otherwise the fresh coder would be sent repairs that undo the operator's ruling.
+  const differentialCriterion = (next.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
+  // The coder-written `violates` list is not trusted alone: keeping a preserved candidate that failed the differential also needs rules.
+  const keepsFailingCandidate = Boolean(report.differential) && decision.choice === report.implemented;
+  if (next.differential?.spec && differentialCriterion > 0 && (alternative.violates.includes(differentialCriterion) || keepsFailingCandidate) && !decision.permitted?.length) {
+    throw new DecisionError(`invalid decision for ${pending.id}: alternative ${decision.choice} gives up behavior preservation (criterion ${differentialCriterion}), so the decision needs "permitted" rules describing exactly which behavior changes are accepted`);
+  }
+  if (decision.permitted?.length) {
+    const spec = next.differential?.spec;
+    if (!spec) throw new DecisionError(`invalid decision for ${pending.id}: "permitted" needs an active differential spec`);
+    try {
+      next.differential!.spec = normalizeDifferentialSpec({ ...spec, permitted: [...(spec.permitted ?? []), ...decision.permitted] });
+    } catch (error) {
+      throw new DecisionError(`invalid decision for ${pending.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (next.plan) {
+    for (const id of alternative.violates) {
+      const criterion = next.plan.acceptanceCriteria[id - 1];
+      if (criterion !== undefined) {
+        next.plan.acceptanceCriteria[id - 1] = `${criterion} [Operator decision ${pending.id}: alternative ${decision.choice} accepted, with this consequence: ${alternative.consequences || alternative.description}]`;
+        if (next.requirements) next.requirements = next.requirements.map(r => r.reviewIndex === id
+          ? { ...r, criterion: next.plan!.acceptanceCriteria[id - 1]! } : r);
+      }
+    }
+  }
+  next.task = `${next.task}\n\n${decisionAmendment(report, decision)}`;
+  next.completedPhases = next.completedPhases.filter((p) => !PHASES_AFTER_PLANNING.includes(p));
+  next.outcome = undefined;
+  next.failureReason = undefined;
+  // The decision restarts coding from its own prompt; an older loop checkpoint or approval no longer describes the work.
+  next.cursor = undefined;
+  next.approval = undefined;
+  next.pendingDecision = { interruptId: pending.id, implementedAlready: report.implemented === decision.choice };
+  // A decision starts a new review sequence for a fresh coder: round limits, grace, stall detection and the redesign round count from here.
+  next.reviewBase = next.reviews.length;
+  next.redesignRounds = 0;
+  return next;
+}
+
+/** Compile-check operator `when` expressions before anything is saved; a syntax error would otherwise surface only after the coder had worked. */
+async function assertPermittedRulesCompile(rules: ReadonlyArray<{ id: string; when: string }>): Promise<void> {
+  const script = "import json, sys\nfor rule in json.loads(sys.argv[1]):\n    try:\n        compile(rule['when'], '<when>', 'eval')\n    except SyntaxError as e:\n        print(rule['id'] + ': ' + str(e)); sys.exit(1)";
+  const scratch = await mkdtemp(join(tmpdir(), "fusion-rule-"));
+  const result = await workerPython(["-c", script, JSON.stringify(rules)], scratch, [], 30_000)
+    .finally(() => rm(scratch, { recursive: true, force: true }));
+  if (result.exitCode === null) throw new DecisionError(`cannot check permitted rules: worker Python did not run (${tailText(result.output, 300)})`);
+  if (result.exitCode !== 0) throw new DecisionError(`invalid decision: permitted rule does not compile: ${tailText(result.output, 500)}`);
+}
+
+// FNXC:AutonomousRunBudget 2026-12-21-22:03: A ledger in another worker checkout is writable by that job.
+// Pin the canonical authority before the first lease. An interrupted or missing binding must never reset shared spend.
+function bindLedger(runDir: string, ledgerPath: string | undefined): string | undefined {
+  const controller = realpathSync.native(runDir);
+  const root = dirname(controller);
+  const binding = join(controller, "ledger-binding.json");
+  let ledger: string | undefined;
+  if (ledgerPath !== undefined) {
+    const absolute = resolve(ledgerPath);
+    ledger = join(realpathSync.native(dirname(absolute)), basename(absolute));
+    const file = lstatSync(ledger, { throwIfNoEntry: false });
+    if (!ledgerPath || ledger === root || ledger.startsWith(root + "/") || /^\/(bin|lib64?|usr|proc|sys|dev)(\/|$)/.test(ledger) ||
+        (file && (!file.isFile() || file.nlink !== 1))) {
+      throw new SpendingPolicyError("ledger must be outside the runs directory and worker runtimes, in a trusted directory without links");
+    }
+  }
+  const expected = JSON.stringify({ ledger: ledger ?? null });
+  if (!existsSync(binding)) {
+    if (existsSync(join(controller, "budget.json"))) throw new SpendingPolicyError("missing original ledger binding");
+    writeFileSync(binding, expected, { flag: "wx", mode: 0o600 });
+  }
+  if (!lstatSync(binding).isFile() || readFileSync(binding, "utf8") !== expected ||
+      (ledger && existsSync(join(controller, "budget.json")) && !existsSync(ledger))) {
+    throw new SpendingPolicyError("resume must preserve the original ledger binding and ledger file");
+  }
+  return ledger;
+}
+
+export async function runAutonomousTask(requested: AutonomousRunOptions): Promise<AutonomousRunResult> {
+  for (const n of [requested.maxRepairIterations, requested.maxReviewRounds, requested.maxToolCallsPerTurn]) {
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error("invalid autonomous loop limit");
+  }
+  const runsRoot = requested.runsRoot ?? defaultRunsRoot();
+  const runId = requested.runId ?? newRunId(requested.task);
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
+  const runDir = join(runsRoot, runId);
+  if (requested.repo) validateRepositorySpec(requested.repo);
+  if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
+  // Own the entire load/execute/save/reconcile lifecycle. Acquire BEFORE reading
+  // the checkpoint so a second process cannot race the first into paid work.
+  await mkdir(runDir, { recursive: true });
+  const lease = await acquireRunLease(runDir);
+  try {
+  const now = new Date().toISOString();
+  const existing = existsSync(join(runDir, "state.json"));
+  const prior = existing ? await loadRunState(runDir) : undefined;
+  if (prior) validateRepositorySpec(prior.repo);
+  if (prior && (prior.runId !== runId || resolve(prior.runDir) !== resolve(runDir))) throw new Error("run directory identity changed");
+  // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
+  if (prior && !prior.interrupt && prior.decisions?.at(-1)?.choice === "reject") throw new DecisionError(`run ${prior.runId} was ended by the operator's rejection of requirement conflict ${prior.decisions.at(-1)!.interruptId}; start a new run instead`);
+  if (prior?.interrupt && requested.decision === undefined) throw new DecisionError(`run ${prior.runId} is waiting for an operator decision on requirement conflict ${prior.interrupt.id}; see ${join(runDir, "tradeoff.md")} and resume with --decision`);
+  if (prior && requested.decision === undefined) {
+    const disposition = resumeDisposition(prior);
+    if (!disposition.resumable) throw new ResumeRefusedError(`run ${prior.runId} cannot be resumed: ${disposition.reason}`);
+  }
+  // A resume runs on the models and delivery recorded at the start unless the operator overrides them; policy and sessions see the same options.
+  const options = prior ? inheritResumeOptions(requested, prior, storedModels(runDir)) : requested;
+  /*
+  FNXC:AutonomousRunRecovery 2026-12-21-13:48:
+  Independent review of the resume fix: a decision resume still hit the spending policy before its own refusals ("not waiting for a decision", an invalid decision), and a model override on resume was never recorded, so the report and provenance named the wrong model and the next plain resume silently reverted.
+  The decision is validated (pure, plus the read-only rule compile check) before the policy; a `reject` runs no model, so it needs no spending check.
+  The effective models and delivery are written back to state on every resume.
+  */
+  if (requested.decision !== undefined && !prior) throw new DecisionError(`run ${runId} is not waiting for a decision`);
+  const decided = prior && requested.decision !== undefined ? applyOperatorDecision(prior, requested.decision) : undefined;
+  const decision = decided?.decisions!.at(-1);
+  if (prior && decision?.choice !== "reject") await revalidateSavedPr(prior, Boolean(options.draftPr));
+  if (decision?.permitted?.length) await assertPermittedRulesCompile(decision.permitted);
+  if (decision?.choice !== "reject") {
+    assertSpendingPolicy(options);
+    if (!options.agentFactory && (!options.budget || [options.models?.planner, options.models?.coder, options.models?.reviewer]
+      .some(m => !m || !["openai", "replay"].includes(m.provider) || !m.modelId.trim() ||
+        m.modelId !== options.models?.planner?.modelId || m.provider !== options.models?.planner?.provider) ||
+      (options.models?.planner?.provider === "replay" &&
+        (process.env.FUSION_ENABLE_REPLAY !== "1" || !process.env.FUSION_REPLAY_FILE ||
+         !process.env.FUSION_REPLAY_CURSOR_FILE)))) {
+      throw new SpendingPolicyError("fn run requires one explicitly priced model for every role; replay additionally requires FUSION_ENABLE_REPLAY=1, FUSION_REPLAY_FILE and FUSION_REPLAY_CURSOR_FILE. No implicit provider fallback.");
+    }
+  }
+  await mkdir(runDir, { recursive: true });
+  assertOperationalSpace(runDir);
+  const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
+  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
+  const state: RunState = decided ?? prior
+    ?? {
+      version: 1, runId, runDir, task: options.task, operatorTask: options.task, repo: options.repo, createdAt: now, updatedAt: now,
+      phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
+      usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
+      models: recordedModels,
+      delivery: recordedDelivery,
+    };
+  if (prior) {
+    // Roles the stored run recorded as "default" and the resume did not override stay "default".
+    state.models = { ...state.models, ...recordedModels };
+    state.delivery = recordedDelivery;
+  }
+  if (decision) {
+    await replaceCheckpoint(join(runDir, "state.json"), state);
+    await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
+    if (decision.choice === "reject") {
+      const reportPath = join(runDir, "report.md");
+      await writeFile(reportPath, renderReport(state));
+      await writeFile(join(runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(state), null, 2)}\n`).catch(() => {});
+      return { state, reportPath };
+    }
+  }
+  if (existing && options.decision === undefined) {
+    if (state.outcome !== undefined || state.phase !== "preparing" || state.completedPhases.length) {
+      (state.resumes ??= []).push({ at: now, phase: state.phase, previous: state.outcome ?? "interrupted", ...(state.failureReason ? { reason: state.failureReason } : {}), ...(state.cursor ? { step: state.cursor.step } : {}) });
+    }
+    state.outcome = undefined;
+    state.failureReason = undefined;
+    state.failureRecoverable = undefined;
+    state.failureClass = undefined;
+    state.failureEvidence = undefined;
+    // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
+    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
+  }
+  return await new AutonomousRun(options, state, existing, lease).execute();
+  } finally {
+    await lease.release();
+  }
+}
+
+/** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
+export const MAX_GRACE_REVIEW_ROUNDS = 2;
+
+/*
+FNXC:AutonomousRunReview 2026-12-20-23:55:
+The third Assignment 2 run converged (10 -> 6 -> 2 legitimate findings) but hit the 3-round limit one fix short and was discarded as unapproved.
+When the limit is reached, grant one extra revise-and-review round if the latest round has strictly fewer issues than the one before, up to MAX_GRACE_REVIEW_ROUNDS; a reviewer that keeps raising as many or more issues still stops at the limit.
+*/
+export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>, maxRounds: number): boolean {
+  if (maxRounds < 1 || reviews.length < 2) return false;
+  if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
+  const [previous, latest] = reviews.slice(-2);
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length < previous!.issues.length;
+}
+
+/*
+FNXC:AutonomousRunReview 2026-12-21-00:29:
+Assignment 4b stalled at 4 -> 3 -> 3 findings and ended unapproved while each revision stacked another workaround; flat or growing findings are the signature of a wrong approach, not of a nearly finished one.
+A stalled review triggers one redesign revision (redesignPrompt) per run; when the stall happens at the round limit it may use one grace round, still within maxRounds + MAX_GRACE_REVIEW_ROUNDS.
+*/
+export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>): boolean {
+  if (reviews.length < 2) return false;
+  const [previous, latest] = reviews.slice(-2);
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
+}
+
+// FNXC:AutonomousRunDelivery 2026-12-21-22:02: Check saved delivery before resuming any paid work, and again at delivery.
+async function revalidateSavedPr(state: RunState, draft: boolean): Promise<void> {
+  if (state.prUrl === undefined) return;
+  const ws = state.workspace;
+  const gh = ws && parseGitHubRepo(ws.repo);
+  if (!ws || !gh || !state.commit || !state.pushed || !matchesPullRepository(state.prUrl, gh)) {
+    throw new RunFailure("saved pull request does not match the original delivery");
+  }
+  const saved = await fetchPullRequest(state.prUrl, state.runDir);
+  const problems = pullRequestMismatch(saved, { ...gh, head: ws.branch, base: ws.baseBranch, commit: state.commit, draft });
+  if (problems.length) throw new RunFailure(`refusing to resume saved pull request ${state.prUrl}: ${problems.join("; ")}`);
+}
+
+class AutonomousRun {
+  private readonly factory: RoleAgentFactory;
+  private readonly started = Date.now();
+  private coder?: RoleAgent;
+  /** Resume flags named a different thinking policy than the persisted one (reported, not applied). */
+  private policyIgnored = false;
+  private readonly budget?: BudgetGuard;
+  private readonly deadline?: number;
+
+  constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
+    this.factory = options.agentFactory ?? createRoleAgent;
+    if (options.maxDurationMs) this.deadline = this.started + options.maxDurationMs;
+    // The policy is fixed at the first start; a resumed run keeps it (and its rung) so its escalation record stays coherent.
+    if (state.reasoning && policyDiffers(state.reasoning, options.thinkingLevel, options.thinkingLadder)) this.policyIgnored = true;
+    state.reasoning ??= initialReasoningState(options.thinkingLevel, options.thinkingLadder);
+    if (options.budget) {
+      const budgetOptions: BudgetOptions = {
+        ...options.budget,
+        ledgerPath: bindLedger(state.runDir, options.budget.ledgerPath),
+        ...(options.models?.planner ? { authorizedModel: `${options.models.planner.provider}/${options.models.planner.modelId}` } : {}),
+        runRecordPath: join(state.runDir, "budget.json"),
+      };
+      this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
+        this.state.budget = { ...snapshot, maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
+      });
+      this.state.budget = { ...this.budget.snapshot(), maxOutputTokensPerCall: budgetOptions.maxOutputTokensPerCall, pricing: budgetOptions.pricing };
+    }
+  }
+
+  /**
+   * FNXC:AutonomousRunProvider 2026-12-22-20:10:
+   * Opens the `--record-exchanges` capture before any model call. The path is stored in state so `--resume` continues the same file without restating it; restating a different file is refused (one run, one recording).
+   * The provider key is passed as a secret that must never reach the file.
+   */
+  private async openExchangeRecording(ws: Workspace): Promise<void> {
+    const requested = this.options.recordExchanges;
+    const stored = this.state.recordExchanges;
+    if (!requested && !stored) return;
+    const model = this.options.models?.planner?.modelId;
+    if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
+    try {
+      const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+    } catch (error) {
+      throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
+    }
+    this.state.recordExchanges = this.exchangeRecorder.path;
+    await this.save();
+    await this.emit("exchange-recording", `recording provider request and response bodies to ${this.exchangeRecorder.path}`);
+  }
+
+  /** Remaining wall-clock budget, clamped to `fallback`; throws once the run deadline has passed. */
+  private clampToDeadline(fallback: number): number {
+    if (this.deadline === undefined) return fallback;
+    const remaining = this.deadline - Date.now();
+    if (remaining <= 0) throw new RunFailure(`maximum run duration (${Math.round((this.options.maxDurationMs ?? 0) / 60_000)} min) exceeded`, "timed_out");
+    return Math.min(fallback, remaining);
+  }
+
+  private get runDir(): string {
+    return this.state.runDir;
+  }
+
+  private async save(): Promise<void> {
+    this.lease.assertHeld();
+    this.state.updatedAt = new Date().toISOString();
+    await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
+  }
+
+  private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
+    const event: RunEvent = { at: new Date().toISOString(), phase: this.state.phase, type, message, ...(role ? { role } : {}) };
+    this.options.onEvent?.(event);
+    await appendFile(join(this.runDir, "events.jsonl"), `${JSON.stringify(event)}\n`).catch(() => {});
+  }
+
+  private async enter(phase: RunPhase): Promise<void> {
+    this.state.phase = phase;
+    await this.save();
+    await this.emit("phase", phase);
+  }
+
+  private async complete(phase: RunPhase): Promise<void> {
+    if (!this.state.completedPhases.includes(phase)) this.state.completedPhases.push(phase);
+    await this.save();
+  }
+
+  private done(phase: RunPhase): boolean {
+    return this.state.completedPhases.includes(phase);
+  }
+
+  /** Thinking level for a new session: only the coder follows the current rung; planner and reviewer (the acceptance judge) stay on the first. */
+  private levelFor(role: AgentRole): string | undefined {
+    const reasoning = this.state.reasoning!;
+    return role === "coder" ? currentLevel(reasoning) : reasoning.ladder[0];
+  }
+
+  /** Level each live agent runs at, for per-level usage attribution. */
+  private readonly agentLevels = new WeakMap<RoleAgent, string>();
+
+  /**
+   * One rung up for the coder, at most once per review cycle. `judgedBy` is how many reviews from now judge work done at the new level:
+   * 1 for stall/regression (the next review), 2 for a conflict claim escalated while being handed to the reviewer (that review judges the claim, the next one the escalated work).
+   */
+  private async escalate(trigger: EscalationTrigger, detail: string, judgedBy = 1): Promise<void> {
+    const reasoning = this.state.reasoning!;
+    const rung = nextRung(reasoning);
+    if (rung === undefined) return;
+    const cycle = this.state.reviews.length;
+    const pending = pendingEscalation(reasoning, cycle);
+    if (pending) {
+      (reasoning.suppressed ??= []).push({ at: new Date().toISOString(), trigger, cycle, detail: detail.slice(0, 200) });
+      await this.emit("reasoning-escalation-suppressed", `${trigger}: the ${pending.trigger} escalation to ${pending.to} has not been judged yet (review ${pending.firstReviewAfter}); ${detail.slice(0, 160)}`);
+      await this.save();
+      return;
+    }
+    const from = currentLevel(reasoning)!;
+    reasoning.rung = rung;
+    const to = currentLevel(reasoning)!;
+    let effectiveCoderLevel: string | undefined;
+    let before: string | undefined;
+    if (this.coder) {
+      before = this.agentLevels.get(this.coder);
+      effectiveCoderLevel = this.coder.setThinkingLevel?.(to);
+      if (effectiveCoderLevel !== undefined) this.agentLevels.set(this.coder, effectiveCoderLevel);
+    }
+    const noop = escalationIsNoop(Boolean(this.coder), before, effectiveCoderLevel);
+    const costUsdBefore = Object.values(this.state.usage).reduce((sum, u) => sum + u.costUsd, 0);
+    reasoning.escalations.push({
+      at: new Date().toISOString(), trigger, detail: detail.slice(0, 300), from, to, ...(effectiveCoderLevel ? { effectiveCoderLevel } : {}),
+      costUsdBefore, cycle, firstReviewAfter: cycle + judgedBy, ...(noop ? { noop } : {}),
+    });
+    await this.emit("reasoning-escalated", `${from} -> ${to} (${trigger}: ${detail.slice(0, 200)})${noop ? `; no effect on the live coder (effective level ${effectiveCoderLevel ?? "unchanged"})` : effectiveCoderLevel && effectiveCoderLevel !== to ? `; coder clamped to ${effectiveCoderLevel}` : ""}`);
+    await this.save();
+  }
+
+
+
+  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly", readOnly?: () => readonly string[]): Promise<RoleAgent> {
+    const coding = role === "coder";
+    const level = this.levelFor(role);
+    const created = await this.factory({
+      tools,
+      role,
+      cwd,
+      systemPrompt,
+      model: this.options.models?.[role],
+      thinkingLevel: level,
+      turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
+      budget: this.budget,
+      ...(this.exchangeRecorder ? { exchangeRecorder: this.exchangeRecorder } : {}),
+      maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
+      env: this.childEnv(),
+      readOnly,
+      ...(this.runtime ? { runtime: this.runtime } : {}),
+      onEvent: (event) => {
+        if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
+        void this.emit(`agent-${event.type}`, event.detail, event.role);
+      },
+    });
+    this.agentLevels.set(created, created.thinkingLevel?.() ?? level ?? "off");
+    return created;
+  }
+
+  private addUsage(agent: RoleAgent, before: UsageTotals): void {
+    const now = agent.usage();
+    const total = this.state.usage[agent.role];
+    total.inputTokens += now.inputTokens - before.inputTokens;
+    total.cachedInputTokens += now.cachedInputTokens - before.cachedInputTokens;
+    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (now.cacheWriteTokens ?? 0) - (before.cacheWriteTokens ?? 0);
+    total.toolCalls += now.toolCalls - before.toolCalls;
+    if (now.toolExecutionMs !== undefined)
+      total.toolExecutionMs = (total.toolExecutionMs ?? 0) + now.toolExecutionMs - (before.toolExecutionMs ?? 0);
+    total.outputTokens += now.outputTokens - before.outputTokens;
+    total.costUsd += now.costUsd - before.costUsd;
+    if (now.runtimeReportedCostUsd !== undefined)
+      total.runtimeReportedCostUsd = (total.runtimeReportedCostUsd ?? 0) + now.runtimeReportedCostUsd - (before.runtimeReportedCostUsd ?? 0);
+    total.modelCalls += now.modelCalls - before.modelCalls;
+    const level = this.agentLevels.get(agent) ?? "off";
+    const reasoning = this.state.reasoning!;
+    const add = (bucket: LevelUsage) => {
+      bucket.modelCalls += now.modelCalls - before.modelCalls;
+      bucket.inputTokens += now.inputTokens - before.inputTokens;
+      bucket.outputTokens += now.outputTokens - before.outputTokens;
+      bucket.costUsd += now.costUsd - before.costUsd;
+    };
+    add(reasoning.usageByLevel[level] ??= { modelCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+    add((reasoning.usageByRoleLevel ??= {})[`${agent.role}@${level}`] ??= { modelCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  }
+
+  /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
+  private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
+    this.lease.assertHeld();
+    this.clampToDeadline(1);
+    const before = agent.usage();
+    const result = await observeTurn(
+      () => agent.prompt(prompt),
+      async (observed, rejected, wallMs) => {
+        // A rejected provider promise may still have committed inference charges.
+        this.addUsage(agent, before);
+        (this.state.turns ??= []).push({ role: agent.role, stage: this.state.phase,
+          wallMs, error: rejected || Boolean(observed?.error),
+          ...usageDelta(before, agent.usage()), });
+        await this.save();
+      },
+    );
+    // Controller-observed accounting only, after durable checkpoint update.
+    // It is advisory display; BudgetGuard remains the sole spending authority.
+    await this.emit("usage", usageProgress(this.state, agent.role), agent.role);
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-07:54: the class comes from the turn's structured provider evidence when present (agents.ts), falling back to wording for runtimes that report only text.
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-08:20: a refusal the session guard latched is checked first and whatever the stop reason, so it cannot be relabelled as a budget stop, a resumable timeout or a recoverable error.
+    const failure = result.failure ?? (result.error && result.stopReason === "error" ? { failureClass: classifyProviderError(result.error), basis: "message_text" as const } : undefined);
+    const failureClass = failure?.failureClass;
+    const recordEvidence = () => {
+      if (!failure) return;
+      const guard = agent.refusalGuard?.();
+      this.state.failureEvidence = { basis: failure.basis, ...(failure.detail ? { detail: failure.detail } : {}), ...(guard?.retriesSuppressed ? { retriesSuppressed: guard.retriesSuppressed } : {}), ...(guard?.requestsBlocked ? { requestsBlocked: guard.requestsBlocked } : {}) };
+    };
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-06:03: the refusal check precedes the deadline check, so a refusal arriving after the deadline is not relabelled as a resumable timeout.
+    if (failureClass === "policy_refusal") {
+      recordEvidence();
+      await this.emit("provider-refusal", `${agent.role}: the provider refused the request on policy grounds; the run stops for operator review`, agent.role);
+      throw new RunFailure(`${agent.role} provider refusal: ${result.error}`, "failed", false, failureClass);
+    }
+    if (result.error?.includes(BUDGET_OVERRUN)) {
+      // FNXC:AutonomousRunBudget 2026-12-21-19:12: an actual cost above its reservation is recorded as an overrun (state.budget.overruns/overrunUsd, events.jsonl, report.md) and stops the run; the guard refuses every later request in this process.
+      await this.emit("budget-overrun", `${agent.role}: ${result.error}`, agent.role);
+      throw new RunFailure(`spending guard overrun: ${result.error}`, "budget_exhausted", undefined, "budget");
+    }
+    if (result.error?.includes(BUDGET_REFUSAL)) throw new RunFailure(`spending limit reached: ${result.error}`, "budget_exhausted", undefined, "budget");
+    // FNXC:AutonomousRunProviderFailures 2026-12-21-05:56: a policy refusal is terminal and is never retried, rephrased or rerouted; other provider errors stay recoverable but classified.
+    if (result.error && this.deadline !== undefined && Date.now() >= this.deadline) throw new RunFailure(`maximum run duration exceeded during ${agent.role} turn`, "timed_out");
+    if (result.error || result.stopReason === "error" || result.stopReason === "aborted") {
+      recordEvidence();
+      throw new RunFailure(`${agent.role} model error: ${result.error}`, "failed", !providerFailureNeedsCorrection(failureClass, failure?.detail, result.error), failureClass);
+    }
+    return result;
+  }
+
+  /** Every sandboxed command of this run, including agent workers and behavioral observation, nests inside the run group admitted in startIsolation. */
+  async execute(): Promise<AutonomousRunResult> {
+    return withRunScope(() => this.executeInRunScope());
+  }
+
+  private runGroup?: RunGroup;
+
+  // FNXC:AutonomousRunSandbox 2026-12-22-01:42: no push, PR or local success before verified worker cleanup.
+  private async releaseWorkers(): Promise<void> {
+    if (!this.runGroup) return;
+    try {
+      await retireRunGroup(this.runGroup);
+      this.runGroup = undefined;
+    } catch (error) {
+      throw new RunFailure(`worker group cleanup failed: ${String(error)}`, "failed", false);
+    }
+  }
+
+  private async executeInRunScope(): Promise<AutonomousRunResult> {
+    try {
+      if (this.resumed) {
+        const last = this.state.resumes?.at(-1);
+        await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
+      }
+      await this.recordProvenance();
+      await this.startIsolation();
+      this.state.pythonEnv = undefined;
+      if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
+      const ws = await this.prepare();
+      assertOperationalSpace(ws.dir);
+      await this.openExchangeRecording(ws);
+      const scope = this.options.sourceScope;
+      assertScope(scope, ws, this.state.operatorTask ?? this.state.task);
+      behavioralContract(scope);
+      const digest = sha256(canonicalJson(scope));
+      if (this.resumed && (this.state.scopeDigest || this.state.plan) && this.state.scopeDigest !== digest) throw new RunFailure("source authorization missing or changed on resume");
+      await checkSourceTree(ws, scope);
+      this.state.scopeDigest = digest;
+      await this.save();
+      await this.updateProvenance({ baseBranch: ws.baseBranch, baseCommit: ws.baseCommit, branch: ws.branch });
+      await this.isolateToolchain(ws);
+      const inspection = await inspectRepository(ws.dir);
+      await this.plan(ws, inspection);
+      await this.implementVerifyReview(ws);
+      await this.commit(ws);
+      await this.updateProvenance({ candidateCommit: this.state.commit });
+      await this.deliver(ws);
+      await this.releaseWorkers();
+      this.state.outcome ??= "success";
+      await this.enter("done");
+    } catch (error) {
+      // Unexpected exceptions (git, filesystem, network) are treated as recoverable: resuming re-checks every gate.
+      const failure = error instanceof RunFailure ? error : new RunFailure(error instanceof Error ? error.message : String(error), "failed", true);
+      this.state.outcome = failure.outcome;
+      this.state.failureReason = failure.message;
+      if (failure.outcome === "failed") this.state.failureRecoverable = failure.recoverable;
+      if (failure.failureClass) this.state.failureClass = failure.failureClass;
+      await this.emit("failed", failure.message);
+      // Preserve whatever the coder produced so the operator can inspect it.
+      if (this.state.workspace && existsSync(this.state.workspace.dir)) {
+        const diff = await diffAgainstBase(this.state.workspace).catch(() => "");
+        if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
+      }
+    } finally {
+      // On failure also attempt cleanup before disposing other resources. Retain the original failure.
+      try {
+        await this.releaseWorkers();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.state.outcome = "failed";
+        this.state.failureRecoverable = false;
+        if (!this.state.failureReason?.includes(message)) this.state.failureReason = [this.state.failureReason, message].filter(Boolean).join(" / ");
+        await this.emit("run-group", message).catch(() => {});
+      }
+      await this.coder?.dispose();
+      // Release the run id's spending lease so a later resume (in this process or another) can take it; recorded spend stays.
+      try {
+        this.budget?.close();
+      } catch (error) {
+        await this.emit("budget-lease", `could not release the spending lease: ${error instanceof Error ? error.message : String(error)}`).catch(() => {});
+      }
+      if (this.egress && this.egress.refusedTotal() > this.egress.refusals.length) {
+        await this.emit("egress-refused", `${this.egress.refusedTotal() - this.egress.refusals.length} further refused request(s) were counted but not recorded individually`).catch(() => {});
+      }
+      await this.egress?.close().catch(() => {});
+      this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
+      await this.save();
+    }
+    const reportPath = join(this.runDir, "report.md");
+    await writeFile(reportPath, renderReport(this.state));
+    // Numeric-only machine-readable export complements the existing human-readable usage report.
+    await writeFile(join(this.runDir, "execution-metrics.json"), `${JSON.stringify(executionMetrics(this.state), null, 2)}\n`)
+      .catch(async (error: unknown) => { await this.emit("metrics-export-error", `execution metrics export failed: ${error instanceof Error ? error.name : "unknown"}`).catch(() => {}); });
+    await this.emit("report", reportPath);
+    return { state: this.state, reportPath };
+  }
+
+  private egress?: EgressFilter;
+  private childHome?: string;
+  private sandbox?: SandboxCapability;
+
+  /**
+   * FNXC:AutonomousRunIsolation 2026-12-21-11:26:
+   * Every process that runs candidate or agent-chosen code (coder/reviewer shells, install, verify, reviewer reproductions, the differential driver, the frontend server) gets untrustedChildEnv: credentials blanked, a per-run scratch HOME, and proxy variables pointing at a local filter that refuses model-provider hosts.
+   * Fails closed: a run whose filter cannot start does not run untrusted code.
+   * This restricts; it is not a sandbox (see child-network.ts and docs/autonomous-run.md).
+   */
+  private async startIsolation(): Promise<void> {
+    this.childHome = join(this.runDir, "child-home");
+    await mkdir(this.childHome, { recursive: true });
+    const env = process.env;
+    const upstream = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || undefined;
+    try {
+      this.egress = await startEgressFilter({
+        upstream, noProxy: env.NO_PROXY || env.no_proxy, deny: customProviderHosts(),
+        onRefusal: (refusal) => void this.emit("egress-refused", `refused a command's request to ${refusal.host}: model providers are reachable only by the controller, inside the spending ceiling`),
+      });
+    } catch (error) {
+      throw new RunFailure(`could not start the egress filter for untrusted commands: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
+    }
+    // Verify the OS boundary before any planner/coder/reviewer session or repository command can start.
+    this.sandbox = await commandSandbox();
+    this.state.commandSandbox = {
+      kind: this.sandbox.kind, ...(this.sandbox.reason ? { reason: this.sandbox.reason } : {}), allowUnsandboxed: false,
+      ...(this.sandbox.limits ? { limits: { cgroup: `v${this.sandbox.limits.version}` as const, ...WORKER_LIMITS } } : {}),
+    };
+    if (this.sandbox.kind === "none") {
+      throw new RunFailure(`refusing to start untrusted repository execution without a working OS sandbox: ${this.sandbox.reason ?? "unknown"}`, "failed", true);
+    }
+    /*
+     * FNXC:AutonomousRunSandbox 2026-12-21-23:54:
+     * Master mandate priority 4: every model-selected command runs with bounded CPU, memory and processes, failing closed.
+     * A namespace sandbox without an operator cgroup delegation that passed its enforcement self-test is refused, with no opt-out: an unbounded fork or allocation inside the sandbox still exhausts the host.
+     */
+    if (!this.sandbox.limits) {
+      throw new RunFailure(`refusing to start untrusted repository execution without enforced worker resource limits: no ${WORKER_CGROUP_NAME} cgroup delegation (memory, pids and cpu) passed its enforcement self-test; see docs/autonomous-run.md`, "failed", true);
+    }
+    // FNXC:AutonomousRunSandbox 2026-12-22-01:22: one aggregate run group per run, admitted host-wide (worker-limits.ts admitRun); per-command groups nest inside it.
+    try {
+      this.runGroup = await admitRun(this.sandbox.limits, { onWait: (live) => void this.emit("run-admission", `waiting for worker capacity: ${live} Fusion runs already hold it on this host (limit ${MAX_CONCURRENT_RUNS})`) });
+    } catch (error) {
+      throw new RunFailure(`refusing to start untrusted repository execution: ${error instanceof Error ? error.message : String(error)}`, "failed", true);
+    }
+    bindRunGroup(this.runGroup);
+    this.state.commandSandbox.limits = { ...this.state.commandSandbox.limits!, run: RUN_LIMITS, maxConcurrentRuns: MAX_CONCURRENT_RUNS };
+    if (this.options.sandboxRuntime !== false) {
+      const prepared = await prepareNodeRuntime({ dir: join(this.runDir, "runtime") });
+      this.runtime = prepared.runtime;
+      await this.emit("sandbox-runtime", this.runtime
+        ? `approved runtime in sandboxes: ${Object.entries(this.runtime.tools).map(([name, version]) => `${name} ${version}`).join(", ")}${prepared.problems.length ? `; unavailable: ${prepared.problems.join("; ")}` : ""}`
+        : `no approved Node runtime: ${prepared.problems.join("; ")}; Node workloads will fail closed`);
+    }
+    const runtimeProblem = behaviorRuntimePreflight(this.options.sourceScope?.checks, this.runtime);
+    if (runtimeProblem) {
+      throw new RunFailure(`${runtimeProblem}; configure a qualified Node toolchain before launching model requests`, "failed", true);
+    }
+    await this.emit("command-sandbox", `untrusted commands require the verified ${this.sandbox.kind} OS sandbox; network access is disabled, only the active workspace is writable, and each command runs in its own cgroup ${this.sandbox.limits.version} group (${WORKER_LIMITS.memoryBytes / 1024 / 1024} MiB, ${WORKER_LIMITS.pids} processes, ${WORKER_LIMITS.cpuQuotaUs / WORKER_LIMITS.cpuPeriodUs} CPUs) inside this run's group (${RUN_LIMITS.memoryBytes / 1024 / 1024} MiB, ${RUN_LIMITS.pids} processes, ${RUN_LIMITS.cpuQuotaUs / RUN_LIMITS.cpuPeriodUs} CPUs in total; at most ${MAX_CONCURRENT_RUNS} runs per host)`);
+  }
+
+  /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
+  private runtime?: SandboxRuntime;
+  private exchangeRecorder?: ExchangeRecorder;
+
+  /** Worker settings do not modify the controller environment. */
+  private childEnv(): NodeJS.ProcessEnv {
+    return { ...untrustedChildEnv({ filter: this.egress, home: this.childHome }), VIRTUAL_ENV: this.state.pythonEnv };
+  }
+
+  /** Execute model- or repository-selected shell commands in the verified OS sandbox. */
+  private async runIsolatedShell(command: string, cwd: string, options: { timeoutMs: number; maxOutputChars?: number; env?: NodeJS.ProcessEnv; writable?: string[]; readOnly?: string[] }): Promise<CommandResult> {
+    if (!this.sandbox || this.sandbox.kind === "none") throw new RunFailure("refusing untrusted command: no verified OS sandbox is available", "failed", true);
+    const resolvedCwd = resolve(cwd);
+    const parent = dirname(resolvedCwd);
+    const hidden = [this.runDir, ...(resolvedCwd.startsWith("/tmp/") || resolvedCwd === "/tmp" ? [] : [parent])];
+    return runSandboxed(this.sandbox, command, {
+      cwd: resolvedCwd,
+      writable: [resolvedCwd, ...(this.state.pythonEnv ? [this.state.pythonEnv] : []), ...(options.writable ?? [])],
+      readOnly: options.readOnly, venv: this.state.pythonEnv,
+      hide: hidden,
+      ...(this.runtime ? { runtime: this.runtime } : {}),
+    }, {
+      timeoutMs: options.timeoutMs,
+      maxOutputChars: options.maxOutputChars,
+      env: sandboxEnv(options.env ?? this.childEnv(), "/tmp"),
+    });
+  }
+  private provenance?: ProvenanceManifest;
+
+  private get provenancePath(): string {
+    return join(this.runDir, "provenance.json");
+  }
+
+  /**
+   * FNXC:AutonomousRunProvenance 2026-12-21-06:19:
+   * Each start or resume appends one attempt to `<runDir>/provenance.json`, before any model call, so every attempt is attributable to the exact engine build, checkout, dependencies, models, task and configuration that ran it.
+   * A resolution problem (engine or @fusion/* packages from a different checkout than the invoking CLI, or a bundle built from a different commit than that checkout's HEAD) fails the run here, explicitly and before any paid inference; it is not recoverable by resuming.
+   */
+  private async recordProvenance(): Promise<void> {
+    const o = this.options;
+    const config = {
+      maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
+      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
+      coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
+      budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
+    };
+    const manifest = await collectProvenance({
+      runId: this.state.runId, parentRunId: o.parentRunId ?? this.state.provenance?.parentRunId, attempt: (await this.previousAttempts()).length + 1,
+      task: this.state.task, repo: this.state.repo, baseBranch: o.baseBranch, invoker: o.invoker,
+      models: this.state.models ?? {}, reasoning: this.state.reasoning, pricing: o.budget?.pricing, maxCostUsd: o.budget?.maxCostUsd,
+      verifyCommand: o.verifyCommand ?? this.state.verifyCommand, installCommand: o.installCommand ?? this.state.installCommand, config,
+      ...(o.engineBuildStamp !== undefined ? { stamp: o.engineBuildStamp } : {}),
+    });
+    if (this.state.workspace) manifest.target = { ...manifest.target, baseBranch: this.state.workspace.baseBranch, baseCommit: this.state.workspace.baseCommit, branch: this.state.workspace.branch, ...(this.state.commit ? { candidateCommit: this.state.commit } : {}) };
+    this.provenance = manifest;
+    this.state.provenance = {
+      manifest: this.provenancePath, engineVersion: manifest.fusion.engine.version, engineRevision: engineRevision(manifest),
+      taskSha256: manifest.task.sha256, configSha256: manifest.fingerprints.config, ...(manifest.parentRunId ? { parentRunId: manifest.parentRunId } : {}),
+    };
+    await this.writeProvenance();
+    await this.emit("provenance", `engine ${manifest.fusion.engine.version ?? "unknown"} @ ${this.state.provenance.engineRevision.slice(0, 19)} from ${manifest.fusion.engine.sourceFile}; manifest ${this.provenancePath}`);
+    // Recoverable: the fault is the Fusion installation, not the run; after relinking or rebuilding, `--resume` continues (an interrupted run keeps its progress and spend record).
+    if (manifest.fusion.resolutionProblems.length) throw new RunFailure(`refusing to run: Fusion packages resolve from an unintended checkout or build: ${manifest.fusion.resolutionProblems.join("; ")}`, "failed", true);
+  }
+
+  /**
+   * FNXC:AutonomousRunProvenance 2026-12-21-07:24:
+   * Attempts recorded by earlier processes; a new attempt never replaces one (a decision resume adds no ResumeRecord, so attempt numbers come from this file).
+   * An unreadable manifest is kept aside as provenance.json.corrupt-<time> rather than silently overwritten.
+   */
+  private async previousAttempts(): Promise<ProvenanceManifest[]> {
+    if (!existsSync(this.provenancePath)) return [];
+    try {
+      const parsed = JSON.parse(await readFile(this.provenancePath, "utf8")) as { attempts?: ProvenanceManifest[] };
+      return parsed.attempts ?? [];
+    } catch {
+      await rename(this.provenancePath, `${this.provenancePath}.corrupt-${Date.now()}`).catch(() => {});
+      return [];
+    }
+  }
+
+  private async updateProvenance(target: Partial<ProvenanceManifest["target"]>): Promise<void> {
+    if (!this.provenance) return;
+    this.provenance.target = { ...this.provenance.target, ...target };
+    await this.writeProvenance();
+  }
+
+  private async writeProvenance(): Promise<void> {
+    const manifest = this.provenance!;
+    const attempts = (await this.previousAttempts()).filter((a) => a.attempt !== manifest.attempt);
+    attempts.push(manifest);
+    await writeFile(this.provenancePath, `${JSON.stringify({ schemaVersion: 1, runId: this.state.runId, attempts }, null, 2)}\n`);
+  }
+
+  /** Offer the coder a read-only checkout of the base commit; skipped for an empty remote, best-effort otherwise. */
+  private async prepareBaseSnapshot(ws: Workspace): Promise<void> {
+    if (ws.remoteWasEmpty || this.state.baseSnapshot) return;
+    try {
+      this.state.baseSnapshot = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(this.runDir, "base"));
+      await this.emit("base-snapshot", `unmodified base checkout at ${this.state.baseSnapshot}`);
+    } catch (error) {
+      await this.emit("base-snapshot-unavailable", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async isolateToolchain(ws: Workspace): Promise<void> {
+    if (this.options.isolatePython === false || !isPythonProject(ws.dir)) return;
+    const venvDir = join(this.runDir, "venv");
+    const env = await createPythonEnv(venvDir);
+    if (!env) {
+      throw new RunFailure("refusing to continue with host Python: isolated virtual environment creation failed");
+    }
+    this.state.pythonEnv = env.venvDir;
+    await this.emit("python-env", `isolated Python environment ${env.venvDir}`);
+  }
+
+  private async prepare(): Promise<Workspace> {
+    if (this.done("preparing") && this.state.workspace && existsSync(this.state.workspace.dir)) return this.state.workspace;
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+    A completed preparation whose workspace is gone cannot be recovered: re-cloning would silently drop the work that later completed phases refer to.
+    An unfinished preparation left only a partial clone, which is removed and redone.
+    */
+    if (this.done("preparing")) throw new RunFailure(`the run's workspace ${this.state.workspace?.dir ?? "(unknown)"} is missing; its completed phases cannot be recovered, so start a new run`);
+    await rm(join(this.runDir, "repo"), { recursive: true, force: true });
+    await this.enter("preparing");
+    const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
+    const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
+    this.state.workspace = ws;
+    await this.emit("workspace", `${ws.repo} -> ${ws.dir} (base ${ws.baseBranch}${ws.remoteWasEmpty ? ", remote was empty" : ""}, branch ${ws.branch})`);
+    await this.complete("preparing");
+    return ws;
+  }
+
+  /*
+  FNXC:AutonomousRunRepoMap 2026-12-21-02:48:
+  Built once, before planning, from the assignment text (mentioned files and identifiers personalize the ranking) and kept in state so the coder (and a resumed run) sees the same map.
+  A map that cannot be built is recorded and the run continues without it.
+  */
+  private async buildRepoMap(ws: Workspace): Promise<string | undefined> {
+    if (this.options.repoMap === false || this.options.repoMapTokens === 0) {
+      this.state.repoMap = { disabledReason: this.options.repoMap === false ? "--no-repo-map" : "--repo-map-tokens 0" };
+      return undefined;
+    }
+    try {
+      const { files, truncated } = await listRepositoryFiles(ws.dir, 5000);
+      if (!files.length) {
+        this.state.repoMap = { disabledReason: "the repository has no files yet" };
+        return undefined;
+      }
+      const map = await buildRepoMap(ws.dir, files, this.state.task, { maxTokens: this.options.repoMapTokens ?? 1024 });
+      if (!map.map.trim()) {
+        this.state.repoMap = { disabledReason: "nothing to map" };
+        return undefined;
+      }
+      this.state.repoMap = { text: map.map, tokens: map.tokens, tagCount: map.tagCount, files: files.length, ...(truncated ? { truncated } : {}), seconds: map.seconds, topFiles: map.graphRankedFiles.slice(0, 10) };
+      await writeFile(join(this.runDir, "repo-map.txt"), map.map);
+      await this.emit("repo-map", `${map.tokens} tokens from ${map.tagCount} tags over ${files.length}${truncated ? "+ (first 5000 paths only)" : ""} files in ${map.seconds.toFixed(2)}s; top: ${map.graphRankedFiles.slice(0, 5).join(", ")}`);
+      return map.map;
+    } catch (error) {
+      this.state.repoMap = { disabledReason: `could not build: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+      await this.emit("repo-map-error", this.state.repoMap.disabledReason);
+      return undefined;
+    }
+  }
+
+  private async plan(ws: Workspace, inspection: RepoInspection): Promise<void> {
+    this.state.inspection = {
+      fileCount: inspection.fileCount, isEmpty: inspection.isEmpty, languages: inspection.languages,
+      detectedVerifyCommand: inspection.detectedVerifyCommand, detectedInstallCommand: inspection.detectedInstallCommand,
+    };
+    if (this.done("planning") && this.state.plan) {
+      // Differential configuration is fixed at planning time; say so instead of silently ignoring new flags on resume.
+      if (this.options.differentialSpec !== undefined || this.options.differential === false) await this.emit("differential-options-ignored", "differential flags only apply before planning; this resumed run keeps its original differential configuration");
+      if (this.options.repoMap !== undefined || this.options.repoMapTokens !== undefined) await this.emit("repo-map-options-ignored", "repository map flags only apply before planning; this resumed run keeps the map it was planned with");
+      if (this.options.browserReview === false && this.state.frontend && !this.state.frontend.disabledReason) await this.emit("browser-review-options-ignored", "--no-browser-review only applies before planning; this resumed run keeps browser review for its frontend criteria");
+      this.refuseUnrunnableFrontend(this.state.frontend);
+      return;
+    }
+    await this.enter("planning");
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-03:56:
+    The requirement inventory is built from the assignment before any planner request. An assignment that cannot be represented within the bounded review contract fails here explicitly, with no model call, instead of failing after paid planning turns.
+    Plan diagnostics then combine the structural plan checks with deterministic traceability (missing, unknown and over-grouped identifiers), and the single correction names each one.
+    */
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-04:49:
+    Claude-2 review R3: an assignment whose structure would make the inventory lose requirements (an unclosed code fence) is refused here, before any planner request, for every assignment and not only traced ones: an unclosed fence can collapse a multi-requirement assignment into one requirement, which would also switch traceability off.
+    */
+    const malformed = structureFailure(this.state.task);
+    if (malformed) throw new RunFailure(malformed, "failed", false);
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+    Operator directive after M1 live run 51257291642: limits are derived from the reviewer's actual capacity, bookkeeping is the controller's, and corrections see every constraint at once.
+    The inventory exempts the section that only restates the source scope's allowlist (checkSourceTree enforces it). The capacity refusal and the plan gate size the reviewer's verdict for the real criteria against half the run's per-call output cap (review-capacity.ts).
+    A plan is accepted when it is structurally usable and its normalized obligations (normalizeObligations: unknown identifiers removed, repeated entries merged, uncited requirements added verbatim) fit that verdict; it is never refused for citation bookkeeping.
+    Up to MAX_PLAN_CORRECTIONS corrections are requested, each with all current problems; a correction that returns exactly the same problems ends planning, since repeating the request would only spend.
+    */
+    const scope = this.options.sourceScope;
+    const inventory = buildRequirementInventory(this.state.task, scope ? Object.keys(scope.changes) : []);
+    const capacity = { operatorChecks: behavioralContract(scope!).map(check => check.criterion), standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(this.options.budget?.maxOutputTokensPerCall) };
+    const overCapacity = capacityFailure(inventory, capacity);
+    if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
+    const traced = isTraced(inventory);
+    const operatorChecks = traced ? capacity.operatorChecks : [];
+    const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
+    const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
+    try {
+      // Claude-3 R-06: operator IDs occupy the first positions even after F2
+      // appends planner review obligations. Never map browser IDs by position
+      // in the planner-authored acceptance list.
+      const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
+      if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
+      let proposed = parsePlan(result.text, this.state.task);
+      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory, capacity);
+      for (let attempt = 1; problems.length; attempt++) {
+        if (attempt > MAX_PLAN_CORRECTIONS) throw new RunFailure(`planner did not provide a usable plan after ${MAX_PLAN_CORRECTIONS} corrections: ${problems.join("; ")}`, "failed", false);
+        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting bounded correction ${attempt} of ${MAX_PLAN_CORRECTIONS}`, "planner");
+        const frontendBeforeCorrection = proposed.frontend;
+        const corrected = await this.turn(planner,
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : ""));
+        if (corrected.error) throw new RunFailure(`planner failed: ${corrected.error}`, "failed", true);
+        proposed = parsePlan(corrected.text, this.state.task);
+        // P-10: an earlier frontend declaration cannot silently disappear in
+        // a structural correction; that would skip Claude-3's browser gate.
+        // Refuse rather than invent or retarget its operator criterion ids.
+        if (frontendBeforeCorrection && !proposed.frontend) {
+          throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
+        }
+        const previous = problems;
+        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory, capacity);
+        if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
+      }
+      const normalized = normalizeObligations(inventory, proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length));
+      if (normalized.notes.length) await this.emit("plan-normalized", normalized.notes.join("; "), "planner");
+      proposed = { ...proposed, acceptanceCriteria: [...normalized.obligations, ...STANDARD_CRITERIA] };
+      this.state.plan = proposed;
+      const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+      const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
+      if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
+      this.state.requirements = createRequirements(operator, plannerObligations, inventory);
+      if (traced) this.state.plan.requirementInventory = inventory;
+      // The operator's checks are fixed at the front, and the planner may only
+      // ADD review obligations. They can never replace or relax operator checks.
+      this.state.plan.acceptanceCriteria = [...operator, ...plannerObligations, ...STANDARD_CRITERIA];
+      // Operator flags win, then the planner's choice, then deterministic detection.
+      this.state.verifySource = this.options.verifyCommand !== undefined ? "operator"
+        : this.state.plan.verifyCommand !== undefined ? "planner"
+        : inspection.detectedVerifyCommand !== undefined ? "detected" : undefined;
+      this.state.verifyCommand = this.options.verifyCommand ?? this.state.plan.verifyCommand ?? inspection.detectedVerifyCommand;
+      await this.rejectTrivialVerifyCommand();
+      this.state.installCommand = this.options.installCommand ?? this.state.plan.installCommand ?? inspection.detectedInstallCommand;
+      await this.setupDifferential(ws, planner);
+      const frontend = setupFrontend(this.state.plan, { browserReview: this.options.browserReview, reviewMode: this.options.reviewMode, skipReview: this.options.skipReview }, operator.length);
+      if (frontend) {
+        this.refuseUnrunnableFrontend(frontend);
+        this.state.frontend = frontend;
+        if (frontend.criteriaFallback) await this.emit("browser-criteria-fallback", frontend.criteriaFallback);
+        await this.emit(frontend.disabledReason ? "browser-review-disabled" : "browser-review", frontend.disabledReason
+          ? `frontend declared but browser review is off: ${frontend.disabledReason}`
+          : `frontend at ${frontend.spec!.url} (start: ${frontend.spec!.start}); criteria ${frontend.criteria.join(", ")} need browser evidence in the sandboxed browser`);
+      }
+    } finally {
+      await planner.dispose();
+    }
+    await writeFile(join(this.runDir, "plan.json"), `${JSON.stringify(this.state.plan, null, 2)}\n`);
+    await this.emit("plan", `${this.state.plan.title} (${this.state.plan.steps.length} steps; verify: ${this.state.verifyCommand ?? "none yet"})`);
+    await this.complete("planning");
+  }
+
+  /**
+   * FNXC:AutonomousRunBrowser 2026-12-22-03:44:
+   * A frontend that will be reviewed in the browser needs the verified OS sandbox, agent-browser's native executable and Chromium; without any of them the run fails closed at planning (and on resume) instead of reviewing on code reading or starting anything on the host.
+   * `--no-browser-review` remains the explicit no-browser baseline.
+   */
+  private refuseUnrunnableFrontend(frontend: FrontendState | undefined): void {
+    const refusal = frontendRefusal(frontend, () => (!this.sandbox || this.sandbox.kind === "none" ? `no verified OS sandbox${this.sandbox?.reason ? ` (${this.sandbox.reason})` : ""}` : browserToolingProblem(this.options.agentBrowser)));
+    if (refusal) throw new RunFailure(refusal, "failed", true);
+  }
+
+  /*
+  FNXC:AutonomousRunContext 2026-12-21-03:33:
+  Adapted from OpenHands' LLMSummarizingCondenser `keep_first` (MIT; openhands/sdk/context/condenser/llm_summarizing_condenser.py): the opening events (task, plan) are never summarized away.
+  Pi's compaction folds the coder's first prompt into a prose summary, so after the coder's context was compacted its next prompt re-states the assignment and the acceptance criteria verbatim; the reviewer judges against exactly those criteria.
+
+  FNXC:AutonomousRunContext 2026-12-21-03:46:
+  The baseline is the count when the current coder session started: a resumed run restores earlier compaction counts from state.json but starts a fresh, uncompacted session, which must not be told it was compacted.
+  */
+  private seenCoderCompactions = 0;
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-22-01:52:
+   * A run resumed at a verify or review step starts a fresh coder session whose first prompt is a repair or revision instruction.
+   * Without the recovery preamble that session never saw the assignment or the acceptance criteria; only a resumed code step used to carry them.
+   */
+  private coderNeedsRecovery = false;
+  private countCompaction(role: AgentRole, succeeded: boolean): void {
+    const key = succeeded ? "compactions" : "compactionFailures";
+    const counts = (this.state[key] ??= {});
+    counts[role] = (counts[role] ?? 0) + 1;
+  }
+
+  private anchored(prompt: string): string {
+    const compactions = this.state.compactions?.coder ?? 0;
+    if (compactions <= this.seenCoderCompactions || !this.state.plan) return prompt;
+    this.seenCoderCompactions = compactions;
+    return `${compactionAnchor(this.state.task, this.state.plan.acceptanceCriteria)}\n\n${prompt}`;
+  }
+
+  private async coderTurn(prompt: string): Promise<void> {
+    const coder = this.coder!;
+    if (this.coderNeedsRecovery && this.state.plan) prompt = recoveryPrompt(this.state.task, this.state.plan.acceptanceCriteria, prompt);
+    this.coderNeedsRecovery = false;
+    let result = await this.turn(coder, this.anchored(prompt));
+    let status = parseStatus(result.text);
+    // Premature termination guard: a turn that ends without the status line (or was cut off) gets bounded nudges to keep working.
+    for (let nudge = 0; status.status === "missing" && nudge < 2; nudge++) {
+      await this.emit("nudge", result.error ? `coder turn ended abnormally (${result.error}); asking it to continue` : "coder stopped without a status line; asking it to continue", "coder");
+      result = await this.turn(coder, this.anchored(statusNudgePrompt()));
+      status = parseStatus(result.text);
+    }
+    this.state.coderStatus = status;
+    this.conflictClaim = undefined;
+    if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
+    // P-05: cursor progression and completed status are one durable checkpoint.
+    // An uncertain request still retains a replayable code instruction.
+    const current = this.state.cursor;
+    if (current?.step === "code") {
+      this.state.cursor = { step: "verify", ...(current.repairs !== undefined ? { repairs: current.repairs } : {}), ...(current.attempts ? { attempts: current.attempts } : {}) };
+    }
+    await this.save();
+    await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
+    if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+  }
+
+  /** Claim from the latest coder turn, awaiting independent assessment at the next review; cleared by any later coder turn that does not repeat it. */
+  private conflictClaim?: TradeoffClaim;
+
+  /*
+  FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+  A coder CONFLICT status counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives) and only until the reviewer has refuted MAX_CONFLICT_CLAIMS claims; otherwise it is treated as DONE and the ordinary verification and review gates decide, so a claim can never be used to skip work.
+  The claim lives in memory until the next review; a crash in between loses it (the coder can claim again after resume).
+  */
+  private async recordConflictClaim(text: string, reason?: string): Promise<void> {
+    const json = extractJson(text);
+    const claim = parseTradeoffClaim(json?.conflict ?? json, this.state.plan?.acceptanceCriteria.length ?? 0);
+    if (!claim) {
+      await this.emit("conflict-claim-invalid", `coder reported a conflict (${reason ?? "unspecified"}) without a well-formed claim (needs >= 2 criteria and >= 2 alternatives); treating it as done`, "coder");
+      return;
+    }
+    if ((this.state.conflictClaims ?? 0) >= MAX_CONFLICT_CLAIMS) {
+      await this.emit("conflict-claims-exhausted", `the reviewer already refuted ${MAX_CONFLICT_CLAIMS} conflict claims; treating this one as done`, "coder");
+      return;
+    }
+    this.conflictClaim = claim;
+    await this.emit("conflict-claimed", `criteria ${claim.conflictingCriteria.join(" vs ")}: ${claim.description.slice(0, 300)}`, "coder");
+  }
+
+  /*
+  FNXC:AutonomousRunTradeoff 2026-12-21-01:26:
+  A confirmed conflict stops the run as tradeoff_required: the candidate is committed on the local run branch (never pushed) and saved as a patch, and the operator gets tradeoff.md/json with the conflicting criteria, evidence, the latest differential, the alternatives and the recommendation.
+  */
+  private async raiseTradeoff(ws: Workspace, claim: TradeoffClaim, raisedBy: "coder" | "reviewer", confirmation?: string): Promise<never> {
+    const sequence = (this.state.tradeoffs?.length ?? 0) + 1;
+    const id = interruptId(this.state.runId, sequence);
+    const criteria = this.state.plan?.acceptanceCriteria ?? [];
+    const candidatePatch = join(this.runDir, `tradeoff-${id}.patch`);
+    await writeFile(candidatePatch, await diffAgainstBase(ws));
+    const lastDifferential = this.state.differentials?.at(-1);
+    const report: TradeoffReport = {
+      ...claim, id, raisedBy, confirmation, candidatePatch,
+      criteriaText: Object.fromEntries(claim.conflictingCriteria.map((n) => [n, criteria[n - 1] ?? "(unknown)"])),
+      differential: lastDifferential && !lastDifferential.passed ? lastDifferential.text : undefined,
+    };
+    // Pinned by a local ref so it survives the final commit replacing it on the branch.
+    report.candidateCommit = await commitWorkTreeSnapshot(ws, `Candidate pending operator decision ${id} (not approved; not pushed)\n\nAutonomous Fusion run ${this.state.runId}.\n`, `refs/fusion/candidates/${id}`);
+    this.state.tradeoffs = [...(this.state.tradeoffs ?? []), report];
+    this.state.interrupt = { id, kind: "tradeoff", payload: report, responseSchema: decisionSchema(report), createdAt: new Date().toISOString() };
+    const delivery = this.options.pr ? ` --pr${this.options.draftPr ? " --draft" : ""}` : this.options.push ? " --push" : "";
+    const permittedHint = this.state.differential?.spec && report.alternatives.find((a) => a.id === report.recommendation.alternative)?.violates.includes(this.differentialCriterion())
+      ? { permitted: [{ id: "accepted-change", reason: "why this behavior change is accepted", when: "<python expression over the inputs, base and cand>" }] }
+      : {};
+    const resumeHint = `fn run --resume ${this.runDir}${delivery} --decision '${JSON.stringify({ interruptId: id, choice: report.recommendation.alternative, note: "optional guidance", ...permittedHint })}'`;
+    await writeFile(join(this.runDir, "tradeoff.json"), `${JSON.stringify(this.state.interrupt, null, 2)}\n`);
+    await writeFile(join(this.runDir, "tradeoff.md"), renderTradeoff(report, resumeHint));
+    await this.emit("tradeoff-required", `${id}: criteria ${claim.conflictingCriteria.join(" vs ")} (raised by ${raisedBy}${confirmation ? ", confirmed by the reviewer" : ""}); recommended ${report.recommendation.alternative}`);
+    throw new RunFailure(`requirement conflict ${id} needs an operator decision; see ${join(this.runDir, "tradeoff.md")}`, "tradeoff_required");
+  }
+
+  private installedManifestKey?: string;
+
+  private async maybeInstall(ws: Workspace): Promise<void> {
+    if (!this.state.installCommand) return;
+    // Hashed in-process: `git hash-object` in the workspace would apply its (model-writable) clean filters in the controller.
+    const hash = createHash("sha256");
+    for (const f of ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml"]) {
+      const path = join(ws.dir, f);
+      // FNXC:AutonomousRunSandbox 2026-12-21-22:04: Never follow a worker-created link or block on a FIFO in the controller.
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && (!entry.isFile() || entry.size > 16 * 1024 * 1024)) throw new RunFailure("unsafe installation manifest " + f);
+      hash.update(`${f}\0${entry ? createHash("sha256").update(await readFile(path)).digest("hex") : "-"}\0`);
+    }
+    const key = hash.digest("hex");
+    if (key === this.installedManifestKey) return;
+    await this.emit("install", this.state.installCommand);
+    const result = await this.runIsolatedShell(this.state.installCommand, ws.dir, { timeoutMs: 15 * 60_000 });
+    if (result.exitCode !== 0 || result.timedOut) {
+      await this.emit("install-failed", tailText(result.output, 2000));
+      throw new RunFailure("worker installation failed", "failed", true);
+    }
+    this.installedManifestKey = key;
+  }
+
+  /**
+   * FNXC:AutonomousRunProbes 2026-12-21-11:14:
+   * A planner-proposed or detected verify command that only sets an exit status (`true`, `exit 0`, `echo ok`) would pass any candidate; it is dropped and the run proceeds as if none existed (the reviewer judges tests itself, and is told so).
+   * An operator's --verify is trusted as given.
+   */
+  private async rejectTrivialVerifyCommand(): Promise<void> {
+    const command = this.state.verifyCommand;
+    if (!command || this.options.verifyCommand !== undefined || !isTrivialCommand(command)) return;
+    this.state.verifyCommand = undefined;
+    await this.emit("verify-rejected", `\`${command}\` only sets an exit status and cannot verify anything; continuing without automated verification`);
+  }
+
+  /** Run the verify command in `cwd` with the untrusted child environment; a run that collected no tests is a failure. */
+  private async runVerifyCommand(cwd: string, iteration: number): Promise<{ record: VerificationRecord; result: CommandResult }> {
+    const command = this.state.verifyCommand!;
+    // Fresh bytecode cache per run: a .pyc the coder wrote in the same second as a same-size edit would otherwise mask the edit (observed in the offline e2e).
+    const result: CommandResult = await this.runIsolatedShell(command, cwd, {
+      timeoutMs: this.clampToDeadline(this.options.verifyTimeoutMs ?? 10 * 60_000), maxOutputChars: 12_000,
+    });
+    // FNXC:AutonomousRunProbes 2026-12-21-11:14: a run that collected no tests demonstrates nothing, so it is a failed verification the coder must fix (tests are required by the standard criteria).
+    const evidence = classifyVerification(command, result.output, result.exitCode, result.timedOut, operatorVerifierAuthorized(this.state.verifySource, this.options.verifyCommand !== undefined));
+    const noTests = result.exitCode === 0 && !result.timedOut && ranNoTests(result.output);
+    const record: VerificationRecord = {
+      iteration, command, exitCode: result.exitCode, timedOut: result.timedOut,
+      passed: evidence.passed, durationMs: result.durationMs,
+      outputTail: `${tailText(result.output, 6000)}${evidence.reason ? "\n[fn run] " + evidence.reason : ""}`,
+      evidenceKind: evidence.kind, testCountProven: evidence.testCountProven,
+      ...(evidence.reason ? { evidenceNote: evidence.reason } : {}),
+      ...(noTests ? { noTests: true } : {}),
+    };
+    return { record, result };
+  }
+
+  private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
+    if (!this.state.verifyCommand) {
+      // The coder may have created tests; try detection again before giving up on automated verification.
+      const inspection = await inspectRepository(ws.dir);
+      this.state.verifyCommand = inspection.detectedVerifyCommand ?? detectCommands(inspection.files, inspection.manifests).verify;
+      this.state.installCommand ??= inspection.detectedInstallCommand;
+      await this.rejectTrivialVerifyCommand();
+      if (!this.state.verifyCommand) return undefined;
+      this.state.verifySource ??= "detected";
+      await this.emit("verify-detected", this.state.verifyCommand);
+    }
+    await this.maybeInstall(ws);
+    const { record, result } = await this.runVerifyCommand(ws.dir, iteration);
+    this.state.verifications.push(record);
+    await writeFile(join(this.runDir, `verify-${this.state.verifications.length}.log`), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
+    await this.emit(record.passed ? "verify-passed" : "verify-failed", `${record.command} -> ${record.timedOut ? "timeout" : `exit ${record.exitCode}`} (${Math.round(record.durationMs / 1000)}s)`);
+    await this.save();
+    return record;
+  }
+
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-07:45:
+   * One file-scope repair step of verifyWithRepairs: true when the work tree violates the operator scope and a repair turn was run (the caller re-verifies), false when it is within scope.
+   * The violation spends the shared repair budget and feeds the shared stagnation rules; `verifyCommand` names the verification that just passed, so the coder is told the files came from running it.
+   */
+  private async scopeRepair(ws: Workspace, iteration: number, maxRepairs: number, attempts: RepairAttempt[], verifyCommand?: string): Promise<boolean> {
+    const scope = this.options.sourceScope;
+    if (!scope) return false;
+    const violations = await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree);
+    if (!violations.length) return false;
+    const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
+    await this.emit("scope-violation", `file scope refused the change ${verifyCommand ? `after verification (${verifyCommand})` : "after the coder turn"}: ${listed}`, "coder");
+    attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
+    const stall = detectRepairStagnation(attempts);
+    if (stall) await this.stall(stall);
+    if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
+    const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand);
+    this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
+    await this.enter("coding");
+    await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
+    await this.coderTurn(repairInstruction);
+    await this.enter("verifying");
+    return true;
+  }
+
+  /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
+  private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
+    await this.enter("verifying");
+    const maxRepairs = this.options.maxRepairIterations ?? 3;
+    const outcomes: Array<"tests" | "differential" | "pass"> = [];
+    // FNXC:AutonomousRunStagnation 2026-12-21-09:33: patch hash and failure signature after each verification of this loop; a stall stops the loop before the next repair turn is spent.
+    const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
+    // Repair turns already used by this verification step before an interruption still count toward the limit.
+    for (let iteration = this.state.cursor?.repairs ?? 0; ; iteration++) {
+      /*
+      FNXC:AutonomousRunScope 2026-12-23-07:45:
+      Operator directive after M1 live run 51277139284: check file scope right after every coder turn (first turn, repairs and post-review revisions all enter here), before verification and before the reviewer.
+      A violation goes back to the coder with each offending path, its kind and the permitted paths, as a repair that spends the same repair budget; the attempts list feeds the existing stagnation rules, so a repeated or oscillating violation stalls instead of looping.
+      Approval, commit and the delivery clone still refuse through checkSourceTree; the coder has only the shell worker tool, so this post-turn check also covers files created indirectly by commands.
+      */
+      if (await this.scopeRepair(ws, iteration, maxRepairs, attempts)) continue;
+      const record = await this.verifyOnce(ws, iteration);
+      const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
+      outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
+      if ((!record || record.passed) && (!differential || differential.passed)) {
+        // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1 review (R1-a): verification runs in the writable workspace, so a file the verify command creates (e.g. a default ./data.json) is re-checked here, before review, instead of failing at approval.
+        if (record && await this.scopeRepair(ws, iteration, maxRepairs, attempts, record.command)) continue;
+        return record;
+      }
+      const failingTests = Boolean(record && !record.passed);
+      const measurement = failingTests ? measureFailure(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
+      attempts.push({
+        diffSha256: await diffFingerprint(ws),
+        outcome: failingTests ? "tests" : "differential",
+        signature: failingTests ? failureSignature(record!.outputTail, record!.exitCode, record!.timedOut) : differential ? failureSignature(differential.coderText, 1, false) : undefined,
+        // Differential reports embed generated inputs, whose numbers are not a measured objective.
+        ...(measurement === "invalid" ? { invalidMeasurement: true } : measurement ? { measurement } : {}),
+      });
+      // Tests pass but behavior differs and the coder claims that is unavoidable: let the independent reviewer assess the claim instead of demanding repairs.
+      if ((!record || record.passed) && this.conflictClaim && this.conflictClaim.conflictingCriteria.includes(this.differentialCriterion())) {
+        await this.emit("differential-conflict", "the behavioral differential still differs and the coder claims a requirement conflict; sending the claim to independent review", "coder");
+        return record;
+      }
+      // Require a fresh second verification on the unchanged binary patch
+      // before refusing another model repair; never re-use an old test result.
+      const redundant = failingTests
+        ? detectUnchangedFailingRepair(attempts, this.state.verifications, Boolean(this.conflictClaim))
+        : undefined;
+      const stall = redundant ?? ((!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined);
+      if (stall) await this.stall(stall);
+      if (iteration >= maxRepairs) {
+        throw new RunFailure(record && !record.passed
+          ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
+          : `behavioral differential still failing after ${maxRepairs} repair attempts`);
+      }
+      const repairInstruction = record && !record.passed
+        ? repairPrompt(record.command, record.outputTail, record.exitCode, record.timedOut)
+        : differentialRepairPrompt(differential!.coderText);
+      this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
+      await this.enter("coding");
+      if (persistentRegression(outcomes)) await this.escalate("persistent-regression", `${outcomes.at(-1) === "tests" ? `verification (${record?.command})` : "behavioral differential"} failed twice in a row`);
+      await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs}${differential && !differential.passed ? " (behavioral differential)" : ""}`, "coder");
+      await this.coderTurn(repairInstruction);
+      await this.enter("verifying");
+    }
+  }
+
+  /*
+  FNXC:AutonomousRunDifferential 2026-12-21-01:08:
+  The spec is validated and self-checked (base against base) before any code is written: a spec that cannot run, or that sees differences between identical revisions (nondeterminism, wrong import path), would otherwise blame the coder.
+  A planner spec gets one correction turn; if it still fails, differential checking is disabled visibly (event, report, reviewer context), never silently. An operator spec that fails is a run failure.
+
+  FNXC:AutonomousRunDifferential 2026-12-22-02:31:
+  Re-enabled on the sandboxed driver (differential/runner.ts): the driver and both revision workers run in the verified OS sandbox inside this run's cgroup, with the private base and the candidate mounted read-only.
+  A spec with generated inputs needs Hypothesis, which the sandbox cannot install, so it is refused like any other unusable spec unless the caller names an interpreter that has it (the `differentialDriverPython` run option; the CLI exposes no flag for it).
+  */
+  private async setupDifferential(ws: Workspace, planner: RoleAgent): Promise<void> {
+    const operator = this.options.differentialSpec !== undefined;
+    let raw = operator ? this.options.differentialSpec : this.options.differential === false ? undefined : this.state.plan?.differential;
+    /*
+    FNXC:AutonomousRunDifferential 2026-12-22-03:41:
+    --no-differential is an operator opt-out of the behavior-preservation gate, and it stays an opt-out: the run is not refused.
+    When the planner had declared a differential, discarding it silently hid from the reviewer and the report that behavior preservation was never checked (the offline-eval regression-without-differential false approval delivered with no trace of the skipped gate).
+    The declined spec is recorded as disabled, so the event, the reviewer context and report.md all say so.
+    */
+    if (!operator && this.options.differential === false && this.state.plan?.differential != null) {
+      const reason = "the operator disabled differential checking (--no-differential); behavior preservation of existing code is unverified";
+      this.state.differential = { source: "planner", disabledReason: reason };
+      await this.emit("differential-disabled", reason);
+      return;
+    }
+    if (raw === undefined || raw === null) return;
+    const source = operator ? "operator" : "planner";
+    await this.prepareBaseSnapshot(ws);
+    // Dependencies first: the self-check imports the project in the run venv.
+    await this.maybeInstall(ws);
+    const disable = async (reason: string) => {
+      if (operator) throw new RunFailure(`operator differential spec unusable: ${reason}`);
+      this.state.differential = { source, disabledReason: reason };
+      await this.emit("differential-disabled", reason);
+    };
+    if (!this.state.baseSnapshot) return disable("no base checkout is available (empty remote)");
+    // Controller-private base: a separate detached checkout whose path is never shown to the coder, verified unmodified before every comparison.
+    try {
+      this.differentialBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(this.runDir, "differential", "base"));
+    } catch (error) {
+      return disable(`could not create the private base checkout: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (let attempt = 0; ; attempt++) {
+      let problem: string;
+      try {
+        const spec = normalizeDifferentialSpec(raw);
+        await ensureDriverPython(spec, "", this.projectPython(), this.options.differentialDriverPython);
+        const selfCheck = await this.runDifferentialOnce(spec, this.differentialBase, "self-check.json");
+        const vacuous = selfCheck.passed ? selfCheck.vacuity : undefined;
+        if (selfCheck.passed && !vacuous) {
+          this.state.differential = { source, spec, selfCheck };
+          this.state.plan!.acceptanceCriteria.push(DIFFERENTIAL_CRITERION);
+          await this.emit("differential", `${source} spec ready: base-vs-base self-check compared ${selfCheck.checked} inputs in ${selfCheck.seconds}s`);
+          return;
+        }
+        problem = vacuous
+          ? `the spec cannot detect behavioral changes: ${vacuous}\n${selfCheck.text}`
+          : `the spec reports differences between two identical copies of the original code (nondeterministic call, or wrong setup/path):\n${selfCheck.text}`;
+      } catch (error) {
+        problem = error instanceof Error ? error.message : String(error);
+      }
+      if (operator || attempt >= 1) return disable(problem.slice(0, 2000));
+      await this.emit("differential-fix", "asking the planner to correct its differential spec");
+      const fix = await this.turn(planner, `The "differential" spec in your plan cannot be used:\n${problem.slice(0, 3000)}\nReply with ONE fenced json block containing only the corrected differential spec object (or null if differential checking does not apply).`);
+      const json = extractJson(fix.text);
+      raw = json && "differential" in json ? json.differential : json;
+      if (raw === undefined || raw === null) return disable("planner withdrew the differential spec");
+    }
+  }
+
+  private projectPython(): string {
+    return this.state.pythonEnv ? join(this.state.pythonEnv, "bin", "python") : "/usr/bin/python3";
+  }
+
+  private differentialBase = "";
+
+  /** Fails the run if the private base checkout no longer matches the base commit (it is the reference for every comparison). */
+  private async assertDifferentialBaseIntact(ws: Workspace): Promise<void> {
+    const base = this.differentialBase || join(this.runDir, "differential", "base");
+    const intact = await treeMatchesBase(objectsDirOf(ws), base, ws.baseCommit).catch(() => false);
+    if (!intact) throw new RunFailure("the differential base checkout was modified (it no longer holds exactly the base commit's files); comparisons would be meaningless");
+    this.differentialBase = base;
+  }
+
+  private async runDifferentialOnce(spec: DifferentialSpec, candidateDir: string, reportName: string): Promise<DifferentialSummary> {
+    const workDir = join(this.runDir, "differential");
+    const projectPython = this.projectPython();
+    const base = this.differentialBase;
+    const report = await runDifferential({ spec, workDir, baseDir: base, candidateDir, projectPython, driverPython: this.options.differentialDriverPython, reportName, timeoutMs: this.clampToDeadline(15 * 60_000) });
+    const text = formatDifferentialReport(report, spec, (args) => reproCommand({ workDir, baseDir: base, candidateDir, projectPython }, args));
+    const coderText = formatDifferentialReport(report, spec, (args) => `${candidateSnippet(spec, args)}   (run in your checkout; JSON null/true/false map to None/True/False)`);
+    // A candidate that cannot be imported (crash or hang at import) is the coder's to fix; any other driver or fuzzing error is infrastructure, not a regression.
+    const candidateFault = /^candidate (setup failed|worker did not start)/.test(report.error ?? "");
+    const error = report.error ?? (report.fuzz?.error ? `fuzzing error: ${report.fuzz.error}` : undefined);
+    return { passed: report.passed, checked: report.checked ?? 0, seconds: report.seconds ?? 0, error, infrastructureError: Boolean(error) && !candidateFault, vacuity: vacuityProblem(report), text, coderText, reportPath: join(workDir, reportName) };
+  }
+
+  /** Base checkout vs the coder's workspace; undefined when no differential spec is active. */
+  private async differentialCheck(ws: Workspace): Promise<DifferentialSummary | undefined> {
+    const spec = this.state.differential?.spec;
+    if (!spec) return undefined;
+    this.state.differentials ??= [];
+    await this.assertDifferentialBaseIntact(ws);
+    const summary = await this.runDifferentialOnce(spec, ws.dir, `report-${this.state.differentials.length + 1}.json`);
+    this.state.differentials.push(summary);
+    await this.emit(summary.passed ? "differential-passed" : "differential-failed", `${summary.checked} inputs in ${summary.seconds}s${summary.error ? ` — ${summary.error.slice(0, 200)}` : ""}`);
+    await this.save();
+    if (summary.infrastructureError) throw new RunFailure(`behavioral differential could not run (infrastructure error, not a regression): ${summary.error?.slice(0, 500)}`, "failed", true);
+    return summary;
+  }
+
+  /** 1-based id of the behavior-preservation criterion, or 0 when no differential is active. */
+  private differentialCriterion(): number {
+    return (this.state.plan?.acceptanceCriteria.findIndex((c) => c.startsWith(DIFFERENTIAL_CRITERION)) ?? -1) + 1;
+  }
+
+  /** Files left out of the current review round's diff; an approval must attest inspecting each (see review-diff.ts). */
+  private reviewMustInspect: string[] = [];
+  /** Criteria an earlier round of this session judged unmet on the identical diff; an approval of them needs a justified reversal (see ReversalGuard). */
+  private reviewReversal: ReversalGuard | undefined;
+  /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
+  private reviewedFingerprint: string | undefined;
+
+  private async implementVerifyReview(ws: Workspace): Promise<void> {
+    if (this.done("reviewing")) return;
+    await this.prepareBaseSnapshot(ws);
+    this.coder = await this.agent("coder", CODER_SYSTEM_PROMPT, ws.dir, undefined, () => this.state.baseSnapshot ? [this.state.baseSnapshot] : []);
+    this.seenCoderCompactions = this.state.compactions?.coder ?? 0;
+    const interrupted = this.state.cursor;
+    this.coderNeedsRecovery = !!interrupted && interrupted.step !== "code";
+    if (interrupted) {
+      await this.emit("recovery", `continuing the interrupted ${interrupted.step} step${interrupted.step === "code" ? ` (the ${interrupted.kind ?? "coder"} instruction is replayed in a fresh coder session)` : interrupted.step === "review" ? " (verification runs again, then a fresh independent review)" : " (verification runs again)"}`, "coder");
+    } else {
+      const pending = this.state.pendingDecision;
+      const report = pending && this.state.tradeoffs?.find((t) => t.id === pending.interruptId);
+      const decision = pending && this.state.decisions?.find((d) => d.interruptId === pending.interruptId);
+      if (pending && report && decision) {
+        await this.emit("decision-applied", `${report.id}: implementing alternative ${decision.choice}${pending.implementedAlready ? " (already implemented by the preserved candidate)" : ""}`, "coder");
+        // A pause implies only the conflicting criteria were unmet, so the last review's issues restate the conflict the operator just ruled on; they are not forwarded.
+        this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
+        this.state.pendingDecision = undefined;
+      } else {
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined, this.options.sourceScope?.changes) +
+          (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
+      }
+      await this.save();
+    }
+
+    const maxRounds = this.options.skipReview ? 0 : this.options.maxReviewRounds ?? 2;
+    // Round limits, grace and stall detection count only reviews since the last operator decision, from the recorded reviews (so they span interruptions).
+    this.state.reviewBase ??= 0;
+    const sessionReviews = () => this.state.reviews.slice(this.state.reviewBase ?? 0);
+    let replay = interrupted?.step === "code";
+    for (;;) {
+      const cursor = this.state.cursor!;
+      if (cursor.step === "code") {
+        await this.enter("coding");
+        const instruction = cursor.prompt ?? "";
+        await this.coderTurn(replay ? recoveryPrompt(this.state.task, this.state.plan!.acceptanceCriteria, instruction) : instruction);
+        // Completion checkpoint and cursor advancement happen together in coderTurn.
+      }
+      replay = false;
+      // A resumed review step verifies again first: the workspace may have changed while the run was down.
+      if (this.state.cursor!.step === "review") this.state.cursor = { step: "verify" };
+      const verification = await this.verifyWithRepairs(ws);
+      this.state.cursor = { step: "review" };
+      if (!this.done("coding")) await this.complete("coding");
+      else await this.save();
+
+      const files = await changedFiles(ws);
+      this.state.filesChanged = files;
+      if (files.length === 0) throw new RunFailure("the coder finished without changing any files");
+      if (maxRounds === 0) {
+        if (this.conflictClaim) throw new RunFailure("the coder claimed a requirement conflict but review is disabled, so it cannot be independently confirmed");
+        await this.recordApproval(ws, 0);
+        break;
+      }
+      await this.enter("reviewing");
+      const claim = this.conflictClaim;
+      this.conflictClaim = undefined;
+      // Escalate once per claim, when it reaches the reviewer (repeating CONFLICT in repair turns does not escalate again).
+      if (claim) await this.escalate("conflict-claim", `coder claims criteria ${claim.conflictingCriteria.join(" vs ")} conflict`, 2);
+      let verdict = await this.review(ws, verification, claim);
+      // The controller's differential is authoritative: an approval while it still fails is a revision request.
+      const differentialFailing = Boolean(this.state.differential?.spec) && this.state.differentials?.at(-1)?.passed === false;
+      if ((verdict.verdict === "approve" || verdict.escalation) && differentialFailing) {
+        // A failing differential is a controller-observed ground, so it overrides an unsubstantiated-rejection escalation; a judgment escalation still goes to the operator.
+        verdict = { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), issues: [...verdict.issues, "The controller's behavioral differential still fails; every difference must be removed or the conflict independently confirmed."] };
+      }
+      const roundNumber = this.state.reviews.length + 1;
+      this.state.reviews.push({
+        round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria, diffSha256: await diffFingerprint(ws),
+        ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}),
+        ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
+        ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
+        ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
+      });
+      if (this.state.requirements) {
+        this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
+      }
+      // Escalations judged by this round get its final disposition: "tradeoff_required" when it pauses, else the recorded verdict.
+      const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
+      const settle = (disposition: string) => noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
+      await this.emit("review", `round ${roundNumber}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
+      // The round is saved together with what follows from it (approval, pause, or the next coder instruction), so an interruption never leaves a recorded round without its consequence.
+      // Criteria judged unmet (or not assessed) this round; a trade-off may only stop the run when nothing outside the conflict is left to fix.
+      const unmet = (this.state.plan?.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => verdict.criteria?.find((c) => c.id === id)?.met !== true);
+      const onlyConflictUnmet = (conflict: TradeoffClaim) => unmet.every((id) => conflict.conflictingCriteria.includes(id));
+      const confirmed = claim && verdict.conflictGenuine === true;
+      // An approval that also confirms the conflict contradicts itself (the candidate implements a violating alternative): the operator decides.
+      if (verdict.verdict === "approve" && !confirmed) {
+        settle("approve");
+        await this.recordApproval(ws, roundNumber);
+        break;
+      }
+      // A confirmed trade-off that explains every unmet criterion takes precedence: the operator decides the conflict either way.
+      const escalation = this.state.reviews.at(-1)!.escalation;
+      if (escalation && !(confirmed && onlyConflictUnmet(claim))) {
+        settle("review_escalated");
+        this.state.outcome = "review_escalated";
+        await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; changes are committed locally but not pushed`, "reviewer");
+        break;
+      }
+      /*
+      FNXC:AutonomousRunStagnation 2026-12-21-09:56:
+      A round that judged a conflict claim is never a stall: a refutation is new information the coder has not seen yet, even when it left the patch unchanged while claiming.
+      Trend stalls (repeated findings, no progress) wait until the existing redesign round has been tried and are skipped while the review is converging by the grace rule, so the diagnostic never contradicts a "converging" decision.
+
+      FNXC:AutonomousRunStagnation 2026-12-21-10:03:
+      Stagnation never preempts an existing intervention: while the one redesign round is still due (a flat review trend), nothing is declared stalled; the redesign is tried first.
+      */
+      const redesignDue = reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
+      const trendChecks = (this.state.redesignRounds ?? 0) > 0 && !grantGraceRound(sessionReviews(), maxRounds);
+      const reviewStall = !claim && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
+      if (reviewStall) {
+        settle("stalled");
+        this.state.stagnation = reviewStall;
+        this.state.outcome = "stalled";
+        await this.emit("stalled", `${reviewStall.kind}: ${reviewStall.message}; changes are committed locally but not pushed`, "reviewer");
+        break;
+      }
+      let otherDefects = false;
+      if (confirmed) {
+        if (onlyConflictUnmet(claim)) {
+          settle("tradeoff_required");
+          this.state.cursor = undefined;
+          await this.raiseTradeoff(ws, claim, "coder", verdict.conflictAssessment ?? verdict.summary);
+        }
+        otherDefects = true;
+        await this.emit("conflict-confirmed-pending-fixes", `the reviewer confirmed the conflict, but criteria ${unmet.filter((id) => !claim.conflictingCriteria.includes(id)).join(", ")} must be fixed first`, "reviewer");
+      } else if (verdict.verdict === "tradeoff" && verdict.tradeoff) {
+        if (onlyConflictUnmet(verdict.tradeoff)) {
+          settle("tradeoff_required");
+          this.state.cursor = undefined;
+          await this.raiseTradeoff(ws, verdict.tradeoff, "reviewer");
+        }
+        otherDefects = true;
+        // Not paused: the round is a revision request, so its findings feed prior-review checks, stall and grace detection.
+        this.state.reviews.at(-1)!.verdict = "revise";
+        await this.emit("tradeoff-pending-fixes", `the reviewer reported a trade-off, but criteria ${unmet.filter((id) => !verdict.tradeoff!.conflictingCriteria.includes(id)).join(", ")} must be fixed first`, "reviewer");
+      } else if (claim) {
+        this.state.conflictClaims = (this.state.conflictClaims ?? 0) + 1;
+        await this.emit("conflict-refuted", (verdict.conflictAssessment ?? "the reviewer did not confirm the conflict").slice(0, 400), "reviewer");
+      }
+      settle(this.state.reviews.at(-1)!.verdict);
+      const refuted = Boolean(claim) && !confirmed;
+      const lead = refuted
+        ? `${conflictRefutedPrompt(verdict.conflictAssessment ?? verdict.summary)}\n\n`
+        : otherDefects ? "The requirement conflict was confirmed, but other acceptance criteria are still unmet. Fix those first (keep the alternative you implemented); if the conflict remains afterwards, report it again with the CONFLICT status.\n\n" : "";
+      const reviews = sessionReviews();
+      const round = reviews.length;
+      const trend = reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
+      const stalled = reviewStalled(reviews);
+      const redesign = stalled && (this.state.redesignRounds ?? 0) === 0;
+      const converging = grantGraceRound(reviews, maxRounds);
+      const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
+      if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
+        this.state.outcome = "unapproved";
+        if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
+        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
+        break;
+      }
+      if (redesign) {
+        this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
+        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+        this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}` };
+      } else {
+        this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}` };
+      }
+      if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
+      await this.save();
+      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
+    }
+    this.state.cursor = undefined;
+    await this.complete("reviewing");
+  }
+
+  /** A repair-loop stall ends the run (terminal, nothing committed or pushed). */
+  private async stall(diagnostic: StagnationDiagnostic): Promise<never> {
+    this.state.stagnation = diagnostic;
+    await this.emit("stalled", `${diagnostic.kind}: ${diagnostic.message}`, "coder");
+    throw new RunFailure(`${diagnostic.kind}: ${diagnostic.message}`, "stalled", false);
+  }
+
+  /** What a recorded review round left behind, for detectReviewStagnation: substantiated grounds and open problems (unmet criteria plus grounds, or free-text issues for a legacy verdict). */
+  private reviewSnapshot(r: ReviewRecord): ReviewRoundSnapshot {
+    const criteria = this.state.plan?.acceptanceCriteria ?? [];
+    const unmet = criteria.filter((_, i) => r.criteria?.find((c) => c.id === i + 1)?.met !== true).length;
+    const grounds = (r.findings ?? []).filter((f) => f.severity !== "minor" && f.validation?.status !== "not_reproduced");
+    return { round: r.round, verdict: r.verdict, diffSha256: r.diffSha256, groundKeys: grounds.map(findingKey).filter((k): k is string => k !== undefined), openProblems: unmet + (r.findings ? grounds.length : r.issues.length) };
+  }
+
+  /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
+  private async recordApproval(ws: Workspace, round: number): Promise<void> {
+    const { tree, fingerprint } = await stagedCandidate(ws);
+    await checkSourceTree(ws, this.options.sourceScope!, tree);
+    // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review of the audit fixes: approval fingerprinted the tree after the review, so a change made while the reviewer worked (by a process a command left running) was approved unseen. An approval must match the tree the reviewer was shown.
+    if (round > 0 && this.reviewedFingerprint !== undefined && fingerprint !== this.reviewedFingerprint) {
+      throw new RunFailure(`refusing to approve: the workspace changed while review round ${round} was in progress; start a new run`);
+    }
+    this.state.behaviorEvidence = await this.requireBehavior(ws, tree);
+    if (this.state.requirements) this.state.requirements = withOperatorProof(this.state.requirements, tree);
+    this.state.approval = { tree, diffSha256: fingerprint, round, at: new Date().toISOString() };
+  }
+
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+   * Commit and delivery act only on the exact change that passed verification and review: after an interruption the workspace could have been edited by hand, so a mismatch is a terminal failure, not something to re-approve silently.
+   */
+  private async assertApproved(ws: Workspace, action: string): Promise<void> {
+    const approval = this.state.approval;
+    if (!approval) return;
+    if (await diffFingerprint(ws) !== approval.diffSha256) {
+      throw new RunFailure(`refusing to ${action}: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
+    }
+  }
+
+  private async review(ws: Workspace, verification: VerificationRecord | undefined, claim?: TradeoffClaim): Promise<ReviewVerdict> {
+    // FNXC:AutonomousRunReview 2026-12-21-19:37: independent review of #33 (D4): fingerprint, diff and manifest come from one staging of the tree, so the reviewer is shown exactly the fingerprinted tree.
+    const view = await reviewView(ws);
+    this.reviewedFingerprint = view.fingerprint;
+    const partition = partitionReviewDiff(view.diff, view.manifest);
+    const diffForReview = partition.text;
+    // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
+    this.reviewMustInspect = partition.omitted;
+    // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
+    const currentDiff = await diffFingerprint(ws);
+    const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
+    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
+    const testsText = verification
+      ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
+      : "No automated verification command exists for this repository; judge test adequacy yourself.";
+    const lastDifferential = this.state.differentials?.at(-1);
+    const differentialText = this.state.differential?.disabledReason
+      ? `\n\nBehavioral differential checking was DISABLED: ${this.state.differential.disabledReason}`
+      : lastDifferential ? `\n\n${lastDifferential.text}\nFull differential spec (judge whether its generators exercise the changed code and whether every permitted rule is narrow and required by the assignment):\n${formatDifferentialSpec(this.state.differential!.spec!)}` : "";
+    const verificationText = `${testsText}${differentialText}`;
+    const probe = (this.options.reviewMode ?? "probe") === "probe";
+    // Probe layout: <root>/work is a disposable copy of the workspace; <root>/base an unmodified checkout of the base commit for differential checks.
+    const probeRoot = probe ? await mkdtemp(join(tmpdir(), "fusion-review-")) : undefined;
+    const probeDir = probeRoot ? join(probeRoot, "work") : undefined;
+    let probeBase: string | undefined;
+    if (probeRoot && probeDir) {
+      await cp(ws.dir, probeDir, { recursive: true, verbatimSymlinks: true });
+      // The reviewer inspects omitted and binary files in this copy, so it must hold the fingerprinted tree too; a change while it was copied fails closed.
+      if (await workTreeFingerprint(ws, probeDir) !== view.fingerprint) {
+        await rm(probeRoot, { recursive: true, force: true });
+        throw new RunFailure("refusing to review: the workspace changed while the review copy was being made; start a new run");
+      }
+      if (this.state.baseSnapshot) probeBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
+    }
+    const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
+    // Frontend changes: start the app in the probe copy inside the sandboxed browser session, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
+    const frontend = this.state.frontend;
+    const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);
+    let browser: Awaited<ReturnType<typeof runBrowserReview>> | undefined;
+    let reviewer: Awaited<ReturnType<typeof this.agent>> | undefined;
+    let outcome: ReviewVerdict | undefined;
+    // FNXC:AutonomousRunBrowserReview 2026-12-21-02:39: browser set-up and reviewer start-up sit inside the try so a failure (budget, provider) still stops the app server and browsers and removes the probe copy.
+    try {
+      browser = probeRoot && probeDir && browserActive
+        ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), ...(this.runtime ? { runtime: this.runtime } : {}), emit: (type, message) => this.emit(type, message, "reviewer") })
+        : undefined;
+      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])]);
+      const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+      const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
+      const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
+      const legend = this.state.requirements?.length
+        ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
+          this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
+        : "";
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
+      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
+      let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
+      if (!browser) {
+        /*
+        FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
+        The frontend criterion is fixed at planning time; a later round without a browser (a resume with --static-review) must not let frontend criteria pass on code reading alone.
+        */
+        if (browserActive && frontend!.criteria.length) {
+          const unverified = frontend!.criteria.filter((id) => verdict.criteria.find((c) => c.id === id)?.met);
+          if (unverified.length) {
+            await this.emit("browser-evidence-missing", `criteria ${unverified.join(", ")} need browser evidence but this review round has no browser (static review); treated as unmet`, "reviewer");
+            const issue = `Frontend criteria ${unverified.join(", ")} need browser evidence, which a static review cannot provide.`;
+            verdict = { ...verdict, verdict: verdict.verdict === "approve" ? "revise" : verdict.verdict, ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (unverified.includes(c.id) ? { ...c, met: false } : c)), issues: [...verdict.issues, issue] };
+          }
+        }
+        return outcome = verdict;
+      }
+      // Missing citations go back to the same reviewer once; the coder cannot act on them.
+      const missing = browser.missingEvidence(verdict);
+      if (missing.ids.length) {
+        browser.noteEvidenceRequest(missing.ids);
+        await this.emit("browser-evidence-requested", `criteria ${missing.ids.join(", ")} judged met without verified browser evidence; asking the reviewer to exercise them`, "reviewer");
+        const retryGuard = this.reversalAfter(verdict);
+        const retry = await this.turn(reviewer, `${evidenceRequest(missing.issues)}${reversalNote(retryGuard)}`);
+        let parsed: ReturnType<typeof parseReview> | undefined;
+        try {
+          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, retryGuard) : undefined;
+          // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
+          if (parsed?.malformed?.length) parsed = undefined;
+        } catch {
+          parsed = undefined;
+        }
+        verdict = mergeEvidenceRetry(verdict, parsed, missing.ids);
+      }
+      // The controller enforces browser evidence: frontend criteria judged met without verified commands, or contradicted by the smoke pass, become unmet.
+      const { verdict: enforced, record } = await browser.finish(verdict);
+      (this.state.browserReviews ??= []).push(record);
+      if (record.downgraded.length) await this.emit("browser-evidence-missing", `criteria ${record.downgraded.join(", ")} judged met without verified browser evidence; treated as unmet`, "reviewer");
+      // Browser downgrades are controller-observed grounds, so they override an unsubstantiated-rejection escalation.
+      return outcome = record.downgraded.length ? { ...enforced, ...clearUnsubstantiated(enforced) } : enforced;
+    } finally {
+      /*
+      FNXC:AutonomousRunBrowser 2026-12-22-03:44:
+      Always dispose the reviewer and stop both sandboxes, even if one cleanup
+      rejects. A failed browser cleanup cannot leave an approving round.
+      */
+      const cleanups = await Promise.allSettled([reviewer?.dispose(), browser?.stop()]);
+      if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
+      const cleanup = cleanups.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+        .map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason)).join("; ");
+      if (cleanup) {
+        await this.emit("browser-cleanup-failed", cleanup.slice(0, 500), "reviewer");
+        /*
+        FNXC:AutonomousRunBrowser 2026-12-22-10:12:
+        A cleanup failure replaces a completed round's verdict (fail closed), but never an error already propagating: replacing a terminal RunFailure with this recoverable one would make an unrecoverable run resumable (Claude-2 PR #45 review).
+        */
+        // eslint-disable-next-line no-unsafe-finally
+        if (outcome) throw new RunFailure(`browser review cleanup failed: ${cleanup.slice(0, 300)}`, "failed", true);
+      }
+    }
+  }
+
+  /**
+   * FNXC:AutonomousRunReviewFindings 2026-12-21-09:16:
+   * Fusion validates reproducible findings itself before treating them as grounds for rejection (see findings.ts).
+   * Reproductions run against fresh copies of the candidate workspace, not the reviewer's probe copy, which the reviewer may have modified.
+   * Refuted, incomplete or missing findings get one re-check turn in the same reviewer session; the second answer is final.
+   * Grounds are forwarded as the next revision's issues. A rejection left without grounds, or with only operator-escalated judgments, becomes an escalation; the controller never turns a rejection into an approval.
+   * Legacy verdicts without a "findings" field and trade-off verdicts pass through unchanged.
+   *
+   * FNXC:AutonomousRunReviewFindings 2026-12-21-09:41:
+   * Independent review fixes: a judgment escalation wins over other grounds (fixing them cannot settle it); a rejection without findings gets the re-check and its free-text issues reach the operator; re-check ids are labelled `R<n>r-F<m>`.
+   * Reviewer commands are untrusted: they run only in probe review mode, in a fresh workspace copy, with credential-named env vars blanked and a deadline re-read per command; exit 126/127 is "could not run", never confirmation.
+   */
+  /**
+   * FNXC:AutonomousRunReview 2026-12-21-11:00:
+   * Audit finding "malformed or contradictory reviewer responses": a verdict that is not usable (see parseReview) is never approved and never forwarded to the coder as issues it cannot act on.
+   * If the answer held JSON, the same reviewer session is asked once to restate it consistently (no new review, no other model); a second unusable answer escalates to the operator.
+   * An answer without any JSON object may be a refusal: it is escalated at once and never re-requested, so no retry is ever sent after a refusal.
+   */
+  private async repairMalformedReview(reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
+    if (!first.malformed?.length) return first;
+    const escalate = (v: ReviewVerdict, repaired: boolean): ReviewVerdict => ({
+      ...v, verdict: "revise", issues: [], findings: undefined, escalationKind: "malformed",
+      escalation: `the reviewer's answer is not a usable verdict${repaired ? " after one format repair request" : " and contains no JSON, so it was not re-requested"}: ${v.malformed!.join("; ")}`,
+    });
+    if (first.noVerdictJson) {
+      await this.emit("review-malformed", `no JSON verdict in the reviewer's answer; escalating without re-requesting it`, "reviewer");
+      return escalate(first, false);
+    }
+    await this.emit("review-malformed", `${first.malformed.join("; ")}; asking the reviewer once to restate its verdict`, "reviewer");
+    const retry = await this.turn(reviewer, malformedReviewRequest(first.malformed));
+    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
+    if (!second.malformed?.length) return second;
+    await this.emit("review-malformed", `still not a usable verdict: ${second.malformed.join("; ")}; escalating to the operator`, "reviewer");
+    return escalate(second, true);
+  }
+
+  /**
+   * FNXC:AutonomousRunReview 2026-12-23-08:11:
+   * Guard for a same-round second answer (findings re-check or browser evidence retry): the criteria the answer before it judged unmet join any same-diff guard, so a revise-to-approve flip inside a round needs explicit evidence too (Claude-2 review of 78e19ad8, run 51277139284 round 3).
+   */
+  private reversalAfter(before: ReviewVerdict): ReversalGuard | undefined {
+    if (before.verdict === "approve") return this.reviewReversal;
+    const unmet = (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => before.criteria.find((c) => c.id === id)?.met !== true);
+    if (!unmet.length) return this.reviewReversal;
+    const prior = this.reviewReversal;
+    return { ...(prior ? { round: prior.round } : {}), criteria: [...new Set([...(prior?.criteria ?? []), ...unmet])].sort((a, b) => a - b), firstAnswer: true };
+  }
+
+  private async substantiateFindings(ws: Workspace, reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
+    if (!first.findings || first.verdict === "tradeoff") return first;
+    const criteria = this.state.plan!.acceptanceCriteria ?? [];
+    const round = this.state.reviews.length + 1;
+    const unmetOf = (v: ReviewVerdict) => criteria.map((_, i) => i + 1).filter((id) => v.criteria.find((c) => c.id === id)?.met !== true);
+    const check = async (v: ReviewVerdict) => {
+      // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
+      const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
+        sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
+      return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
+    };
+    let { verdict, assessment } = await check(first);
+    const falsePositives = [...assessment.refuted];
+    let recheck = false;
+    // A rejection with nothing actionable (no grounds, escalations, refuted findings or uncovered criteria) is re-checked too, so free-text issues are not silently dropped.
+    const unexplained = (a: FindingsAssessment, v: ReviewVerdict) => v.verdict === "revise" && !a.grounds.length && !a.escalations.length && !a.refuted.length && !a.uncoveredCriteria.length;
+    // An approval needs no re-check for refuted findings: nothing would be acted on either way.
+    if ((needsRecheck(assessment) && !(verdict.verdict === "approve" && assessment.problems.length === 0)) || unexplained(assessment, verdict)) {
+      recheck = true;
+      await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding${unexplained(assessment, verdict) ? ", rejection without findings" : ""}; asking the reviewer to re-check`, "reviewer");
+      const recheckGuard = this.reversalAfter(verdict);
+      const retry = await this.turn(reviewer, `${recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : [])}${reversalNote(recheckGuard)}`);
+      // Re-check ids use their own round label so they never collide with the first answer's ids.
+      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect, recheckGuard) : undefined;
+      // An unparseable or legacy re-check answer keeps the first verdict and its validation.
+      if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
+        ({ verdict, assessment } = await check(parsed));
+        for (const f of assessment.refuted) if (!falsePositives.some((p) => p.id === f.id)) falsePositives.push(f);
+      }
+    }
+    const counts = verdict.findings!.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
+    await this.emit("findings", `${verdict.findings!.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}${falsePositives.length ? `; ${falsePositives.length} false positive(s)` : ""}`, "reviewer");
+    return this.findingsDisposition(verdict, assessment, falsePositives, recheck);
+  }
+
+  private findingsDisposition(verdict: ReviewVerdict, assessment: FindingsAssessment, falsePositives: ReviewFinding[], recheck: boolean): ReviewVerdict {
+    const criteria = this.state.plan!.acceptanceCriteria ?? [];
+    const base = { ...verdict, falsePositives, recheck };
+    // Unmet criteria that no finding explains stay grounds (fail closed), stated as the reviewer's unexplained judgment.
+    const uncovered = assessment.uncoveredCriteria.map((id) => `Acceptance criterion ${id} judged unmet without a structured finding (reviewer judgment, not independently validated): ${criteria[id - 1] ?? ""}`);
+    const issues = [...assessment.grounds.map(formatFindingIssue), ...uncovered];
+    // A judgment the operator must decide always escalates, even beside other grounds: fixing the other grounds cannot settle it.
+    if (assessment.escalations.length) {
+      return { ...base, verdict: "revise", issues: [...assessment.escalations.map(formatFindingIssue), ...issues], escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision${issues.length ? ` (${issues.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
+    }
+    if (issues.length) return { ...base, verdict: "revise", issues };
+    if (verdict.verdict === "approve") return base;
+    // A rejection with no substantiated grounds: neither approved nor sent to the coder. Free-text issues are kept in the escalation for the operator.
+    const refuted = falsePositives.map((f) => f.id).join(", ");
+    const freeText = verdict.reviewerIssues ?? [];
+    return { ...base, verdict: "revise", issues: [], escalationKind: "unsubstantiated", escalation: `the reviewer rejected the change, but no finding was substantiated${refuted ? ` (${refuted} did not reproduce)` : ""}${assessment.unsubstantiatedCriteria.length ? `; unsubstantiated criteria ${assessment.unsubstantiatedCriteria.join(", ")}` : ""}${freeText.length ? `; free-text issues (not validated): ${freeText.join(" | ")}` : ""}` };
+  }
+
+  private async requireBehavior(ws: Workspace, tree: string): Promise<BehaviorEvidence> {
+    /*
+    FNXC:AutonomousRunDifferential 2026-12-22-02:41:
+    An active differential appends the controller's own behavior-preservation criterion after the standard criteria; the differential itself verifies it, so it is not an operator criterion to map.
+    Any other trailing criterion still leaves the review unmapped (fail closed).
+
+    FNXC:AutonomousRunBrowserReview 2026-12-22-03:55:
+    An active browser review appends its controller-enforced frontend criterion last (setupFrontend runs after setupDifferential); the smoke check and logged browser evidence verify it, so it is stripped too.
+    Only these two exact controller-owned criteria, in that trailing order, are exempt; anything else still fails closed.
+    */
+    const frontend = this.state.frontend;
+    let criteria = this.state.plan!.acceptanceCriteria;
+    if (frontend?.standardCriterion !== undefined && !frontend.disabledReason && criteria.at(-1) === FRONTEND_CRITERION) criteria = criteria.slice(0, -1);
+    if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
+    const end = criteria.length - STANDARD_CRITERIA.length;
+    if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
+    const authoritative = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
+    const reviewable = criteria.slice(0, end);
+    try {
+      if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));
+      else if (reviewable.length !== authoritative.length || authoritative.some((c,i) => reviewable[i] !== c))
+        throw new Error("legacy criteria do not match operator checks");
+    } catch (error) {
+      throw new RunFailure(`unmapped or substituted requirement identity: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
+    // FNXC:AutonomousRunVerification 2026-12-22-01:13: the challenge is drawn only now, after the tree is frozen; approval, commit and delivery of the same tree replay the same recorded challenge (behavior-challenge.ts).
+    const runsRoot = dirname(this.runDir);
+    const policy = this.state.scopeDigest!;
+    try {
+      // Only a candidate result is a verdict; an inconclusive observation, invalid operator material or an unbuildable dependency environment leaves the tree's challenge pending for replay.
+      return await judgeBehavior(runsRoot, policy, tree, this.state.runId, (challenge) =>
+        observeBehavior(ws, tree, this.options.sourceScope!, policy, authoritative, () => this.clampToDeadline(15_000), challenge, this.operatorEnvironments(), this.runtime));
+    } catch (error) {
+      throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
+  }
+
+  /**
+   * FNXC:AutonomousRunVerification 2026-12-22-03:36:
+   * Delegated D-E: with an install command, the operator check observes each revision in its own controller-owned dependency environment under `<runDir>/operator-env` (operator-env.ts).
+   * The install runs with the same untrusted child environment and egress filter as the workspace install, the run directory hidden, and never the coder's run venv.
+   * Without an install command nothing is built and the check is byte-identical to before.
+   */
+  private operatorEnvironments(): OperatorEnvironments | undefined {
+    const installCommand = this.state.installCommand;
+    if (!installCommand) return undefined;
+    return operatorEnvironments({
+      root: join(this.runDir, "operator-env"), installCommand,
+      nodeRuntime: requiresBehaviorNodeRuntime(this.options.sourceScope?.checks),
+      ...(this.runtime ? { runtime: this.runtime } : {}),
+      env: untrustedChildEnv({ filter: this.egress, home: this.childHome }),
+      hide: [this.runDir], sandbox: this.sandbox,
+      timeoutMs: () => this.clampToDeadline(15 * 60_000),
+      onBuild: (revision, record) => this.emit("operator-env", `dependency environment for ${revision.slice(0, 12)} built with the install command (manifest ${record.manifestDigest.slice(0, 12)})`),
+    });
+  }
+
+  private async validateDeliveryTree(ws: Workspace, commit: string): Promise<void> {
+    const delivery = { ...ws, dir: join(this.runDir, "delivery") };
+    const tree = await checkSourceTree(delivery, this.options.sourceScope!, commit);
+    if (!this.state.approval) return;
+    const evidence = this.state.behaviorEvidence;
+    if (tree !== this.state.approval.tree || evidence?.tree !== tree || evidence.policyDigest !== this.state.scopeDigest ||
+        canonicalJson(await this.requireBehavior(delivery, tree)) !== canonicalJson(evidence)) {
+      throw new RunFailure("reconstructed tree or behavioral evidence differs from approval");
+    }
+  }
+
+  private async commit(ws: Workspace): Promise<void> {
+    // Restricted-release browser evidence is a hard authorization boundary,
+    // including on the unapproved local-commit path. Preserve candidate.patch,
+    // but do not mint a Git commit for an unapproved browser-reviewed tree.
+    if (this.state.frontend?.spec && !this.state.frontend.disabledReason && !this.state.approval) {
+      throw new RunFailure("refusing to commit: browser review did not authorize this candidate", this.state.outcome ?? "unapproved", false);
+    }
+    this.lease.assertHeld();
+    if (this.done("committing") && this.state.commit) return this.validateDeliveryTree(ws, this.state.commit);
+    await checkSourceTree(ws, this.options.sourceScope!, (await stagedCandidate(ws)).tree);
+    await this.enter("committing");
+    // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
+    const patch = await binaryDiffAgainstBase(ws);
+    const fingerprint = createHash("sha256").update(patch).digest("hex");
+    const approval = this.state.approval;
+    if (approval && fingerprint !== approval.diffSha256) {
+      throw new RunFailure(`refusing to commit: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
+    }
+    const patchFile = join(this.runDir, "changes.patch");
+    await writeFile(patchFile, patch);
+    const title = this.state.plan?.title ?? this.state.task.split("\n")[0]!.slice(0, 60);
+    const marker = `Autonomous Fusion run ${this.state.runId}.`;
+    // FNXC:AutonomousRunProvenance 2026-12-21-06:19: machine-readable trailers (Fusion-Run-ID, task and engine identifiers) form the message's last paragraph so `git interpret-trailers --parse` reads them.
+    const message = `${title}\n\n${marker}\n\nAssignment:\n${this.state.task.trimEnd()}\n${this.provenance ? `\n${commitTrailers(this.provenance)}\n` : ""}`;
+    const deliveryDir = join(this.runDir, "delivery");
+    const adopted = await this.interruptedCommit(ws, deliveryDir, marker, fingerprint);
+    if (adopted) {
+      await this.emit("commit-recovered", `adopting ${adopted.slice(0, 12)}, committed before the run was interrupted`);
+      await this.validateDeliveryTree(ws, adopted);
+      await this.verifyCleanSnapshot(ws, deliveryDir, adopted);
+      this.state.commit = adopted;
+    } else {
+      // A trade-off candidate commit in the workspace never reaches the delivered branch: the delivery commit is built on the base commit from the approved patch alone (tradeoff-<id>.patch keeps the candidate).
+      const delivery = await prepareDeliveryClone(ws, deliveryDir);
+      const commit = await commitApprovedPatch(delivery, patchFile, message);
+      if (await commitFingerprint(delivery.dir, ws.baseCommit, commit) !== fingerprint) {
+        throw new RunFailure(`refusing to commit: the delivery commit ${commit.slice(0, 12)} does not reproduce the ${approval ? "approved" : "candidate"} change`);
+      }
+      await this.validateDeliveryTree(ws, commit);
+      await this.verifyCleanSnapshot(ws, deliveryDir, commit);
+      this.state.commit = commit;
+    }
+    await mirrorDeliveredCommit(ws, deliveryDir, this.state.commit);
+    this.state.filesChanged = (await git(deliveryDir, ["diff", "--name-only", "--no-renames", ws.baseCommit, this.state.commit])).output.trim().split("\n").filter(Boolean);
+    await this.emit("commit", `${this.state.commit.slice(0, 12)} on ${ws.branch} (${this.state.filesChanged.length} files)`);
+    await this.complete("committing");
+  }
+
+  /** Whether delivery of `commit` is gated on a clean-snapshot verification: an approved change with a passing automated verification. */
+  private cleanVerificationRequired(): boolean {
+    return Boolean(this.state.approval && this.state.verifyCommand && this.state.verifications.at(-1)?.passed);
+  }
+
+  /** See CleanVerification. A failure is terminal: the approved change does not pass on its own, and nothing is delivered. */
+  private async verifyCleanSnapshot(ws: Workspace, deliveryDir: string, commit: string): Promise<void> {
+    if (!this.cleanVerificationRequired()) return;
+    const previous = this.state.cleanVerification;
+    if (previous?.commit === commit && previous.record.passed) return;
+    const excluded = await ignoredInputs(ws);
+    const dir = join(this.runDir, "clean-verify");
+    await rm(dir, { recursive: true, force: true });
+    await snapshotBase(join(deliveryDir, ".git", "objects"), commit, dir);
+    await this.emit("clean-verify", `re-running \`${this.state.verifyCommand}\` on a clean checkout of ${commit.slice(0, 12)}${excluded.other.length ? `; ignored inputs not delivered: ${excluded.other.slice(0, 10).join(", ")}${excluded.other.length > 10 || excluded.truncated ? ", ..." : ""}` : ""}`);
+    let install: CleanVerification["install"];
+    if (this.state.installCommand) {
+      const result = await this.runIsolatedShell(this.state.installCommand, dir, { timeoutMs: this.clampToDeadline(15 * 60_000) });
+      install = { command: this.state.installCommand, exitCode: result.exitCode, timedOut: result.timedOut };
+      if (result.exitCode !== 0 || result.timedOut) {
+        await this.emit("install-failed", "clean checkout " + tailText(result.output, 2000));
+        throw new RunFailure("clean worker installation failed", "failed", true);
+      }
+    }
+    const { record, result } = await this.runVerifyCommand(dir, this.state.verifications.length);
+    this.state.cleanVerification = { commit, dir, ...(install ? { install } : {}), record, excluded };
+    await writeFile(join(this.runDir, "clean-verify.log"), `$ ${record.command}\n${result.output}\nexit=${record.exitCode} timedOut=${record.timedOut}\n`);
+    await this.emit(record.passed ? "clean-verify-passed" : "clean-verify-failed", `${record.command} -> ${record.timedOut ? "timeout" : `exit ${record.exitCode}`} (${Math.round(record.durationMs / 1000)}s)`);
+    await this.save();
+    if (!record.passed) {
+      const inputs = excluded.other.length ? `; it depends on ignored files present only in the workspace, which are not delivered: ${excluded.other.slice(0, 20).join(", ")}${excluded.other.length > 20 || excluded.truncated ? ", ..." : ""}` : excluded.generated.length ? `; generated files present only in the workspace (not delivered${install ? "" : ", and no install command rebuilds them"}): ${excluded.generated.slice(0, 10).join(", ")}` : "";
+      throw new RunFailure(`refusing to commit: the approved change passes verification in the workspace but fails it on a clean checkout of the delivery commit ${commit.slice(0, 12)}${inputs}; see ${join(this.runDir, "clean-verify.log")}`, "failed", false);
+    }
+  }
+
+  /**
+   * FNXC:AutonomousRunRecovery 2026-12-21-04:07:
+   * A run interrupted between `git commit` and saving state finds its own final commit on top of the base with a clean tree; it is adopted instead of committing a second time.
+   * Trade-off candidate commits carry the same run marker but a different subject, and are never adopted.
+   *
+   * FNXC:AutonomousRunDelivery 2026-12-21-10:46:
+   * The commit lives in the controller-owned delivery clone; it is adopted only if it sits directly on the base, carries this run's marker and reproduces the change being committed.
+   */
+  private async interruptedCommit(ws: Workspace, deliveryDir: string, marker: string, fingerprint: string): Promise<string | undefined> {
+    if (!this.resumed || !existsSync(join(deliveryDir, ".git"))) return undefined;
+    const parent = await git(deliveryDir, ["rev-parse", "HEAD^"]);
+    if (parent.exitCode !== 0 || parent.output.trim() !== ws.baseCommit) return undefined;
+    const message = (await git(deliveryDir, ["log", "-1", "--format=%B"])).output;
+    if (!message.includes(marker) || message.startsWith("Candidate pending operator decision")) return undefined;
+    const head = await gitOk(deliveryDir, ["rev-parse", "HEAD"]);
+    return await commitFingerprint(deliveryDir, ws.baseCommit, head) === fingerprint ? head : undefined;
+  }
+
+  private async deliver(ws: Workspace): Promise<void> {
+    this.lease.assertHeld();
+    if (!this.options.push && !this.options.pr) return;
+    await this.enter("delivering");
+    const lastVerification = this.state.verifications[this.state.verifications.length - 1];
+    if (this.state.outcome === "unapproved" || !this.state.approval || (lastVerification && !lastVerification.passed)) {
+      await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
+      return;
+    }
+    await this.assertApproved(ws, "deliver");
+    if (this.cleanVerificationRequired() && !(this.state.cleanVerification?.commit === this.state.commit && this.state.cleanVerification?.record.passed)) {
+      throw new RunFailure(`refusing to deliver: commit ${this.state.commit?.slice(0, 12)} has no passing verification on a clean checkout; start a new run`, "failed", false);
+    }
+    // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
+    const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
+    const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
+    if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
+      throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
+    }
+    await this.validateDeliveryTree(ws, this.state.commit);
+    await this.releaseWorkers();
+    if (!this.state.pushed) {
+      this.lease.assertHeld();
+      await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
+      this.state.pushed = true;
+      await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
+      await this.save();
+    } else {
+      // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. A push recorded by an earlier process is re-read from the remote; the branch may have moved or vanished while the run was stopped, and a pull request must only ever be opened for the delivered commit.
+      const remoteHead = await remoteBranchHead(delivery);
+      if (remoteHead !== this.state.commit) {
+        throw new RunFailure(`refusing to continue delivery: origin/${ws.branch} now points at ${remoteHead || "nothing"}, not the delivered commit ${this.state.commit}; inspect the remote branch and start a new run`);
+      }
+    }
+    await revalidateSavedPr(this.state, Boolean(this.options.draftPr));
+    if (this.options.pr && !this.state.prUrl) {
+      const gh = parseGitHubRepo(ws.repo);
+      if (!gh) {
+        await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
+        return;
+      }
+      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
+      if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
+      this.lease.assertHeld();
+      const pr = existingPr ?? await createPullRequest({
+        ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
+        body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
+      }, delivery.dir);
+      // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. The run reports a pull request only when GitHub says it is exactly the delivered commit, from this repository's run branch, into the run's base, with the requested draft state; anything else fails closed and names the URL for the operator to inspect.
+      const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit: this.state.commit, draft: Boolean(this.options.draftPr) });
+      if (problems.length > 0) throw new RunFailure(`refusing to report pull request ${pr.url}: ${problems.join("; ")}`);
+      this.state.prUrl = pr.url;
+      await this.emit("pr", this.state.prUrl);
+    }
+    await this.complete("delivering");
+  }
+}

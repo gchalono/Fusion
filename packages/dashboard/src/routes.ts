@@ -102,6 +102,7 @@ import { registerAiTextAssistantRoutes } from "./routes/register-ai-text-assista
 import { registerActivityLogRoutes, registerSetupActivityRoutes } from "./routes/register-setup-activity-routes.js";
 import { registerConfigMcpPiSettingsRoutes } from "./routes/register-config-mcp-pi-settings-routes.js";
 import { runGitCommand } from "./routes/resolve-diff-base.js";
+import { remoteDirectoryProxyUrl, remoteDirectoryProxyFetchOptions } from "./remote-directory-proxy.js";
 
 const TASK_DETAIL_ACTIVITY_LOG_LIMIT = 500;
 
@@ -1845,19 +1846,9 @@ export function createApiRoutes(store: TaskStore, options?: ServerOptions): Rout
             throw badRequest("Node has no URL configured");
           }
 
-          const queryString = req.url.split('?').slice(1).join('?');
-          const targetUrl = `${node.url.replace(/\/$/, '')}/api/browse-directory${queryString ? '?' + queryString : ''}`;
-          const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (node.apiKey) {
-            headers["Authorization"] = `Bearer ${node.apiKey}`;
-          }
-
+          const targetUrl = remoteDirectoryProxyUrl(node.url, req.url);
           try {
-            const proxyRes = await fetch(targetUrl, {
-              method: "GET",
-              headers,
-              signal: AbortSignal.timeout(30000),
-            });
+            const proxyRes = await fetch(targetUrl, remoteDirectoryProxyFetchOptions(node.apiKey));
 
             if (proxyRes.status === 401 && !node.apiKey) {
               throw unauthorized("Remote node rejected directory browse request. Configure an apiKey for that node in Fusion settings.");

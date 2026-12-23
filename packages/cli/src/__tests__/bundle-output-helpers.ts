@@ -17,7 +17,7 @@ const cliPrintingPressPluginBundledPath = join(
   "fusion-plugin-cli-printing-press",
   "bundled.js",
 );
-const whatsappChatPluginBundledPath = join(cliRoot, "dist", "plugins", "fusion-plugin-whatsapp-chat", "bundled.js");
+// FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat is no longer bundled (removed from the restricted distribution, DealSpec#23), so its bundled.js is not an expected build output.
 const compoundEngineeringSkillPath = join(
   cliRoot,
   "dist",
@@ -51,7 +51,6 @@ export const requiredBuildAssetPaths = [
   roadmapPluginBundledPath,
   reportsPluginBundledPath,
   cliPrintingPressPluginBundledPath,
-  whatsappChatPluginBundledPath,
   compoundEngineeringSkillPath,
   openclawMcpSchemaServerPath,
   droidPluginMcpServerPath,

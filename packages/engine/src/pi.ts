@@ -1079,6 +1079,14 @@ export interface AgentOptions {
   onTextBlockBoundary?: () => void;
   onToolStart?: (name: string, args?: Record<string, unknown>) => void;
   onToolEnd?: (name: string, isError: boolean, result?: unknown) => void;
+  /**
+   * FNXC:AutonomousRunSessions 2026-12-21-05:07:
+   * Host Pi extension discovery (package resolution plus loading every enabled extension) costs about 0.9 s per session, and `fn run` creates a fresh session per role and review round in one short-lived process.
+   * "process-cached" discovers extensions once per process and project root, then replays the same provider registrations into each new model registry, in the same order as before (extensions first, custom providers after), so the winning provider for every id is unchanged and extension-based providers keep working.
+   * Trade-off: extension enable/disable, extension settings, or an extension that registers nothing on first load (e.g. a not-yet-ready local server) are not re-read until the next process; only a failed discovery is retried.
+   * Default "per-session" keeps every other engine lane unchanged, including long-lived processes that must see extension changes.
+   */
+  extensionProviders?: "per-session" | "process-cached";
   /** Default model provider (e.g. "anthropic"). Used with `defaultModelId` to select a specific model. */
   defaultProvider?: string;
   /** Default model ID within the provider (e.g. "claude-sonnet-4-5"). Used with `defaultProvider`. */
@@ -1558,60 +1566,29 @@ function resolveVendoredDroidCliEntry(): string | null {
   }
 }
 
-async function registerExtensionProviders(cwd: string, modelRegistry: ModelRegistry): Promise<void> {
+type ExtensionProviderRegistration = { name: string; config: Parameters<ModelRegistry["registerProvider"]>[1]; extensionPath: string };
+
+/** FNXC:AutonomousRunSessions 2026-12-21-05:07: per-process discovery results for `extensionProviders: "process-cached"`, keyed by project root; a failed discovery is not cached. */
+const cachedExtensionProviderDiscovery = new Map<string, Promise<ExtensionProviderRegistration[]>>();
+
+async function registerExtensionProviders(cwd: string, modelRegistry: ModelRegistry, options: { processCached?: boolean } = {}): Promise<void> {
   hydrateGrokApiKeyFromUserSettings((message) => extensionsLog.warn(message));
 
   try {
-    const agentDir = getPackageManagerAgentDir();
-    const settingsView = createReadOnlyPiSettingsView(cwd, agentDir);
-
-    // Route A enable (experimental, DEFAULT ON): translate
-    // experimentalFeatures.claudeCliAcp into the FUSION_CLAUDE_ACP dispatch the
-    // pi-claude-cli provider reads. Still fail-closed — with no bridge path
-    // published (acp-runtime plugin absent), the provider falls back to `-p`.
-    applyClaudeAcpEnable(settingsView.getGlobalSettings() as Record<string, unknown>);
-
-    const packageManager = new DefaultPackageManager({
-      cwd,
-      agentDir,
-      settingsManager: settingsView as any,
-    });
-    const resolvedPaths = await packageManager.resolve();
-    const packageExtensionPaths = resolvedPaths.extensions
-      .filter((resource) => resource.enabled)
-      .map((resource) => resource.path);
-
-    // Always prefer Fusion's vendored `@fusion/pi-claude-cli` over any external
-    // `pi-claude-cli` install (e.g. a global `npm install -g pi-claude-cli`,
-    // or `npm:pi-claude-cli` in agent settings). Upstream has known timing
-    // and once-and-lock MCP-config bugs that we fix in the fork; loading both
-    // also produces unpredictable provider-registration winners.
-    const vendoredClaudeCli = resolveVendoredClaudeCliEntry();
-    const reconciledPaths = reconcileClaudeCliPaths(
-      [...getEnabledPiExtensionPaths(cwd), ...packageExtensionPaths],
-      vendoredClaudeCli,
-    );
-
-    // Prefer Fusion's vendored `@fusion/droid-cli` over any external
-    // `droid-cli` install. Side-by-side loading of two extensions that
-    // register the same provider name produces unpredictable winners.
-    const vendoredDroidCli = resolveVendoredDroidCliEntry();
-    const doubleReconciledPaths = reconcileDroidCliPaths(
-      reconciledPaths,
-      vendoredDroidCli,
-    );
-
-    const extensionsResult = await discoverAndLoadExtensions(
-      doubleReconciledPaths,
-      cwd,
-      join(resolvePiExtensionProjectRoot(cwd), ".fusion", "disabled-auto-extension-discovery"),
-    );
-
-    for (const { path, error } of extensionsResult.errors) {
-      extensionsLog.warn(`Failed to load ${path}: ${error}`);
+    let discovery = options.processCached ? cachedExtensionProviderDiscovery.get(cwd) : undefined;
+    if (!discovery) {
+      discovery = discoverExtensionProviderRegistrations(cwd);
+      if (options.processCached) {
+        cachedExtensionProviderDiscovery.set(cwd, discovery);
+        const pending = discovery;
+        pending.catch(() => {
+          if (cachedExtensionProviderDiscovery.get(cwd) === pending) cachedExtensionProviderDiscovery.delete(cwd);
+        });
+      }
     }
+    const registrations = await discovery;
 
-    for (const { name, config, extensionPath } of extensionsResult.runtime.pendingProviderRegistrations) {
+    for (const { name, config, extensionPath } of registrations) {
       try {
         modelRegistry.registerProvider(name, config);
       } catch (error) {
@@ -1620,7 +1597,6 @@ async function registerExtensionProviders(cwd: string, modelRegistry: ModelRegis
       }
     }
 
-    extensionsResult.runtime.pendingProviderRegistrations = [];
     /*
     FNXC:ModelRegistry 2026-07-21-17:15:
     Bound post-extension refresh so a hung catalog fetch cannot stall agent session setup.
@@ -1638,6 +1614,62 @@ async function registerExtensionProviders(cwd: string, modelRegistry: ModelRegis
     });
     projectPiXaiModelsToGrokCli(modelRegistry, (message) => extensionsLog.warn(message));
   }
+}
+
+/** Resolve and load every enabled host Pi extension under `cwd` and return the provider registrations they queued. Throws when discovery itself fails. */
+async function discoverExtensionProviderRegistrations(cwd: string): Promise<ExtensionProviderRegistration[]> {
+  const agentDir = getPackageManagerAgentDir();
+  const settingsView = createReadOnlyPiSettingsView(cwd, agentDir);
+
+  // Route A enable (experimental, DEFAULT ON): translate
+  // experimentalFeatures.claudeCliAcp into the FUSION_CLAUDE_ACP dispatch the
+  // pi-claude-cli provider reads. Still fail-closed — with no bridge path
+  // published (acp-runtime plugin absent), the provider falls back to `-p`.
+  applyClaudeAcpEnable(settingsView.getGlobalSettings() as Record<string, unknown>);
+
+  const packageManager = new DefaultPackageManager({
+    cwd,
+    agentDir,
+    settingsManager: settingsView as any,
+  });
+  const resolvedPaths = await packageManager.resolve();
+  const packageExtensionPaths = resolvedPaths.extensions
+    .filter((resource) => resource.enabled)
+    .map((resource) => resource.path);
+
+  // Always prefer Fusion's vendored `@fusion/pi-claude-cli` over any external
+  // `pi-claude-cli` install (e.g. a global `npm install -g pi-claude-cli`,
+  // or `npm:pi-claude-cli` in agent settings). Upstream has known timing
+  // and once-and-lock MCP-config bugs that we fix in the fork; loading both
+  // also produces unpredictable provider-registration winners.
+  const vendoredClaudeCli = resolveVendoredClaudeCliEntry();
+  const reconciledPaths = reconcileClaudeCliPaths(
+    [...getEnabledPiExtensionPaths(cwd), ...packageExtensionPaths],
+    vendoredClaudeCli,
+  );
+
+  // Prefer Fusion's vendored `@fusion/droid-cli` over any external
+  // `droid-cli` install. Side-by-side loading of two extensions that
+  // register the same provider name produces unpredictable winners.
+  const vendoredDroidCli = resolveVendoredDroidCliEntry();
+  const doubleReconciledPaths = reconcileDroidCliPaths(
+    reconciledPaths,
+    vendoredDroidCli,
+  );
+
+  const extensionsResult = await discoverAndLoadExtensions(
+    doubleReconciledPaths,
+    cwd,
+    join(resolvePiExtensionProjectRoot(cwd), ".fusion", "disabled-auto-extension-discovery"),
+  );
+
+  for (const { path, error } of extensionsResult.errors) {
+    extensionsLog.warn(`Failed to load ${path}: ${error}`);
+  }
+
+  const registrations = [...extensionsResult.runtime.pendingProviderRegistrations] as ExtensionProviderRegistration[];
+  extensionsResult.runtime.pendingProviderRegistrations = [];
+  return registrations;
 }
 
 // ── Worktree Path Boundary Helpers ──────────────────────────────────────────
@@ -2604,7 +2636,7 @@ export async function createPiAgentSessionRaw(options: AgentOptions): Promise<Ag
   // and resource loading all use the correct root when cwd is a worktree,
   // subdirectory, or any path other than the project root itself.
   const resolvedProjectRoot = getProjectRootFromWorktree(options.cwd) ?? resolvePiExtensionProjectRoot(options.cwd);
-  await registerExtensionProviders(resolvedProjectRoot, modelRegistry);
+  await registerExtensionProviders(resolvedProjectRoot, modelRegistry, { processCached: options.extensionProviders === "process-cached" });
 
   const customProviders = readCustomProviders();
   for (const provider of customProviders) {
