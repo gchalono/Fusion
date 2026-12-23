@@ -46,6 +46,7 @@ Options:
   --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
   --repo-map-tokens <n>     Token budget for the repository map (default 1024)
   --task-graph <mode>       off (default), advisory or required: plan as dependency-ordered tasks with deliverables and behavioral acceptance
+  --staged-tasks            With a task graph, implement and verify one task per coder turn in dependency order; verified tasks survive failures and resumes
   --decision <json>         With --resume: answer a pending requirement-conflict decision, e.g. '{"choice":"A","note":"..."}'
                             --resume continues an interrupted run (crash, kill, time or spending limit, provider error) at the step that stopped;
                             succeeded, unapproved, blocked, provider-refused (policy) and terminally failed runs are refused
@@ -84,7 +85,7 @@ export interface ParsedRunArgs {
 }
 
 const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--task-graph", "--parent-run-id", "--record-exchanges"]);
-const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
 
 /** FNXC:AutonomousRunPlanning 2026-12-23-09:57: `--task-graph` accepts exactly off, advisory or required; anything else is refused rather than guessed. */
 function taskGraphMode(value: string | undefined): "off" | "advisory" | "required" | undefined {
@@ -229,6 +230,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       repoMap: flags.has("--no-repo-map") ? false : undefined,
       repoMapTokens: int("--repo-map-tokens"),
       taskGraph: taskGraphMode(values.get("--task-graph")),
+      taskExecution: flags.has("--staged-tasks") ? "staged" : undefined,
       decision,
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),

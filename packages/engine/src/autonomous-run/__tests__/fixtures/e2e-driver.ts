@@ -239,6 +239,23 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static", taskGraph: "required" },
   },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:06:
+  Staged execution: with a task graph and --staged-tasks, the coder implements T1 in its own turn, the controller verifies it, then T2 builds on the verified T1; the whole change is then reviewed once and delivered.
+  */
+  "staged-tasks": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [withFields(plan("python3 -m unittest discover -v"), { tasks: [
+        { id: "T1", title: "subtract", dependsOn: [], deliverables: ["calc.py"], acceptance: ["subtract(5, 3) returns 2"] },
+        { id: "T2", title: "tests and docs", dependsOn: ["T1"], deliverables: ["test_calc.py", "README.md"], acceptance: ["a test shows subtract(5, 3) returns 2 and README shows subtract usage"] },
+      ] })],
+      coder: [writeFile("calc.py", CALC_FIXED), say("T1 done.\nSTATUS: DONE"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("T2 done.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged" },
+  },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {
     seed: SEED, task: TRACE_TASK,
