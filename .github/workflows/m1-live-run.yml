@@ -5,13 +5,13 @@
 # - Runs only for the dedicated same-repository draft PR branch ci/m1-live-run; free ubuntu-24.04 runners only.
 # - Credentials (OPENAI_API_KEY, TEST_APP_DELIVERY_TOKEN) live only in the protected `m1-live` environment, reach only the controller step, never the build job, never the candidate sandbox (sandboxEnv allowlist, bwrap empty root, private pid/net namespaces), never argv, logs, env dumps or artifacts.
 # - Merlin's independent acceptance materials are never fetched: this workflow has no credential for private repositories, and the delivery token is checked to be unable to read them.
-# - Spending: operator-authorized internal $4 reservation ceiling. The controller reserves every request at full request bytes (tokens <= bytes) at the highest input/cached/cache-write rate plus the capped completion tokens (reasoning included), and refuses any request whose reservation would exceed the remaining budget, before sending it.
+# - Spending: operator-authorized internal reservation ceiling (MAX_COST_USD; $40 since 2026-12-23-07:12, runaway protection, not a target). The controller reserves every request at full request bytes (tokens <= bytes) at the highest input/cached/cache-write rate plus the capped completion tokens (reasoning included), and refuses any request whose reservation would exceed the remaining budget, before sending it.
 # - No automatic paid reruns: live mode refuses a re-run attempt (run_attempt != 1) and refuses when an earlier live run reached the billable step, unless the operator names that run in supersede_run_id.
 # - Validate mode performs every non-billable check (build, install, sandbox, pins, credential presence and scope, model metadata, zero-spend controller refusal) and never sends a model request.
 # FNXC:M1LiveRun 2026-12-22-19:47:
 # Claude-1/operator amendment: avoid Fusion main (merging needs separate authorization), so the run is driven by a committed dispatch file on the dedicated draft PR instead of workflow_dispatch.
 # AltCodex (Workstream C) is the sole M1 execution owner and performs the single paid dispatch by committing mode=live; Claude-5 owns this file and the non-billable validation; Claude-1 reviews before any paid dispatch.
-# The delivery secret is TEST_APP_DELIVERY_TOKEN. A canary proves the product's worker sandbox environment lacks both credentials. Operator decision: existing CLI reservation as configured, $4 ceiling, $2 target, sequential requests, conservative max_output, no automatic paid reruns. No replay pre-step: no genuine replayable recording exists.
+# The delivery secret is TEST_APP_DELIVERY_TOKEN. A canary proves the product's worker sandbox environment lacks both credentials. Operator decision: existing CLI reservation as configured, sequential requests, no automatic paid reruns (the original $4 ceiling, $2 target and conservative max_output were superseded 2026-12-23-07:12 by the performance-first configuration in env). No replay pre-step: no genuine replayable recording exists.
 # FNXC:M1LiveRun 2026-12-22-20:07:
 # Live-gate rule (Claude-1, DealSpec#23): a mode=live commit changes only dispatch.json and is authored by AltCodex; validate commits follow the same rule with Claude-5 as author; the operator approves only the run whose head SHA Claude-1 posted as reviewed. Operator configured m1-live with both secrets; #96 is never merged.
 # FNXC:M1LiveRun 2026-12-23-00:10:
@@ -48,11 +48,18 @@ env:
   PRICE_INPUT: "0.75"
   PRICE_CACHED: "0.075"
   PRICE_OUTPUT: "4.50"
-  MAX_COST_USD: "4"
-  MAX_OUTPUT_TOKENS: "12000"
+  # FNXC:M1LiveRun 2026-12-23-07:12:
+  # Operator directive (final M1 launch preparation): performance first, not minimum spend.
+  # MAX_COST_USD is an internal runaway-protection reservation ceiling of $40, not a spending target and not a provider-enforced cap.
+  # MAX_OUTPUT_TOKENS 32000: gpt-5.4-mini allows 128,000 output tokens, but the controller sends non-streaming chat completions under a 300 s provider HTTP timeout (network.ts), so one call cannot use more than about 300 s of generation; at the ~200 output tokens/s measured in run 51257291642, 64000 would exceed that, while 32000 stays within it with margin. The reviewer verdict budget (half the cap) becomes 16000.
+  # THINKING high: without --thinking the controller sends no reasoning_effort, and every recorded call of run 51257291642 used 0 reasoning tokens; high gives planner, coder and reviewer real reasoning, which the per-call cap includes.
+  # MAX_DURATION_MINUTES stays 80.
+  MAX_COST_USD: "40"
+  MAX_OUTPUT_TOKENS: "32000"
+  THINKING: high
   MAX_DURATION_MINUTES: "80"
   NODE_VERSION: v22.24.0
-  LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+  LIVE_CONFIRMATION: SPEND-AT-MOST-40-USD-ONCE
 jobs:
   preflight:
     name: Preflight (dispatch file, pins, rerun guard)

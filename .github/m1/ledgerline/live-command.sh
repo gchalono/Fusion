@@ -4,13 +4,14 @@
 # Run 51223296713 failed at startup because the billable step's ledger path (inside the runs directory) differed from what the credential-free check had exercised.
 # Operator directive: exercise the exact live command configuration credential-free, changing only the credentials and the spending limit.
 # So both callers build argv here from the same runner layout; the only parameter is the ceiling (the live value or a sub-request value), and only the caller's environment decides the credentials.
-# Requires: RUNNER_TEMP RUNS LEDGER EV PREFIX TEST_APP MODEL PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS MAX_DURATION_MINUTES.
+# Requires: RUNNER_TEMP RUNS LEDGER EV PREFIX TEST_APP MODEL PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS THINKING MAX_DURATION_MINUTES.
+# FNXC:M1LiveRun 2026-12-23-07:12: operator performance-first directive: the live command passes --thinking "$THINKING" (reasoning_effort on every planner, coder and reviewer request); the dispatch-boundary check verifies it in the captured request.
 
 # m1_live_command CEILING_USD: sets M1_START (argv after `fn`), M1_COMMON, M1_SPEND and M1_RUNOPTS.
 m1_live_command() {
   local ceiling="${1:?ceiling}"
   local v
-  for v in RUNNER_TEMP RUNS LEDGER EV PREFIX TEST_APP MODEL PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS MAX_DURATION_MINUTES; do
+  for v in RUNNER_TEMP RUNS LEDGER EV PREFIX TEST_APP MODEL PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS THINKING MAX_DURATION_MINUTES; do
     [[ -n "${!v:-}" ]] || { echo "m1_live_command: $v is not set" >&2; return 1; }
   done
   M1_COMMON=(--source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" --runs-dir "$RUNS" --json)
@@ -19,7 +20,7 @@ m1_live_command() {
             --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")
   # Every provider exchange (bodies only) is recorded into the scanned evidence directory; no browser review (the byte reservation is proven for text/JSON only).
   M1_RUNOPTS=(--no-browser-review --record-exchanges "$EV/exchanges.json")
-  M1_START=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" "${M1_SPEND[@]}" "${M1_RUNOPTS[@]}"
+  M1_START=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" --thinking "$THINKING" "${M1_SPEND[@]}" "${M1_RUNOPTS[@]}"
             --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
 }
 

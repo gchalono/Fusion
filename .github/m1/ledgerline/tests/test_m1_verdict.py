@@ -504,7 +504,7 @@ class SharedLiveCommand(unittest.TestCase):
     def argv(self, ceiling, root):
         env = {"PATH": "/usr/bin:/bin", "RUNNER_TEMP": root, "RUNS": root + "/m1-runs", "LEDGER": root + "/m1-ledger/ledger.json", "EV": root + "/m1-evidence",
                "PREFIX": root + "/fusion-installed", "TEST_APP": "gchalono/test-app", "MODEL": "openai/gpt-5.4-mini-2026-03-17", "PRICE_INPUT": "0.75",
-               "PRICE_CACHED": "0.075", "PRICE_OUTPUT": "4.50", "MAX_OUTPUT_TOKENS": "12000", "MAX_DURATION_MINUTES": "80"}
+               "PRICE_CACHED": "0.075", "PRICE_OUTPUT": "4.50", "MAX_OUTPUT_TOKENS": "32000", "THINKING": "high", "MAX_DURATION_MINUTES": "80"}
         script = f'source "{LEDGERLINE}/live-command.sh" && m1_live_command "$1" && printf "%s\\0" "${{M1_START[@]}}" "${{M1_COMMON[@]}}"'
         out = subprocess.run(["bash", "-c", script, "bash", ceiling], env=env, capture_output=True, check=True)
         return out.stdout.decode().split("\0")[:-1]
@@ -523,6 +523,8 @@ class SharedLiveCommand(unittest.TestCase):
         self.assertFalse((ledger + "/").startswith(runs.rstrip("/") + "/"))
         for flag in ("--pr", "--draft", "--no-browser-review", "--record-exchanges", "--source-scope", "--max-duration-minutes", "--max-output-tokens"):
             self.assertIn(flag, argv)
+        # FNXC:M1LiveRun 2026-12-23-07:12: the performance-first configuration passes the configured reasoning level to every role.
+        self.assertEqual(argv[argv.index("--thinking") + 1], "high")
 
     def test_controller_setup_is_idempotent(self):
         # CI run 51235040241: the second m1_controller_setup call in one job (dispatch-boundary check after the exact-command preflight) failed on the multi-valued helper key.

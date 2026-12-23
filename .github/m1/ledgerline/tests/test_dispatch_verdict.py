@@ -8,7 +8,7 @@ HERE = pathlib.Path(__file__).resolve().parents[1]
 VERDICT = HERE / "dispatch-verdict.py"
 PRELOAD = HERE / "dispatch-boundary.mjs"
 MODEL = "gpt-5.4-mini-2026-03-17"
-LIVE = ["0.75", "0.075", "4.50", "12000", "4"]
+LIVE = ["0.75", "0.075", "4.50", "32000", "40", "high"]
 
 
 def node():
@@ -19,13 +19,13 @@ def node():
 
 
 def reservation(nbytes):
-    return (nbytes * 0.9375 + 12000 * 4.5) / 1_000_000
+    return (nbytes * 0.9375 + 32000 * 4.5) / 1_000_000
 
 
 class Verdict(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())
-        self.body = {"model": MODEL, "messages": [{"role": "user", "content": "plan"}], "stream": False, "max_completion_tokens": 12000}
+        self.body = {"model": MODEL, "messages": [{"role": "user", "content": "plan"}], "stream": False, "max_completion_tokens": 32000, "reasoning_effort": "high"}
         raw = json.dumps(self.body)
         self.capture = {"url": "https://api.openai.com/v1/chat/completions", "method": "POST", "redirect": "error",
                         "authorizationMatchesDummyKey": True, "contentType": "application/json",
@@ -61,8 +61,18 @@ class Verdict(unittest.TestCase):
         self.capture["body"] = {**self.body, "model": "gpt-5.4"}
         self.assertNotEqual(self.run_verdict().returncode, 0)
 
+    def test_missing_or_other_reasoning_effort_fails(self):
+        """FNXC:M1LiveRun 2026-12-23-07:12: a dropped or different --thinking level must not reach the paid run."""
+        for effort in (None, "low"):
+            body = {k: v for k, v in self.body.items() if k != "reasoning_effort"}
+            if effort: body["reasoning_effort"] = effort
+            self.capture["body"] = body
+            r = self.run_verdict()
+            self.assertNotEqual(r.returncode, 0, effort)
+            self.assertIn("reasoning_effort", r.stderr)
+
     def test_uncapped_output_fails(self):
-        self.capture["body"] = {**self.body, "max_completion_tokens": 32000}
+        self.capture["body"] = {**self.body, "max_completion_tokens": 64000}
         self.assertNotEqual(self.run_verdict().returncode, 0)
 
     def test_reservation_not_matching_captured_bytes_fails(self):

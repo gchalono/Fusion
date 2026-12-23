@@ -20,4 +20,4 @@ OPENAI_API_KEY=m1-dispatch-dummy controller env NODE_OPTIONS="--import=$d/dispat
   "$PREFIX/bin/fn" "${M1_START[@]}" "${M1_COMMON[@]}" > "$EV/dispatch-run.json" 2> "$EV/dispatch-run.stderr" || rc=$?
 tail -n 40 "$EV/dispatch-run.stderr"
 cp "$LEDGER" "$EV/dispatch-ledger.json" 2>/dev/null || true
-python3 -I "$d/dispatch-verdict.py" "$rc" "$EV/dispatch-capture.json" "$LEDGER" "${MODEL#openai/}" "$PRICE_INPUT" "$PRICE_CACHED" "$PRICE_OUTPUT" "$MAX_OUTPUT_TOKENS" "$MAX_COST_USD"
+python3 -I "$d/dispatch-verdict.py" "$rc" "$EV/dispatch-capture.json" "$LEDGER" "${MODEL#openai/}" "$PRICE_INPUT" "$PRICE_CACHED" "$PRICE_OUTPUT" "$MAX_OUTPUT_TOKENS" "$MAX_COST_USD" "$THINKING"

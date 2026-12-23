@@ -3,9 +3,9 @@
   "candidate_sha": "84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6",
   "candidate_tree": "86887278a2ff7839860e3f092bc208d3a70704ea",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
-  "confirm": "SPEND-AT-MOST-4-USD-ONCE",
+  "confirm": "SPEND-AT-MOST-40-USD-ONCE",
   "supersede_run_id": "51257291642",
   "interrupt_after_minutes": 0,
-  "note": "Build-only artifact-reuse proof for 84b4dbb1: no rebuild. The tarball qualified by run 51269867961 is verified (verify-run, verify-binding) and reused, and the scoped engine build serves every per-run check, including the acceptance controls. No live job runs in build-only mode.",
+  "note": "Build-only, credential-free check of the performance-first configuration ($40 internal ceiling, 32000 output tokens per call, --thinking high) on candidate 84b4dbb1. It reuses the tarball qualified by run 51269867961 (no rebuild, no planning suites) and re-runs every per-run check, including the dispatch boundary, which must capture reasoning_effort=high and max_completion_tokens=32000. No live job runs in build-only mode.",
   "qualified_run_id": "51269867961"
 }

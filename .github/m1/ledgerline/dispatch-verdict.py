@@ -3,14 +3,15 @@ Verdict for the credential-free dispatch-boundary run (Claude-2 startup audit).
 Passes only if the installed fn, with the exact live argv and the live ceiling, accepted a reservation and entered the HTTP client:
 exit 97 from the preload, one captured request to chat/completions with the dummy key, the authorized model, the capped output field,
 and a ledger whose only pending reservation equals the reservation the guard computes for exactly the captured bytes.
-usage: dispatch-verdict.py RC CAPTURE LEDGER MODEL_ID PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS CEILING
+usage: dispatch-verdict.py RC CAPTURE LEDGER MODEL_ID PRICE_INPUT PRICE_CACHED PRICE_OUTPUT MAX_OUTPUT_TOKENS CEILING THINKING
+FNXC:M1LiveRun 2026-12-23-07:12: operator performance-first directive: the captured request must carry reasoning_effort equal to the live THINKING level (absent only for "off"), so a dropped --thinking cannot reach the paid run unnoticed.
 """
 import json, pathlib, sys
 
 def fail(msg):
     sys.exit(f"dispatch boundary NOT reached: {msg}")
 
-rc, cap, led, model, pin, pcached, pout, maxout, ceiling = sys.argv[1:10]
+rc, cap, led, model, pin, pcached, pout, maxout, ceiling, thinking = sys.argv[1:11]
 if rc != "97":
     fail(f"fn exited {rc} (97 means the preload captured the first provider request)")
 if not pathlib.Path(cap).is_file():
@@ -25,6 +26,9 @@ if not isinstance(b, dict) or b.get("model") != model or b.get("stream") is not 
     fail("request body model/stream differ from the authorized model")
 if b.get("max_completion_tokens") != int(maxout):
     fail(f"max_completion_tokens {b.get('max_completion_tokens')} != {maxout}")
+expected_effort = None if thinking == "off" else thinking
+if b.get("reasoning_effort") != expected_effort:
+    fail(f"reasoning_effort {b.get('reasoning_effort')!r} != {expected_effort!r} (THINKING={thinking})")
 if not pathlib.Path(led).is_file():
     fail("ledger was not initialized")
 ledger = json.loads(pathlib.Path(led).read_text())
@@ -41,4 +45,4 @@ if abs(entry.get("pendingUsd", -1) - expected) > 1e-9:
     fail(f"pendingUsd {entry.get('pendingUsd')} != reservation for the captured bytes {expected}")
 if expected > float(ceiling):
     fail("reservation above ceiling should have been refused")
-print(f"dispatch boundary reached: reserved ${expected:.6f} of ${ceiling} for {c['bodyBytes']} request bytes; request entered the HTTP client with the dummy key and was not sent")
+print(f"dispatch boundary reached: reasoning_effort={b.get('reasoning_effort')}, max_completion_tokens={b.get('max_completion_tokens')}; reserved ${expected:.6f} of ${ceiling} for {c['bodyBytes']} request bytes; request entered the HTTP client with the dummy key and was not sent")

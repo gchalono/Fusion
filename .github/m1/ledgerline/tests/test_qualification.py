@@ -51,7 +51,7 @@ class Recipe(unittest.TestCase):
 
     def test_recipe_ignores_checks_that_do_not_shape_the_bytes(self):
         self.assertEqual(q.recipe(self.wf), q.recipe(self.wf.replace("canary: worker sandbox environment", "canary: worker sandbox env", 1)))
-        self.assertEqual(q.recipe(self.wf), q.recipe(self.wf.replace("MAX_COST_USD: \"4\"", "MAX_COST_USD: \"3\"", 1)))
+        self.assertEqual(q.recipe(self.wf), q.recipe(self.wf.replace("MAX_COST_USD: \"40\"", "MAX_COST_USD: \"3\"", 1)))
 
 
 class VerifyRun(unittest.TestCase):
