@@ -15,7 +15,26 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 jobs:
+  # The API key lives only in the protected m1-live environment (operator approval per run, the same gate as M1 and the spec-only smoke).
+  # Only live dispatches enter it; dry and keyless preflight dispatches never request the environment or the secret.
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      environment: ${{ steps.g.outputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evals/practical-v1/dispatch.json
+          sparse-checkout-cone-mode: false
+      - id: g
+        run: |
+          mode="$(python3 -I -c 'import json; print(json.load(open("evals/practical-v1/dispatch.json"))["mode"])')"
+          if [ "$mode" = live ]; then echo "environment=m1-live" >> "$GITHUB_OUTPUT"; else echo "environment=" >> "$GITHUB_OUTPUT"; fi
+          echo "mode=$mode"
   run:
+    needs: gate
+    environment: ${{ needs.gate.outputs.environment }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     defaults:
