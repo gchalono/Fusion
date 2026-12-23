@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const candidateDiff = vi.hoisted(() => ({ patch: "diff --git a/a.txt b/a.txt\n+candidate\n", fingerprint: "" }));
 vi.mock("../workspace.js", () => ({
   binaryDiffAgainstBase: async () => candidateDiff.patch,
-  workTreeFingerprint: async () => candidateDiff.fingerprint,
+  stagedCandidate: async () => ({ tree: "candidate-tree-sha", fingerprint: candidateDiff.fingerprint }),
+  baseTreeSha: async () => "base-tree-sha",
 }));
 
 import { persistCandidateSnapshot, replaceCandidatePatch } from "../candidate-store.js";
@@ -33,7 +34,8 @@ describe("candidate persistence", () => {
     });
     expect(await readFile(join(dir, "candidate.patch"), "utf8")).toBe(candidateDiff.patch);
     expect(JSON.parse(await readFile(join(dir, "candidate.json"), "utf8"))).toMatchObject({
-      schemaVersion: 1, runId: "run-1", baseCommit: "base-sha", patchPath: join(dir, `candidate-${snapshot.candidateSha256}.patch`), patchSha256: snapshot.candidateSha256,
+      schemaVersion: 1, runId: "run-1", baseCommit: "base-sha", baseTreeSha: "base-tree-sha", candidateTreeSha: "candidate-tree-sha",
+      patchPath: join(dir, `candidate-${snapshot.candidateSha256}.patch`), patchSha256: snapshot.candidateSha256, patchSizeBytes: Buffer.byteLength(candidateDiff.patch),
       disposition: "review_escalated", accepted: false, verification: [{ command: "npm test", passed: true }],
     });
     expect(await readFile(snapshot.patchPath!, "utf8")).toBe(candidateDiff.patch);
