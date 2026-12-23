@@ -228,6 +228,7 @@ async function withDeliveryGit<T>(deliveryDir: string, fn: (g: PrivateGit) => Pr
     const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...NO_HOOKS, ...args], { cwd: tmpdir(), env, timeoutMs: 10 * 60_000, maxOutputChars, input }, ["git", ...args].join(" "));
     return await fn({
       run,
+      runBytes: (args, maxStdoutBytes) => runProcessBytes("git", [...NO_HOOKS, ...args], { cwd: tmpdir(), env, timeoutMs: 10 * 60_000, maxStdoutBytes }, ["git", ...args].join(" ")),
       ok: async (args, options) => {
         const result = await run(args, undefined, options?.input);
         if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
