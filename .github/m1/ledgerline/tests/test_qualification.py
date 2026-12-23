@@ -89,6 +89,25 @@ class VerifyRun(unittest.TestCase):
             with self.subTest(label):
                 self.assertNotEqual(self.check(mutate), [])
 
+    def test_parallel_suite_jobs_with_an_identity_gate_job_qualify(self):
+        prefix = "Planning traceability regression vs base (no secrets): "
+        def split(run, jobs, artifacts):
+            jobs[2:] = [
+                {"name": prefix + "candidate suite", "conclusion": "success", "steps": [
+                    {"name": "Traceability e2e scenarios (trace-plan-corrects, trace-over-capacity) and quality gates", "conclusion": "success"},
+                    {"name": "Autonomous-run suite (default + slow)", "conclusion": "failure"}]},
+                {"name": prefix + "base suite", "conclusion": "success", "steps": [
+                    {"name": "Traceability e2e scenarios (trace-plan-corrects, trace-over-capacity) and quality gates", "conclusion": "skipped"},
+                    {"name": "Autonomous-run suite (default + slow)", "conclusion": "failure"}]},
+                {"name": prefix + "identity gate", "conclusion": "success", "steps": [{"name": "Failing test identities, candidate vs base", "conclusion": "success"}]}]
+        self.assertEqual(self.check(split), [])
+        def gate_failed(run, jobs, artifacts):
+            split(run, jobs, artifacts); jobs[-1]["steps"][0]["conclusion"] = "failure"
+        self.assertNotEqual(self.check(gate_failed), [])
+        def trace_ran_twice(run, jobs, artifacts):
+            split(run, jobs, artifacts); jobs[3]["steps"][0]["conclusion"] = "success"
+        self.assertNotEqual(self.check(trace_ran_twice), [])
+
     def test_another_candidate_is_refused(self):
         self.assertTrue(any("missing" in p for p in self.check(sha="1c7cd1f63e4eb975d6bb9ac057772e98b8b554f9")))
 
@@ -206,8 +225,16 @@ class Wiring(unittest.TestCase):
         self.assertIn("engine build stamp does not attest the clean candidate commit", run)
 
     def test_only_planning_regression_is_skipped_on_reuse(self):
-        self.assertIn("if: ${{ needs.preflight.outputs.qualified_run_id == '' }}", self.job("planning-regression", "m1-run")[:800])
+        self.assertIn("if: ${{ needs.preflight.outputs.qualified_run_id == '' }}", self.job("planning-regression", "planning-gate")[:600])
+        self.assertIn("needs.preflight.outputs.qualified_run_id == ''", self.job("planning-gate", "m1-run")[:400])
 
+    def test_identity_gate_refuses_mixed_runner_images_and_keeps_the_qualified_step_name(self):
+        gate = self.job("planning-gate", "m1-run")
+        step = self.step(gate, "Failing test identities, candidate vs base")
+        self.assertIn("ran on different runner images", step)
+        self.assertIn("failing-identities.py", step)
+        self.assertIn("exit $rc", step)
+        self.assertIn("continue-on-error: true", self.step(self.job("planning-regression", "planning-gate"), "Autonomous-run suite (default + slow)"))
 
 
 if __name__ == "__main__":
