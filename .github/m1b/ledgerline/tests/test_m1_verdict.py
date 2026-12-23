@@ -588,6 +588,12 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("behavioral-acceptance.json", v)
         self.assertIn("exit $rc", v)
         self.assertNotIn("|| true", v)
+        # FNXC:M1BIndependentAcceptance 2026-12-23-08:15: the M1-B verdict also requires independent acceptance of the delivered commit and tree.
+        self.assertIn("m1b-verdict.py\" independent", v)
+        self.assertIn("independent-acceptance.json", v)
+        ind = self.step("m1-acceptance", "Independent black-box acceptance")
+        self.assertIn("independent-acceptance.mts", ind)
+        self.assertIn("steps.head.outcome == 'success'", ind)
 
     def test_challenge_store_never_enters_evidence(self):
         receipts = self.step("m1-run", "Collect receipts")

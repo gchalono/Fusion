@@ -1124,4 +1124,5 @@ jobs:
           tree="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$v/delivered-commit.json" 2>/dev/null)"
           irc=0; python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1b/ledgerline/m1b-verdict.py" independent "$RUNNER_TEMP/m1-acceptance/independent-acceptance.json" "$head" "$tree" > "$RUNNER_TEMP/m1b-verdict.txt" || irc=$?
           cat "$RUNNER_TEMP/m1b-verdict.txt" | tee -a "$GITHUB_STEP_SUMMARY"
-          [[ "$rc" == 0 && "$irc" == 0 ]]
+          [[ "$irc" == 0 ]] || rc=1
+          exit $rc
