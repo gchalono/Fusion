@@ -28,13 +28,16 @@ describe("candidate persistence", () => {
     const dir = await root();
     const workspace = { dir: join(dir, "repo"), baseCommit: "base-sha", repo: "test/repo", branch: "fusion/run", baseBranch: "main", remoteWasEmpty: false } as never;
     const snapshot = await persistCandidateSnapshot({
-      runDir: dir, runId: "run-1", workspace, disposition: "review_escalated",
+      runDir: dir, runId: "run-1", task: "add a value", arm: "fusion", createdAt: "2026-12-23T00:00:00.000Z", phase: "review",
+      models: { planner: "openai/test", coder: "openai/test", reviewer: "openai/test" }, modelConfig: { verifyCommand: "npm test", scopeDigest: "scope-sha" },
+      workspace, disposition: "review_escalated",
       verification: [{ command: "npm test", exitCode: 0, timedOut: false, passed: true }],
       reviews: [{ round: 1, verdict: "revise", summary: "needs work", escalation: "review_escalated" }],
     });
     expect(await readFile(join(dir, "candidate.patch"), "utf8")).toBe(candidateDiff.patch);
     expect(JSON.parse(await readFile(join(dir, "candidate.json"), "utf8"))).toMatchObject({
-      schemaVersion: 1, runId: "run-1", baseCommit: "base-sha", baseTreeSha: "base-tree-sha", candidateTreeSha: "candidate-tree-sha",
+      schemaVersion: 2, runId: "run-1", task: "add a value", arm: "fusion", phase: "review", runExitCode: 1,
+      baseCommit: "base-sha", baseTreeSha: "base-tree-sha", candidateTreeSha: "candidate-tree-sha",
       patchPath: join(dir, `candidate-${snapshot.candidateSha256}.patch`), patchSha256: snapshot.candidateSha256, patchSizeBytes: Buffer.byteLength(candidateDiff.patch),
       disposition: "review_escalated", accepted: false, verification: [{ command: "npm test", passed: true }],
     });

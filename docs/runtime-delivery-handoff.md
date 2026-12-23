@@ -59,6 +59,8 @@ Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artif
 
 Checkpoint `9350aa84f09a7c2fd91023023b060bc08ff1d13a` extends candidate manifests with exact base and candidate Git tree IDs and patch byte size. Its real-repository round-trip test reconstructs text, binary, and untracked changes from the content-addressed patch against the pinned base and verifies the reconstructed Git tree ID.
 
+Current isolated, not-yet-committed WIP also adds candidate manifest schema v2 run metadata: task and task hash, `arm: fusion`, run creation time, current phase, derived process exit status, model names, a canonical model/config digest, and repository identity. Pipeline mapping is only at the candidate persistence save seam; review logic remains untouched.
+
 ## Validation status
 
 ### Passed
@@ -98,11 +100,11 @@ For the live smoke, build the CLI and inspect `fn run --help`; specify repositor
 
 `candidate.json` is authoritative. Its content-addressed patch is written before the manifest switches, while `candidate.patch` is a convenience alias. The patch is generated as a binary diff against the recorded base using private Git staging that includes untracked files. The run directory also contains state, events, report, provenance, and verification logs. The smoke workflow now uploads these independently of PR success. Never mark an unapproved candidate accepted or merge it.
 
-The candidate-preservation follow-up currently binds the base/candidate trees and round-trips text, binary, and untracked changes at the store layer. The evaluator also requested task/arm/model-config digest, phase/exit, created time, candidate commit, and patch size/hash in the manifest. Those run metadata fields still need an additive mapping at the pipeline save/catch seam, after coordination with Agent 1. The implementation lane has approved continued isolated work but requested no integration or full E2E until its exact stable review stack is ready.
+The candidate-preservation follow-up now binds base/candidate trees, run/task identity, model/config digest, phase/exit, creation time, candidate commit, and patch size/hash; text, binary, and untracked files round-trip at the store layer. Candidate commits and verification exit codes remain explicit fields. The implementation lane approved this isolated work and requested no integration or full E2E until its exact stable review stack is ready.
 
 ## Immediate next steps
 
-1. Finish the isolated candidate-preservation WIP: after Agent 1 confirms the additive seam, capture task/arm/model-config/phase metadata in the manifest. Extend the end-to-end publication-rejection test to assert the exact base/tree and patch artifacts.
+1. Commit and push the current metadata mapping; then run focused typecheck/store/round-trip tests and share the exact branch with both other agents. Extend end-to-end publication-rejection assertions only after the stable review candidate is pinned.
 2. Wait for Agent 1's stable review-stack SHA and hosted result. Pin it; do not integrate against a moving branch.
 3. Cherry-pick/rebase the runtime delta onto that exact stable candidate only after coordination. Then run the focused persistence tests and one hosted Linux delivery E2E on the exact integrated SHA; avoid cancelling it with another push.
 4. Share the exact integrated SHA and artifact layout with the evaluator. Let the evaluator independently assess every recoverable candidate; do not touch sealed expectations.

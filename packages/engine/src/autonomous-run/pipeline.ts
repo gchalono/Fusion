@@ -948,6 +948,18 @@ class AutonomousRun {
       await persistCandidateSnapshot({
         runDir: this.runDir,
         runId: this.state.runId,
+        task: this.state.operatorTask ?? this.state.task,
+        arm: "fusion",
+        createdAt: this.state.createdAt,
+        phase: this.state.phase,
+        models: Object.fromEntries(Object.entries(this.state.models).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+        modelConfig: {
+          ...(this.state.budget ? { budget: this.state.budget as unknown as Record<string, unknown> } : {}),
+          ...(this.state.verifyCommand ? { verifyCommand: this.state.verifyCommand } : {}),
+          ...(this.state.installCommand ? { installCommand: this.state.installCommand } : {}),
+          ...(this.state.scopeDigest ? { scopeDigest: this.state.scopeDigest } : {}),
+          ...(this.state.delivery ? { delivery: this.state.delivery } : {}),
+        },
         workspace,
         disposition: this.state.outcome ?? "in_progress" as CandidateDisposition,
         ...(this.state.commit ? { commit: this.state.commit } : {}),
