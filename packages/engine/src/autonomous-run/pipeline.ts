@@ -39,7 +39,7 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
-import { planCorrectionPrompt } from "./plan-quality.js";
+import { planCorrectionPrompt, planDiagnostics } from "./plan-quality.js";
 import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, normalizeObligations, planGate, structureFailure } from "./requirement-inventory.js";
 import { reviewVerdictBudget } from "./review-capacity.js";
 /** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
@@ -1399,8 +1399,18 @@ class AutonomousRun {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
-      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory, capacity);
+      let jsonPresent = Boolean(extractJson(result.text));
+      let problems = planGate(proposed, jsonPresent, STANDARD_CRITERIA.length, inventory, capacity);
+      /*
+      FNXC:AutonomousRunPlanning 2026-12-23-18:31:
+      Operator directive "Practical Autonomous Execution": a planner that cannot fit its review obligations into the reviewer's verdict budget must not end an otherwise usable run.
+      When the plan is structurally usable and traced, and only the capacity gate refuses it, the controller replaces the planner's obligations with the compact set (every required requirement cited once, grouped by section).
+      capacityFailure already proved that set fits, so no requirement is dropped and none is reviewed less strictly; only the planner's own extra judgements are discarded, and the event records that.
+      Structural problems (no steps, no files, no JSON) are never guessed and still end planning after the bounded corrections.
+      */
+      const compactable = () => traced && planDiagnostics(proposed, jsonPresent, STANDARD_CRITERIA.length).length === 0;
       for (let attempt = 1; problems.length; attempt++) {
+        if (attempt > MAX_PLAN_CORRECTIONS && compactable()) break;
         if (attempt > MAX_PLAN_CORRECTIONS) throw new RunFailure(`planner did not provide a usable plan after ${MAX_PLAN_CORRECTIONS} corrections: ${problems.join("; ")}`, "failed", false);
         await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting bounded correction ${attempt} of ${MAX_PLAN_CORRECTIONS}`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
@@ -1415,8 +1425,15 @@ class AutonomousRun {
           throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
         }
         const previous = problems;
-        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory, capacity);
+        jsonPresent = Boolean(extractJson(corrected.text));
+        problems = planGate(proposed, jsonPresent, STANDARD_CRITERIA.length, inventory, capacity);
+        if (problems.length && problems.join("\n") === previous.join("\n") && compactable()) break;
         if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
+      }
+      if (problems.length) {
+        const compact = normalizeObligations(inventory, []).obligations;
+        await this.emit("plan-compacted", `planner obligations still exceeded the reviewer's verdict budget after correction; the controller substituted ${compact.length} compact obligation(s) citing every required requirement once (planner-added judgements discarded)`, "planner");
+        proposed = { ...proposed, acceptanceCriteria: [...compact, ...STANDARD_CRITERIA] };
       }
       const normalized = normalizeObligations(inventory, proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length));
       if (normalized.notes.length) await this.emit("plan-normalized", normalized.notes.join("; "), "planner");

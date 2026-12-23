@@ -51,6 +51,19 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  // FNXC:AutonomousRunPlanning 2026-12-23-18:31: a plan that only exceeds the reviewer's verdict budget is compacted by the controller instead of ending the run; every requirement is still judged.
+  it("compacts a plan the planner cannot fit into the reviewer budget, then delivers with per-requirement review", () => {
+    const r = runScenario("trace-plan-compacted");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.events.filter((e: string) => e.startsWith("plan-correction:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("plan-compacted:"))).toBe(true);
+    expect(r.state.requirements?.[1]).toMatchObject({ source: "planner", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    expect(r.state.plan?.acceptanceCriteria.some((c: string) => c.startsWith("Planner judgement"))).toBe(false);
+    expect(r.state.pushed).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.

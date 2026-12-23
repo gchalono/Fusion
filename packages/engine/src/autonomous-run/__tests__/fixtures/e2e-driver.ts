@@ -47,6 +47,8 @@ function makeRemote(seed: Record<string, string> | null): string {
 const plan = (verifyCommand: string | null, differential: unknown = null) => ({
   text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: ["Expose subtract(a,b), preserve add(a,b), add regression tests and document README usage"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
+// 200 uncited planner judgements: structurally valid, but far beyond the default reviewer verdict budget.
+const OVERSIZED_PLAN = { text: plan("python3 -m unittest discover -v").text.replace('"acceptanceCriteria":["Expose subtract(a,b), preserve add(a,b), add regression tests and document README usage"]', `"acceptanceCriteria":${JSON.stringify(Array.from({ length: 200 }, (_, i) => `Planner judgement ${i + 1}: subtract behaves correctly for case ${i + 1}`))}`) };
 // The coder prompt carries the plan while the planner prompt does not: a long plan step makes the first coder request's byte-sized reservation measurably larger than the planner's, so one prior spend can admit the planner and refuse the coder.
 const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); return { text: p.text.replace("Add tests", `Add tests covering ${Array.from({ length: 400 }, (_, i) => `case ${i}`).join(", ")}`) }; };
 // Planner-authored behavioral differential: add() must keep its original results.
@@ -416,6 +418,20 @@ const scenarios: Record<string, Scenario> = {
     scripts: { planner: M1_RECORDED_2.slice(0, 1), coder: [M1_STOP], reviewer: [] },
     scopeFor: m1Scope,
     options: { push: true, browserReview: false, budget: M1_BUDGET },
+  },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-18:31:
+  A planner that keeps returning obligations beyond the reviewer's verdict budget no longer ends the run: after its correction repeats the same problem, the controller substitutes the compact obligation set (every requirement cited once) and the run proceeds to delivery.
+  */
+  "trace-plan-compacted": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [OVERSIZED_PLAN, OVERSIZED_PLAN],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
   },
   "trace-over-capacity": {
     seed: SEED, task: `Calculator changes:\n${Array.from({ length: 400 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
