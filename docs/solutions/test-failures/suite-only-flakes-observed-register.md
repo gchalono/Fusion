@@ -1006,3 +1006,20 @@ Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, w
   - Not reproducible on macOS (the pipeline requires Linux `flock`).
 - **Suspected cause, unverified:** the 1 s run deadline expires during run preparation (clone, sandbox and lease setup) on a loaded runner, before the scripted planner returns, so the run ends as a timeout rather than on the refusal.
 - **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
+
+## Entry: browser `positive control` ended `unapproved` once with real Chrome (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file holds the 7 real-Chrome browser scenarios; it ran with Chromium for the first time on 2026-12-23. A file-level quarantine would evict the only real-browser coverage.
+- **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`
+- **Exact test:** "fn run offline end-to-end: browser-enabled review > positive control: genuine browser and operator evidence authorizes a local test branch".
+- **Observed tree/SHA:**
+  - Failed: `claude/m1-baseline-test-repairs` @ `888a42be`, CI https://github.com/gchalono/Fusion/actions/runs/51416380195, Google Chrome 158 via `/usr/bin/google-chrome`.
+  - Passed: `e3f0b33e` in run 51413269696, the previous run.
+  - `888a42be` changes only the approval-time contract classification (which raises only when the operator contract is invalid) and the `browser-review` fixture. Neither is on this scenario's path.
+- **Reproduction data:** `outcome: "unapproved"` instead of `success`. That run recorded no failure reason; the assertion now carries the reason, reviews, browser records and events.
+- **Diagnosis (run 51419075518, with the new assertion message):** the same mechanism then failed a different scenario, "does not deliver after failed operator observation".
+  - All 9 reviewer commands succeeded.
+  - Final health failed with `bridgeFaults {"pipe": 1}`, and the run refused to commit.
+  - The browser relay counted every socket error as a bridge fault, including the browser side resetting or closing its own kept-alive connection, which Chrome does routinely.
+- **Root-cause fix:** in `browser.ts` `RELAY_SOURCE` `bridge_pipe`, a peer-closed error (ECONNRESET/EPIPE/ECONNABORTED) on the *client* socket is no longer a fault. Every upstream-socket error and every other error still counts. The forward-loss and app-death controls (browser-evidence-integrity 2d/2e) rely on resolution/connect faults and final health, not on client resets.
+- **Handling:** a root-cause fix, not stabilization. No timeout, retry or assertion changed. If the scenario fails again after the fix, it is quarantined on sight.

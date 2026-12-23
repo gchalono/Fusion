@@ -201,12 +201,13 @@ describe("a provider failure during a run", () => {
     expect(resumeDisposition(state).resumable).toBe(false);
   });
 
-  it("keeps a missing credential resumable but classified as auth", async () => {
+  // FNXC:AutonomousRunProviderErrors 2026-12-23-10:55: b9f66f1e made credential failures need an explicit operator correction (providerFailureNeedsCorrection); resending with unchanged authorization is never automatic.
+  it("ends a missing credential as an auth failure that needs operator correction", async () => {
     const { state } = await runWithPlannerError(NO_KEY);
     expect(state.outcome).toBe("failed");
     expect(state.failureClass).toBe("auth");
-    expect(state.failureRecoverable).toBe(true);
-    expect(resumeDisposition(state).resumable).toBe(true);
+    expect(state.failureRecoverable).toBe(false);
+    expect(resumeDisposition(state)).toMatchObject({ resumable: false, reason: expect.stringContaining("explicit operator correction") });
   });
 
   it("ends the run on a refusal identified only by structured evidence, and reports that evidence", async () => {

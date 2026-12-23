@@ -13,6 +13,7 @@ import { BudgetGuard } from "../budget.js";
 import { createRoleAgent, type CreateRoleAgentOptions, type RoleAgent } from "../agents.js";
 import { runAutonomousTask } from "../pipeline.js";
 import { REFUSAL_LATCH } from "../provider-errors.js";
+import { MAX_TRANSIENT_RETRIES } from "../provider-retry.js";
 import type { Message } from "../wire-provider.js";
 import { workerState } from "./controller-test-state.js";
 import { valueFixture, VALUE_TASK } from "./value-cli-fixture.js";
@@ -153,9 +154,9 @@ describe("persistent and non-transient failures terminate within a bound", () =>
     const turn = await session.prompt("assignment");
     assert.equal(turn.stopReason, "error");
     assert.match(turn.error!, /^503:/);
-    assert.equal(requests.length, 3, "one request plus two retries");
-    assert.equal(session.usage().providerRetries, 2);
-    assert.equal(active.snapshot().abandoned, 3);
+    assert.equal(requests.length, 1 + MAX_TRANSIENT_RETRIES, "one request plus the transient retry budget");
+    assert.equal(session.usage().providerRetries, MAX_TRANSIENT_RETRIES);
+    assert.equal(active.snapshot().abandoned, 1 + MAX_TRANSIENT_RETRIES);
   });
 
   for (const [name, fault, pattern] of [

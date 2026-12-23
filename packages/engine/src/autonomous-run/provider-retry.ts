@@ -14,7 +14,8 @@
 import { classifyProviderFailure, providerFailureNeedsCorrection } from "./provider-errors.js";
 import { ProviderTransportError, type Message } from "./wire-provider.js";
 
-export const MAX_TRANSIENT_RETRIES = 2;
+// FNXC:AutonomousRunProviderRecovery 2026-12-23-18:11: operator direction (completion over inference savings): 4 in-turn transient retries (backoff 1, 4, 16, 30 s, still deadline-bounded) instead of 2, so a provider outage of about a minute no longer fails the turn.
+export const MAX_TRANSIENT_RETRIES = 4;
 export const MAX_TRUNCATION_RETRIES = 1;
 /** Longest provider-requested wait honoured; a longer Retry-After is clamped, not obeyed. */
 export const MAX_RETRY_WAIT_MS = 30_000;

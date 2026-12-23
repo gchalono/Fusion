@@ -246,6 +246,17 @@ function permittedList(permitted: Readonly<Record<string, "A" | "M">>): string {
   return Object.entries(permitted).sort(([a], [b]) => a.localeCompare(b)).map(([path, action]) => `- ${path} (${action})`).join("\n");
 }
 
+/**
+ * FNXC:AutonomousRunRecovery 2026-12-23-18:22:
+ * Operator direction: a repair after a failed repair must attempt a different solution, not repeat the same one.
+ * Appended to the repair instruction only when the latest attempt left the change byte-identical, or failed with the same failure signature as the attempt before it.
+ */
+export function repairHistoryNote(attempt: number, unchanged: boolean, sameFailure: boolean): string {
+  if (!unchanged && !sameFailure) return "";
+  const what = unchanged ? "your previous repair left the change byte-identical, so verification failed exactly as before" : "your previous repair changed the code but verification failed the same way";
+  return `\n\nRepair history: this is repair attempt ${attempt}, and ${what}. Do not repeat that approach. Re-read the failing test and the code path it exercises, run the smallest command that reproduces the failure, state the root cause in one sentence, then implement a different fix.`;
+}
+
 export function repairPrompt(command: string, output: string, exitCode: number | null, timedOut: boolean): string {
   return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\nDiagnose the root cause, fix the implementation (not the tests, unless a test you wrote is genuinely wrong), rerun the command yourself, and finish with the STATUS line.`;
 }
@@ -370,11 +381,11 @@ export const REQUIREMENT_REVIEW_NOTE = `\nSome criteria begin with requirement i
  * M1-A (test-app PR #6): an approval resting on "the diff and tests appeared adequate" missed a shadowed static route (summary registered after :id), a PATCH that stored id and password, and a two-test suite.
  * In a traced probe review every criterion marked met must cite a controller probe id; the reviewer is also told which negative and interface probes the requirement classes call for. These are general defect classes, not the benchmark's endpoints.
  */
-export const PROBE_EVIDENCE_NOTE = `\nEvery worker command you run returns a probe id ("probe": "P1", "P2", ...). In each criterion you mark met, cite the probe ids that demonstrate it in its evidence (for example "P4: GET /items/summary -> 200 {...}"); the controller checks every citation against the commands you actually executed, and a criterion without one is not met. Rerunning the suite is one probe; it does not demonstrate requirements its tests never exercise, so count and read the tests. Probe the negative side of each interface: for every operation that changes data, send server-generated or protected fields (ids, timestamps, owners, credentials) and unknown fields and check they are rejected or ignored and never stored; for every fixed path that shares a prefix with a parameterized path, request the fixed path; for every validation, limit and permission rule, send the violating request.`;
+export const PROBE_EVIDENCE_NOTE = `\nEvery worker command you run returns a probe id ("probe": "P1", "P2", ...). In each criterion you mark met, cite the probe ids that demonstrate it in its evidence (for example "P4: GET /items/summary -> 200 {...}"); the controller checks every citation against the commands you actually executed: only a probe that exited 0 and exercised behavior counts (a failed or timed-out probe, echo/true, or a mere listing or file dump such as ls or cat does not), and a criterion without one is not met. Write a negative probe so that it exits 0 when the rejection is observed. Rerunning the suite is one probe; it does not demonstrate requirements its tests never exercise, so count and read the tests. Probe the negative side of each interface: for every operation that changes data, send server-generated or protected fields (ids, timestamps, owners, credentials) and unknown fields and check they are rejected or ignored and never stored; for every fixed path that shares a prefix with a parameterized path, request the fixed path; for every validation, limit and permission rule, send the violating request.`;
 
 /** Sent once to the same reviewer when criteria it judged met cite no executed probe. */
 export function probeEvidenceRequest(criteria: readonly number[]): string {
-  return `Criteria ${criteria.join(", ")} are marked met, but their evidence cites no probe id of a command you executed (trivial commands such as echo or true do not count). Exercise each of them now with a probe through the real interface, including its negative cases, then reply with your complete review JSON again, citing the probe ids in each criterion's evidence. If a probe shows a criterion is not met, mark it unmet and report the defect as a finding.`;
+  return `Criteria ${criteria.join(", ")} are marked met, but their evidence cites no probe id of a command you executed that exited 0 and exercised behavior (failed or timed-out probes, echo or true, and listings or file dumps such as ls or cat do not count). Exercise each of them now with a probe through the real interface, including its negative cases, then reply with your complete review JSON again, citing the probe ids in each criterion's evidence. If a probe shows a criterion is not met, mark it unmet and report the defect as a finding.`;
 }
 
 export function reviewPrompt(task: string, plan: Plan, diff: string, verification: string, priorReviews: PriorReview[] = [], reversal?: ReversalGuard): string {

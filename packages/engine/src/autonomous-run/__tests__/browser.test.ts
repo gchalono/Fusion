@@ -9,11 +9,13 @@
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { OFFLINE_DISABLED_FEATURES, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
+import { OFFLINE_DISABLED_FEATURES, RELAY_SOURCE, brokerRun, browserSmoke, checkBrowserEvidence, findChromium, parseFrontendSpec, refusedBrowserCommand, resolveAgentBrowser, startBrowserBroker, startBrowserSandbox, writeBrowserWrapper, writeChromiumLauncher, type BrowserLogEntry, type BrowserSandbox, type BrowserSmoke } from "../browser.js";
 import { browserToolingProblem, enforceBrowserEvidence, frontendCriteriaGuide, frontendRefusal, mergeEvidenceRetry, runBrowserReview, setupFrontend, type FrontendState } from "../browser-review.js";
 import { runProcess } from "../process.js";
 import { FRONTEND_CRITERION, parsePlan, parseReview, STANDARD_CRITERIA, type ReviewVerdict } from "../prompts.js";
@@ -198,6 +200,42 @@ describe("browser discovery", () => {
   });
 });
 
+/*
+FNXC:AutonomousRunBrowser 2026-12-23-19:48:
+Regression for the intermittent real-Chrome final-health failure ({"pipe": 1} after every reviewer command succeeded; CI 51416380195, 51419075518).
+The production bridge_pipe is extracted verbatim from RELAY_SOURCE and driven over loopback TCP by fixtures/relay-pipe-harness.py; SO_LINGER 0 closes send real RSTs.
+A browser-side close or reset is ordinary client behaviour and is not a bridge fault; an application reset before or during its response is, so final health still refuses evidence gathered over a broken forward.
+The pre-fix relay (26f63aa9) counts both browser-reset scenarios as faults, so this test fails on it.
+*/
+describe("browser relay bridge faults", () => {
+  const harness = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "relay-pipe-harness.py");
+  const runPipe = (scenarios: string[]) => {
+    const start = RELAY_SOURCE.indexOf("faults = {");
+    const end = RELAY_SOURCE.indexOf("def serve(");
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const dir = mkdtempSync(join(tmpdir(), "fn-relay-pipe-"));
+    try {
+      writeFileSync(join(dir, "pipe.py"), RELAY_SOURCE.slice(start, end));
+      const out = execFileSync("python3", ["-I", harness, join(dir, "pipe.py"), ...scenarios], { encoding: "utf8", timeout: 60_000 });
+      return JSON.parse(out) as Array<{ scenario: string; finished: boolean; forwarded: boolean; received: string; faults: Record<string, number>; active: number }>;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.skipIf(process.platform === "win32")("counts application failures as bridge faults and never the browser closing or resetting its own connection", () => {
+    const results = runPipe(["complete", "browser-reset", "browser-reset-during-response", "app-disconnect-before-response", "interrupted-response"]);
+    const pipeFaults = Object.fromEntries(results.map((r) => [r.scenario, r.faults.pipe]));
+    expect(pipeFaults).toEqual({ "complete": 0, "browser-reset": 0, "browser-reset-during-response": 0, "app-disconnect-before-response": 1, "interrupted-response": 1 });
+    for (const r of results) {
+      expect(r, r.scenario).toMatchObject({ finished: true, forwarded: true, active: 0 });
+      expect({ resolution: r.faults.resolution, connect: r.faults.connect, capacity: r.faults.capacity }, r.scenario).toEqual({ resolution: 0, connect: 0, capacity: 0 });
+    }
+    expect(results[0]!.received).toBe("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+  });
+});
+
 describe("offline Chromium launcher", () => {
   const launcherDirs: string[] = [];
   afterAll(() => launcherDirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -212,6 +250,22 @@ describe("offline Chromium launcher", () => {
     return writeChromiumLauncher(dir, real);
   };
   const argv = async (path: string, args: string[]) => (await runProcess(path, args, { cwd: tmpdir(), timeoutMs: 10_000 })).output.trim().split("\n");
+
+  // FNXC:AutonomousRunBrowser 2026-12-23-18:36: Claude-3 P3: a symlinked distro Chrome is exec'd by its resolved path, the only one visible inside the sandbox mount.
+  it.skipIf(process.platform === "win32")("execs the resolved Chromium when it is reached through a symlink chain", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-chromium-link-"));
+    launcherDirs.push(dir);
+    mkdirSync(join(dir, "opt")); mkdirSync(join(dir, "alternatives")); mkdirSync(join(dir, "bin"));
+    const real = join(dir, "opt", "chrome");
+    writeFileSync(real, "#!/bin/sh\nprintf 'ran\\n'\n", { mode: 0o755 });
+    symlinkSync(real, join(dir, "alternatives", "google-chrome"));
+    symlinkSync(join(dir, "alternatives", "google-chrome"), join(dir, "bin", "google-chrome"));
+    const path = await writeChromiumLauncher(dir, join(dir, "bin", "google-chrome"));
+    const source = readFileSync(path, "utf8");
+    expect(source).toContain(`exec '${realpathSync(real)}'`);
+    expect(source).not.toContain(join(dir, "bin", "google-chrome"));
+    expect(await argv(path, [])).toEqual(["ran"]);
+  });
 
   it.skipIf(process.platform === "win32")("merges every --disable-features into one switch with the offline features and keeps the other arguments in order", async () => {
     const path = await launcher();
