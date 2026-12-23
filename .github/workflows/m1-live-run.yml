@@ -444,14 +444,15 @@ jobs:
           set -uo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           mkdir -p "$RUNNER_TEMP/validate-runs"
+          # FNXC:M1LiveRun 2026-12-23-00:45: GitHub runs `run:` under `bash -e`; `set -uo pipefail` keeps errexit, so an expected non-zero fn exit aborted the step before `rc=$?`. Capture exits with `|| rc=$?` so the refusal checks below actually run.
+          rc=0; nrc=0
           # A deliberately invalid key and a cap below one request's reservation: the guard must refuse before any request.
           env -i PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin" HOME="$HOME" LANG=C.UTF-8 OPENAI_API_KEY=m1-dummy \
             "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" \
             --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
             --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-ledger.json" \
             --no-browser-review --record-exchanges "$RUNNER_TEMP/validate-exchanges.json" \
-            --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr"
-          rc=$?
+            --runs-dir "$RUNNER_TEMP/validate-runs" --json > "$EV/validate-run.json" 2> "$EV/validate-run.stderr" || rc=$?
           echo "fn exit $rc"; tail -n 20 "$EV/validate-run.stderr"
           python3 -I - "$RUNNER_TEMP/validate-ledger.json" "$rc" <<'PY'
           import json, pathlib, sys
@@ -471,8 +472,7 @@ jobs:
             "$PREFIX/bin/fn" run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/SPEC.md" --source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" \
             --model "$MODEL" --max-cost-usd 0.000001 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" \
             --max-output-tokens "$MAX_OUTPUT_TOKENS" --budget-ledger "$RUNNER_TEMP/validate-neg-ledger.json" --no-browser-review \
-            --runs-dir "$RUNNER_TEMP/validate-neg-runs" --json > "$EV/validate-negative.json" 2> "$EV/validate-negative.stderr"
-          nrc=$?
+            --runs-dir "$RUNNER_TEMP/validate-neg-runs" --json > "$EV/validate-negative.json" 2> "$EV/validate-negative.stderr" || nrc=$?
           echo "negative control exit $nrc"; tail -n 5 "$EV/validate-negative.stderr"
           [[ "$nrc" != 0 ]] && grep -qi "mismatched operator source scope" "$EV/validate-negative.stderr" "$EV/validate-negative.json" || { echo "::error::negative control was not refused by the scope check"; exit 1; }
           echo "validate: mismatched-task negative control refused by the installed engine's scope check" | tee -a "$EV/validate.txt"
@@ -512,19 +512,22 @@ jobs:
           runopts=(--no-browser-review --record-exchanges "$EV/exchanges.json")
           start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"
                  --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
+          # FNXC:M1LiveRun 2026-12-23-00:45: exits are captured with `|| rc=$?` so a non-zero fn exit under GitHub's `bash -e` still reaches the segment bookkeeping, resume decision and fn-exit-code record.
+          rc=0
           if [[ "$INTERRUPT" -gt 0 ]]; then
-            controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
-            rc=$?; echo "first segment exit $rc" | tee "$EV/run-segments.txt"
+            controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
+            echo "first segment exit $rc" | tee "$EV/run-segments.txt"
             id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
             if [[ "$rc" == 124 && -n "$id" ]]; then
               echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"
               # A resume never inherits spending authorization: restate the same ceiling, ledger and prices so cumulative spend stays under $MAX_COST_USD.
-              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" "${runopts[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr"
-              rc=$?; echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
+              rc=0
+              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" "${runopts[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr" || rc=$?
+              echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
             fi
           else
-            controller "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr"
-            rc=$?; echo "single segment exit $rc" | tee "$EV/run-segments.txt"
+            controller "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
+            echo "single segment exit $rc" | tee "$EV/run-segments.txt"
           fi
           tail -n 40 "$EV"/run-*.stderr || true
           echo "$rc" > "$EV/fn-exit-code"
