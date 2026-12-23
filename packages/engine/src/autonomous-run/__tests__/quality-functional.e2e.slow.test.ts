@@ -29,6 +29,17 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.pushed).not.toBe(true);
   });
 
+  it("does not accept M1-B's unsupported persistence claim after a successful write and read", () => {
+    const r = runScenario("worker-m1b-state-confusion");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const results = r.coderToolResults as string[];
+    expect(results.filter((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toHaveLength(2);
+    expect(results.some((t) => t.includes("hi"))).toBe(true);
+    expect(r.remoteBranchFiles).not.toContain("rejected.txt");
+    expect(r.remoteBranchFiles).toContain("calc.py");
+    expect(r.remoteBranchFiles).toContain("test_calc.py");
+  });
+
   it("corrects one malformed plan and delivers through real verification and review", () => {
     const r = runScenario("quality-plan-corrects");
     expect(r.state.outcome).toBe("success");

@@ -224,6 +224,29 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
+  // M1-B run 51298429950: rejected scaffold calls were followed by a successful write/read,
+  // yet the model claimed that file creation was not persisting. This is a model-state
+  // recovery control: the controller must surface the successful tool evidence and allow a
+  // corrected turn, rather than treating the unsupported claim as an infrastructure failure.
+  "worker-m1b-state-confusion": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: 120000 } }] },
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: 120000 } }] },
+        worker("npm test --silent"),
+        worker("node --test test/health.test.js test/api.test.js"),
+        worker("find . -maxdepth 3 -type f | sort"),
+        worker("printf '%s\\n' hi > calc.py; cat calc.py"),
+        say("STATUS: BLOCKED: The checkout appears to be empty and file creation commands are not persisting in this environment, so I can't complete the implementation or run the required tests."),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5, 3) returns 2\\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [verdict("approve")],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
   "trace-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,
     scripts: { planner: M1_RECORDED.slice(0, 1), coder: [M1_STOP], reviewer: [] },
