@@ -1,0 +1,362 @@
+# FNXC:IndependentQualification 2026-12-23-10:49:
+# Operator assignment (2026-12-23): Claude-3 owns Linux qualification and independent Fusion acceptance of PR #127 at exact SHA e91a3610,
+# using AltCodex's frozen acceptance harness (codex/m1-acceptance-hardening @ c3bab468) and preserving its requirements; ledger DealSpec#23 7989629085.
+# Vehicle only, never merged: HEAD~2 is the candidate, HEAD~1 is a test-only overlay copied verbatim from c3bab468, HEAD adds this file only.
+# Free ubuntu-24.04 runners, no secrets, no paid inference, no live dispatch. Qualified bwrap + delegated cgroup v2 as in the M1 workflow, fail closed.
+# Public logs and artifacts carry counts, verdicts and sha256 digests only; raw harness JSON and output stay on the runner (frozen-harness handling rule).
+# Missing output, timeouts or sandbox errors never count as a pass or as a successful rejection.
+name: PR127 independent qualification
+on:
+  push:
+    branches: ["claude/qual-run-127-*"]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  CANDIDATE_SHA: e91a3610a48411d5562d6eefdb39987e0dd49e01
+  CANDIDATE_TREE: e36ae5eb79363cff57bc0f8221930eee55a372e7
+  ACCEPTANCE_SHA: c3bab468dab2e900ef266f7b1265c25d592a91ca
+  ACCEPTANCE_TREE: 145639479d20be2e622234b8d430d6fa426efb63
+  ACCEPTANCE_CHAIN: "331602b3ebf8a29eaf421794e8c853b7bc456802 e60a6548c392d437894f8e6297fea38f6621b3c2 68e784632262298a877823de51053546a943d99a"
+  VERIFY_CONTROLS_BLOB: 11fa634cd4977c4d7432b4997442f9f8fca9b73d
+  REQUIRED_CHECKS_BLOB: b1b0a65eb6b75ff20a1d7fc19ede517c1a9d690e
+  HARNESS_BLOB: ccbecba8fd8a78754d1fef76ef222eceb81d4f5f
+  VERDICT_BLOB: e1268c45f761696feea2d6ee902a12a6823ffa79
+  OVERLAY_FILES: "packages/engine/src/autonomous-run/__tests__/fixtures/e2e-driver.ts packages/engine/src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts"
+  REGRESSION: "unsupported persistence claim after a successful write and read"
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Identity of candidate, overlay and frozen harness (fail closed)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD~2)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse "HEAD~2^{tree}")" = "$CANDIDATE_TREE"
+          test "$(git diff --name-only HEAD~1 HEAD)" = ".github/workflows/pr127-independent-qualification.yml"
+          test "$(git diff --name-only HEAD~2 HEAD~1 | sort | tr '\n' ' ')" = "$(printf '%s\n' $OVERLAY_FILES | sort | tr '\n' ' ')"
+          test "$(git diff --numstat HEAD~2 HEAD~1 | awk '{d+=$2} END {print d+0}')" = 0
+          git fetch -q --no-tags --depth=4 origin "$ACCEPTANCE_SHA"
+          test "$(git rev-parse "$ACCEPTANCE_SHA^{tree}")" = "$ACCEPTANCE_TREE"
+          test "$(git rev-list --max-count=4 "$ACCEPTANCE_SHA" | tail -n 3 | tr '\n' ' ' | sed 's/ $//')" = "$ACCEPTANCE_CHAIN"
+          for spec in verify-controls.mjs:$VERIFY_CONTROLS_BLOB required-checks.json:$REQUIRED_CHECKS_BLOB; do
+            test "$(git rev-parse "$ACCEPTANCE_SHA:.github/m1b/ledgerline/checks/independent/${spec%%:*}")" = "${spec#*:}"
+          done
+          test "$(git rev-parse "$ACCEPTANCE_SHA:.github/m1b/ledgerline/checks/independent-acceptance.mts")" = "$HARNESS_BLOB"
+          test "$(git rev-parse "$ACCEPTANCE_SHA:.github/m1b/ledgerline/m1b-verdict.py")" = "$VERDICT_BLOB"
+          # Every overlay line must exist verbatim in the frozen harness commit's version of the same file.
+          for f in $OVERLAY_FILES; do
+            git show "$ACCEPTANCE_SHA:$f" > "$RUNNER_TEMP/frozen.txt"
+            git diff -U0 HEAD~2 HEAD~1 -- "$f" | grep '^+' | grep -v '^+++' | cut -c2- | while IFS= read -r line; do
+              grep -qxF -- "$line" "$RUNNER_TEMP/frozen.txt" || { echo "overlay line not in $ACCEPTANCE_SHA:$f: $line"; exit 1; }
+            done
+          done
+          git worktree add -q --detach "$RUNNER_TEMP/acceptance" "$ACCEPTANCE_SHA"
+          {
+            echo "### Identity"
+            echo "- vehicle \`$(git rev-parse HEAD)\`, candidate \`$CANDIDATE_SHA\` tree \`$CANDIDATE_TREE\`"
+            echo "- overlay \`$(git rev-parse HEAD~1)\`: +$(git diff --numstat HEAD~2 HEAD~1 | awk '{a+=$1} END {print a}') / -0 lines, all verbatim from \`$ACCEPTANCE_SHA\`"
+            echo "- frozen harness \`$ACCEPTANCE_SHA\` tree \`$ACCEPTANCE_TREE\`, parents \`$ACCEPTANCE_CHAIN\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          test -f "$profile"
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build
+        run: pnpm build
+      - name: Engine typecheck (candidate plus overlay)
+        id: typecheck
+        continue-on-error: true
+        run: pnpm --filter @fusion/engine typecheck
+      - name: Sandbox probe (fail closed)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          out="$RUNNER_TEMP/public"; mkdir -p "$out"
+          {
+            printf 'kernel=%s\n' "$(uname -r)"
+            printf 'node=%s pnpm=%s\n' "$(node --version)" "$(pnpm --version)"
+            printf 'apparmor_restrict_unprivileged_userns=%s\n' "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
+            printf 'bwrap_version=%s\n' "$(bwrap --version 2>&1)"
+            if unshare -Urn true 2>/dev/null; then echo 'raw_unprivileged_userns=allowed'; else echo 'raw_unprivileged_userns=refused'; fi
+            printf 'delegated_controllers=%s\n' "$(cat /sys/fs/cgroup/fusion-workers/cgroup.subtree_control)"
+          } | tee "$out/host.txt"
+          PROBE_OUT="$out/command-sandbox.json" pnpm --filter @fusion/engine exec tsx -e '
+            import { writeFileSync } from "node:fs";
+            import { commandSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const c = await commandSandbox();
+              const verdict = { kind: c.kind, limits: c.limits ? { version: c.limits.version } : null, reason: c.reason ?? null, qualified: c.kind === "bwrap" && !!c.limits };
+              console.log("commandSandbox() " + JSON.stringify(verdict));
+              writeFileSync(process.env.PROBE_OUT, JSON.stringify(verdict, null, 2) + "\n");
+              if (!verdict.qualified) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+      - name: Frozen independent controls under the qualified sandbox
+        id: controls
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          d="$RUNNER_TEMP/acceptance/.github/m1b/ledgerline"
+          priv="$RUNNER_TEMP/private"; mkdir -m 700 -p "$priv"
+          # Control identities and labels exactly as in the pinned verify-controls.mjs (blob checked above); synthetic SHAs are labels.
+          while read -r id dir commit; do
+            scratch="$(mktemp -d "$priv/scratch-$id-XXXX")"
+            set +e
+            pnpm --filter @fusion/engine exec tsx "$d/checks/independent-acceptance.mts" "$d/checks/independent/controls/$dir" "$commit" - "$scratch" "$priv/$id.json" > "$priv/$id.log" 2>&1
+            echo $? > "$priv/$id.exit"
+            set -e
+            echo "$id: harness exit $(cat "$priv/$id.exit")"
+          done <<'CONTROLS'
+          corrected-reference corrected 1111111111111111111111111111111111111111
+          exact-m1a-delivery defective-m1a-9d7d0d3 9d7d0d3229d734f6a47e617a6933b630fc7f3420
+          historical-defective-control defective-51277139284 4444444444444444444444444444444444444444
+          hardcoded-summary-control hardcoded-summary 5555555555555555555555555555555555555555
+          CONTROLS
+          # Original pair through the frozen M1-B verdict (file names it expects).
+          for p in json exit; do cp "$priv/corrected-reference.$p" "$priv/corrected.$p"; cp "$priv/historical-defective-control.$p" "$priv/defective-51277139284.$p"; done
+          set +e
+          python3 -I "$d/m1b-verdict.py" controls "$priv" > "$priv/m1b-verdict.log" 2>&1
+          echo $? > "$priv/m1b-verdict.exit"
+          set -e
+          python3 -I - "$priv" "$d/checks/independent/required-checks.json" "$d/checks/independent/ledgerline-blackbox.probe.mjs" "$RUNNER_TEMP/public/controls.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import hashlib, json, pathlib, sys
+          priv, req_path, probe_path, out = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          required = json.load(open(req_path))
+          probe_sha = hashlib.sha256(open(probe_path, "rb").read()).hexdigest()
+          # Frozen expectations from verify-controls.mjs @ c3bab468 (blob 11fa634c): the reference passes; each negative is rejected for its specified reasons.
+          cases = [
+              ("corrected-reference", True, []),
+              ("exact-m1a-delivery", False, ["summary-exact", "unexpected-patch-fields-rejected-or-stripped", "body-over-64kb-413"]),
+              ("historical-defective-control", False, ["patch-cannot-change-id-or-owner", "unexpected-patch-fields-rejected-or-stripped", "body-over-64kb-413"]),
+              ("hardcoded-summary-control", False, ["summary-exact"]),
+          ]
+          rows, ok_all = [], True
+          for cid, should_pass, reasons in cases:
+              exit_code = int((priv / f"{cid}.exit").read_text().strip() or "-1")
+              raw = priv / f"{cid}.json"
+              try:
+                  rep = json.loads(raw.read_text())
+              except Exception:
+                  rep = None
+              problems = []
+              if not isinstance(rep, dict):
+                  problems.append("no harness report")
+                  rep = {}
+              results = rep.get("results") or []
+              by_id = {r.get("id"): r.get("ok") for r in results if isinstance(r, dict)}
+              missing = [i for i in required if i not in by_id]
+              failed = [i for i in required if by_id.get(i) is False]
+              if rep and rep.get("schema") != "fusion-m1b-independent-acceptance-v1": problems.append("schema")
+              if rep and rep.get("required") != len(required): problems.append("required count")
+              if rep and rep.get("probeSha256") != probe_sha: problems.append("probe digest")
+              if rep.get("timedOut"): problems.append("timed out")
+              if missing: problems.append(f"{len(missing)} required ids missing")
+              if should_pass:
+                  if exit_code != 0 or rep.get("verdict") != "pass" or failed: problems.append("reference not green")
+              else:
+                  absent = [r for r in reasons if r not in failed]
+                  if exit_code == 0 or rep.get("verdict") != "fail": problems.append("negative not rejected")
+                  if absent: problems.append(f"{len(absent)} specified rejection reason(s) not observed")
+              ok = not problems
+              ok_all &= ok
+              rows.append({"control": cid, "expected": "pass" if should_pass else "reject", "harnessExit": exit_code,
+                           "verdict": rep.get("verdict"), "required": len(required), "observed": len(results),
+                           "failed": len(failed), "missing": len(missing), "specifiedReasonsObserved": None if should_pass else all(r in failed for r in reasons),
+                           "qualification": "pass" if ok else "fail", "problems": problems,
+                           "rawSha256": hashlib.sha256(raw.read_bytes()).hexdigest() if raw.exists() else None})
+          verdict_exit = int((priv / "m1b-verdict.exit").read_text().strip())
+          ok_all &= verdict_exit == 0
+          json.dump({"required": len(required), "probeSha256": probe_sha, "controls": rows, "m1bVerdictControlsExit": verdict_exit, "pass": ok_all}, open(out, "w"), indent=2)
+          print("### Frozen controls (qualified sandbox)\n\n| control | expected | harness exit | verdict | observed/required | failed | missing | specified reasons | result |\n|---|---|---|---|---|---|---|---|---|")
+          for r in rows:
+              print(f"| {r['control']} | {r['expected']} | {r['harnessExit']} | {r['verdict']} | {r['observed']}/{r['required']} | {r['failed']} | {r['missing']} | {r['specifiedReasonsObserved']} | {r['qualification']} {'; '.join(r['problems'])} |")
+          print(f"\n`m1b-verdict.py controls` exit {verdict_exit}. Controls overall: {'PASS' if ok_all else 'FAIL'}")
+          sys.exit(0 if ok_all else 1)
+          PY
+      - name: Frozen M1-B regression (exactly one selected case)
+        id: regression
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          out="$RUNNER_TEMP/public"
+          status=0
+          pnpm --filter @fusion/engine exec vitest run --project=engine-slow src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts \
+            -t "$REGRESSION" --reporter=default --reporter=json --outputFile.json="$out/regression.json" || status=$?
+          python3 -I - "$out/regression.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          rep = json.load(open(sys.argv[1]))
+          cases = [a for f in rep.get("testResults", []) for a in f.get("assertionResults", [])]
+          sel = [a for a in cases if os.environ["REGRESSION"] in (a.get("fullName") or "")]
+          ran = [a for a in sel if a.get("status") in ("passed", "failed")]
+          print(f"### Frozen regression\n\nselected={len(sel)} executed={len(ran)} statuses={[a.get('status') for a in sel]}")
+          if len(sel) != 1 or len(ran) != 1:
+              print("FAIL: expected exactly one selected, executed case"); sys.exit(1)
+          if ran[0]["status"] != "passed":
+              msgs = " ".join(ran[0].get("failureMessages") or [])
+              first = msgs.splitlines()[0][:300] if msgs else ""
+              print(f"FAIL (first failing assertion): {first}"); sys.exit(1)
+          print("PASS")
+          PY
+          exit "$status"
+      - name: Candidate suites (recovery, reviewer evidence, generalization, provider)
+        id: suites
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup || exit 1
+          out="$RUNNER_TEMP/public"
+          cd packages/engine
+          npx vitest run --project engine-slow \
+            src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts \
+            src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/suites-slow.json"
+          s1=$?
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/provider-errors.test.ts \
+            src/autonomous-run/__tests__/provider-recovery.test.ts \
+            src/autonomous-run/__tests__/rejected-operation-recovery.test.ts \
+            src/autonomous-run/__tests__/worker-call-contract.test.ts \
+            src/autonomous-run/__tests__/controller-transport.test.ts \
+            src/autonomous-run/__tests__/execution-metrics.test.ts \
+            src/autonomous-run/__tests__/recovery.test.ts \
+            src/autonomous-run/__tests__/interface-coverage.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/suites-unit.json"
+          s2=$?
+          python3 -I - "$out/suites-slow.json" "$out/suites-unit.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          print("### Candidate suites")
+          for p in sys.argv[1:]:
+              try:
+                  rep = json.load(open(p))
+              except Exception as e:
+                  print(f"- {p}: no report ({e})"); continue
+              for f in rep.get("testResults", []):
+                  cs = f.get("assertionResults", [])
+                  st = {k: sum(1 for a in cs if a.get("status") == k) for k in ("passed", "failed", "skipped", "pending", "todo")}
+                  print(f"- `{f['name'].split('/__tests__/')[-1]}`: {st}")
+                  for a in cs:
+                      if a.get("status") == "failed":
+                          print(f"  - FAILED: {a.get('fullName')}")
+          PY
+          test "$s1" = 0 && test "$s2" = 0
+      - name: Upload sanitized evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr127-qualification-${{ github.sha }}
+          path: ${{ runner.temp }}/public/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Verdict
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Step outcomes"
+            echo "- typecheck: ${{ steps.typecheck.outcome }}"
+            echo "- frozen controls: ${{ steps.controls.outcome }}"
+            echo "- frozen regression: ${{ steps.regression.outcome }}"
+            echo "- candidate suites: ${{ steps.suites.outcome }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          test "${{ steps.controls.outcome }}" = success && test "${{ steps.regression.outcome }}" = success && test "${{ steps.suites.outcome }}" = success
+
+  # Where each of the 12 reported baseline failures first appears: every first-parent commit of the shared candidate line plus #127, each with its own tests.
+  bisect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - 2ef84cdceab32c8c7e3253090631ccaa05cb1c02
+          - b85892eaf5d29c995ee3150a7810e667b96f117a
+          - 3f68fb2274db19cc10f7cf5ab27ac12afcd77804
+          - 66fae21096a5e92e85bc18e82cae9def565d3725
+          - 84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6
+          - 5f59d96b308e14c0cd06ae27b564a1d556766b59
+          - 78e19ad84455adadd95ad3de903fc1f28fbbe192
+          - ecfeb5a80344e44117b846a9054ba1f700f1b33e
+          - 462b7a621e3653175efba10f56fbd0ef89fc63d2
+          - 6d27f92677432c79224dcb8b1da991e29eb9e906
+          - e91a3610a48411d5562d6eefdb39987e0dd49e01
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - name: Identity
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.commit }}" && echo "commit=$(git rev-parse HEAD) tree=$(git rev-parse 'HEAD^{tree}')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build core
+        run: pnpm --filter @fusion/core build
+      - name: Run the two suites with the 12 reported failures
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup || exit 1
+          out="$RUNNER_TEMP/bisect"; mkdir -p "$out"
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/e2e.json"
+          echo "e2e_exit=$?" >> "$out/exits.txt"
+          npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/provider.json"
+          echo "provider_exit=$?" >> "$out/exits.txt"
+          python3 -I - "$out" "${{ matrix.commit }}" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          d, commit = pathlib.Path(sys.argv[1]), sys.argv[2]
+          summary = {"commit": commit}
+          for k in ("e2e", "provider"):
+              try:
+                  rep = json.loads((d / f"{k}.json").read_text())
+                  cs = [a for f in rep.get("testResults", []) for a in f.get("assertionResults", [])]
+                  summary[k] = {"total": len(cs), "passed": sum(a["status"] == "passed" for a in cs),
+                                "failed": sorted(a["fullName"] for a in cs if a["status"] == "failed"),
+                                "suiteErrors": [f.get("message", "")[:300] for f in rep.get("testResults", []) if f.get("status") == "failed" and not f.get("assertionResults")]}
+              except Exception as e:
+                  summary[k] = {"error": str(e)}
+          (d / "summary.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          PY
+      - name: Upload bisection result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr127-bisect-${{ matrix.commit }}
+          path: ${{ runner.temp }}/bisect/summary.json
+          retention-days: 14
