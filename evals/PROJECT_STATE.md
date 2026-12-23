@@ -121,8 +121,11 @@ workflow token lacks permission to update workflow files. The records branch kee
 metadata, timing, sanitized event types, and final self-reports, but the candidate
 patches for H-BUG, H-PAR, S-FEAT, T-DISC, and T-RECOV were not retained. Two
 candidate branches (F-FULL and F-DEP) persisted. There are no independent functional
-scores yet; the five absent candidates cannot be scored, and the two retained
-candidates require an independent test environment. Per-task elapsed seconds were
+scores yet; the five absent candidates cannot be scored. I reconstructed the F-FULL
+and F-DEP outputs from their exact task base and remote changed-file blobs. Their
+test runs remain blocked: the local environment lacks pytest/Flask and an isolated
+pip install failed TLS certificate validation while retrieving `flit_core` from
+PyPI. Agent self-reports are not independent results. Per-task elapsed seconds were
 19, 19, 118, 94, 32, 25, and 46 (353 seconds summed); reported estimated usage
 costs total $0.3977, diagnostic only. No task reported hitting its $2 ceiling.
 Existing keyless preflight 51423582347 reached the intended
