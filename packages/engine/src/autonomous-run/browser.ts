@@ -236,6 +236,12 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 /** Write the per-round Chromium launcher into `dir`; returns its path, or the real Chromium unchanged where a shell launcher cannot run (Windows). */
 export async function writeChromiumLauncher(dir: string, chromium: string): Promise<string> {
   if (process.platform === "win32") return chromium;
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-23-18:36:
+  Claude-3 qualification 8003842799 (P3): a distro Chrome (/usr/bin/google-chrome via /etc/alternatives) failed with "exec: not found" because chromiumMount() mounts only the resolved binary's directory while the launcher exec'd the unresolved symlink.
+  The launcher execs the resolved path, which is always inside the mounted (or system-visible) directory; the mount set is unchanged.
+  */
+  try { chromium = realpathSync(chromium); } catch { /* a missing Chromium fails at exec with its own path */ }
   const path = join(dir, "chromium");
   const source = `#!/bin/sh
 # fn run browser review: Chromium without unsolicited Google traffic (see writeChromiumLauncher).
