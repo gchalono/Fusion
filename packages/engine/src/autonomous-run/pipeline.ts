@@ -89,7 +89,7 @@ import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavio
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { classifyViolations, describeExpansion, effectiveChanges, type ScopeGrant } from "./scope-policy.js";
-import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -377,6 +377,11 @@ export interface RunState {
   /** Stable review obligations; reviewer citations are not independent proof. */
   requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
+  /**
+   * FNXC:AutonomousRunApproval 2026-12-23-23:27:
+   * `diffSha256` holds a versioned lossless fingerprint (`fp2:sha256:<hex>`, workspace.ts `approvalFingerprint`) of the exact approved diff bytes; the field name is kept for checkpoint compatibility only.
+   * An approval in any other format is never honored: resume discards it and requires a fresh review.
+   */
   approval?: { tree?: string; diffSha256: string; round: number; at: string };
   /** The final gating verification, run on a clean checkout of the delivery commit (see verifyCleanSnapshot). */
   cleanVerification?: CleanVerification;
@@ -436,6 +441,8 @@ export interface ResumeRecord {
   reason?: string;
   /** Loop step the run continued at, when it was inside the implement-verify-review loop. */
   step?: LoopCursor["step"];
+  /** Set when this resume discarded an approval recorded in an earlier fingerprint format (see `invalidateLegacyApproval`). */
+  approvalInvalidated?: { round: number; reason: "legacy_fingerprint_format" };
 }
 
 export interface DifferentialSummary {
@@ -606,6 +613,28 @@ export async function loadRunState(runDir: string): Promise<RunState> {
     throw new Error(`cannot resume: checkpoint ${path} is missing, corrupt or unreadable; keep the workspace, budget ledger and remote branch intact and reconcile before retrying (the raw parse/error detail is intentionally withheld)`);
   }
 }
+
+/**
+ * FNXC:AutonomousRunApproval 2026-12-23-23:27:
+ * Operator requirement: approvals recorded before the lossless fingerprint format fail closed and require a fresh review; they are never migrated, because a legacy fingerprint cannot prove which bytes were approved.
+ * Discards the approval and the review, commit and delivery phases it unlocked, so the resumed run reviews the candidate again before anything is committed or delivered.
+ * The candidate itself is untouched. Returns the discarded approval's round, or undefined when the approval is absent or current.
+ */
+export function invalidateLegacyApproval(state: RunState): number | undefined {
+  const approval = state.approval;
+  if (!approval || isCurrentApprovalFingerprint(approval.diffSha256)) return undefined;
+  state.approval = undefined;
+  state.commit = undefined;
+  state.completedPhases = state.completedPhases.filter((p) => !APPROVAL_DEPENDENT_PHASES.includes(p));
+  if (APPROVAL_DEPENDENT_PHASES.includes(state.phase)) state.phase = "reviewing";
+  // Re-enter the loop at its review step: the preserved candidate is verified again, then independently reviewed; the coder is not re-run on it.
+  state.cursor = { step: "review" };
+  // The fresh review is a new approval sequence: legacy review records cannot match current fingerprints, and their rounds must not consume the new sequence's limit.
+  state.reviewBase = state.reviews.length;
+  return approval.round;
+}
+
+const APPROVAL_DEPENDENT_PHASES: RunPhase[] = ["reviewing", "committing", "delivering", "done"];
 
 /**
  * FNXC:AutonomousRun 2026-12-20-21:27:
@@ -825,6 +854,11 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     state.failureRecoverable = undefined;
     state.failureClass = undefined;
     state.failureEvidence = undefined;
+    const invalidatedRound = invalidateLegacyApproval(state);
+    if (invalidatedRound !== undefined) {
+      const last = state.resumes?.at(-1);
+      if (last) last.approvalInvalidated = { round: invalidatedRound, reason: "legacy_fingerprint_format" };
+    }
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
     if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
   }
@@ -833,6 +867,9 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     await lease.release();
   }
 }
+
+/** Refusal for an approval whose fingerprint is not in the current lossless format; such an approval needs a fresh review, never a migration. */
+const LEGACY_APPROVAL_REFUSAL = (action: string) => `refusing to ${action}: the recorded approval uses an earlier fingerprint format that cannot prove the exact approved bytes; resume the run to review the candidate again`;
 
 /** Maximum extra review rounds granted beyond maxReviewRounds while findings converge. */
 export const MAX_GRACE_REVIEW_ROUNDS = 2;
@@ -1222,6 +1259,7 @@ class AutonomousRun {
       if (this.resumed) {
         const last = this.state.resumes?.at(-1);
         await this.emit("resume", `resuming after phases: ${this.state.completedPhases.join(", ") || "none"}${last ? ` (previous attempt: ${last.previous}${last.step ? `, continuing the ${last.step} step` : ""})` : ""}`);
+        if (last?.approvalInvalidated) await this.emit("approval-invalidated", `the approval from ${last.approvalInvalidated.round ? `review round ${last.approvalInvalidated.round}` : "verification"} used an earlier fingerprint format that cannot prove the exact approved bytes; the candidate will be reviewed again before commit or delivery`);
       }
       await this.recordProvenance();
       await this.startIsolation();
@@ -2591,6 +2629,8 @@ class AutonomousRun {
   private async assertApproved(ws: Workspace, action: string): Promise<void> {
     const approval = this.state.approval;
     if (!approval) return;
+    // FNXC:AutonomousRunApproval 2026-12-23-23:27: defense in depth behind resume invalidation; an approval in an earlier format is never compared, it is refused.
+    if (!isCurrentApprovalFingerprint(approval.diffSha256)) throw new RunFailure(LEGACY_APPROVAL_REFUSAL(action));
     if (await diffFingerprint(ws) !== approval.diffSha256) {
       throw new RunFailure(`refusing to ${action}: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
     }
@@ -2967,8 +3007,9 @@ class AutonomousRun {
     await this.enter("committing");
     // The patch is rendered once: its hash must be the approval fingerprint, and it is exactly what the delivery clone applies.
     const patch = await binaryDiffAgainstBase(ws);
-    const fingerprint = createHash("sha256").update(patch).digest("hex");
+    const fingerprint = approvalFingerprint(patch);
     const approval = this.state.approval;
+    if (approval && !isCurrentApprovalFingerprint(approval.diffSha256)) throw new RunFailure(LEGACY_APPROVAL_REFUSAL("commit"));
     if (approval && fingerprint !== approval.diffSha256) {
       throw new RunFailure(`refusing to commit: the workspace no longer matches the change approved in ${approval.round ? `review round ${approval.round}` : "verification"}; start a new run`);
     }
@@ -3075,6 +3116,7 @@ class AutonomousRun {
     // FNXC:AutonomousRunDelivery 2026-12-21-10:46: delivery always reads the controller-owned clone, never the coder's workspace; its commit must still be the run's commit and reproduce the approval.
     const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
     const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
+    if (!isCurrentApprovalFingerprint(this.state.approval.diffSha256)) throw new RunFailure(LEGACY_APPROVAL_REFUSAL("deliver"));
     if (!this.state.commit || head !== this.state.commit || await commitFingerprint(delivery.dir, ws.baseCommit, this.state.commit) !== this.state.approval.diffSha256) {
       throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }

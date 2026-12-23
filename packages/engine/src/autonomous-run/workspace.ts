@@ -350,10 +350,52 @@ const MAX_DIFF_CHARS = 256 * 1024 * 1024;
 const PINNED_DIFF = ["--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "-O/dev/null"];
 const PINNED_CONFIG = [...NO_HOOKS, "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false"];
 
-async function renderDiff(dir: string, args: string[]): Promise<string> {
-  const result = await runProcess("git", [...PINNED_CONFIG, "diff", ...PINNED_DIFF, ...args], { cwd: dir, timeoutMs: 120_000, maxOutputChars: MAX_DIFF_CHARS });
-  if (result.exitCode !== 0 || result.output.startsWith("[... ")) throw new GitError(`git diff ${args.join(" ")} failed or exceeded ${MAX_DIFF_CHARS} characters`, result);
-  return result.output;
+/**
+ * FNXC:AutonomousRunApproval 2026-12-23-23:27:
+ * Approval fingerprint vulnerability: every approval, review, probe-copy and delivery fingerprint hashed `git diff` output after UTF-8 decoding (with stderr merged in), so non-UTF-8 bytes all collapsed to U+FFFD and two distinct candidates could share one approval.
+ * The same decoding corrupted the delivered patch, and the corrupted delivery commit still matched the lossy fingerprint.
+ * Operator requirement: bind approval to the exact candidate bytes, version the format, and fail closed on any earlier approval; a fresh review is required, never a silent migration (backward-incompatible change authorized).
+ * Fingerprints are now SHA-256 over the raw stdout bytes of `git diff --binary --full-index` with every presentation option pinned, written as `fp2:sha256:<hex>`.
+ * Any other value, including a bare legacy hex digest, is never equal to a current fingerprint and is refused by `isCurrentApprovalFingerprint`.
+ */
+export const APPROVAL_FINGERPRINT_VERSION = "fp2";
+const APPROVAL_FINGERPRINT_PREFIX = `${APPROVAL_FINGERPRINT_VERSION}:sha256:`;
+const CURRENT_APPROVAL_FINGERPRINT = /^fp2:sha256:[0-9a-f]{64}$/;
+
+/** Versioned approval fingerprint of exact candidate diff bytes. */
+export function approvalFingerprint(patch: Buffer): string {
+  return `${APPROVAL_FINGERPRINT_PREFIX}${createHash("sha256").update(patch).digest("hex")}`;
+}
+
+/** True only for a fingerprint in the current lossless format; legacy or malformed values must trigger a fresh review. */
+export function isCurrentApprovalFingerprint(value: unknown): value is string {
+  return typeof value === "string" && CURRENT_APPROVAL_FINGERPRINT.test(value);
+}
+
+/** Byte-exact candidate diff arguments shared by every fingerprint and delivered patch, so all of them render identically. */
+const EXACT_DIFF = [...PINNED_DIFF, "--binary", "--full-index"];
+
+function exactDiffBytes(result: ByteCommandResult, what: string): Buffer {
+  if (result.exitCode !== 0 || result.overflowed) {
+    throw new GitError(`${what} failed or exceeded ${MAX_DIFF_CHARS} bytes`, { command: result.command, exitCode: result.exitCode, timedOut: result.timedOut, output: result.stderr, durationMs: result.durationMs });
+  }
+  return result.stdout;
+}
+
+async function stagedDiffBytes(g: PrivateGit, baseCommit: string): Promise<Buffer> {
+  return exactDiffBytes(await g.runBytes(["diff", "--cached", ...EXACT_DIFF, baseCommit], MAX_DIFF_CHARS), "git diff --cached");
+}
+
+async function fullDiffBytes(ws: Workspace, workTree = ws.dir): Promise<Buffer> {
+  return withPrivateGit(objectsDirOf(ws), workTree, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    return stagedDiffBytes(g, ws.baseCommit);
+  });
+}
+
+async function commitDiffBytes(dir: string, baseCommit: string, rev: string): Promise<Buffer> {
+  const args = [...PINNED_CONFIG, "diff", ...EXACT_DIFF, baseCommit, rev];
+  return exactDiffBytes(await runProcessBytes("git", args, { cwd: dir, timeoutMs: 120_000, maxStdoutBytes: MAX_DIFF_CHARS }, ["git", "diff", baseCommit, rev].join(" ")), `git diff ${baseCommit} ${rev}`);
 }
 
 async function stagedDiff(g: PrivateGit, baseCommit: string, extra: string[]): Promise<string> {
@@ -377,22 +419,22 @@ async function fullDiff(ws: Workspace, extra: string[], workTree = ws.dir): Prom
 export async function reviewView(ws: Workspace): Promise<{ fingerprint: string; diff: string; manifest: ManifestEntry[] }> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
-    const fingerprint = createHash("sha256").update(await stagedDiff(g, ws.baseCommit, ["--binary"])).digest("hex");
+    const fingerprint = approvalFingerprint(await stagedDiffBytes(g, ws.baseCommit));
     return { fingerprint, diff: await stagedDiff(g, ws.baseCommit, []), manifest: await stagedManifest(g, ws.baseCommit) };
   });
 }
 
 /** `diffFingerprint` of another work tree (a probe copy of the workspace) against the same base and object store. */
 export async function workTreeFingerprint(ws: Workspace, workTree: string): Promise<string> {
-  return createHash("sha256").update(await fullDiff(ws, ["--binary"], workTree)).digest("hex");
+  return approvalFingerprint(await fullDiffBytes(ws, workTree));
 }
 
 /** FNXC:AutonomousRunDelivery 2026-12-21-21:57: bind behavioral checks to the same staging as the approval fingerprint. */
 export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fingerprint: string }> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async g => {
     await stageWorkTree(g, ws.baseCommit);
-    const patch = await stagedDiff(g, ws.baseCommit, ["--binary"]);
-    return { tree: await g.ok(["write-tree"]), fingerprint: createHash("sha256").update(patch).digest("hex") };
+    const patch = await stagedDiffBytes(g, ws.baseCommit);
+    return { tree: await g.ok(["write-tree"]), fingerprint: approvalFingerprint(patch) };
   });
 }
 
@@ -406,11 +448,7 @@ export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fi
 export async function stagedCandidateArtifact(ws: Workspace): Promise<{ tree: string; patch: Buffer; fingerprint: string }> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
-    const result = await g.runBytes(["diff", "--cached", ...PINNED_DIFF, "--binary", "--full-index", ws.baseCommit], MAX_DIFF_CHARS);
-    if (result.exitCode !== 0 || result.overflowed) {
-      throw new GitError(`git diff failed or exceeded ${MAX_DIFF_CHARS} bytes`, { command: result.command, exitCode: result.exitCode, timedOut: result.timedOut, output: result.stderr, durationMs: result.durationMs });
-    }
-    const patch = result.stdout;
+    const patch = await stagedDiffBytes(g, ws.baseCommit);
     return { tree: await g.ok(["write-tree"]), patch, fingerprint: createHash("sha256").update(patch).digest("hex") };
   });
 }
@@ -425,19 +463,19 @@ export async function diffAgainstBase(ws: Workspace): Promise<string> {
   return fullDiff(ws, []);
 }
 
-/** SHA-256 of the full binary diff against the base commit: identical exactly when the candidate change is identical, binary files included. */
+/** Versioned fingerprint of the exact full binary diff bytes against the base commit: equal exactly when the candidate change is byte-identical. */
 export async function diffFingerprint(ws: Workspace): Promise<string> {
-  return createHash("sha256").update(await fullDiff(ws, ["--binary"])).digest("hex");
+  return approvalFingerprint(await fullDiffBytes(ws));
 }
 
-/** The full binary diff against the base commit: the exact bytes `diffFingerprint` hashes, and the patch delivery applies. */
-export async function binaryDiffAgainstBase(ws: Workspace): Promise<string> {
-  return fullDiff(ws, ["--binary"]);
+/** The exact full binary diff bytes against the base commit: what `diffFingerprint` hashes, and the patch delivery applies (never decoded, so non-UTF-8 content is delivered unchanged). */
+export async function binaryDiffAgainstBase(ws: Workspace): Promise<Buffer> {
+  return fullDiffBytes(ws);
 }
 
-/** SHA-256 of the binary diff between the base commit and `rev`, rendered exactly like `diffFingerprint`: equal exactly when the commit holds the approved change. */
+/** Versioned fingerprint of the exact diff bytes between the base commit and `rev`, rendered like `diffFingerprint`: equal exactly when the commit holds the approved change. */
 export async function commitFingerprint(dir: string, baseCommit: string, rev: string): Promise<string> {
-  return createHash("sha256").update(await renderDiff(dir, ["--binary", baseCommit, rev])).digest("hex");
+  return approvalFingerprint(await commitDiffBytes(dir, baseCommit, rev));
 }
 
 export interface ManifestEntry {
