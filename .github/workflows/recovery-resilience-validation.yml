@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
-          npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts src/autonomous-run/__tests__/probes.test.ts src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts
+          npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts src/autonomous-run/__tests__/probes.test.ts src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts src/autonomous-run/__tests__/verifier-adequacy.test.ts
       # FNXC:AutonomousRunIntegration 2026-12-23-19:20:
       # Integration candidate regression: the whole autonomous-run unit suite inside the delegated cgroup (locally 83 tests in 14 files fail only because they need this sandbox).
       # FNXC:AutonomousRunIntegration 2026-12-23-19:20: 58 failures in 11 files (delivery, review-findings, clean-verify, stagnation-run, resume-inheritance, ...) are pre-existing on BOTH parents (runs 51412504533 on 70d5b27e7 and 51412520300 on the pre-merge stack), so this step is evidence, not a gate, until those stale fixtures are repaired.

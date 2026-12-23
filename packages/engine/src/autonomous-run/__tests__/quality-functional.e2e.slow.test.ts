@@ -422,16 +422,21 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.commit).toBeUndefined();
   });
 
-  it("rejects superficial exit-zero verification instead of approving or pushing", () => {
+  /*
+  FNXC:AutonomousRunVerification 2026-12-23-23:28:
+  The planner's superficial verifier is still rejected and never counted as evidence, but it no longer ends the run: the seed repository has its own unittest suite, so the inadequate verifier is replaced by it (verifier-adequacy.test.ts) and verification rests on executed tests.
+  The former "no reviewer, no approval, not success" assertions held only because nothing recovered, and are removed with that behavior; whether this scenario's run is approved is now the review's decision, not the verifier's.
+  */
+  it("rejects superficial exit-zero verification and verifies with the repository's own tests instead", () => {
     const r = runScenario("quality-no-test-evidence");
-    expect(r.state.outcome).not.toBe("success");
-    expect(r.state.verifications.length).toBeGreaterThan(0);
+    expect(r.state.verifications.length).toBeGreaterThan(1);
     expect(r.state.verifications[0]).toMatchObject({
-      evidenceKind: "unsubstantiated", passed: false, testCountProven: false,
+      evidenceKind: "unsubstantiated", passed: false, testCountProven: false, inadequateVerifier: true,
     });
-    expect(r.state.approval).toBeUndefined();
-    expect(r.state.pushed).not.toBe(true);
-    expect(r.roleSequence).not.toContain("reviewer");
+    expect(r.state.rejectedVerifiers).toEqual(["python3 -c \"import calc; print(calc.add(2,3))\""]);
+    expect(r.state.verifySource).toBe("detected");
+    expect(r.state.verifications.at(-1)).toMatchObject({ command: "python3 -m unittest discover -v", evidenceKind: "tests", passed: true, testCountProven: true });
+    expect(r.events.some((e: string) => e.startsWith("verify-inadequate:"))).toBe(true);
   });
 
   it("preserves stable requirement identity and verification origin across real process interruption", () => {

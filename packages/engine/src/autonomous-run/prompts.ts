@@ -274,6 +274,15 @@ export function repairHistoryNote(attempt: number, unchanged: boolean, sameFailu
   return `\n\nRepair history: this is repair attempt ${attempt}, and ${what}. Do not repeat that approach. Re-read the failing test and the code path it exercises, run the smallest command that reproduces the failure, state the root cause in one sentence, then implement a different fix.`;
 }
 
+/**
+ * FNXC:AutonomousRunVerification 2026-12-23-23:28:
+ * Planner correction turn after a planner-selected verifier exited 0 without evidence the controller recognizes (pipeline.ts replaceInadequateVerifier).
+ * It asks for one replacement that a recognized runner or checker executes and that fails when the requirement is unmet; the answer is classified by the same standard, so naming a runner is not enough without executed tests in its output.
+ */
+export function verifierCorrectionPrompt(task: string, rejected: readonly string[], reason?: string): string {
+  return `Verification command rejected.\nTask:\n${task}\n\nThese verification commands exited 0 but printed no evidence the controller recognizes${reason ? ` (${reason})` : ""}, so they cannot verify the change:\n${rejected.map(c => `- \`${c}\``).join("\n")}\nA successful exit status alone never counts as verification.\nName ONE replacement shell command, run from the repository root, that runs the project's tests with a recognized test runner (for example pytest, python3 -m unittest, node --test, npm test, go test, cargo test) and reports how many tests ran, or a recognized compiler or static checker when the change cannot have tests. It must fail when the requirement is not met. Do not repeat a rejected command.\nAnswer with only a JSON block: {"verifyCommand": "<command>"}`;
+}
+
 export function repairPrompt(command: string, output: string, exitCode: number | null, timedOut: boolean): string {
   return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\nDiagnose the root cause, fix the implementation (not the tests, unless a test you wrote is genuinely wrong), rerun the command yourself, and finish with the STATUS line.`;
 }

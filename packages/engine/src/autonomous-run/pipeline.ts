@@ -33,7 +33,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
+  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -70,6 +70,12 @@ import { reviewVerdictBudget } from "./review-capacity.js";
 /** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
 const MAX_PLAN_CORRECTIONS = 2;
 export const DEFAULT_MAX_REPAIRS = 6;
+/**
+ * FNXC:AutonomousRunVerification 2026-12-23-23:28:
+ * Bound on replacing an inadequate non-operator verifier (exit 0 without recognizable test or static-analysis evidence) in one run, interruptions included.
+ * Each replacement is the repository's detected verify command or one planner correction turn; the bound keeps a planner that keeps naming unrecognizable verifiers from looping.
+ */
+export const MAX_VERIFIER_REPLACEMENTS = 2;
 export const MAX_CODER_SESSION_RECOVERIES = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
@@ -226,6 +232,8 @@ export interface VerificationRecord {
   evidenceKind?: "tests" | "static" | "operator_custom" | "unsubstantiated";
   testCountProven?: boolean;
   evidenceNote?: string;
+  /** The verifier, not the change, was inadequate: it exited 0 without recognizable evidence, so it was replaced instead of fed to the coder as a repair. */
+  inadequateVerifier?: boolean;
 }
 
 export interface ReviewRecord {
@@ -275,6 +283,10 @@ export interface RunState {
   plan?: Plan;
   verifyCommand?: string;
   verifySource?: "operator" | "planner" | "detected";
+  /** Non-operator verifiers rejected as inadequate, in order (see MAX_VERIFIER_REPLACEMENTS). */
+  rejectedVerifiers?: string[];
+  /** Replacement attempts spent on inadequate verifiers; persisted so an interruption cannot reset the bound. */
+  verifierReplacements?: number;
   installCommand?: string;
   coderStatus?: { status: string; reason?: string };
   verifications: VerificationRecord[];
@@ -1985,6 +1997,56 @@ class AutonomousRun {
     return { record, result };
   }
 
+  /*
+  FNXC:AutonomousRunVerification 2026-12-23-23:28:
+  Supplemental assignment (acceptance-lane finding, DealSpec#23): a planner-selected verifier that exits 0 without recognizable evidence was fed back to the coder as a failed verification, and the coder, which cannot change the verify command, repaired until the run stalled with no word that the verifier itself was inadequate.
+  The fail-closed standard is unchanged: such a result never passes (classifyVerification), and an operator's --verify command is never replaced.
+  Instead the run says which verifier is inadequate and why, then replaces it (the repository's detected verify command first, else one planner correction turn) and re-verifies the same tree without spending a repair.
+  At most MAX_VERIFIER_REPLACEMENTS replacements per run; beyond that the run fails, not resumable, naming every rejected verifier and telling the operator to pass --verify.
+  */
+  private inadequateVerifier(record: VerificationRecord): boolean {
+    return record.evidenceKind === "unsubstantiated" && record.exitCode === 0 && !record.timedOut
+      && this.options.verifyCommand === undefined && this.state.verifySource !== "operator";
+  }
+
+  private async replaceInadequateVerifier(ws: Workspace, record: VerificationRecord): Promise<void> {
+    record.inadequateVerifier = true;
+    const rejected = [...new Set([...(this.state.rejectedVerifiers ?? []), record.command])];
+    this.state.rejectedVerifiers = rejected;
+    const used = this.state.verifierReplacements ?? 0;
+    const exhausted = used >= MAX_VERIFIER_REPLACEMENTS;
+    await this.emit("verify-inadequate", `\`${record.command}\` exited 0 without recognizable test-runner or static-analysis evidence; a successful exit alone does not establish correctness, so this verifier cannot accept the change${exhausted ? "" : `; selecting a replacement verifier (${used + 1}/${MAX_VERIFIER_REPLACEMENTS})`}`);
+    const refuse = (why: string) => new RunFailure(`no adequate verifier: ${why}. Rejected (exited 0 without recognizable test or static-analysis evidence): ${rejected.map(c => `\`${c}\``).join(", ")}. Start a new run with --verify naming a test runner that reports executed tests, or an operator-authorized check`, "failed", false);
+    if (exhausted) throw refuse(`${MAX_VERIFIER_REPLACEMENTS} replacement verifiers were also inadequate`);
+    // Persisted before any model turn, so an interruption during selection still spends this attempt.
+    this.state.verifierReplacements = used + 1;
+    await this.save();
+    const usable = (command: unknown): command is string => typeof command === "string" && command.trim().length > 0 && command.length <= 2000
+      && !command.includes("\0") && !isTrivialCommand(command) && !rejected.includes(command.trim());
+    const inspection = await inspectRepository(ws.dir);
+    const detected = inspection.detectedVerifyCommand ?? detectCommands(inspection.files, inspection.manifests).verify;
+    let replacement: string | undefined;
+    let source: "detected" | "planner" = "detected";
+    if (usable(detected)) replacement = detected.trim();
+    else {
+      source = "planner";
+      const planner = await this.agent("planner", plannerSystemPrompt(false), ws.dir);
+      try {
+        const turn = await this.turn(planner, verifierCorrectionPrompt(this.state.task, rejected, record.evidenceNote));
+        if (turn.error) throw new RunFailure(`planner failed while replacing an inadequate verifier: ${turn.error}`, "failed", true);
+        const proposed = extractJson(turn.text)?.verifyCommand;
+        if (usable(proposed)) replacement = proposed.trim();
+      } finally {
+        await planner.dispose();
+      }
+    }
+    if (!replacement) throw refuse(source === "planner" ? "the planner did not name a usable replacement verifier" : "no replacement verifier was found");
+    this.state.verifyCommand = replacement;
+    this.state.verifySource = source;
+    await this.emit("verify-replaced", `verifying with \`${replacement}\` (${source === "detected" ? "detected in the repository" : "planner correction"}); the replacement is held to the same evidence standard`);
+    await this.save();
+  }
+
   private async verifyOnce(ws: Workspace, iteration: number): Promise<VerificationRecord | undefined> {
     if (!this.state.verifyCommand) {
       // The coder may have created tests; try detection again before giving up on automated verification.
@@ -2090,7 +2152,12 @@ class AutonomousRun {
       Approval, commit and the delivery clone still refuse through checkSourceTree; the coder has only the shell worker tool, so this post-turn check also covers files created indirectly by commands.
       */
       if (await this.scopeRepair(ws, iteration, maxRepairs, attempts)) continue;
-      const record = await this.verifyOnce(ws, iteration);
+      let record = await this.verifyOnce(ws, iteration);
+      // An inadequate verifier is replaced, not repaired: the coder cannot change the verify command, so a code repair could only stall.
+      while (record && this.inadequateVerifier(record)) {
+        await this.replaceInadequateVerifier(ws, record);
+        record = await this.verifyOnce(ws, iteration);
+      }
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
       if ((!record || record.passed) && (!differential || differential.passed)) {

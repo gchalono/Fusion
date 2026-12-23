@@ -37,7 +37,7 @@ function bareRemote(): string {
 
 /*
 FNXC:AutonomousRunVerification 2026-12-23-23:04:
-Since dd924d3f a planner-selected verifier that is not a recognizable test runner (here a grep of value.txt) never counts as a pass; only an operator-authorized custom verifier does (classifyVerification, pinned in probes.test.ts).
+Since 6260b136 (classifyVerification in probes.ts) a planner-selected verifier that is not a recognizable test runner (here a grep of value.txt) never counts as a pass; only an operator-authorized custom verifier does (classifyVerification, pinned in probes.test.ts).
 These fixtures always meant their check as the operator's acceptance command, so they pass it as the operator's verifyCommand; without it verification could never pass, repairs looped into "stalled", and delivery never created the run branch (51439534319, 51444374564).
 */
 /** One attempt with scripted sessions; `plannerFails` ends it with a recoverable provider error. Records the model each session was created with. */
