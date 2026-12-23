@@ -107,8 +107,10 @@ jobs:
           printf '%q ' fn "${args[@]}"; echo
           # Allowlisted controller environment: no secret in argv; only PATH, HOME, LANG and the two credentials pass through.
           rc=0
+          # Smoke run 51419018439: values are captured before the unset loop, which also removes RUNNER_TEMP.
+          CTL_RUNS="$RUNS"
           ( for v in $(compgen -e); do case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN) ;; *) unset "$v" 2>/dev/null ;; esac; done
-            export LANG=C.UTF-8 FUSION_RUNS_DIR="$RUNNER_TEMP/runs"
+            export LANG=C.UTF-8 FUSION_RUNS_DIR="$CTL_RUNS"
             exec node "$FN" "${args[@]}" ) > "$EV/run.json" 2> "$EV/run.stderr" || rc=$?
           echo "fn exit $rc"
           echo "::group::fn stderr (tail)"; tail -n 80 "$EV/run.stderr"; echo "::endgroup::"
