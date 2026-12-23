@@ -1,10 +1,10 @@
 {
-  "mode": "build-only",
+  "mode": "live",
   "candidate_sha": "374192597730d64bbae7c1f6cf9687deec1b7b28",
   "candidate_tree": "4108c2e657fa84a1a57ab2ee626cb6f4d9edff27",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
-  "confirm": "",
+  "confirm": "SPEND-AT-MOST-4-USD-ONCE",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "Credential-free build-only pass for scope 66c05bd5 (3 operator behavioral checks added; SPEC 61f802f8 and candidate 37419259 unchanged). Build job runs payload generation, installed-CLI zero-spend refusal and negative control. No provider request."
+  "note": "Single operator-authorized live Ledgerline run: $4 internal reservation ceiling, $2 target, no automatic paid reruns. Candidate 37419259, SPEC 61f802f8, scope 66c05bd5. Supervised experiment; Original Codex pre-execution review waived by the operator; not independent acceptance."
 }
