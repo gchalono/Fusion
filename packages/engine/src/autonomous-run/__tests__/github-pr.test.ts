@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPullRequest, findOpenPullRequest, pullRequestMismatch, type PullRequestInfo } from "../github.js";
 
 const hasJq = (() => {
@@ -113,6 +113,22 @@ jq -c "$expr" "${dir}/response.json"
     writeFileSync(join(dir, "response.json"), "{}");
     process.env.FAKE_GH_EXIT = "1";
     await expect(createPullRequest({ owner: "acme", repo: "app", head: "h", base: "main", title: "t", body: "b" }, dir)).rejects.toThrow(/could not create pull request: gh failed \(boom\) and no GH_TOKEN\/GITHUB_TOKEN is set/);
+  });
+
+  // FNXC:AutonomousRunDelivery 2026-12-23-23:12: a publication refusal must keep gh's own reason when the REST fallback also fails (external validation reported only "fetch failed" for a duplicate PR).
+  it("keeps gh's reason when the REST fallback cannot connect or GitHub refuses it", async () => {
+    writeFileSync(join(dir, "response.json"), "{}");
+    process.env.FAKE_GH_EXIT = "1";
+    process.env.GH_TOKEN = "test-token";
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("fetch failed"); }));
+      await expect(createPullRequest({ owner: "acme", repo: "app", head: "h", base: "main", title: "t", body: "b" }, dir)).rejects.toThrow(/gh failed \(boom\); REST fallback failed \(fetch failed\)/);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ message: "Validation Failed", errors: [{ message: "A pull request already exists for acme:h." }] }), { status: 422 })));
+      await expect(createPullRequest({ owner: "acme", repo: "app", head: "h", base: "main", title: "t", body: "b" }, dir)).rejects.toThrow(/HTTP 422 Validation Failed; A pull request already exists for acme:h\. \(gh: boom\)/);
+    } finally {
+      vi.unstubAllGlobals();
+      delete process.env.GH_TOKEN;
+    }
   });
 
   it("recovery adopts only the open pull request whose head is the run's commit, with its full details", async () => {

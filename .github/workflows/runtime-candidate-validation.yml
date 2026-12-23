@@ -30,7 +30,7 @@ jobs:
           pnpm --filter @fusion/engine typecheck
           pnpm --filter @fusion/engine build
           pnpm --filter @runfusion/fusion typecheck
-      - name: Candidate persistence, reconstruction, publication rejection and exact-base tests
+      - name: Candidate persistence, reconstruction, publication rejection, exact-base and PR publication tests
         run: |
           set -euo pipefail
           cd packages/engine
@@ -38,7 +38,9 @@ jobs:
             src/autonomous-run/__tests__/candidate-store.test.ts \
             src/autonomous-run/__tests__/candidate-store-roundtrip.test.ts \
             src/autonomous-run/__tests__/candidate-publication-rejection.test.ts \
-            src/autonomous-run/__tests__/workspace-base-commit.test.ts
+            src/autonomous-run/__tests__/workspace-base-commit.test.ts \
+            src/autonomous-run/__tests__/checkout-network-env.test.ts \
+            src/autonomous-run/__tests__/github-pr.test.ts
       - name: CLI exact-base and cancellation tests
         run: |
           set -euo pipefail
