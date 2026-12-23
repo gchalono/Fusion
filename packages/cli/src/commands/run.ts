@@ -73,6 +73,7 @@ Options:
   --runs-dir <dir>          Where run state is kept (default ~/.fusion/runs, or $FUSION_RUNS_DIR)
   list / status              Read checkpoint progress, spend, test/review results without starting models
   --parent-run-id <id>      Record the run this one follows up (provenance.json and commit trailers)
+  --inherit-from-parent     With --parent-run-id, reuse the parent's plan when the task, scope and base are unchanged and its execution did not refute it; otherwise plan with the parent's plan and evidence as context
   --json                    Print the final run state as JSON
   --quiet                   Only print the final summary`;
 
@@ -86,7 +87,14 @@ export interface ParsedRunArgs {
 }
 
 const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--task-graph", "--max-replans", "--parent-run-id", "--record-exchanges"]);
-const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+
+/** FNXC:AutonomousRunPlanning 2026-12-23-10:33: `--inherit-from-parent` names no parent by itself; it is refused without `--parent-run-id` instead of being ignored. */
+function inheritFromParent(requested: boolean, parent: string | undefined): true | undefined {
+  if (!requested) return undefined;
+  if (!parent) throw new Error("--inherit-from-parent needs --parent-run-id");
+  return true;
+}
 
 /** FNXC:AutonomousRunPlanning 2026-12-23-10:14: `--max-replans` is bounded (0-3) and only meaningful with `--staged-tasks`; anything else is refused rather than silently ignored. */
 function maxReplans(value: number | undefined, staged: boolean): number | undefined {
@@ -247,6 +255,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       draftPr: flags.has("--draft"),
       runsRoot: values.get("--runs-dir"),
       parentRunId: values.get("--parent-run-id"),
+      inheritFromParent: inheritFromParent(flags.has("--inherit-from-parent"), values.get("--parent-run-id")),
       budget,
       // FNXC:AutonomousRunProvider 2026-12-22-20:10: M1 authentic recordings; resolved here, vetted and stored by the engine.
       recordExchanges: values.has("--record-exchanges") ? resolve(values.get("--record-exchanges")!) : undefined,
