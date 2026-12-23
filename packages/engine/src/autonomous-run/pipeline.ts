@@ -21,8 +21,8 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized, criterionProbeEvidenceProblem } from "./probes.js";
-import { reviewAssessmentGaps } from "./review-assessment.js";
+import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { assessmentEvidenceGap, reviewAssessmentGaps } from "./review-assessment.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -2798,11 +2798,19 @@ class AutonomousRun {
     return escalate(second, true);
   }
 
-  /** Missing or irrelevant assessments get two targeted reviewer turns; they never become coder repair instructions by themselves. */
+  /**
+   * Missing or irrelevant assessments get two targeted reviewer turns; they never become coder repair instructions by themselves.
+   *
+   * FNXC:AutonomousRunReview 2026-12-23-22:59:
+   * A complete initial matrix is the final verdict: no completion turn is spent (assessmentEvidenceGap decides what is incomplete).
+   * The verdict's findings shape is preserved: a legacy free-text verdict (no "findings" field) stays legacy unless a completion answer itself returned findings.
+   * Turning an absent field into an empty array made substantiateFindings treat every legacy rejection as an unexplained structured one, spend a re-check turn and escalate instead of forwarding the reviewer's issues to the coder (hosted runs 51439534319 and 51444374564).
+   */
   private async completeReviewAssessments(reviewer: RoleAgent, initial: ReviewVerdict, verification: string): Promise<ReviewVerdict> {
     const criteria = this.state.plan!.acceptanceCriteria ?? [];
     const assessmentMap = new Map(initial.criteria.map((entry) => [entry.id, entry]));
     const findings = [...(initial.findings ?? [])];
+    let structuredFindings = initial.findings !== undefined;
     const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
     let missing = missingNow();
     // The initial response is already the final verdict when it explicitly
@@ -2830,10 +2838,11 @@ class AutonomousRun {
         const item = entry as Record<string, unknown>;
         const id = typeof item.id === "number" ? item.id : Number(item.id);
         if (!missing.includes(id) || typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) continue;
-        if (criterionProbeEvidenceProblem(criteria[id - 1]!, item.evidence, commands, this.reviewedFingerprint ?? "", item.met)) continue;
+        if (assessmentEvidenceGap(criteria[id - 1]!, { id, met: item.met, evidence: item.evidence }, commands, this.reviewedFingerprint ?? "")) continue;
         const assessment = parsedById.get(id);
         if (assessment) assessmentMap.set(id, assessment);
       }
+      if (parsed.findings !== undefined) structuredFindings = true;
       const completedFindings = parsed.findings ?? [];
       for (const finding of completedFindings) if (!findings.some((existing) => existing.id === finding.id && existing.summary === finding.summary)) findings.push(finding);
       missing = missingNow();
@@ -2843,12 +2852,12 @@ class AutonomousRun {
       const issues = initial.issues.filter((issue) => !unresolved.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
       await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed` : "no complete final reviewer verdict was obtained"} after two targeted completion turns; no implementation repair was issued`, "reviewer");
       return {
-        ...initial, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings,
+        ...initial, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings: structuredFindings ? findings : undefined,
         verdict: "revise", issues, escalationKind: "incomplete_assessment",
         escalation: `the reviewer did not provide a usable, criterion-specific final assessment${missing.length ? ` for ${missing.join(", ")}` : ""} after two targeted completion attempts`,
       };
     }
-    return { ...initial, ...completedVerdict, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings };
+    return { ...initial, ...completedVerdict, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings: structuredFindings ? findings : undefined };
   }
 
   /**
@@ -2908,10 +2917,11 @@ class AutonomousRun {
     if (assessment.escalations.length) {
       return { ...base, verdict: "revise", issues: [...assessment.escalations.map(formatFindingIssue), ...issues], escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision${issues.length ? ` (${issues.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
     }
-    // An unmet criterion with no finding is an unsupported review judgement, not a coder task. Recheck was already offered once in substantiateFindings.
-    if (assessment.uncoveredCriteria.length) {
-      return { ...base, verdict: "revise", issues: assessment.grounds.map(formatFindingIssue), escalationKind: "unsubstantiated", escalation: `criteria ${assessment.uncoveredCriteria.join(", ")} remain unmet without actionable findings after the reviewer re-check; no implementation repair was issued` };
-    }
+    /*
+    FNXC:AutonomousRunReviewFindings 2026-12-23-22:59:
+    An unmet criterion the reviewer still judges unmet after its re-check stays a coder ground (fail closed), stated as unvalidated reviewer judgment.
+    Escalating it instead (bdafc742) stopped genuine defects such as a wrong value from ever reaching the coder; unsupported or evidence-gap judgements are already recovered by completeReviewAssessments before this point.
+    */
     if (issues.length) return { ...base, verdict: "revise", issues };
     if (verdict.verdict === "approve") return base;
     // A rejection with no substantiated grounds: neither approved nor sent to the coder. Free-text issues are kept in the escalation for the operator.
