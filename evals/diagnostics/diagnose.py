@@ -75,8 +75,26 @@ def load_dir(path):
     return {"source": str(p), "meta": {}, "state": state, "events": events, "stderr": stderr}
 
 
+OUTCOME_EVENTS = {"review-escalated": "review_escalated", "unapproved": "unapproved", "stalled": "stalled", "tradeoff-required": "tradeoff_required",
+                  "provider-refusal": "failed", "pushed": "success", "pr": "success"}
+
+
+def state_from_events(ev):
+    """Logs that print events but no state JSON (e.g. the spec-only smoke workflow): rebuild the fields diagnose() needs."""
+    if not ev:
+        return None
+    outcome = None
+    for e in ev:
+        outcome = OUTCOME_EVENTS.get(e.get("type"), outcome)
+    failing = next((e for e in reversed(ev) if e.get("type") in OUTCOME_EVENTS and OUTCOME_EVENTS[e["type"]] != "success"), None)
+    phase = (failing or ev[-1]).get("phase")
+    return {"outcome": outcome or "unknown", "phase": phase, "failureReason": (failing or {}).get("message"), "derivedFromEvents": True,
+            "pushed": any(e.get("type") == "pushed" for e in ev), "prUrl": next((e.get("message") for e in ev if e.get("type") == "pr"), None)}
+
+
 def diagnose(d):
     s, ev, err = d["state"], d["events"], d["stderr"] or ""
+    s = s or state_from_events(ev)
     reached = max([EVENT_STAGE.get(e.get("type"), -1) for e in ev] + [PHASE_STAGE.get((s or {}).get("phase"), -1)] + [-1])
     if not s:
         h = HARNESS.search(err) or CRASH.search(err) or INFRA.search(err)
@@ -144,6 +162,17 @@ def report(d):
         for e in ev[-25:]:
             print(f"    {e.get('at', '')[11:19]} {e.get('phase', ''):10} {e.get('type', ''):24} {str(e.get('message', ''))[:160]}")
         print("\n</details>")
+    # Known review-convergence patterns from earlier live runs (ledger 8006716605): flag them when they recur.
+    log = d["stderr"] or ""
+    flags = []
+    if re.search(r"fusion-review-[^/\s]*/base\b", log):
+        flags.append("reviewer probes/reproductions ran in the base checkout (`…/fusion-review-*/base`), not the candidate copy (F2)")
+    if re.search(r"\[S-\d+\][^|\n]{0,80}(controller-added)[^|\n]{0,120}:\s*\|", log) or re.search(r"\]\s*[A-Z][a-z]+( [a-z]+){0,2}:\s*\|", log):
+        flags.append("a requirement consisting only of a heading label (e.g. `Requirements:`) is in the traceability table (F1)")
+    if re.search(r"No module named", log) and any(e.get("type") == "verify-passed" for e in ev):
+        flags.append("`No module named …` in review while controller verification passed: probe cwd/import path mismatch")
+    if flags:
+        print("- **red flags:** " + "; ".join(flags))
     tail = [l for l in (d["stderr"] or "").splitlines() if CRASH.search(l) or INFRA.search(l) or HARNESS.search(l)]
     if tail:
         print("\n<details><summary>error lines from stderr/log</summary>\n")
