@@ -5,7 +5,7 @@
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability]
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability, claude/fusion-review-remediation-20261223, claude/execution-reliability-combined]
 permissions:
   contents: read
 concurrency:
@@ -61,7 +61,25 @@ jobs:
           printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      # FNXC:AutonomousRunRecoveryCI 2026-12-23-22:59:
+      # Review engine gate (DealSpec#23 review remediation): the review completion, requirement-map, evidence-attribution and scripted-review suites must pass on hosted Linux before the slower e2e scenarios, so a review regression is reported first and by name.
+      - name: Review engine suites in the sandbox
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/review-assessment.test.ts \
+            src/autonomous-run/__tests__/review-findings.test.ts \
+            src/autonomous-run/__tests__/review-malformed.test.ts \
+            src/autonomous-run/__tests__/review-diff.test.ts \
+            src/autonomous-run/__tests__/review-snapshot.test.ts \
+            src/autonomous-run/__tests__/requirement-trace.test.ts \
+            src/autonomous-run/__tests__/requirement-inventory-review.test.ts \
+            src/autonomous-run/__tests__/requirement-report.test.ts
       - name: Full deterministic delivery E2E gate
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
@@ -71,6 +89,7 @@ jobs:
             src/autonomous-run/__tests__/delivery.test.ts \
             src/autonomous-run/__tests__/delivery-resume-drift.test.ts
       - name: Offline e2e scenarios in the sandbox
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"

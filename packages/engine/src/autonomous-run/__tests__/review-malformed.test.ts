@@ -92,6 +92,12 @@ async function run(reviews: string[], plannerError?: string, traced?: { task: st
   const result = await runAutonomousTask({
     repo: fx.remote, task, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-malformed-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false,
+    /*
+    FNXC:AutonomousRunReview 2026-12-23-22:59:
+    Traced cases test the per-requirement map restate path only. In probe mode a traced approval must also cite executed probes (requireExecutedEvidence, added after this suite), which this shell-less scripted reviewer cannot do; that request added a round, so the restated approval met the same-diff reversal guard and escalated.
+    A static review has no shell and no probe-evidence requirement, so the map contract is exercised alone.
+    */
+    ...(traced ? { reviewMode: "static" as const } : {}),
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {

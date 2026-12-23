@@ -12,7 +12,12 @@ import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
-const CRITERIA = 1 + STANDARD_CRITERIA.length;
+/*
+FNXC:AutonomousRunReview 2026-12-23-22:59:
+Scripted verdicts assess every plan criterion: the operator check the controller fixes at the front, the planner's one obligation, then the standard criteria (pipeline.ts since 0f42b1b0).
+The former 1 + standard count left the last criterion unassessed, so every scripted approval was malformed and escalated (baseline failures in hosted runs 51417769358 and 51444374564).
+*/
+const CRITERIA = 2 + STANDARD_CRITERIA.length;
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: null, installCommand: null, differential: null });
@@ -73,6 +78,44 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.outcome).toBe("success");
     expect(reviewerPrompts).toHaveLength(1);
     expect(reviewerPrompts[0]).not.toContain("Complete these missing or unsupported assessments");
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-23-22:59:
+  Review-and-repair loop contract (DealSpec#23 review remediation): a complete review needs no completion turn; an incomplete review gets targeted recovery that keeps the valid assessments; a review that stays incomplete escalates without inventing a coder repair; genuine defects still reach the coder.
+  */
+  it("recovers an approval that omits a criterion with one targeted completion turn and keeps the assessed criteria", async () => {
+    const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
+    const { state, coderPrompts, reviewerPrompts, events } = await run({ values: ["42"], reviews: [omitted, verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(1);
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("Complete these missing or unsupported assessments");
+    expect(reviewerPrompts[1]).toContain(`${CRITERIA}. `);
+    // Every assessment the first answer gave is handed back as preserved, not re-requested.
+    for (let id = 1; id < CRITERIA; id++) expect(reviewerPrompts[1]).toContain(`${id}. met: checked`);
+    expect(events.filter((e) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(1);
+    expect(state.reviews.map((r) => r.verdict)).toEqual(["approve"]);
+  });
+
+  it("escalates a review that stays incomplete after two targeted completion turns, without a coder repair", async () => {
+    const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [omitted, omitted, omitted], reviewMode: "static" });
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+    expect(coderPrompts).toHaveLength(1);
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(state.reviews[0]!.escalation).toContain(`criterion-specific final assessment for ${CRITERIA}`);
+  });
+
+  it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
+    const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
+    const reversed = json({ verdict: "revise", summary: "Changed my mind.", criteria: allMet([1]), issues: [], findings: [] });
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [omitted, reversed, verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(1);
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(state.reviews[0]!.criteria!.find((c) => c.id === 1)?.met).toBe(true);
   });
 
   it("forwards a finding the controller reproduced, with its observed result, then accepts the fix", async () => {

@@ -53,7 +53,7 @@ async function run(armed: boolean) {
             return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
           }
           reviewerPrompts.push(text);
-          return { text: json({ verdict: "approve", summary: "ok", criteria: Array.from({ length: 1 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: true, evidence: "e" })), issues: [], findings: [] }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+          return { text: json({ verdict: "approve", summary: "ok", criteria: Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: true, evidence: "e" })), issues: [], findings: [] }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         },
         usage: () => emptyUsage(),
         dispose: async () => {},
