@@ -70,8 +70,10 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   lines.push("## Verification (run by the controller, not the coding agent)", "");
   if (state.verifications.length === 0) lines.push("No automated verification command was available.");
   for (const v of state.verifications) {
-    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}${v.evidenceNote ? ` (${v.evidenceNote})` : ""}`);
+    lines.push(`- attempt ${v.iteration + 1}: \`${v.command}\` → ${v.passed ? "PASSED" : v.timedOut ? "TIMED OUT" : `FAILED (exit ${v.exitCode})`} in ${Math.round(v.durationMs / 1000)}s; evidence ${v.evidenceKind ?? "legacy/unknown"}, tests ${v.testCountProven === true ? "executed" : "not established"}${v.evidenceNote ? ` (${v.evidenceNote})` : ""}${v.inadequateVerifier ? "; verifier rejected as inadequate and replaced, not a repair" : ""}`);
   }
+  // FNXC:AutonomousRunVerification 2026-12-23-23:28: an inadequate verifier is reported as the verifier's fault, by name, never as a coder failure.
+  if (state.rejectedVerifiers?.length) lines.push(`- rejected verifiers (exited 0 without recognizable test or static-analysis evidence): ${state.rejectedVerifiers.map((c) => `\`${c}\``).join(", ")}${state.verifyCommand && !state.rejectedVerifiers.includes(state.verifyCommand) ? `; replaced by \`${state.verifyCommand}\` (${state.verifySource ?? "unknown source"})` : ""}`);
   // FNXC:AutonomousRunDelivery 2026-12-21-19:12: the gating re-run on a clean checkout of the delivery commit, and the ignored inputs it excluded (Codex acceptance F2).
   const clean = state.cleanVerification;
   if (clean) {
@@ -237,7 +239,7 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   }
   const compacted = (["planner", "coder", "reviewer"] as const).filter((role) => state.compactions?.[role] || state.compactionFailures?.[role]);
   if (compacted.length) lines.push(`Context compactions: ${compacted.map((role) => `${role} ${state.compactions?.[role] ?? 0}${state.compactionFailures?.[role] ? ` (${state.compactionFailures[role]} failed)` : ""}`).join(", ")}`, "");
-  const repairs = state.verifications.filter((v) => !v.passed).length;
+  const repairs = state.verifications.filter((v) => !v.passed && !v.inadequateVerifier).length;
   lines.push(`Repair iterations (failed verifications fed back to the coder): ${repairs}`, "");
   // FNXC:AutonomousRunRecovery 2026-12-21-04:07: every resume is reported, so an operator can tell an uninterrupted result from a recovered one.
   if (state.resumes?.length) {
