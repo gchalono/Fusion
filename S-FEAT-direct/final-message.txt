@@ -1,0 +1,5 @@
+Implemented the new `transliterate` option, documented it in the TypeScript definitions and README, and added tests for the new behavior and `slugifyWithCounter()`.
+
+However, the current implementation still has test failures around the non-transliteration path and custom replacements, so this is not fully complete yet.
+
+REPORT: INCOMPLETE: tests still failing
