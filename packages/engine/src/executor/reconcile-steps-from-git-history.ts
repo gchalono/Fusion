@@ -16,12 +16,13 @@
  */
 import type { TaskDetail, TaskStore, WorkflowIr } from "@fusion/core";
 import { resolveWorkflowIrForTask } from "@fusion/core";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { executorLog } from "../logger.js";
 import type { EngineRunContext } from "../util/run-audit.js";
+import { isCanonicalObjectId } from "../util/canonical-object-id.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export type ReconcileStepsFromGitHistoryDeps = {
   store: TaskStore;
@@ -63,10 +64,21 @@ export async function reconcileStepsFromGitHistory(
   );
   if (pendingOrInProgressSteps.length === 0) return;
 
+  /*
+  FNXC:SecurityDisposition 2026-12-22-23:50:
+  baseCommitSha is stored task state. It used to be interpolated inside double quotes into a shell command, where `$(...)` and backticks still expand.
+  Only a canonical object id is used, and git runs through execFile with an argument vector, so no shell ever parses it; a non-canonical value skips reconciliation exactly as a failed git log does.
+  */
+  if (!isCanonicalObjectId(baseCommitSha)) {
+    executorLog.warn(`${taskId}: reconcileStepsFromGitHistory — stored baseCommitSha is not a canonical object id; skipping`);
+    return;
+  }
+
   let logOutput: string;
   try {
-    const { stdout } = await execAsync(
-      `git log "${baseCommitSha}..HEAD" --format=%ct%x09%s`,
+    const { stdout } = await execFileAsync(
+      "git",
+      ["log", `${baseCommitSha}..HEAD`, "--format=%ct%x09%s"],
       { cwd: worktreePath },
     );
     logOutput = stdout;

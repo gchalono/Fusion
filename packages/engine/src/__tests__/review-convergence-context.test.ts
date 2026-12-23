@@ -29,7 +29,7 @@ describe("FN-149 review convergence context", () => {
 
   it("composes fresh archived findings into the round-two reviewer system prompt", async () => {
     const fresh = {
-      id: "FN-149-prompt", title: "Review history", description: "verify history", column: "in-review", worktree: "/tmp/wt", baseCommitSha: "base",
+      id: "FN-149-prompt", title: "Review history", description: "verify history", column: "in-review", worktree: "/tmp/wt", baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       dependencies: [], steps: [], currentStep: 0, log: [], createdAt: "2026-08-22T00:00:00.000Z", updatedAt: "2026-08-22T00:00:00.000Z",
       workflowStepResults: [failedRound],
     };
@@ -73,7 +73,7 @@ describe("FN-149 review convergence context", () => {
       }],
     };
     const fresh = {
-      id: "FN-224-plan", title: "Plan dispute", description: "verify dispute", column: "in-progress", worktree: "/tmp/wt", baseCommitSha: "base",
+      id: "FN-224-plan", title: "Plan dispute", description: "verify dispute", column: "in-progress", worktree: "/tmp/wt", baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       dependencies: [], steps: [], currentStep: 0, log: [], workflowStepResults: [planRound],
       createdAt: "2026-08-28T00:00:00.000Z", updatedAt: "2026-08-28T00:00:00.000Z",
     };

@@ -9,11 +9,13 @@
  * Branch-name resolution: callers must pass the resolved integration branch via
  * Step 3 plumbing; never hardcode "main". See FN-5349.
  */
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ProjectSettings } from "@fusion/core";
+import { isCanonicalObjectId } from "../util/canonical-object-id.js";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface AutoPrerebaseDecision {
   fire: boolean;
@@ -27,16 +29,24 @@ export async function probeDivergence(opts: {
   baseCommitSha: string;
   mainRef?: string;
 }): Promise<{ commitsBehind: number; changedFiles: string[] }> {
+  /*
+  FNXC:SecurityDisposition 2026-12-22-23:50:
+  baseCommitSha is stored task state (reached from merger.ts via the auto-prerebase decision). It is refused unless canonical, and git runs through execFile with an argument vector, so neither the base nor mainRef is ever parsed by a shell.
+  Because the range starts with a validated object id, git cannot read it as an option. A refusal throws, which callers already handle as a failed probe.
+  */
+  if (!isCanonicalObjectId(opts.baseCommitSha)) {
+    throw new Error("auto-prerebase probe refused: stored baseCommitSha is not a canonical object id");
+  }
   const mainRef = opts.mainRef ?? "HEAD";
   const range = `${opts.baseCommitSha}..${mainRef}`;
   const [{ stdout: countOut }, { stdout: diffOut }] = await Promise.all([
-    execAsync(`git rev-list --count ${range}`, {
+    execFileAsync("git", ["rev-list", "--count", range], {
       cwd: opts.rootDir,
       encoding: "utf-8",
       timeout: 60_000,
       maxBuffer: 10 * 1024 * 1024,
     }),
-    execAsync(`git diff --name-only ${range}`, {
+    execFileAsync("git", ["diff", "--name-only", range], {
       cwd: opts.rootDir,
       encoding: "utf-8",
       timeout: 60_000,
@@ -128,8 +138,18 @@ export async function runAutoPrerebase(deps: {
     maxBuffer: 10 * 1024 * 1024,
   })).stdout.trim();
 
+  /*
+  FNXC:SecurityDisposition 2026-12-22-23:50:
+  mainHead may be supplied by the caller. It is used only when it is a canonical object id, and git rebase runs through execFile with an argument vector (no shell, no option injection).
+  */
+  if (!isCanonicalObjectId(mainHead)) {
+    const message = "auto-prerebase refused: main head is not a canonical object id";
+    deps.logger.warn(`${deps.taskId}: ${message}`);
+    return { ok: false, mainHead, error: message };
+  }
+
   try {
-    await execAsync(`git rebase "${mainHead}"`, {
+    await execFileAsync("git", ["rebase", mainHead], {
       cwd: deps.worktreePath,
       encoding: "utf-8",
       timeout: 60_000,

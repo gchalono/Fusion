@@ -348,10 +348,28 @@ vi.mock("node:child_process", async () => {
     }
   });
 
-  const execFileFn: any = vi.fn((_file: string, _args: string[] | undefined, opts: any, cb: any) => {
+  /*
+  FNXC:SecurityDisposition 2026-12-22-23:50:
+  Engine git sinks that consume persisted commit ids now run git through argv-based execFile (SEC-GIT-REF class), so a `git` execFile mirrors exec here:
+  the argv is joined into the command string and answered by the same execSync implementation a test installs, keeping per-test git fixtures authoritative for both primitives.
+  Every other program keeps the previous empty-output stub, so tests that inspect execSync calls for non-git commands see exactly what they saw before.
+  */
+  const runExecFile = (file: string, args: readonly string[] | undefined, opts: any): string => {
+    if (file !== "git") return "";
+    const out = execSyncFn([file, ...(args ?? [])].join(" "), opts);
+    return out === undefined ? "" : out.toString();
+  };
+  const execFileFn: any = vi.fn((file: string, args: string[] | undefined, opts: any, cb: any) => {
     const callback = typeof opts === "function" ? opts : cb;
-    if (typeof callback === "function") {
-      callback(null, { stdout: "", stderr: "" });
+    const forwardedOpts = typeof opts === "function" ? undefined : opts;
+    try {
+      const stdout = runExecFile(file, args, forwardedOpts);
+      if (typeof callback === "function") callback(null, stdout, "");
+    } catch (err) {
+      if (typeof callback === "function") {
+        const error = err as { stdout?: string; stderr?: string };
+        callback(err, error?.stdout?.toString?.() ?? "", error?.stderr?.toString?.() ?? "");
+      }
     }
   });
 
@@ -367,8 +385,17 @@ vi.mock("node:child_process", async () => {
         }
       });
     });
-  execFileFn[promisify.custom] = (_file: string, _args?: string[], _opts?: any) =>
-    Promise.resolve({ stdout: "", stderr: "" });
+  execFileFn[promisify.custom] = (file: string, args?: string[], opts?: any) =>
+    new Promise((resolve, reject) => {
+      try {
+        resolve({ stdout: runExecFile(file, args, opts), stderr: "" });
+      } catch (err) {
+        const error = err as Record<string, unknown> & { stdout?: { toString(): string }; stderr?: { toString(): string } };
+        error.stdout = error?.stdout?.toString?.() ?? "";
+        error.stderr = error?.stderr?.toString?.() ?? "";
+        reject(err);
+      }
+    });
 
   return { execSync: execSyncFn, exec: execFn, execFile: execFileFn, spawn: spawnFn };
 });

@@ -5033,7 +5033,7 @@ describe("SelfHealingManager", () => {
       (store as any).seedWorkspaceCodeReviewContinuationIfIdle = vi.fn(async () => ({ seeded: true }));
       mockedExecSync.mockImplementation((command) => {
         const cmd = String(command);
-        if (cmd === "git diff --binary base-sha..HEAD") return "current diff" as any;
+        if (cmd === "git diff --binary dddddddddddddddddddddddddddddddddddddddd..HEAD") return "current diff" as any;
         return "" as any;
       });
 
@@ -5045,7 +5045,7 @@ describe("SelfHealingManager", () => {
           status: null,
           error: null,
           worktree: "/tmp/test-project/.worktrees/fn-9234-stuck",
-          baseCommitSha: "base-sha",
+          baseCommitSha: "dddddddddddddddddddddddddddddddddddddddd",
           steps: [{ name: "Ship it", status: "done" }],
           workflowStepResults: [{
             workflowStepId: "code-review",

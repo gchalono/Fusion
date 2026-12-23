@@ -138,7 +138,7 @@ describe("executor tool step numbering is 0-based", () => {
       description: "",
       column: "in-progress",
       dependencies: [],
-      baseCommitSha: "base",
+      baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       steps: [
         { name: "Preflight", status: "done" },
         { name: "Implementation", status: "done" },
@@ -180,7 +180,7 @@ describe("executor tool step numbering is 0-based", () => {
       description: "",
       column: "in-progress",
       dependencies: [],
-      baseCommitSha: "base",
+      baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       steps: [
         { name: "Preflight", status: "done" },
         { name: "Fix", status: "in-progress" },
