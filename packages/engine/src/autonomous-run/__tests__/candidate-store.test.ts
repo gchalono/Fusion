@@ -7,8 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const candidateDiff = vi.hoisted(() => ({ patch: "diff --git a/a.txt b/a.txt\n+candidate\n", fingerprint: "" }));
 vi.mock("../workspace.js", () => ({
-  binaryDiffAgainstBase: async () => candidateDiff.patch,
-  stagedCandidate: async () => ({ tree: "candidate-tree-sha", fingerprint: candidateDiff.fingerprint }),
+  stagedCandidateArtifact: async () => ({ tree: "candidate-tree-sha", patch: candidateDiff.patch, fingerprint: candidateDiff.fingerprint }),
   baseTreeSha: async () => "base-tree-sha",
 }));
 

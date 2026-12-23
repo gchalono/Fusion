@@ -57,7 +57,7 @@ Checkpoint `8eefbd3263b5b8651dce41ef97b5607fe6ab89a7` added an end-to-end test f
 
 Checkpoint `eedb9e50ce52afda7f231bcc72dd8b27b3369b2a` added `if: always()` artifact upload to `.github/workflows/spec-only-smoke.yml`, including candidate manifest and content-addressed patches, state, events, report, provenance, and verification logs. Recorded provider exchanges and credentials are not uploaded. Artifact retention is 14 days.
 
-Checkpoint `9350aa84f09a7c2fd91023023b060bc08ff1d13a` extends candidate manifests with exact base and candidate Git tree IDs and patch byte size. Its real-repository round-trip test reconstructs text, binary, and untracked changes from the content-addressed patch against the pinned base and verifies the reconstructed Git tree ID.
+Checkpoint `9350aa84f09a7c2fd91023023b060bc08ff1d13a` extends candidate manifests with exact base and candidate Git tree IDs and patch byte size. Its real-repository round-trip test reconstructs text, binary, and untracked changes from the content-addressed patch against the pinned base and verifies the reconstructed Git tree ID. Current WIP uses a one-staging `--binary --full-index` patch so the stored diff digest, binary bytes, and candidate tree describe the same tree.
 
 Current isolated, not-yet-committed WIP also adds candidate manifest schema v2 run metadata: task and task hash, `arm: fusion`, run creation time, current phase, derived process exit status, model names, a canonical model/config digest, and repository identity. Pipeline mapping is only at the candidate persistence save seam; review logic remains untouched.
 

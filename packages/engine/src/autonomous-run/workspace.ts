@@ -382,6 +382,15 @@ export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fi
   });
 }
 
+/** Atomic candidate snapshot with a binary, full-index patch and its exact staged tree object ID. */
+export async function stagedCandidateArtifact(ws: Workspace): Promise<{ tree: string; patch: string; fingerprint: string }> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const patch = await stagedDiff(g, ws.baseCommit, ["--binary", "--full-index"]);
+    return { tree: await g.ok(["write-tree"]), patch, fingerprint: createHash("sha256").update(patch).digest("hex") };
+  });
+}
+
 /** Git tree object ID for the exact recorded base commit, read through the controller's private Git view. */
 export async function baseTreeSha(ws: Workspace): Promise<string> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => g.ok(["rev-parse", `${ws.baseCommit}^{tree}`]));
