@@ -57,10 +57,11 @@ changes = {f: "M" for f in files if not ci.search(f)}
 for f in t.get("scope_new_files", []):
     assert f not in files, f
     changes[f] = "A"
-json.dump({"task": open(task_file).read(), "baseCommit": base, "baseFiles": files, "changes": changes}, open(out, "w"), indent=1)
+json.dump({"task": open(task_file).read().strip(), "baseCommit": base, "baseFiles": files, "changes": changes}, open(out, "w"), indent=1)
 new = t.get("scope_new_files", [])
 open(allowance, "w").write("File allowance: you may modify any existing file except CI configuration" + (", and you may create these new files: " + ", ".join(new) if new else "; do not create new files") + ".\n")
 PY
+python3 "$here/check-scope.py" "$OUT/scope.json" "$TASK_FILE" "$start" || { echo "scope fails Fusion's rules; refusing to run" >&2; exit 1; }
 printf '{"task":"%s","arm":"%s","start":"%s","model":"%s","ceiling_usd":%s,"interrupt":%s}\n' "$TASK" "$ARM" "$BASE" "$MODEL" "$CEILING" "$INTERRUPT" > "$OUT/arm.json"
 
 expected="SPEND-AT-MOST-${CEILING}-USD-ON-${TASK}-${ARM}"
