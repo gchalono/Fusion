@@ -370,6 +370,35 @@ describe("Merge gate (.github/workflows/pr-checks.yml)", () => {
     expect(buildSteps.indexOf(buildStep)).toBeGreaterThan(buildSteps.indexOf(restoreStep));
   });
 
+  it("build job caches desktop runtime dist keyed by its source hash, separate from gate dist", () => {
+    const buildSteps = workflow.jobs?.build?.steps ?? [];
+    const hashStep = buildSteps.find((step: any) => step.id === "desktop-hash");
+    expect(hashStep).toBeDefined();
+    expect(hashStep.run).toContain("scripts/lib/desktop-runtime-stamp.mjs --print-source-hash");
+
+    const desktopCache = buildSteps.find(
+      (step: any) =>
+        typeof step.uses === "string" &&
+        step.uses.startsWith("actions/cache@") &&
+        String(step.with?.key ?? "").startsWith("desktop-dist-"),
+    );
+    expect(desktopCache).toBeDefined();
+    expect(String(desktopCache.with.path).trim()).toBe("packages/desktop/dist");
+    expect(desktopCache.with.key).toContain("steps.desktop-hash.outputs.hash");
+
+    const buildStep = buildSteps.find((step: any) => step.name === "Build");
+    expect(buildSteps.indexOf(desktopCache)).toBeGreaterThan(buildSteps.indexOf(hashStep));
+    expect(buildSteps.indexOf(buildStep)).toBeGreaterThan(buildSteps.indexOf(desktopCache));
+
+    for (const job of Object.values(workflow.jobs ?? {}) as any[]) {
+      for (const step of job.steps ?? []) {
+        if (typeof step.uses === "string" && String(step.with?.key ?? "").includes("gate-dist-")) {
+          expect(String(step.with?.path ?? "")).not.toContain("packages/desktop/dist");
+        }
+      }
+    }
+  });
+
   /*
   FNXC:CIGateSpeed 2026-07-23-00:05:
   Typecheck caches tsc incremental buildinfo. Restored buildinfo is self-validating (tsc
@@ -1041,5 +1070,56 @@ describe("Code signing — Scripts", () => {
   it("sign-windows.ps1 references signtool", () => {
     const script = readFileSync(join(scriptsDir, "sign-windows.ps1"), "utf-8");
     expect(script).toContain("signtool");
+  });
+});
+
+/*
+FNXC:CIIntegratedSpeed 2026-12-23-07:11:
+The integrated workflow's incremental dist cache is safe only while a reconciling `pnpm build` runs after the restore on every leg that restores it, and while the content-hash file travels with the dist.
+Pin those invariants, plus the ordering that keeps sandbox provisioning ahead of everything shard-specific, so a future edit cannot turn the cache into stale-dist reuse.
+*/
+describe("Artifex integrated workflow incremental dist cache", () => {
+  const integrated = loadWorkflow("artifex-integration-validation.yml").parsed;
+  const steps: any[] = integrated.jobs?.ordinary?.steps ?? [];
+  const index = (name: string) => steps.findIndex((step) => step.name === name);
+  const cache = steps.find((step) => typeof step.uses === "string" && step.uses.startsWith("actions/cache"));
+  const execute = steps.find((step) => step.name === "Execute check, fail closed");
+
+  it("restores before the check, only on legs that rebuild, and keeps the hash file with the dist", () => {
+    expect(cache).toBeDefined();
+    expect(cache.with?.key).toContain("integrated-dist-");
+    expect(cache.with?.["restore-keys"]).toContain("integrated-dist-");
+    expect(cache.with?.path).toContain(".fusion/cache/plugin-build-cache.json");
+    expect(cache.with?.path).not.toContain("node_modules");
+    expect(cache.with?.path).not.toContain("packages/desktop/dist");
+    expect(cache.if).toContain("matrix.check == 'build'");
+    expect(cache.if).toContain("startsWith(matrix.check, 'shard-')");
+    expect(index("Provision verified OS sandbox on test shards")).toBeLessThan(steps.indexOf(cache));
+    expect(steps.indexOf(cache)).toBeLessThan(steps.indexOf(execute));
+  });
+
+  it("every restoring leg still runs the reconciling build, and the seed step fires only on an exact hit", () => {
+    const script = String(execute.run);
+    const legs = script.split(/\n\s*(?=[\w|-]+\)\s)/);
+    const leg = (name: string) => legs.find((part) => part.trimStart().startsWith(`${name})`) || part.trimStart().startsWith(`${name}|`)) ?? "";
+    expect(leg("build")).toMatch(/pnpm build/);
+    const shard = leg("shard-1");
+    expect(shard).toMatch(/pnpm build[\s\S]*pnpm test:ci:shard/);
+    expect(steps.find((step) => typeof step.run === "string" && step.run.includes("--seed-artifact-cache"))?.if).toContain("cache-hit == 'true'");
+  });
+
+  it("caches desktop runtime dist separately, keyed by its source hash, on exactly the rebuilding legs", () => {
+    const hashStep = steps.find((step) => step.id === "desktop-hash");
+    expect(hashStep?.run).toContain("scripts/lib/desktop-runtime-stamp.mjs --print-source-hash");
+    const desktopCache = steps.find(
+      (step) => typeof step.uses === "string" && String(step.with?.key ?? "").startsWith("desktop-dist-"),
+    );
+    expect(desktopCache).toBeDefined();
+    expect(String(desktopCache.with.path).trim()).toBe("packages/desktop/dist");
+    expect(desktopCache.with.key).toContain("steps.desktop-hash.outputs.hash");
+    expect(desktopCache.if).toBe(cache.if);
+    expect(hashStep.if).toBe(cache.if);
+    expect(steps.indexOf(hashStep)).toBeLessThan(steps.indexOf(desktopCache));
+    expect(steps.indexOf(desktopCache)).toBeLessThan(steps.indexOf(execute));
   });
 });

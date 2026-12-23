@@ -4,7 +4,7 @@
  * Enforcement cases need the operator delegation and run in a private sub-delegation per test, so runs of other test workers cannot change the counts; they are skipped, with the reason in the title, only on a host without one.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -60,15 +60,37 @@ describe.skipIf(!delegation || backend.kind === "none")(`run admission and aggre
   };
   const perCommand: WorkerLimits = { memoryBytes: 96 * 1024 * 1024, pids: 32, cpuQuotaUs: 100_000, cpuPeriodUs: 100_000 };
 
+  /*
+  FNXC:SandboxQualifiedCI 2026-12-22-23:53:
+  bwrap's --unshare-all includes a private cgroup namespace, so inside the sandbox /proc/self/cgroup reads "0::/" (the command's own group as root); asserting the host path from inside only ever worked on the unshare backend.
+  Nesting is therefore observed from the host while the command runs: a populated w-<pid> group must sit inside this run's r-<pid> group inside the test's private sub-delegation.
+  On bwrap the namespace must also hide the host hierarchy from the command (it learns nothing about fusion-workers).
+  */
   it("nests each command's group inside the run group and removes both afterwards", async () => {
     let groupDirs: string[] = [];
+    const populated: string[] = [];
     const out = await inRun({ memoryBytes: 512 * 1024 * 1024, pids: 128, cpuQuotaUs: 200_000, cpuPeriodUs: 100_000 }, async (group) => {
       groupDirs = group.dirs;
-      return (await run(`print(open("/proc/self/cgroup").read())`)).output;
+      const command = run(`import time
+print(open("/proc/self/cgroup").read())
+time.sleep(3)`);
+      const deadline = Date.now() + 10_000;
+      while (!populated.length && Date.now() < deadline) {
+        for (const runDir of group.dirs) {
+          for (const name of readdirSync(runDir).filter((n) => n.startsWith("w-"))) {
+            const procs = join(runDir, name, "cgroup.procs");
+            if (existsSync(procs) && readFileSync(procs, "utf8").trim()) populated.push(join(runDir, name));
+          }
+        }
+        if (!populated.length) await new Promise((r) => setTimeout(r, 50));
+      }
+      return (await command).output;
     });
-    expect(out).toMatch(new RegExp(`/t-${process.pid}-[0-9a-f]+/r-${process.pid}-[0-9a-f]{12}/w-${process.pid}-[0-9a-f]{12}`));
+    expect(populated.length).toBeGreaterThan(0);
+    for (const dir of populated) expect(dir).toMatch(new RegExp(`/t-${process.pid}-[0-9a-f]+/r-${process.pid}-[0-9a-f]{12}/w-${process.pid}-[0-9a-f]{12}$`));
+    if (backend.kind === "bwrap") expect(out).not.toMatch(/fusion-workers|\/t-\d+-|\/r-\d+-|\/w-\d+-/);
     expect(groupDirs.length).toBeGreaterThan(0);
-    for (const dir of groupDirs) expect(existsSync(dir)).toBe(false);
+    for (const dir of [...groupDirs, ...populated]) expect(existsSync(dir)).toBe(false);
   });
 
   it("memory: two commands that each fit their own limit cannot exceed the run's total together; each alone succeeds", async () => {
