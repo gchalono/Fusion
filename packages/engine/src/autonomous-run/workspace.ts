@@ -34,7 +34,17 @@ export class GitError extends Error {
  * The workspace's .git is writable by model-driven commands, so every controller git command disables hooks (including reference-transaction, which even update-ref runs) and fsmonitor; neither may run code in the controller's process context.
  */
 // FNXC:AutonomousRunDelivery 2026-12-21-21:47: clone must not run checkout filters or template hooks before inspection.
-const checkoutEnv = { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:file" };
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-23-23:12:
+ * Repository acquisition must work on hosts that reach GitHub only through an HTTPS proxy with its own CA (corporate networks, managed sandboxes).
+ * The isolated checkout environment previously dropped every controller variable, so `git clone`/`fetch` failed with "Could not resolve host" behind a proxy.
+ * Only the operator's network transport settings pass through (proxy endpoints and CA bundles); git config, credentials helpers and everything else stay isolated.
+ */
+export const CHECKOUT_NETWORK_ENV = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"] as const;
+export function checkoutNetworkEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(CHECKOUT_NETWORK_ENV.flatMap((name) => typeof source[name] === "string" && source[name] ? [[name, source[name]!]] : []));
+}
+const checkoutEnv = { ...checkoutNetworkEnv(), PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:file" };
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
 export async function git(dir: string, args: string[], timeoutMs = 120_000): Promise<CommandResult> {
