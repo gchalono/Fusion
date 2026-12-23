@@ -62,6 +62,16 @@ jobs:
           npx vitest run --project engine-slow \
             src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts \
             src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts
+      # FNXC:AutonomousRunRecoveryCI 2026-12-23-18:33:
+      # Interrupted-run recovery (work preserved across crashes, resume without replaying finished turns) is a required practical demonstration; its suite runs in the same sandbox, after the main scenarios so their result is reported first.
+      - name: Interrupted-run recovery scenarios in the sandbox
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-recovery.e2e.slow.test.ts
       # FNXC:AutonomousRunRecoveryCI 2026-12-23-10:47:
       # provider-errors' run-level cases start a real run, which refuses untrusted execution without the delegated cgroup; before the sandbox step they failed at startup without prompting the planner (7 of the 12 "baseline failures").
       # The former baseline job was removed on Claude-3's request to avoid duplicate baseline builds; its 6d27f926 measurement is recorded in run 51308492299.
