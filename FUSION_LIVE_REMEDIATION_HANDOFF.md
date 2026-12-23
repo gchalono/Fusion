@@ -18,6 +18,26 @@ Updated: 2026-12-23 (America/Los_Angeles)
 - Reviewer finding validation already runs against fresh candidate copies and treats exit 126/127, timeouts, and recognized probe/setup errors as unverified. Review-protocol handling already has one malformed-answer correction and bounded recheck. These need targeted evaluation against the smoke failure before modifying.
 - F1/F2 regression changes are not yet implemented on this branch.
 
+## Latest smoke run recovered
+
+- Run: https://github.com/gchalono/Fusion/actions/runs/51424720342
+- Base candidate SHA: `1a535a7077d822ded1e910647322163b26af81d1`; candidate commit: `33a35ded4d1a8bcd144bcbdcd58292833c88e2d8`.
+- Outcome: `review_escalated`, three review rounds, 41 model calls, three passing controller test rounds. Prior F1 label and F2 workspace behavior appear resolved in this run.
+- The exact candidate, generated patch and provenance notes are preserved in `evals/smoke-51424720342/` as **unapproved diagnostic evidence**.
+- Review findings were distinct: (a) criteria 10 and 11 were left unassessed / lacked actionable findings; (b) README requirement REQ-008 was judged from multiline CSV command output, which says nothing about documentation; (c) numeric classification did not accept `1e2` even though scientific notation parses as a number. Header-only text output does omit numeric min/max/mean, but adds text-only distinct/most-frequent `None`; the original probe only checked absence of `min: None`, so its claim was overstated.
+- Independent evaluator correction: the candidate's README examples are present, the module layering is readable, and the test suite covers several behavioral cases. The confirmed numeric defect is encoded into the candidate tests as expected behavior, so a passing run there is not valid evidence of specification correctness.
+- Independent evaluation was recovered and run on the exact-base reconstruction: Claude 3's existing black-box evaluator scored **16/16**. Its sealed harness stayed under `/private/tmp`; the persisted report in the smoke evidence folder contains no hidden tests or expected solutions. A separate permitted task-spec probe establishes the `1e2` defect the harness does not cover.
+
+## Remediation in progress
+
+- Added exact candidate/base reviewer-probe provenance. Candidate evidence requires the tree fingerprint captured for the reviewed copy. Base-reference probes remain available for comparative review but cannot substantiate candidate approval.
+- Added criterion-aware evidence gap detection and two targeted reviewer completion attempts. Existing valid assessments are preserved; omitted criteria and evidence gaps are not automatically sent to the coder as defects. Persistently incomplete review is escalated as `incomplete_assessment` after two attempts.
+- Completion requires the reviewer to return a complete final matrix and explicit approve/revise verdict. The controller does not infer approval from filled-in criteria; it ignores attempted changes to prior assessments.
+- An unmet criterion with no actionable finding now becomes an unsubstantiated review escalation after the existing reviewer re-check, rather than a coder repair request.
+- Requirement parsing tests now exercise the actual csvstats smoke specification plus Markdown headings, nested/mixed lists and substantive colon-ending requirements.
+- Targeted test result: requirement and review-assessment suites **21/21 passed**. Engine typecheck passed. A broader run including host sandbox integration tests produced unrelated macOS failures (`run ownership requires Linux flock`, unavailable OS sandbox behavior); these are environment constraints, not accepted product results.
+- Pending: one more focused probe-provenance test, inspect diffs, checkpoint and push this code milestone, update the shared ledger, then request fresh live authorization before another paid smoke run.
+
 ## Next actions
 
 1. Add actual smoke spec and adversarial deterministic inventory tests; correct parser normalization without dropping substantive colon-ending requirements.
@@ -38,3 +58,13 @@ Updated: 2026-12-23 (America/Los_Angeles)
 - F1/F2 still need regression-complete remediation.
 - No new spending authorization or `m1-live` approval has been requested/received.
 - Independent scorer dispatch pending confirmation and sealed acceptance integrity review.
+
+## Immediate smoke evaluation update — 2026-12-23
+
+- Run `51424720342`, candidate Fusion SHA `1a535a7077d822ded1e910647322163b26af81d1`, was independently recovered from GitHub job logs. The candidate was reconstructed from exact test-app base `a8257eec7f306e452f62bc7308f5143e72ab4f46`; all seven patch blob prefixes match. Its logged generated commit was unpushed, so commit-object equality remains unverified.
+- Candidate's own tests pass: `python3 -m unittest discover -v` => 12/12.
+- Claude 3's existing black-box evaluator was recovered from DealSpec ref `claude/eval-sealed-practical-v1` (blob `81923ce7cd7f661fd00870685559ddecefba3cb6`) and scored the candidate **16/16**. It does not probe exponent-form numeric values. An additional task-spec probe shows `1e2` parsed as text despite parsing as float, a genuine uncovered defect.
+- The review's header-only and README findings are contradicted or misattributed by the evidence. Criteria 10/11 remained unassessed without structured findings; their unmet labels are unsupported. The numeric finding asserted the opposite of the implementation defect found independently. The refusal was defensible on the uncovered defect, while the review's recorded causal account was inaccurate.
+- Actionable evidence correction was sent to the implementation Codex and posted to shared DealSpec issue #23 as comment `8007441644`.
+- Sealed next-candidate review cases are kept in `/private/tmp/fusion-review-acceptance-20261223.md`, outside the implementation workspace.
+- No further model run or spend was initiated. Existing direct-agent baseline and practical evaluation infrastructure are still pending; no engine remediation was duplicated here.
