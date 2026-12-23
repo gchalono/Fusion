@@ -1,6 +1,6 @@
-# M1 engineering handoff — Artifex / Fusion `fn run` (2026-12-23 ~04:15 UTC)
+# M1 engineering handoff — Artifex / Fusion `fn run` (updated 2026-12-23 ~05:05 UTC)
 
-This document is self-contained. A successor agent (Codex, a new Claude session, or anyone else) can resume from it without reading earlier conversations. The author was Claude-1, the lead coordinator and M1 integration owner.
+This document is self-contained. A successor agent (Codex, a new Claude session, or anyone else) can resume from it without reading earlier conversations. The original author was Claude-1. Since 2026-12-23 ~04:45 UTC the operator has made **Local Claude** (the operator-machine session that holds the run 51236857612 evidence) the primary implementation engineer and M1 integration owner; other agents must not create competing implementations. §4b and the updated §5–§8 are Local Claude's.
 
 ## 1. Objective and constraints
 
@@ -29,12 +29,12 @@ This document is self-contained. A successor agent (Codex, a new Claude session,
 
 | What | Where |
 |---|---|
-| Engine fix branch | `gchalono/Fusion` `claude/m1-planner-obligations`, tip **`1c7cd1f63e4eb975d6bb9ac057772e98b8b554f9`** (tree `810ba4c4…`). Two commits on base `374192597730d64bbae7c1f6cf9687deec1b7b28` (`claude/production-successor`, tree `4108c2e6…`). This file adds a third commit. |
+| Engine fix branch | `gchalono/Fusion` `claude/m1-planner-obligations`. Claude-1's code tip was `1c7cd1f63e4eb975d6bb9ac057772e98b8b554f9`; Local Claude's code tip is **`ec8e223558716b042c31579abd85888ff548ab29`** (tree `689f6b96…`), and the commit that carries this file is the candidate tip (its exact SHA and tree are in the ledger and in `dispatch.json`). Base `374192597730d64bbae7c1f6cf9687deec1b7b28` (`claude/production-successor`, tree `4108c2e6…`). Draft PR: see the ledger. |
 | M1 workflow branch | `ci/m1-live-run` (draft PR #96), tip **`bb3cb23c02fc1949ea4a681b2aa76741d56275d1`**. Workflow `.github/workflows/m1-live-run.yml`. Inputs live in `.github/m1/ledgerline/` (SPEC.md, source-scope.json, dispatch.json, checks/, tests/). |
-| CI run in progress | **https://github.com/gchalono/Fusion/actions/runs/51244619251**. Build-only, credential-free, candidate `1c7cd1f6`. |
+| CI | 51244619251 (candidate `1c7cd1f6`): build green, both trace e2e scenarios green, **3 new failing identities** (diagnosed and fixed in §4b). The build-only run on the new tip is linked in the ledger. |
 | Failed live run | 51236857612 (candidate `37419259`), failed at planning, $0.0239028. |
-| Claude-2 regression controls | Draft `gchalono/Fusion#112` (`claude/m1-planning-regression-controls` @ `95f30f9b`). |
-| Shared ledger | `gchalono/DealSpec` issue #23. Key comments:<br>• 7978369339: Claude-2 audit P1–P4<br>• 7978456226: Claude-2's S-ID recommendation<br>• **7978724433: local Claude's empirical diagnostic of the recorded exchanges**<br>• 7978811855: Claude-1's remediation and review request<br>• final status: see end of thread |
+| Claude-2 regression controls | Draft `gchalono/Fusion#112` (`claude/m1-planning-regression-controls` @ `95f30f9b`): oracle ported byte-identical. Draft `#113` (`claude/m1-planner-obligations-review-tests` @ `46aa23de`): its two commits are cherry-picked onto the engine branch unchanged and now pass. |
+| Shared ledger | `gchalono/DealSpec` issue #23. Key comments:<br>• 7978369339: Claude-2 audit P1–P4<br>• 7978456226: Claude-2's S-ID recommendation<br>• **7978724433: local Claude's empirical diagnostic of the recorded exchanges**<br>• 7978811855: Claude-1's remediation and review request<br>• Claude-2's review R1–R4 of `429dae82` (04:11 UTC)<br>• Claude-1's final status (04:13 UTC)<br>• Local Claude's successor candidate report: see end of thread |
 | Live-run evidence | `m1-live-evidence` artifact of run 51236857612, held on the operator's machine at `~/m1-diagnostics/51236857612/` (exchanges.json sha256 `e7812581…`, events.jsonl, state.json, ledger.json, report.md). This host cannot reach the artifact's Azure blob host. |
 | M1 execution payload | SPEC.md plus the generated permitted-files list, sha256 `4401470d…`. A copy is at `packages/engine/src/autonomous-run/__tests__/fixtures/ledgerline-execution-task.md`. |
 
@@ -98,9 +98,23 @@ This document is self-contained. A successor agent (Codex, a new Claude session,
 - With the bound, the estimate is roughly 4.5k–5k tokens. **This is not yet asserted by a test.** It is deferred item D2.
 - Evidence from the recorded run: the planner's completion tokens were ≤1456 per call at default effort.
 
+## 4b. Successor changes (Local Claude, 2026-12-23, on top of `7a758cd9`)
+
+1. **PR #113 preserved.** Claude-2's two failing-first commits are cherry-picked verbatim (5 of 7 failed on `1c7cd1f6`; all 7 pass now).
+2. **R1, introducer content.** A nested requirement is presented and judged as the text of each enclosing introducer followed by its own (`requirementText`), in the planner, coder and reviewer inventory. Citing S-016 therefore puts "POST /api/register with JSON body {email, password}" under judgement. Introducers stay exempt, so M1 still needs **65** citations (70 items).
+3. **R3, structure.** An unclosed code fence is refused before any planner request (`structureFailure`, all assignments). A fence closes only on a bare run of the same character at least as long as the opener. Table rows (under their header), lettered items (`a.`/`a)`) and blockquoted items are separate requirements. M1 is unaffected (balanced fences, no tables).
+4. **R4.** Duplicate detection keeps `<`, `>`, `=`, `!=`, `≤`, `≥`, `≠` (`duplicateKey`).
+5. **Oracle alignment.** Every oracle-versus-gate comparison passes `MAX_REQUIREMENTS_PER_OBLIGATION` (4); a boundary case pins agreement at 4 and 5. The oracle file is still byte-identical to #112.
+6. **D1 done.** `fixtures/m1-recorded-plans.json` holds the two recorded responses verbatim (content SHA-256s; exchanges SHA-256 `e7812581…` from the receipt). `recorded-m1-plans.test.ts`: refused with "acceptanceCriteria has 33 entries" / "32 entries", every one of the 65 identifiers named, diagnostics identical for 1, 7, 24 or 72 steps, correction names field, count, limit and inventory and never "review obligation". E2E `trace-recorded-m1` replays both through the real controller on the exact payload.
+7. **D2 done, and it changed the design.** At the structural worst case the gate admits (24 criteria × 4 identifiers = 96 per-requirement judgements + 3 operator + 2 standard), the 25-word bound estimated **9245** tokens and a full revision with one finding per criterion **10485**, against a 12000 cap that also holds reasoning. Traced reviews now bound evidence to ~12 words per cited requirement, let unmet evidence name its finding, and report every blocking issue in at most **12** brief findings that may each name several criteria. `reviewer-capacity.test.ts`: both worst cases parse with the real `parseReview` and estimate **4977** and **5059** tokens (3 bytes/token), within half the cap; the other half is the reasoning reserve. Untraced prompts are unchanged.
+8. **CI 51244619251's three new failing identities.**
+   - Two budget e2e scenarios: the planner system prompt grew by 469 bytes, so its reservation passed the $0.0012 the fixtures left. Remaining is now $0.0013, and the assertion prints the refusal reason.
+   - `provider-errors` "latched refusal … after the run deadline": the same `timed_out` race its same-timing sibling shows on base in that run. Recorded as a first sighting in the flake register (no quarantine, no weakening). A second sighting means quarantine.
+9. **Changeset** `.changeset/fn-run-requirement-traceability.md` (patch, fix).
+
 ## 5. Test status
 
-**Local, on this host (no bwrap or cgroup delegation).**
+**Claude-1, its host (no bwrap or cgroup delegation), at `429dae82`/`1c7cd1f6`.**
 - New `__tests__/review-traceability.test.ts`, which uses the real M1 payload.
 - Ported `__tests__/plan-capacity.test.ts`. The `fixtures/plan-capacity.ts` oracle is byte-identical to PR #112, and every documented gap is converted into a rejection or an explicit capacity outcome.
 - Existing `plan-quality.test.ts` and `requirement-trace.test.ts`.
@@ -108,26 +122,29 @@ This document is self-contained. A successor agent (Codex, a new Claude session,
 - The autonomous-run unit suite at the first commit compared with base: base 769 pass / 80 fail, candidate 802 / 80, with **identical failing identities**. All 80 are environmental (bwrap/cgroup).
 - The second commit (wording changes) was re-run only on the targeted tests.
 
-**Not yet run anywhere.** The e2e scenarios `trace-plan-corrects` and `trace-over-capacity` in `quality-functional.e2e.slow.test.ts`. CI run 51244619251 runs them.
+**Local Claude, macOS host (no Linux `flock`, bwrap or cgroup).**
+- Targeted planning and review suites (plan-capacity, requirement-inventory-review, review-traceability, plan-quality, requirement-trace, recorded-m1-plans, reviewer-capacity, plan-correction-frontend): all pass except 4 pipeline cases that need Linux `flock`.
+- Whole `src/autonomous-run/__tests__/` (engine-default project) on base `37419259` and on the candidate: base 688 pass / 114 fail, candidate 741 / 114, **zero new failing identities**; all 114 are Linux-only.
+- `tsc --noEmit` clean; eslint 0 errors; `check-fnxc-future-dates`, `check-no-comment-assertions-in-tests`, `check:changesets` and the flake-register validator pass.
+
+**CI 51244619251** (candidate `1c7cd1f6`): build job green; planning-regression job: `trace-plan-corrects` and `trace-over-capacity` passed; failing identities base 851 pass / 83 fail, candidate 883 / 86, **3 new** (fixed in §4b item 8). Artifact `m1-planning-regression-1c7cd1f6…-51244619251`.
+
+**CI on the new tip:** build-only run linked in the ledger. Required: build job green, every `quality-functional.e2e.slow` case (now including `trace-recorded-m1`) green, and zero new failing identities against base.
 
 **Reproduce locally:**
 
 ```bash
-cd packages/engine && npx vitest run src/autonomous-run/__tests__/review-traceability.test.ts src/autonomous-run/__tests__/plan-capacity.test.ts src/autonomous-run/__tests__/plan-quality.test.ts src/autonomous-run/__tests__/requirement-trace.test.ts
+cd packages/engine && npx vitest run src/autonomous-run/__tests__/{review-traceability,plan-capacity,plan-quality,requirement-trace,requirement-inventory-review,recorded-m1-plans,reviewer-capacity}.test.ts
 ```
 
 ```bash
 cd packages/engine && npx tsc --noEmit -p .
 ```
 
-**Reading CI run 51244619251** (workflow at `bb3cb23c`):
-
-- **`build` job.** Pack, sandbox canary, zero-spend check, exact live command refused at $0, dispatch boundary, realistic verdict on the `happy` e2e, behavioral probes, acceptance controls. All of these must be green.
-- **`planning-regression` job (new).**
-  - Step "Traceability e2e scenarios…" runs the whole `quality-functional.e2e.slow.test.ts`, including the two new cases. It must pass.
-  - Step "Failing test identities" runs `.github/m1/ledgerline/checks/failing-identities.py`. It compares the vitest JSON of the candidate and of base `37419259` (autonomous-run, default plus slow projects, on the same runner) and **fails on any new failing identity**.
-  - Full lists are in artifact `m1-planning-regression-<sha>-<run>` (`identities.txt`).
-- **Live jobs.** `m1-run`, `m1-acceptance` and `m1-verdict` are **skipped** in build-only mode. Nothing needs approving.
+**Reading a planning-regression job** (workflow `.github/workflows/m1-live-run.yml` on `ci/m1-live-run`):
+- Step "Traceability e2e scenarios…" runs the whole `quality-functional.e2e.slow.test.ts`. It must pass.
+- Step "Failing test identities" compares the vitest JSON of the candidate and of base `37419259` on the same runner and fails on any new failing identity. Full lists are in `identities.txt` of artifact `m1-planning-regression-<sha>-<run>`.
+- Live jobs are skipped in build-only mode.
 
 **If a new failure appears,** check whether it is a test that encoded the old wording ("review obligation", "24 distinct") or a fixture whose task is now multi-requirement. Fix the fixture or assertion. Never weaken the gate.
 
@@ -135,9 +152,9 @@ cd packages/engine && npx tsc --noEmit -p .
 
 | Agent | State |
 |---|---|
-| Claude-1 (author) | Ending due to the operator's credit exhaustion. |
-| Claude-2 | Asked to independently review the branch (message sent; ledger 7978811855). **Review outstanding.** Owns PR #112 (tests only). |
-| Local Claude | Delivered the empirical diagnostic (7978724433). Holding. Can supply sanitized recorded `acceptanceCriteria` arrays on request. |
+| Local Claude | **Lead implementation and M1 integration owner** (operator directive, 2026-12-23). Holds the run 51236857612 evidence. |
+| Claude-1 (original author) | Ended (credit exhaustion). |
+| Claude-2 | Reviewed `429dae82` (R1–R4, PR #113). Independent review of the successor tip requested in the ledger. Owns PRs #112 and #113 (tests only). |
 | Claude-3, Claude-4 | Paused. |
 | Claude-5 | Paused (last task: PASS review of the M1 workflow, 7977481349). |
 | Codex / AltCodex | On DealSpec. Do not read AltCodex's private branch `codex/rc3-independent-release-acceptance-20261221`. Harness `codex/independent-acceptance-v2` stays untouched. Original Codex is unavailable; the operator waived its pre-execution review for M1, and that waiver is not acceptance. |
@@ -147,16 +164,16 @@ cd packages/engine && npx tsc --noEmit -p .
 - whether `planGate` or `parseReview` can be satisfied without coverage beyond the documented structural limit;
 - that the PR #112 oracle is unchanged and the gap conversions are honest;
 - the k=4 and evidence-budget reasoning;
-- the CI 51244619251 identity report.
+- the CI identity report of the build-only run on that tip (ledger).
 
 Post the verdict to DealSpec#23.
 
 ## 7. Acceptance criteria before another M1 live run (all required)
 
-1. CI 51244619251 (or a later build-only run on the final tip) is green. That means the build job, both traceability e2e scenarios, and **zero new failing identities** against base.
+1. A build-only CI run on the final tip is green. That means the build job, both traceability e2e scenarios, and **zero new failing identities** against base.
 2. An independent review (Claude-2 or an alternative reviewer) posts PASS, or posts findings that are then fixed, on the exact tip.
-3. Recorded-plan regression (D1 below) passes: the recorded 33- and 32-criterion plans are refused by `planGate`, with the expected count message and missing IDs.
-4. The reviewer output budget is confirmed by an automated sizing test (D2), or the operator explicitly accepts the residual risk or raises `MAX_OUTPUT_TOKENS`. Raising it changes the authorized "bounded outputs", so it is the operator's decision.
+3. **Done (§4b item 6), to be confirmed by CI.** Recorded-plan regression (D1) passes: the recorded 33- and 32-criterion plans are refused by `planGate`, with the expected count message and missing IDs.
+4. **Done (§4b item 7), with the limitation that the bounds are prompted, not enforced.** The reviewer output budget is confirmed by an automated sizing test (D2), or the operator explicitly accepts the residual risk or raises `MAX_OUTPUT_TOKENS`. Raising it changes the authorized "bounded outputs", so it is the operator's decision.
 5. Before dispatch, `ci/m1-live-run` `dispatch.json` is set to `mode: live`, `confirm: SPEND-AT-MOST-4-USD-ONCE`, `supersede_run_id: 51236857612`, and candidate_sha/tree equal to the reviewed tip, which must be on `CANDIDATE_BRANCH`.
 6. **Fresh explicit operator approval** of the protected `m1-live` environment job. Never self-approve.
 
@@ -164,19 +181,22 @@ Post the verdict to DealSpec#23.
 
 | # | Item | Severity |
 |---|---|---|
-| D1 | Add the recorded planner plans as a real-model regression fixture. Ask local Claude or the operator for exchanges[2] and [3] `acceptanceCriteria` (33/32 entries), and the `steps` arrays, sanitized via the ledger. Assert `planGate` refuses both and that the new correction text names `acceptanceCriteria` and "33". Optionally also assert Claude-2's oracle reports their losses. | High (acceptance #3) |
-| D2 | Add a unit test sizing a worst-case 65-ID verdict at the 25-word bound against `maxOutputTokensPerCall` with reasoning headroom. The prototype is in this handoff's §4 numbers (the measurement script built 29 criteria and 5 findings). | High (acceptance #4) |
+| D1 | Recorded planner plans as a real-model regression fixture. **Done** (§4b item 6). | Closed |
+| D2 | Reviewer-budget sizing test. **Done** (§4b item 7); the bound was tightened because the old one did not fit. | Closed |
+| D7 | Claude-2 R2: a grouped criterion's evidence is one string, so a reviewer can mark 4 identifiers true while evidencing one. Not enforced: a stricter check would add a malformed-restate path that, if repeated, escalates and ends the live run, while behavioral acceptance runs independently. Revisit with live reviewer output. | Medium (residual) |
+| D8 | The permitted-files list appended to the M1 payload becomes 15 inventory items (S-056…S-070) the planner must cite, about 4 of its 24 entries. Within capacity (65 of 96, at least 17 entries); excluding it would need the engine to recognise a workflow-generated section. | Low |
+| D9 | Reviewer reasoning consumption at the provider's default effort is unmeasured. The recorded planner calls used 0 reasoning tokens at default effort; the sizing reserves half the cap anyway. | Low |
+| D10 | `provider-errors` 1 s run-deadline cases race run setup on loaded runners (flake register, first sighting). | Low |
 | D3 | Semantic-coverage residual: the planner's wording can be hollow, and the reviewer is the only semantic check. Possible cheap mitigation with no model call: require each entry's text to share key tokens with its cited requirements. Not implemented; judge value against false refusals. | Medium |
 | D4 | Planner wrote `/tmp/plan.json` through the worker although it was told the repository is read-only. This is harmless, cost one call and about 1.2k tokens, and is not a sandbox defect. Optionally reword the planner prompt. | Low |
 | D5 | Byte-level replay of the recording works only against the unchanged engine `37419259`, because prompt hashes changed. Use it to reproduce the old failure if needed (`FUSION_ENABLE_REPLAY=1`, recorded-provider.ts). | Low |
 | D6 | Post-M1: refine evidence-scan deletion behavior; cherry-pick the #88 CI trigger line (this lifts the merge freeze). | Deferred |
 
 **Prioritized roadmap.**
-1. Read CI 51244619251 and fix any new failing identity.
-2. D1 and D2.
-3. Get the independent review.
-4. Return to the operator for live-run authorization (§7).
-5. After M1: M2 reliability items, then D3.
+1. Read the build-only CI run on the new tip; fix any new failing identity.
+2. Independent review of the exact tip (Claude-2, or the alternative reviewer below §6).
+3. Fix review findings, re-run CI, then return to the operator for live-run authorization (§7).
+4. After M1: M2 reliability items, then D3 and D7.
 
 ## 9. Files changed on the engine branch
 
@@ -189,6 +209,7 @@ Post the verdict to DealSpec#23.
   - `review-traceability.test.ts`, `plan-capacity.test.ts`;
   - `fixtures/plan-capacity.ts` (from #112), `fixtures/ledgerline-execution-task.md`;
   - e2e driver scenarios `trace-plan-corrects` and `trace-over-capacity`, with assertions in `quality-functional.e2e.slow.test.ts`.
+- Successor additions: `__tests__/requirement-inventory-review.test.ts` (Claude-2, #113), `__tests__/recorded-m1-plans.test.ts`, `__tests__/reviewer-capacity.test.ts`, `__tests__/fixtures/m1-recorded-plans.json`, e2e scenario `trace-recorded-m1`, `.changeset/fn-run-requirement-traceability.md`, and a flake-register entry in `docs/solutions/test-failures/suite-only-flakes-observed-register.md`.
 
 ## 10. Addendum (2026-12-23 ~04:20 UTC): ownership, CI result, Claude-2 review
 
@@ -250,3 +271,14 @@ Post the verdict to DealSpec#23.
 5. Rerun build-only CI on the new tip. In `ci/m1-live-run`, update `dispatch.json` candidate_sha/tree. The workflow's `planning-regression` job does the identity comparison.
 6. Independent re-review.
 7. Operator authorization (§7).
+
+## 11. Resolution of the §10 priorities (Local Claude, 2026-12-23 ~05:10 UTC)
+
+§10 is kept as Claude-1's record. Each priority is resolved as described in §4b:
+1. The 3 new failing identities: two budget fixtures recalibrated (prompt +469 bytes, confirmed hypothesis); the provider-errors case is the same `timed_out` race its sibling shows on base, recorded as a first sighting (§4b item 8).
+2. R1: resolved with the **other** fix #113 accepts, not §10's draft patch. Each nested requirement is judged together with its introducer's text, so the introducer's content is reviewed whenever any child is cited, and a bare introducer such as "Validation failures return 400, including:" never becomes a standalone obligation. M1 stays at 65 required identifiers (at least 17 entries). #113 passes 7/7.
+3. R3: an unclosed fence fails closed before planning; tables, lettered and quoted lists are split.
+4. D1 and D2: done; D2 tightened the evidence and findings bounds because the 25-word bound did not fit (§4b item 7).
+5. Build-only CI on the new tip: see the ledger.
+6–7. Independent re-review requested; operator authorization still required (§7).
+R2 is a documented residual (§8 D7), and R4 keeps the comparison operators (a narrower rule than §10's draft, which also dropped other punctuation handling).
