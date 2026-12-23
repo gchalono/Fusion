@@ -131,6 +131,18 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  // FNXC:AutonomousRunIntegration 2026-12-23-18:11: scope expansion and staged tasks compose: a planned deliverable inside the envelope is granted during the task's verification and delivered.
+  it("grants a staged task's planned deliverable inside the expansion envelope without a repair turn, then delivers", () => {
+    const r = runScenario("staged-scope-expansion");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual([]);
+    expect(r.events.filter((e: string) => e.startsWith("scope-grant:"))).toEqual(["scope-grant:granted 1 file(s) inside the operator expansion envelope (1/1): helper.py (A, planned)"]);
+    expect(Object.keys(r.state.taskProgress).sort()).toEqual(["T1", "T2"]);
+    expect(r.coderScopeRepairPrompts).toEqual([]);
+    expect(r.remoteBranchFiles).toContain("helper.py");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.

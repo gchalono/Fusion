@@ -320,6 +320,25 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged", parallelTasks: 2 },
   },
+  /*
+  FNXC:AutonomousRunIntegration 2026-12-23-18:11:
+  Integration of controlled expansion (#122) with staged tasks (#125): a task deliverable outside the base scope but inside the operator envelope.
+  Deliverables must be listed in plan.files, so the grant is "planned"; it happens during the task's verification, without a repair turn, and the granted file is delivered.
+  */
+  "staged-scope-expansion": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [withFields(plan("python3 -m unittest discover -v"), { files: ["calc.py", "helper.py", "test_calc.py", "README.md"], tasks: [
+        { id: "T1", title: "subtract with helper", dependsOn: [], deliverables: ["calc.py", "helper.py"], acceptance: ["subtract(5, 3) returns 2"] },
+        { id: "T2", title: "tests and docs", dependsOn: ["T1"], deliverables: ["test_calc.py", "README.md"], acceptance: ["a test shows subtract(5, 3) returns 2 and README shows subtract usage"] },
+      ] })],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), say("T1 done.\nSTATUS: DONE"),
+        writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("T2 done.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => ({ ...calcScope(baseCommit, baseFiles, task), expansion: { paths: ["helper.py"], maxFiles: 1 } }),
+    options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged" },
+  },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {
     seed: SEED, task: TRACE_TASK,
