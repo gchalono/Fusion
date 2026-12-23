@@ -52,11 +52,14 @@ env:
   # Operator directive (final M1 launch preparation): performance first, not minimum spend.
   # MAX_COST_USD is an internal runaway-protection reservation ceiling of $40, not a spending target and not a provider-enforced cap.
   # MAX_OUTPUT_TOKENS 32000: gpt-5.4-mini allows 128,000 output tokens, but the controller sends non-streaming chat completions under a 300 s provider HTTP timeout (network.ts), so one call cannot use more than about 300 s of generation; at the ~200 output tokens/s measured in run 51257291642, 64000 would exceed that, while 32000 stays within it with margin. The reviewer verdict budget (half the cap) becomes 16000.
-  # THINKING high: without --thinking the controller sends no reasoning_effort, and every recorded call of run 51257291642 used 0 reasoning tokens; high gives planner, coder and reviewer real reasoning, which the per-call cap includes.
+  # THINKING (superseded 2026-12-23-07:29, see below): high was chosen because without --thinking the controller sends no reasoning_effort and every recorded call of run 51257291642 used 0 reasoning tokens.
   # MAX_DURATION_MINUTES stays 80.
   MAX_COST_USD: "40"
   MAX_OUTPUT_TOKENS: "32000"
-  THINKING: high
+  # FNXC:M1LiveRun 2026-12-23-07:29:
+  # Live run 51275045790 failed at its first planner request: OpenAI refuses reasoning_effort other than 'none' together with function tools in Chat Completions on gpt-5.4-mini ("function tools conflict with the requested 'reasoning_effort'"), and the controller transport is Chat Completions with the worker tool on every turn.
+  # Operator decision (option A): THINKING off, so no reasoning_effort is sent (the request shape runs 51236857612 and 51257291642 used successfully); every other performance-first setting stays. Reasoning with tools needs a Responses API transport, which is deferred beyond M1.
+  THINKING: "off"
   MAX_DURATION_MINUTES: "80"
   NODE_VERSION: v22.24.0
   LIVE_CONFIRMATION: SPEND-AT-MOST-40-USD-ONCE

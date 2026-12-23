@@ -8,7 +8,7 @@ HERE = pathlib.Path(__file__).resolve().parents[1]
 VERDICT = HERE / "dispatch-verdict.py"
 PRELOAD = HERE / "dispatch-boundary.mjs"
 MODEL = "gpt-5.4-mini-2026-03-17"
-LIVE = ["0.75", "0.075", "4.50", "32000", "40", "high"]
+LIVE = ["0.75", "0.075", "4.50", "32000", "40", "off"]
 
 
 def node():
@@ -25,7 +25,7 @@ def reservation(nbytes):
 class Verdict(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())
-        self.body = {"model": MODEL, "messages": [{"role": "user", "content": "plan"}], "stream": False, "max_completion_tokens": 32000, "reasoning_effort": "high"}
+        self.body = {"model": MODEL, "messages": [{"role": "user", "content": "plan"}], "stream": False, "max_completion_tokens": 32000}
         raw = json.dumps(self.body)
         self.capture = {"url": "https://api.openai.com/v1/chat/completions", "method": "POST", "redirect": "error",
                         "authorizationMatchesDummyKey": True, "contentType": "application/json",
@@ -61,14 +61,17 @@ class Verdict(unittest.TestCase):
         self.capture["body"] = {**self.body, "model": "gpt-5.4"}
         self.assertNotEqual(self.run_verdict().returncode, 0)
 
-    def test_missing_or_other_reasoning_effort_fails(self):
-        """FNXC:M1LiveRun 2026-12-23-07:12: a dropped or different --thinking level must not reach the paid run."""
-        for effort in (None, "low"):
+    def test_reasoning_effort_must_match_thinking(self):
+        """FNXC:M1LiveRun 2026-12-23-07:29: with THINKING off any reasoning_effort is refused (run 51275045790: Chat Completions rejects it beside function tools); with a level set, a missing or different effort is refused."""
+        cases = [("off", "high"), ("high", None), ("high", "low")]
+        for thinking, effort in cases:
             body = {k: v for k, v in self.body.items() if k != "reasoning_effort"}
             if effort: body["reasoning_effort"] = effort
             self.capture["body"] = body
-            r = self.run_verdict()
-            self.assertNotEqual(r.returncode, 0, effort)
+            (self.dir / "c.json").write_text(json.dumps(self.capture))
+            (self.dir / "l.json").write_text(json.dumps(self.ledger))
+            r = subprocess.run([sys.executable, "-I", str(VERDICT), "97", str(self.dir / "c.json"), str(self.dir / "l.json"), MODEL, *LIVE[:-1], thinking], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, (thinking, effort))
             self.assertIn("reasoning_effort", r.stderr)
 
     def test_uncapped_output_fails(self):
