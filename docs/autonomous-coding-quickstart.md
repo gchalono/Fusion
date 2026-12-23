@@ -61,6 +61,18 @@ The two modes:
 
 The default, `off`, plans exactly as before.
 
+### Optional: staged task execution (`--staged-tasks`)
+
+With a task graph, `--staged-tasks` has the coder implement one task per turn, in dependency order. After each task, the controller runs its normal verification, with the usual repairs, scope checks and stagnation rules, and checks that the task's deliverables exist as changes. Only then does the next task start, and its instruction names the verified upstream work it builds on.
+
+Verified tasks are recorded in run state with fingerprints of their files:
+- If a later task fails and the run is resumed, the controller keeps every verified task whose files are unchanged and continues at the failed task.
+- A task whose files were changed outside the run is redone.
+
+After the last task, the whole change is reviewed once as usual.
+
+Trade-off: staged runs use more coder turns and verifications than one whole-plan turn. In exchange, an upstream defect is caught before downstream code is built on it. Without a task graph the flag falls back to a single turn and emits an event saying so.
+
 ## 3. Configure planning, coding, review and a bounded budget
 
 Create `coding.json` beside `scope.json`:

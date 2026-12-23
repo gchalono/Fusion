@@ -69,6 +69,22 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:06:
+  Staged execution through the real pipeline: one coder turn per task in dependency order, each verified before the next starts, then one review of the whole change and delivery.
+  */
+  it("implements and verifies each plan task in its own coder turn before the dependent task, then reviews once and delivers", () => {
+    const r = runScenario("staged-tasks");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const staged = r.events.filter((e: string) => /^task-(start|verified):/.test(e)).map((e: string) => e.replace(/^(task-\w+):(T\d).*/, "$1 $2"));
+    expect(staged).toEqual(["task-start T1", "task-verified T1", "task-start T2", "task-verified T2"]);
+    expect(Object.keys(r.state.taskProgress)).toEqual(["T1", "T2"]);
+    expect(r.state.stagedComplete).toBe(true);
+    expect(r.roleSequence.filter((x: string) => x === "reviewer").length).toBeGreaterThan(0);
+    expect(r.roleSequence.indexOf("reviewer")).toBeGreaterThan(r.roleSequence.lastIndexOf("coder"));
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */

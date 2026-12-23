@@ -39,7 +39,8 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt } from "./plan-quality.js";
-import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics } from "./task-graph.js";
+import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics, type PlanTask } from "./task-graph.js";
+import { runStagedTasks, StagedTaskFailure, type TaskProgress } from "./staged-tasks.js";
 
 /**
  * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
@@ -127,6 +128,11 @@ export interface AutonomousRunOptions {
    * Dependency-aware plan decomposition (task-graph.ts). "off" (default) leaves planning exactly as before; "advisory" asks for tasks and checks them when present; "required" makes a valid task graph part of the plan gate.
    */
   taskGraph?: "off" | "advisory" | "required";
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:06:
+   * "staged" runs the plan's tasks one coder turn each in dependency order, verifying each before the next (staged-tasks.ts); it needs a task graph and otherwise falls back to "single", the default whole-plan coder turn.
+   */
+  taskExecution?: "single" | "staged";
   /** How to invoke agent-browser (test seam; default $FUSION_AGENT_BROWSER, the bundled dependency, then PATH). */
   agentBrowser?: { command: string; args: string[] };
   /** Application-level spending guard shared by every role (see budget.ts). */
@@ -295,6 +301,13 @@ export interface RunState {
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
   scopeDigest?: string;
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:06:
+   * Staged execution: verified tasks with the fingerprints of their files (kept across failures, resumes and replans), the task in progress, and whether the staged phase finished.
+   */
+  taskProgress?: TaskProgress;
+  stagedTask?: string;
+  stagedComplete?: boolean;
   /** Stable review obligations; reviewer citations are not independent proof. */
   requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
@@ -331,7 +344,7 @@ export interface LoopCursor {
   step: "code" | "verify" | "review";
   /** Step `code`: the coder instruction being executed. */
   prompt?: string;
-  kind?: "initial" | "decision" | "revision" | "redesign" | "repair";
+  kind?: "initial" | "decision" | "revision" | "redesign" | "repair" | "task";
   /** Repair turns used by the current verification step. */
   repairs?: number;
   /** Step `verify`: patch hash and failure signature after each verification so far, so stagnation detection survives a resume. */
@@ -1866,6 +1879,40 @@ class AutonomousRun {
   /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
   private reviewedFingerprint: string | undefined;
 
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:06:
+   * The staged phase: one coder turn per task in dependency order through the pipeline's own coder turn and verifyWithRepairs (scope, tests, differential, stagnation and repair budget all apply per task).
+   * After a resume the first turn of the fresh coder session is wrapped in the recovery prompt (assignment, criteria, files on disk keep earlier work). When every task is verified the cursor moves to verification, and the existing review loop judges the whole change.
+   */
+  private async runStaged(ws: Workspace, tasks: PlanTask[], resumed: boolean): Promise<void> {
+    await this.enter("coding");
+    const lead = this.state.cursor?.step === "code" && this.state.cursor.kind === "initial" ? this.state.cursor.prompt : undefined;
+    // A resumed run starts a fresh coder session: the existing recovery wrapping (coderTurn) prefixes its first staged turn with the assignment and criteria, exactly once.
+    if (resumed) this.coderNeedsRecovery = true;
+    try {
+      const progress = await runStagedTasks(tasks, this.state.taskProgress ?? {}, {
+        coderTurn: async (prompt) => {
+          this.state.cursor = { step: "code", kind: "task", prompt };
+          await this.save();
+          await this.coderTurn(prompt);
+        },
+        verify: async () => (await this.verifyWithRepairs(ws))?.command,
+        changedFiles: () => changedFiles(ws),
+        fingerprint: async (paths) => Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await readFile(join(ws.dir, p)).then((b) => createHash("sha256").update(b).digest("hex"), () => null)] as const))),
+        emit: (type, message) => this.emit(type, message, "coder"),
+        save: async (progress, inProgress) => { this.state.taskProgress = progress; this.state.stagedTask = inProgress; await this.save(); },
+      }, { verifyCommand: this.state.verifyCommand, firstLead: lead, resumeTask: resumed ? this.state.stagedTask : undefined });
+      this.state.taskProgress = progress;
+    } catch (error) {
+      if (error instanceof StagedTaskFailure) throw new RunFailure(`${error.message}; verified tasks are kept for resume or replanning`, "failed", true);
+      throw error;
+    }
+    this.state.stagedTask = undefined;
+    this.state.stagedComplete = true;
+    this.state.cursor = { step: "verify" };
+    await this.save();
+  }
+
   private async implementVerifyReview(ws: Workspace): Promise<void> {
     if (this.done("reviewing")) return;
     await this.prepareBaseSnapshot(ws);
@@ -1896,6 +1943,12 @@ class AutonomousRun {
     this.state.reviewBase ??= 0;
     const sessionReviews = () => this.state.reviews.slice(this.state.reviewBase ?? 0);
     let replay = interrupted?.step === "code";
+    const stagedTasks = this.state.plan?.tasks;
+    if (this.options.taskExecution === "staged" && !stagedTasks?.length && !this.state.stagedComplete) await this.emit("staged-tasks-unavailable", "staged execution needs a task graph (--task-graph); running the whole plan in one coder turn", "coder");
+    if (this.options.taskExecution === "staged" && stagedTasks?.length && !this.state.stagedComplete) {
+      await this.runStaged(ws, stagedTasks, Boolean(interrupted));
+      replay = false;
+    }
     for (;;) {
       const cursor = this.state.cursor!;
       if (cursor.step === "code") {
