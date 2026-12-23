@@ -35,7 +35,7 @@ Options:
   --install <command>       Dependency install command run before verification
   --branch <name>           Branch to create (default: fusion/<task-slug>-<id>)
   --base <branch>           Base branch to clone and target (default: remote default branch)
-  --max-repairs <n>         Verify/repair iterations (default 3)
+  --max-repairs <n>         Verify/repair iterations (default 6; stagnation detection stops earlier)
   --max-review-rounds <n>   Independent review rounds (default 2)
   --no-review               Skip the independent review
   --static-review           Read-only reviewer (default: reviewer probes behavior in a disposable copy)
@@ -57,6 +57,7 @@ Options:
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
+  --deliver-unverified      With --push/--pr: also deliver a non-accepted candidate as an UNVERIFIED draft (outcome unchanged; never merged)
   --max-cost-usd <usd>      Required spending cap with explicit input and output prices
   --price-input <usd>       USD per 1M input tokens (guard pricing)
   --price-output <usd>      USD per 1M output tokens (guard pricing)
@@ -89,7 +90,7 @@ export interface ParsedRunArgs {
 }
 
 const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
-const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--deliver-unverified", "--json", "--quiet", "--help", "-h"]);
 
 /**
  * FNXC:AutonomousRunPlanning 2026-12-23-18:05: `--strategy` is a preset over the existing flags so an operator picks one word instead of four.
@@ -285,6 +286,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
+      deliverUnverified: flags.has("--deliver-unverified") || undefined,
       runsRoot: values.get("--runs-dir"),
       parentRunId: values.get("--parent-run-id"),
       inheritFromParent: inheritFromParent(flags.has("--inherit-from-parent"), values.get("--parent-run-id")),

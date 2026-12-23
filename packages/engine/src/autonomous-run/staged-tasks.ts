@@ -8,6 +8,13 @@
  */
 import { executionOrder, executionWaves, type PlanTask } from "./task-graph.js";
 
+/**
+ * FNXC:AutonomousRunIntegration 2026-12-23-19:10:
+ * Integration of parallel waves (#129) with coder session recovery (Claude-1 #130): a concurrent coder turn that fails on a session-level fault raises this, and the wave falls back to the sequential path, where coderTurn replaces the poisoned session within the run's bound.
+ * Any other failure (blocked, provider outage, budget, deadline) still propagates unchanged.
+ */
+export class ConcurrentSessionFault extends Error {}
+
 export interface TaskRecord {
   status: "verified";
   /** sha256 (or null for absent) of this task's deliverables at the most recent verification that covered them. */
@@ -155,12 +162,21 @@ export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProg
     const before = await fx.fingerprint(await fx.changedFiles());
     await fx.emit("wave-start", `${waveId}: ${pending.length} independent tasks, at most ${width} concurrent coder turns`);
     const waveLead = lead();
-    for (let i = 0; i < pending.length; i += width) {
+    let fault: ConcurrentSessionFault | undefined;
+    for (let i = 0; i < pending.length && !fault; i += width) {
       const chunk = pending.slice(i, i + width);
       const settled = await Promise.allSettled(chunk.map(t => fx.concurrentCoderTurn!(
         [waveLead, taskPrompt(tasks, t.id, progress, opts.verifyCommand), concurrentNote(pending, t.id)].filter(Boolean).join("\n\n"), t.id, resumed.has(t.id))));
-      const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed) throw failed.reason;
+      const failed = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      const other = failed.find(r => !(r.reason instanceof ConcurrentSessionFault));
+      if (other) throw other.reason;
+      fault = failed[0]?.reason as ConcurrentSessionFault | undefined;
+    }
+    if (fault) {
+      // A session-level fault (malformed worker calls, truncated responses) in a concurrent session is recovered on the sequential path, whose coder turns replace a poisoned session; files written so far stay on disk.
+      await fx.emit("wave-session-fault", `${waveId}: ${fault.message.slice(0, 200)}; the wave is redone task by task`);
+      for (const task of pending) await sequential(task);
+      continue;
     }
     const after = await fx.fingerprint(await fx.changedFiles());
     const owned = new Set(pending.flatMap(t => t.deliverables));

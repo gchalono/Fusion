@@ -51,6 +51,19 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  // FNXC:AutonomousRunPlanning 2026-12-23-18:31: a plan that only exceeds the reviewer's verdict budget is compacted by the controller instead of ending the run; every requirement is still judged.
+  it("compacts a plan the planner cannot fit into the reviewer budget, then delivers with per-requirement review", () => {
+    const r = runScenario("trace-plan-compacted");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.events.filter((e: string) => e.startsWith("plan-correction:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("plan-compacted:"))).toBe(true);
+    expect(r.state.requirements?.[1]).toMatchObject({ source: "planner", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    expect(r.state.plan?.acceptanceCriteria.some((c: string) => c.startsWith("Planner judgement"))).toBe(false);
+    expect(r.state.pushed).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   /*
   FNXC:AutonomousRunPlanning 2026-12-23-09:57:
   Dependency-aware planning: a circular task graph is corrected through the existing bounded loop before any coder dispatch; the valid graph is persisted and the coder receives it in dependency order.
@@ -252,7 +265,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const r = runScenario("worker-extra-key");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
     const results = [...new Set(r.coderToolResults as string[])];
-    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"cwd\\"'))).toBe(true);
     expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
     expect(r.remoteBranchFiles).not.toContain("package.json");
     expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
@@ -263,9 +276,79 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   it("fails the turn after the bounded number of invalid worker batches, executing none of them", () => {
     const r = runScenario("worker-invalid-persistent");
     expect(r.state.outcome).not.toBe("success");
-    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "timeout"/);
-    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(4);
+    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "cwd"/);
+    // Bounded: the first session and two fresh recovery sessions, each refused after MAX_INVALID_WORKER_BATCHES + 1 invalid batches.
+    expect(r.events.filter((e: string) => e.startsWith("coder-session-recovered:"))).toHaveLength(2);
+    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(12);
     expect(r.state.commit).toBeUndefined();
+  });
+
+  it("replaces a coder session poisoned by malformed calls and completes in the fresh session", () => {
+    const r = runScenario("worker-invalid-session-recovered");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("coder-session-recovered:"))).toHaveLength(1);
+    expect(r.state.coderSessionRecoveries).toBe(1);
+    expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
+    expect(r.state.pushed).toBe(true);
+  });
+
+  /*
+  FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56:
+  M1-B live run 51298429950: the implementation command was rejected for an extra "timeout", never resent, and the coder concluded file creation was "not persisting".
+  A numeric time limit is now dropped and the command runs (reported); a BLOCKED conclusion while rejected commands remain unexecuted is checked against the controller's workspace observation and sent back once.
+  */
+  it("executes a worker call whose only extra key is a numeric time limit and reports the ignored key", () => {
+    const r = runScenario("worker-time-limit-repaired");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const results = r.coderToolResults as string[];
+    expect(results.some((t) => t.includes("repaired-ran") && t.includes('the controller ignored unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("agent-error:"))).toBe(false);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("sends a BLOCKED conclusion back once when a rejected command never ran, and the run then delivers", () => {
+    const r = runScenario("blocked-after-rejected");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.blockedChallenges).toBe(1);
+    expect(r.events.filter((e: string) => e.startsWith("blocked-challenge:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("blocked-workspace-observed:") && e.includes("no file differs from the base commit") && e.includes("1 rejected command(s) never executed"))).toBe(true);
+    expect(r.coderBlockedChallengePrompts).toHaveLength(1);
+    expect(r.coderBlockedChallengePrompts[0]).toContain("cat > 'calc.py' <<'FUSION_EOF' …");
+    expect(r.coderBlockedChallengePrompts[0]).toContain("The controller inspected the workspace itself: no file differs from the base commit");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("accepts a repeated BLOCKED after the single verification and challenges no further", () => {
+    const r = runScenario("blocked-after-rejected-persists");
+    expect(r.state.outcome).toBe("blocked");
+    expect(r.state.failureReason).toBe("coder reported blocked: still not persisting");
+    expect(r.state.blockedChallenges).toBe(1);
+    expect(r.events.filter((e: string) => e.startsWith("blocked-challenge:"))).toHaveLength(1);
+    expect(r.state.commit).toBeUndefined();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12:
+  M1-A (test-app PR #6) was approved on "the diff and tests appeared adequate". A traced probe review must cite controller probe ids for every met criterion.
+  */
+  it("asks the reviewer once for executed evidence and delivers when the retry cites a real probe", () => {
+    const r = runScenario("review-evidence-recovered");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-requested:"))).toHaveLength(1);
+    expect(r.events.some((e: string) => e.startsWith("probe-evidence-missing:"))).toBe(false);
+    expect(r.reviewerPrompts[0]).toContain("cite the probe ids that demonstrate it");
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["approve"]);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("turns an approval that cites no non-trivial executed probe into a revision the coder acts on, then delivers on evidence", () => {
+    const r = runScenario("review-evidence-missing");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-missing:"))).toHaveLength(1);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
+    expect(r.state.reviews[0].issues.some((i: string) => i.includes("could not be demonstrated by any executed probe"))).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {

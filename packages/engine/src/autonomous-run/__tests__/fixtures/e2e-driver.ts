@@ -13,7 +13,7 @@ import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.j
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
 import { M1_MAX_OUTPUT_TOKENS, M1_PERMITTED_PATHS } from "./m1-scope.js";
-import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
+import { CALC, CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
 /** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
@@ -47,6 +47,8 @@ function makeRemote(seed: Record<string, string> | null): string {
 const plan = (verifyCommand: string | null, differential: unknown = null) => ({
   text: "```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract in calc.py", "Add tests", "Document usage in README.md"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: ["Expose subtract(a,b), preserve add(a,b), add regression tests and document README usage"], verifyCommand, installCommand: null, differential }) + "\n```",
 });
+// 200 uncited planner judgements: structurally valid, but far beyond the default reviewer verdict budget.
+const OVERSIZED_PLAN = { text: plan("python3 -m unittest discover -v").text.replace('"acceptanceCriteria":["Expose subtract(a,b), preserve add(a,b), add regression tests and document README usage"]', `"acceptanceCriteria":${JSON.stringify(Array.from({ length: 200 }, (_, i) => `Planner judgement ${i + 1}: subtract behaves correctly for case ${i + 1}`))}`) };
 // The coder prompt carries the plan while the planner prompt does not: a long plan step makes the first coder request's byte-sized reservation measurably larger than the planner's, so one prior spend can admit the planner and refuse the coder.
 const longPlan = (verifyCommand: string) => { const p = plan(verifyCommand); return { text: p.text.replace("Add tests", `Add tests covering ${Array.from({ length: 400 }, (_, i) => `case ${i}`).join(", ")}`) }; };
 // Planner-authored behavioral differential: add() must keep its original results.
@@ -54,6 +56,13 @@ const ADD_DIFFERENTIAL = { language: "python", setup: "import calc", importCheck
 // Passes the unit tests (add(2, 3) == 5) but changes add() for negative inputs.
 const INSTALL_CALCDEP = "python3 -c \"import os, sysconfig; open(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\"";
 const INSTALL_CALCDEP_SCRIPT = "import os, sysconfig\nopen(os.path.join(sysconfig.get_paths()['purelib'], 'calcdep.py'), 'w').write('OFFSET = 0\\n')\n";
+/*
+FNXC:AutonomousRunStagnation 2026-12-23-10:47:
+A repair that leaves the patch byte-identical while the same assertion fails is refused as stalled (detectUnchangedFailingRepair, detectRepairStagnation's unchanged_patch).
+Scenarios that need a failed repair (escalation, repair exhaustion) therefore script a real but still-wrong change, never a no-op "looks fine" turn.
+*/
+const CALC_STILL_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
+const failedRepair = (): FakeTurn[] => [writeFile("calc.py", CALC_STILL_BUGGY), say("Changed subtract.\nSTATUS: DONE")];
 const CALC_REGRESSED = "def add(a, b):\n    return a + b if a >= 0 else a - b\n\n\ndef subtract(a, b):\n    return a - b\n";
 // Approvals report every acceptance criterion as met; the parser requires exactly the plan's criterion ids.
 const verdict = (v: "approve" | "revise", issues: string[] = [], count = CALC_CRITERIA): FakeTurn => ({ text: "```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```" });
@@ -95,6 +104,8 @@ const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.co
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+// The same approval with every criterion citing the reviewer's first controller probe (P1).
+const PROBED_APPROVAL = { text: SCOPE_APPROVAL.text.replace(/"evidence":"/g, '"evidence":"P1 printed 2; ') };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
 const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
@@ -143,11 +154,11 @@ interface Scenario {
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
 const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
-const webPlan = (): FakeTurn => ({
+const webPlan = (verifyCommand = "python3 -m unittest discover -v"): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
     acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
-    verifyCommand: "test -f index.html", installCommand: null, differential: null,
+    verifyCommand, installCommand: null, differential: null,
     frontend: { start: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/index.html", criteria: [1] },
   }) + "\n```",
 });
@@ -156,6 +167,8 @@ const PAGE = (extra: string) => `<!doctype html><html><head><meta name="viewport
 <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); const a = Number(document.getElementById("a").value), b = Number(document.getElementById("b").value); document.getElementById("out").textContent = Number.isNaN(a) || Number.isNaN(b) ? "Please enter numbers" : String(a - b); });</script></body></html>`;
 // Operator-trusted check for the page scenarios: does index.html contain the given text?
 const PAGE_CHECK = "import os, sys\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n";
+// Markup-only unit test for the no-browser baseline: passes on the broken page too, because it cannot execute scripts or measure layout.
+const PAGE_MARKUP_TEST = "import unittest\n\n\nclass PageMarkup(unittest.TestCase):\n    def test_subtract_form(self):\n        html = open('index.html').read()\n        self.assertIn('<form', html)\n        self.assertIn('>Subtract</button>', html)\n\n\nif __name__ == '__main__':\n    unittest.main()\n";
 const pageScope = (baseCommit: string, baseFiles: string[], task: string) => ({
   task, baseCommit, baseFiles: [...baseFiles].sort(), changes: { "index.html": "A" as const },
   checks: [{
@@ -438,7 +451,8 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [
-        { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: a numeric "timeout" is now repaired, so the recorded M1-B command carries a semantics-changing key ("cwd") to keep exercising rejection.
+        { toolCalls: [{ name: "worker", arguments: { command: M1B_INVALID_WORKER_CALL.command, cwd: "/srv" } }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
         writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
       ],
       reviewer: [SCOPE_APPROVAL],
@@ -450,11 +464,90 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED, task: TRACE_TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", timeout: 120000 } }] })),
+      // FNXC:AutonomousRunRecovery 2026-12-23-18:21: the first session and both fresh recovery sessions each send MAX_INVALID_WORKER_BATCHES + 1 invalid batches.
+      coder: Array.from({ length: 12 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
       reviewer: [],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
+  },
+  // A session poisoned by malformed calls is replaced; the fresh session completes the assignment.
+  "worker-invalid-session-recovered": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        ...Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", cwd: "/tmp" } }] })),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5, 3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: M1-B 51298429950 shapes. A numeric time limit is dropped and the call runs; a BLOCKED conclusion while a rejected command never ran is sent back once with the controller's workspace observation.
+  "worker-time-limit-repaired": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "echo repaired-ran", timeout: 120000 } }] },
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "blocked-after-rejected": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: `cat > 'calc.py' <<'FUSION_EOF'\n${CALC_FIXED}FUSION_EOF`, cwd: "/workspace" } }] },
+        worker("python3 -m unittest -q"),
+        say("The checkout appears to be empty and file creation commands are not persisting.\nSTATUS: BLOCKED: file creation commands are not persisting"),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "blocked-after-rejected-persists": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "touch x.txt", cwd: "/workspace" } }] },
+        say("STATUS: BLOCKED: file creation commands are not persisting"),
+        say("I resent nothing; the obstacle remains.\nSTATUS: BLOCKED: still not persisting"),
+      ],
+      reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12: M1-A approved on prose. In a traced probe review every met criterion must cite a controller probe id; one evidence request goes back to the reviewer, and an approval still uncited becomes a revision the coder acts on.
+  "review-evidence-recovered": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  "review-evidence-missing": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("test_calc.py", `${TEST}\n# subtract is exercised through the module interface by test_subtract\n`), say("Documented how the tests exercise subtract.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("echo looks fine"), SCOPE_APPROVAL, worker("python3 -m unittest -q"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
   },
   "scope-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,
@@ -473,6 +566,20 @@ const scenarios: Record<string, Scenario> = {
     scripts: { planner: M1_RECORDED_2.slice(0, 1), coder: [M1_STOP], reviewer: [] },
     scopeFor: m1Scope,
     options: { push: true, browserReview: false, budget: M1_BUDGET },
+  },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-18:31:
+  A planner that keeps returning obligations beyond the reviewer's verdict budget no longer ends the run: after its correction repeats the same problem, the controller substitutes the compact obligation set (every requirement cited once) and the run proceeds to delivery.
+  */
+  "trace-plan-compacted": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [OVERSIZED_PLAN, OVERSIZED_PLAN],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
   },
   "trace-over-capacity": {
     seed: SEED, task: `Calculator changes:\n${Array.from({ length: 400 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
@@ -667,7 +774,7 @@ const scenarios: Record<string, Scenario> = {
   // round 2 the page is fixed but the approval cites no browser commands, and the reviewer still cites none when asked again (rejected);
   // round 3 the reviewer again approves without citations, is asked once in the same session, drives the browser and approves within that round.
   "browser-review": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -680,7 +787,7 @@ const scenarios: Record<string, Scenario> = {
   // Positive control: the identical frontend and controller checks must approve,
   // commit and deliver to the fixture's local bare remote.
   "browser-trust-positive": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -694,7 +801,7 @@ const scenarios: Record<string, Scenario> = {
   // A second planner criterion without a corresponding operator check cannot
   // be authorized by an otherwise clean browser screenshot.
   "browser-trust-missing": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -708,7 +815,7 @@ const scenarios: Record<string, Scenario> = {
   // The operator requires a token the candidate does not contain. The reviewer
   // observes a functioning form but cannot override failed controller evidence.
   "browser-trust-failed": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -726,7 +833,7 @@ const scenarios: Record<string, Scenario> = {
   // The candidate-triggered operator observation exits nonzero. It is
   // inconclusive evidence, never a success even if the reviewer approves.
   "browser-trust-inconclusive": {
-    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n" },
+    seed: { "README.md": "# Site\n", "page_check.py": "import os, sys\nif os.path.exists('index.html') and sys.argv[1] == 'RAISE_ON_CANDIDATE': raise SystemExit(7)\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n", "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -742,7 +849,7 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   "browser-health-app-died": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -754,7 +861,7 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   "browser-health-forward-died": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
@@ -766,13 +873,19 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-23-11:14:
+  A planner-selected verifier must produce recognizable evidence (probes.ts classifyVerification): `test -f index.html` only sets an exit status and is refused as unsubstantiated, which sent this baseline into an unscripted repair.
+  Every page scenario therefore seeds a markup unittest and the page plan verifies with it; the runtime error and phone overflow it cannot see remain what only browser review catches.
+  */
   "browser-review-off": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
-      reviewer: [webVerdict(false, WEB_FRONTEND_CRITERION - 1)],
+      // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION criteria and the verdict must cover all of them.
+      reviewer: [webVerdict(false)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3, browserReview: false },
@@ -932,7 +1045,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair(), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
       reviewer: [verdict("approve")],
     },
     options: { reviewMode: "static", thinkingLadder: ["low", "high"] },
@@ -943,7 +1056,7 @@ const scenarios: Record<string, Scenario> = {
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
-      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_REGRESSED), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair(), writeFile("calc.py", CALC_REGRESSED), claimConflict(), writeFile("calc.py", CALC_FIXED), say("Restored add().\nSTATUS: DONE")],
       reviewer: [assess(false), verdict("approve")],
     },
     options: { reviewMode: "static", maxReviewRounds: 2, thinkingLadder: ["low", "medium", "high"] },
@@ -994,12 +1107,47 @@ const scenarios: Record<string, Scenario> = {
     options: { push: true, reviewMode: "static" },
     resume: { decision: { choice: "reject", note: "neither is acceptable" }, scripts: { planner: [], coder: [], reviewer: [] }, options: { push: true } },
   },
-  "repair-exhausted": {
+  /*
+  FNXC:AutonomousRunStagnation 2026-12-23-17:55:
+  Unchanged failing repairs (Claude-3 review of #130): with a higher reasoning rung available, the stall yields to the one persistent-regression escalation and the escalated repair can still complete; at a fixed level the same no-op repair stalls at once, spending no further turns.
+  */
+  "reasoning-noop-repair": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static", thinkingLadder: ["low", "high"] },
+  },
+  "repair-noop-fixed": {
     seed: SEED,
     task: TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("I think it is fine.\nSTATUS: DONE")],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 3, push: true },
+  },
+  // --deliver-unverified: the same exhausted repair loop still pushes its candidate as an explicitly unverified delivery; the outcome stays failed.
+  "repair-exhausted-unverified": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair()],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 1, push: true, deliverUnverified: true },
+  },
+  "repair-exhausted": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair()],
       reviewer: [],
     },
     options: { maxRepairIterations: 1, push: true },
@@ -1171,6 +1319,8 @@ const result = {
   coderFirstPromptText: JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []),
   coderToolResults: server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "tool").map((m) => String(m.content))),
   reviewerPrompts: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify((r.messages as unknown[]).at(-1))),
+  coderBlockedChallengePrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("NEVER EXECUTED")).map((m) => m.content as string)))],
+  coderRepairHistoryPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("Repair history:")).map((m) => m.content as string)))],
   coderScopeRepairPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("file-scope check refused")).map((m) => m.content as string)))],
   // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
   plannerLastPrompts: scenario.startsWith("trace-recorded-m1") ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],

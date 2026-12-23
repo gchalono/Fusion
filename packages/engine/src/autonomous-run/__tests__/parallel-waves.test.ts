@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runStagedTasks, StagedTaskFailure, type StagedEffects, type TaskProgress } from "../staged-tasks.js";
+import { ConcurrentSessionFault, runStagedTasks, StagedTaskFailure, type StagedEffects, type TaskProgress } from "../staged-tasks.js";
 import { executionWaves, type PlanTask } from "../task-graph.js";
 
 /** errors -> {model, store, format} -> api: waves T1 | T2+T3+T4 | T5. */
@@ -50,7 +50,7 @@ function repo() {
 }
 
 /** Coder turns take `turnMs` of real time (model latency); the coder writes the task's files. Optional faults: a stray file in one task's turn, a skipped deliverable, a provider error. */
-function harness(opts: { turnMs?: number; stray?: string; skip?: string; failAt?: string } = {}) {
+function harness(opts: { turnMs?: number; stray?: string; skip?: string; failAt?: string; sessionFaultAt?: string } = {}) {
   const { dir, git } = repo();
   const stats = { coderTurns: 0, verifications: 0, active: 0, maxActive: 0 };
   const events: string[] = [];
@@ -76,7 +76,10 @@ function harness(opts: { turnMs?: number; stray?: string; skip?: string; failAt?
       if (existsSync(join(dir, "notes.txt"))) execFileSync("rm", ["notes.txt"], { cwd: dir });
       await turn(prompt, id, prompt.includes("is not complete"));
     },
-    concurrentCoderTurn: (prompt, id) => turn(prompt, id, false),
+    concurrentCoderTurn: async (prompt, id) => {
+      if (opts.sessionFaultAt === id) { stats.coderTurns++; throw new ConcurrentSessionFault("coder model error: invalid worker command"); }
+      return turn(prompt, id, false);
+    },
     verify: async (id) => {
       stats.verifications++;
       if (spawnSync(process.execPath, ["--test"], { cwd: dir, encoding: "utf8", timeout: 60_000 }).status === 0) return "node --test";
@@ -147,6 +150,16 @@ describe("parallel waves", () => {
     expect(h.saved.inProgress).toBe("T2+T3+T4");
     expect(Object.keys(h.saved.progress!)).toEqual(["T1"]);
     expect(h.stats.active).toBe(0);
+  }, 120_000);
+
+  // FNXC:AutonomousRunIntegration 2026-12-23-19:10: a session-level fault in one concurrent session is recovered on the sequential path (where the controller replaces poisoned sessions), not propagated as a run failure.
+  it("redoes a wave sequentially when a concurrent session hits a session-level fault", async () => {
+    const h = harness({ sessionFaultAt: "T3", turnMs: 20 });
+    const progress = await runStagedTasks(TASKS, {}, h.fx, { parallel: 3 });
+    expect(Object.keys(progress).sort()).toEqual(["T1", "T2", "T3", "T4", "T5"]);
+    expect(h.events.filter(e => e.startsWith("wave-session-fault:"))).toEqual(["wave-session-fault:T2+T3+T4: coder model error: invalid worker command; the wave is redone task by task"]);
+    expect(h.events.filter(e => /^task-verified:T[234] /.test(e)).every(e => !e.includes("in wave"))).toBe(true);
+    expect(h.finalTestsPass()).toBe(true);
   }, 120_000);
 
   /**

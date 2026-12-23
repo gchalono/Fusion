@@ -81,8 +81,8 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
   it("answers a stalled review with one redesign round and gives coder and reviewer the unmodified base checkout", () => {
     const r = runScenario("stall");
     expect(r.state.outcome).toBe("success");
-    // One scripted finding plus one issue per unmet criterion (the scope's behavioral criterion and the two standard criteria): a flat 4 -> 4 trend.
-    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([4, 4, 0]);
+    // One scripted finding plus one issue per unmet criterion (the scope's behavioral criterion, the planner's obligation and the two standard criteria): a flat 5 -> 5 trend.
+    expect(r.state.reviews.map((v: any) => v.issues.length)).toEqual([5, 5, 0]);
     expect(r.events.some((e: string) => e.startsWith("review-grace:") && e.includes("redesign"))).toBe(true);
     expect(r.state.redesignRounds).toBe(1);
     // Only the revision after the stall is a redesign, and it carries every earlier finding.
@@ -331,7 +331,7 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.state.frontend.disabledReason).toBe("--no-browser-review");
     expect(r.state.plan.acceptanceCriteria.some((c: string) => c.startsWith("Frontend behavior"))).toBe(false);
     expect(r.state.browserReviews).toBeUndefined();
-    expect(r.state.outcome).toBe("success");
+    expect(r.state.outcome, `${r.state.failureReason}; verifySource: ${r.state.verifySource}; verifications: ${JSON.stringify((r.state.verifications ?? []).map((v: any) => ({ command: v.command, exit: v.exitCode, noTests: v.noTests, tail: String(v.outputTail ?? "").slice(-400) })))}; events: ${r.events.filter((e: string) => !e.startsWith("usage:")).slice(0, 14).join(" | ")}`).toBe("success");
   });
 
   it("treats a CONFLICT status without a well-formed claim as done", () => {
@@ -445,6 +445,39 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.plannerSawRepoMap).toBe(false);
     expect(r.coderSawRepoMap).toBe(false);
     expect(r.repoMapFile).toBeUndefined();
+  });
+
+  it("defers an unchanged-repair stall to the one due reasoning escalation, then completes", () => {
+    const r = runScenario("reasoning-noop-repair");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("stall-deferred:"))).toBe(true);
+    // The escalated repair is told its predecessor changed nothing and asked for a different fix.
+    expect(r.coderRepairHistoryPrompts).toHaveLength(1);
+    expect(r.coderRepairHistoryPrompts[0]).toContain("left the change byte-identical");
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "high"]]);
+    expect(r.efforts.filter((e: string) => e.startsWith("coder:")).slice(-2)).toEqual(["coder:high", "coder:high"]);
+  });
+
+  it("stalls an unchanged failing repair at a fixed reasoning level without spending further repairs", () => {
+    const r = runScenario("repair-noop-fixed");
+    expect(r.state.outcome).toBe("stalled");
+    expect(r.state.reasoning.escalations).toEqual([]);
+    expect(r.state.verifications).toHaveLength(2);
+    expect(r.state.pushed).toBeUndefined();
+    expect(r.leftover.coder).toBe(0);
+  });
+
+  it("delivers an exhausted candidate as an explicitly unverified push without converting the failure", () => {
+    const r = runScenario("repair-exhausted-unverified");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toContain("verification still failing");
+    expect(r.state.deliveredAs).toBe("unverified");
+    expect(r.state.pushed).toBe(true);
+    expect(r.remoteBranches).toContain(r.state.workspace.branch);
+    expect(r.state.approval).toBeUndefined();
+    expect(r.events.some((e: string) => e.startsWith("delivered-unverified:"))).toBe(true);
+    expect(r.report).toContain("UNVERIFIED DELIVERY: not accepted");
+    expect(r.report).toContain("**Execution outcome:** partial_delivery");
   });
 
   it("fails without pushing when repairs are exhausted, preserving the candidate patch", () => {

@@ -32,4 +32,18 @@ describe("requirement proof provenance in final report", () => {
     expect(rows.find(x => x.startsWith("| OP-001 |"))).toContain("operator behavior on");
     expect(rows.find(x => x.startsWith("| REQ-001 |"))).toContain("not independently proven");
   });
+  // FNXC:AutonomousRunIntegration 2026-12-23-19:15: a partial delivery from a staged run names the verified and unverified plan tasks.
+  it("names verified and unverified staged tasks on a partial unverified delivery", () => {
+    const state = fixture();
+    state.plan = { title: "t", summary: "", steps: [], files: [], acceptanceCriteria: [], raw: "",
+      tasks: [{ id: "T1", title: "a", dependsOn: [], deliverables: ["a"], acceptance: ["x"] }, { id: "T2", title: "b", dependsOn: ["T1"], deliverables: ["b"], acceptance: ["y"] }] } as unknown as NonNullable<RunState["plan"]>;
+    state.taskProgress = { T1: { status: "verified", fingerprints: {}, turns: 1 } } as unknown as RunState["taskProgress"];
+    state.deliveredAs = "unverified";
+    state.outcome = "failed";
+    state.verifications = [{ passed: false } as unknown as RunState["verifications"][number]];
+    const text = renderReport(state, { forPullRequest: true });
+    expect(text).toContain("UNVERIFIED DELIVERY: not accepted.");
+    expect(text).toContain("- **Execution outcome:** partial_delivery");
+    expect(text).toContain("- **Staged tasks:** 1/2 verified (T1); not verified: T2");
+  });
 });
