@@ -17,6 +17,7 @@ import { commandSandbox, runSandboxed } from "./sandbox.js";
 import { BUDGET_REFUSAL, BudgetOverrunError, type BudgetGuard } from "./budget.js";
 import { classifyProviderFailure, REFUSAL_LATCH, type ProviderFailureClassification } from "./provider-errors.js";
 import { assertAuthorizedModel, authorizedModelIdentity } from "./model-authorization.js";
+import { reviewerProbeTarget } from "./probes.js";
 
 export type AgentRole = "planner" | "coder" | "reviewer";
 
@@ -164,6 +165,14 @@ export interface ExecutedCommand {
   command: string;
   exitCode: number | null;
   timedOut: boolean;
+  /** Exact candidate tree and execution root bound by the controller at review start. */
+  workspace?: { kind: "candidate" | "base_reference" | "unknown"; root: string; tree: string };
+}
+
+export interface ReviewerEvidenceBinding {
+  candidateRoot: string;
+  candidateTree: string;
+  referenceRoots: readonly string[];
 }
 
 export interface AgentEventSink {
@@ -196,6 +205,8 @@ export interface CreateRoleAgentOptions {
    * Prompts name the unmodified base checkout; without this mount the worker could not read it and every base comparison silently failed.
    */
   readOnly?: () => readonly string[];
+  /** Controller-owned provenance for reviewer probes; a mounted base checkout is never candidate evidence. */
+  reviewerEvidence?: ReviewerEvidenceBinding;
   /** P-07: controller-approved Node toolchain for sandboxed commands. */
   runtime?: SandboxRuntime;
 }
@@ -660,7 +671,11 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
               totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - toolStart);
             }
             signal.throwIfAborted();
-            const probe = role === "reviewer" ? `P${executed.push({ id: `P${executed.length + 1}`, command: input.command, exitCode: result.exitCode, timedOut: result.timedOut })}` : undefined;
+            const evidence = role === "reviewer" && options.reviewerEvidence ? options.reviewerEvidence : undefined;
+            const probe = role === "reviewer" ? `P${executed.push({
+              id: `P${executed.length + 1}`, command: input.command, exitCode: result.exitCode, timedOut: result.timedOut,
+              ...(evidence ? { workspace: { kind: reviewerProbeTarget(input.command, evidence.candidateRoot, evidence.referenceRoots), root: evidence.candidateRoot, tree: evidence.candidateTree } } : {}),
+            })}` : undefined;
             history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
               ...(probe ? { probe } : {}),
               exit: result.exitCode, timedOut: result.timedOut, output: result.output,

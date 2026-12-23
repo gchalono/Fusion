@@ -21,7 +21,8 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized, criterionProbeEvidenceProblem } from "./probes.js";
+import { reviewAssessmentGaps } from "./review-assessment.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
 import { startEgressFilter, untrustedChildEnv, type EgressFilter } from "./child-network.js";
@@ -30,7 +31,7 @@ import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, adm
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
-  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
@@ -994,7 +995,7 @@ class AutonomousRun {
 
 
 
-  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly", readOnly?: () => readonly string[]): Promise<RoleAgent> {
+  private async agent(role: AgentRole, systemPrompt: string, cwd: string, tools?: "coding" | "readonly", readOnly?: () => readonly string[], reviewerEvidence?: { candidateRoot: string; candidateTree: string; referenceRoots: readonly string[] }): Promise<RoleAgent> {
     const coding = role === "coder";
     const level = this.levelFor(role);
     const created = await this.factory({
@@ -1010,6 +1011,7 @@ class AutonomousRun {
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
       readOnly,
+      ...(role === "reviewer" && reviewerEvidence ? { reviewerEvidence } : {}),
       ...(this.runtime ? { runtime: this.runtime } : {}),
       onEvent: (event) => {
         if (event.type === "compaction") this.countCompaction(event.role, event.detail.startsWith("context compacted"));
@@ -1717,7 +1719,7 @@ class AutonomousRun {
   /** Met criteria whose evidence cites no successful, behavior-exercising probe this reviewer session actually executed (see isEvidenceProbe). */
   private unsupportedCriteria(reviewer: RoleAgent, verdict: ReviewVerdict): number[] {
     // FNXC:AutonomousRunReviewEvidence 2026-12-23-17:53: a cited probe must have exited 0 without timing out and be more than a listing; presence of a citation alone let a failed probe or `ls -la` approve (Claude-3, run 51314230674).
-    const probes = new Set((reviewer.executedCommands?.() ?? []).filter(isEvidenceProbe).map((p) => p.id));
+    const probes = new Set((reviewer.executedCommands?.() ?? []).filter((p) => isEvidenceProbe(p) && p.workspace?.kind === "candidate" && p.workspace.tree === this.reviewedFingerprint).map((p) => p.id));
     return verdict.criteria.filter((c) => c.met && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
   }
 
@@ -2527,7 +2529,7 @@ class AutonomousRun {
       browser = probeRoot && probeDir && browserActive
         ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), ...(this.runtime ? { runtime: this.runtime } : {}), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
-      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])]);
+      reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])], probeDir ? { candidateRoot: probeDir, candidateTree: view.fingerprint, referenceRoots: probeBase ? [probeBase] : [] } : undefined);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
@@ -2536,8 +2538,12 @@ class AutonomousRun {
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
-      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
-      let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
+      const parsedFirst = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
+      // Missing assessment rows in an otherwise structured approval are sent to criterion completion, not the generic malformed-review repair path.
+      const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));
+      const first = onlyMissingAssessments ? { ...parsedFirst, malformed: undefined } : await this.repairMalformedReview(reviewer, parsedFirst);
+      let verdict = first.escalationKind === "malformed" ? first : await this.completeReviewAssessments(reviewer, first, verificationText);
+      if (verdict.escalationKind !== "incomplete_assessment" && verdict.escalationKind !== "malformed") verdict = await this.substantiateFindings(ws, reviewer, verdict);
       // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
       if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (!browser) {
@@ -2636,6 +2642,54 @@ class AutonomousRun {
     return escalate(second, true);
   }
 
+  /** Missing or irrelevant assessments get two targeted reviewer turns; they never become coder repair instructions by themselves. */
+  private async completeReviewAssessments(reviewer: RoleAgent, initial: ReviewVerdict, verification: string): Promise<ReviewVerdict> {
+    const criteria = this.state.plan!.acceptanceCriteria ?? [];
+    const assessmentMap = new Map(initial.criteria.map((entry) => [entry.id, entry]));
+    const findings = [...(initial.findings ?? [])];
+    const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
+    let missing = missingNow();
+    let completedVerdict: ReviewVerdict | undefined;
+    for (let attempt = 0; attempt < 2 && (missing.length || !completedVerdict); attempt++) {
+      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/2`, "reviewer");
+      const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
+      const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved);
+      const response = await this.turn(reviewer, prompt);
+      const raw = extractJson(response.text);
+      const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];
+      const commands = reviewer.executedCommands?.() ?? [];
+      const parsed = parseReview(response.text, criteria, `completion-${attempt + 1}`, this.reviewMustInspect);
+      const parsedById = new Map(parsed.criteria.map((entry) => [entry.id, entry]));
+      const preservedIntact = preserved.every((entry) => {
+        const returned = parsedById.get(entry.id);
+        return returned?.met === entry.met;
+      });
+      if (!parsed.malformed?.length && preservedIntact && reviewAssessmentGaps(criteria, parsed.criteria, commands, this.reviewedFingerprint ?? "").length === 0) completedVerdict = parsed;
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const item = entry as Record<string, unknown>;
+        const id = typeof item.id === "number" ? item.id : Number(item.id);
+        if (!missing.includes(id) || typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) continue;
+        if (criterionProbeEvidenceProblem(criteria[id - 1]!, item.evidence, commands, this.reviewedFingerprint ?? "")) continue;
+        assessmentMap.set(id, { id, met: item.met, evidence: item.evidence.trim() });
+      }
+      const completedFindings = parsed.findings ?? [];
+      for (const finding of completedFindings) if (!findings.some((existing) => existing.id === finding.id && existing.summary === finding.summary)) findings.push(finding);
+      missing = missingNow();
+    }
+    if (missing.length || !completedVerdict) {
+      const unresolved = missing.length ? missing : criteria.map((_, index) => index + 1);
+      const issues = initial.issues.filter((issue) => !unresolved.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
+      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed` : "no complete final reviewer verdict was obtained"} after two targeted completion turns; no implementation repair was issued`, "reviewer");
+      return {
+        ...initial, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings,
+        verdict: "revise", issues, escalationKind: "incomplete_assessment",
+        escalation: `the reviewer did not provide a usable, criterion-specific final assessment${missing.length ? ` for ${missing.join(", ")}` : ""} after two targeted completion attempts`,
+      };
+    }
+    return { ...initial, ...completedVerdict, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings };
+  }
+
   /**
    * FNXC:AutonomousRunReview 2026-12-23-08:11:
    * Guard for a same-round second answer (findings re-check or browser evidence retry): the criteria the answer before it judged unmet join any same-diff guard, so a revise-to-approve flip inside a round needs explicit evidence too (Claude-2 review of 78e19ad8, run 51277139284 round 3).
@@ -2692,6 +2746,10 @@ class AutonomousRun {
     // A judgment the operator must decide always escalates, even beside other grounds: fixing the other grounds cannot settle it.
     if (assessment.escalations.length) {
       return { ...base, verdict: "revise", issues: [...assessment.escalations.map(formatFindingIssue), ...issues], escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision${issues.length ? ` (${issues.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
+    }
+    // An unmet criterion with no finding is an unsupported review judgement, not a coder task. Recheck was already offered once in substantiateFindings.
+    if (assessment.uncoveredCriteria.length) {
+      return { ...base, verdict: "revise", issues: assessment.grounds.map(formatFindingIssue), escalationKind: "unsubstantiated", escalation: `criteria ${assessment.uncoveredCriteria.join(", ")} remain unmet without actionable findings after the reviewer re-check; no implementation repair was issued` };
     }
     if (issues.length) return { ...base, verdict: "revise", issues };
     if (verdict.verdict === "approve") return base;

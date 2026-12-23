@@ -62,7 +62,7 @@ export interface ReviewVerdict {
   /** Set by the controller when the operator must decide (see AutonomousRun.substantiateFindings). */
   escalation?: string;
   /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it); malformed: no usable verdict after at most one format repair. */
-  escalationKind?: "judgment" | "unsubstantiated" | "malformed";
+  escalationKind?: "judgment" | "unsubstantiated" | "malformed" | "incomplete_assessment";
   /** Why the reviewer's answer is not a usable verdict (empty or absent when it is); such a verdict is never an approval. */
   malformed?: string[];
   /** The answer held no JSON object at all (possibly a refusal): it is escalated, never re-requested. */
@@ -636,6 +636,25 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
 /** Sent once to the same reviewer session when its answer held JSON that is not a usable verdict. */
 export function malformedReviewRequest(problems: readonly string[]): string {
   return `Your answer could not be used as a verdict:\n${problems.map((p, i) => `${i + 1}. ${p}`).join("\n")}\n\nDo not change your assessment because of this message; restate it consistently. Reply with exactly ONE fenced \`\`\`json block in the format from your instructions: "verdict" is "approve" or "revise" (or a well-formed "tradeoff"), each criterion id appears once, and an approval lists no issues (put any concern that should block approval in a finding and use "revise").`;
+}
+
+/** Ask for criterion-specific completion without reopening assessments already obtained. */
+export function reviewAssessmentCompletionPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string): string {
+  return `The controller found criteria that your review did not assess, or that you supported with evidence unrelated to the criterion. Complete only these criteria: ${missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join("\n")}\n\nInspect the candidate files in your current workspace that are relevant to these criteria${files.length ? `: ${files.join(", ")}` : ". Use the diff to identify relevant files"}. The controller's verification evidence is:\n<verification>\n${verification}\n</verification>\n\nKeep every assessment already recorded for other criteria unchanged. For each requested criterion, return one explicit boolean assessment and criterion-specific evidence. If you judge it unmet, include an actionable structured finding with the affected criterion and concrete expected versus observed behavior (or an explicit maintainability/test-quality defect). Do not mark it unmet merely because evidence is incomplete: say what additional probe or file inspection is needed. Do not infer a defect from output that does not assess this criterion. Return one JSON verdict block with "verdict": "revise", a "criteria" array containing the requested ids, and "findings" for any actual defects. Do not ask the coder to make changes in this response.`;
+}
+
+/** Final completion request; the reviewer must return the whole matrix so approval remains an explicit reviewer decision. */
+export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[]): string {
+  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
+  const prior = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}: ${entry.evidence}`).join("\n") || "(none)";
+  return [
+    `Complete these missing or unsupported assessments: ${target}`,
+    "",
+    "Preserve these prior assessments exactly; do not reverse them:", `<preserved>\n${prior}\n</preserved>`,
+    `Inspect relevant candidate files in your current workspace: ${files.join(", ") || "identify them from the diff"}.`,
+    "Controller verification evidence:", `<verification>\n${verification}\n</verification>`,
+    "Return one complete JSON review with an explicit approve or revise verdict and one evidence-bearing assessment for every criterion. If unmet, include an actionable finding with concrete expected versus observed behavior or a specific test-quality/maintainability defect. An evidence gap alone is not an implementation defect; ask for a targeted probe. Do not infer a documentation defect from unrelated program output. Do not ask the coder to edit files in this response.",
+  ].join("\n");
 }
 
 /** Appended to the review prompt when the coder raised a conflict: the reviewer must independently confirm or refute it. */

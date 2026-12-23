@@ -38,6 +38,44 @@ export function isEvidenceProbe(probe: { command: string; exitCode: number | nul
   return probe.exitCode === 0 && !probe.timedOut && !isTrivialCommand(probe.command) && !isReadOnlyListing(probe.command);
 }
 
+/** Attribute an explicitly located reviewer probe to the mounted base or the candidate copy. */
+export function reviewerProbeTarget(command: string, candidateRoot: string, referenceRoots: readonly string[]): "candidate" | "base_reference" | "unknown" {
+  const normalized = command.replace(/\\+/g, "/");
+  if (referenceRoots.some((root) => root && normalized.includes(root.replace(/\\+/g, "/")))) return "base_reference";
+  // Relative references used by the review layout: `cd ../base`, `git -C base`, or `python ../base/...`.
+  if (/(?:^|[;&|\s])(?:cd\s+|(?:git\s+)?-C\s+)?(?:\.\.\/)?base(?:\/|\s|$)/m.test(normalized)) return "base_reference";
+  if (candidateRoot && !normalized.includes("/base/")) return "candidate";
+  return "unknown";
+}
+
+/** Why a cited probe cannot support the reviewer’s assessment of this criterion, if any. */
+export function criterionProbeEvidenceProblem(
+  criterion: string,
+  evidence: string,
+  probes: readonly { id: string; command: string; exitCode: number | null; timedOut: boolean; workspace?: { kind: "candidate" | "base_reference" | "unknown"; tree: string } }[],
+  expectedTree: string,
+): string | undefined {
+  if (/\b(?:not fully evidenced|not fully demonstrated|insufficient evidence|not adequately demonstrated|could not verify|not verified)\b/i.test(evidence)) {
+    return "the reviewer described an evidence gap, not an observed implementation defect";
+  }
+  const ids = evidence.match(/\bP\d+\b/g) ?? [];
+  if (!ids.length) return undefined;
+  const cited = ids.map((id) => probes.find((probe) => probe.id === id)).filter((probe): probe is NonNullable<typeof probe> => Boolean(probe));
+  if (!cited.length) return "the cited probe was not recorded by this reviewer";
+  const category = /\b(?:readme|documentation|documented|usage|examples?)\b/i.test(criterion) ? "documentation"
+    : /\b(?:tests?|coverage|repeatable)\b/i.test(criterion) ? "tests"
+      : /\b(?:maintainability|layering|readable|style|formatting)\b/i.test(criterion) ? "maintainability" : "behavior";
+  const relevant = cited.some((probe) => {
+    if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut) return false;
+    const command = probe.command;
+    if (category === "documentation") return /(?:^|[\s/])(?:README(?:\.\w+)?|docs\/)/i.test(command);
+    if (category === "tests") return /(?:^|[\s/])tests?\/|\b(?:unittest|pytest|vitest|jest|mocha|cargo test|go test)\b/i.test(command);
+    if (category === "maintainability") return /\.(?:py|ts|tsx|js|jsx|go|rs)\b|\b(?:ruff|eslint|mypy|pyright)\b/i.test(command);
+    return isEvidenceProbe(probe);
+  });
+  return relevant ? undefined : `the cited probe does not assess the criterion's ${category} evidence`;
+}
+
 /** Names a probe may use to reach the repository: top-level files and directories, and their module stems. */
 export function repositoryNames(workspaceDir: string): Set<string> {
   const names = new Set<string>();

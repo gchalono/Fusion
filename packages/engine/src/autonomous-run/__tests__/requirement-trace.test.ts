@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { assertRequirementMapping, createRequirements, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
-import { buildRequirementInventory } from "../requirement-inventory.js";
+import { buildRequirementInventory, requiredRequirements, requirementText } from "../requirement-inventory.js";
 import { operatorChecks } from "../behavior-evidence.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 describe("stable operator and planner requirement identity", () => {
   const operator = ["API returns correct value", "CLI returns appropriate error"];
@@ -74,5 +76,35 @@ describe("bare list labels", () => {
       ["S-001", "Build a tool.", false, null], ["S-002", "Requirements:", true, null],
       ["S-003", "reads files", false, "S-002"], ["S-004", "prints totals", false, "S-002"],
     ]);
+  });
+
+  it("keeps the actual csvstats smoke obligations while exempting its structural label", () => {
+    const spec = readFileSync(join(__dirname, "../../../../../.github/smoke/task.md"), "utf8");
+    const inventory = buildRequirementInventory(spec);
+    const required = requiredRequirements(inventory);
+    expect(inventory.some((item) => item.text === "Requirements:" && item.introducer)).toBe(true);
+    expect(required.map((item) => item.text).join("\n")).not.toContain("Requirements:");
+    for (const expected of ["python3 -m csvstats PATH", "--columns a,b", "--json", "Quoted fields containing commas and newlines", "python3 -m unittest discover -v"]) {
+      expect(required.map((item) => item.text).join("\n")).toContain(expected);
+    }
+  });
+
+  it("handles Markdown headings, plain text labels, nested lists, and substantive colon introductions", () => {
+    const spec = [
+      "# Assignment", "## Requirements:", "- Read CSV input:", "  - support quoted fields", "  - preserve newlines in quoted fields", "",
+      "Output requirements:", "- include numeric summaries", "  - round means to two decimals", "",
+      "The CLI must support --json output:", "- emit one JSON object", "",
+      "`POST /items` (authenticated):", "- reject unauthenticated calls with 401",
+    ].join("\n");
+    const inventory = buildRequirementInventory(spec);
+    const required = requiredRequirements(inventory);
+    expect(inventory.some((item) => item.text === "Requirements:")).toBe(false);
+    expect(required.map((item) => item.text)).toEqual(expect.arrayContaining([
+      "support quoted fields", "preserve newlines in quoted fields", "round means to two decimals",
+      "The CLI must support --json output:", "emit one JSON object", "`POST /items` (authenticated):", "reject unauthenticated calls with 401",
+    ]));
+    const numeric = inventory.find((item) => item.text === "include numeric summaries")!;
+    expect(requirementText(inventory, numeric)).toContain("Output requirements: include numeric summaries");
+    expect(required.map((item) => `${item.text} ${item.parent ?? ""}`).join("\n")).toContain("POST /items");
   });
 });

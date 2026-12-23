@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { parseFindings, validateFindings } from "../findings.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
-import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests, isEvidenceProbe, isReadOnlyListing } from "../probes.js";
+import { isTrivialCommand, probeErrorProblem, probeScopeProblem, ranNoTests, isEvidenceProbe, isReadOnlyListing, reviewerProbeTarget } from "../probes.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
@@ -30,6 +30,11 @@ function workspace(): string {
 }
 
 describe("probe heuristics", () => {
+  it("labels probes of the candidate and the mounted base reference by their target", () => {
+    expect(reviewerProbeTarget("python3 -m unittest discover -v", "/tmp/fusion-review/work", ["/tmp/fusion-review/base"])).toBe("candidate");
+    expect(reviewerProbeTarget("python3 ../base/tests/test_cli.py", "/tmp/fusion-review/work", ["/tmp/fusion-review/base"])).toBe("base_reference");
+    expect(reviewerProbeTarget("git -C /tmp/fusion-review/base status --short", "/tmp/fusion-review/work", ["/tmp/fusion-review/base"])).toBe("base_reference");
+  });
   it.each(["test -f fixture.py", "test -f fixture.py && false", "[ -e fixture.py ] && exit 1"])("rejects existence-only probe %j", (command) => {
     const dir = workspace();
     expect(probeScopeProblem(command, dir)).toMatch(/only checks whether a path exists/);
