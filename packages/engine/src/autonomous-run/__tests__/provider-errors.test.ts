@@ -6,7 +6,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createRoleAgent, emptyUsage, type RoleAgent } from "../agents.js";
 import { BUDGET_REFUSAL } from "../budget.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
@@ -147,7 +147,12 @@ describe("resuming a refused run", () => {
 });
 
 /** Runs a real pipeline whose planner fails with `error`; counts planner prompts so a retry would show. */
-async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; delayMs?: number; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
+/*
+FNXC:AutonomousRunProviderFailures 2026-12-23-22:59:
+Refusal-after-deadline cases must place the deadline inside the planner turn. A 1000 ms run budget slept past in real time also had to cover repository preparation; once checkpoints took a candidate snapshot, preparation alone exceeded it and the run correctly timed out before the planner was asked (runs 51442223775, 51444156815), so the case no longer tested the race it names.
+`pastDeadline` moves the controller clock beyond a generous deadline while the turn is in flight, independent of host speed, and the cases assert that the planner was prompted.
+*/
+async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; pastDeadline?: boolean; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
   let plannerPrompts = 0;
   const events: string[] = [];
   const fx = valueFixture({ bare: false });
@@ -167,7 +172,11 @@ async function runWithPlannerError(error: string, extra: { maxDurationMs?: numbe
         role: "planner",
         prompt: async () => {
           plannerPrompts++;
-          if (extra.delayMs) await new Promise((r) => setTimeout(r, extra.delayMs));
+          if (extra.pastDeadline) {
+            const realNow = Date.now.bind(Date);
+            const shift = (extra.maxDurationMs ?? 0) + 1;
+            vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift);
+          }
           return { text: "", stopReason: extra.stopReason ?? "error", toolCalls: 0, continuations: 0, error, ...(extra.failure ? { failure: extra.failure } : {}) };
         },
         ...(extra.guard ? { refusalGuard: () => extra.guard } : {}),
@@ -177,7 +186,7 @@ async function runWithPlannerError(error: string, extra: { maxDurationMs?: numbe
       return agent;
     },
     onEvent: (e) => events.push(`${e.type}:${e.message}`),
-  });
+  }).finally(() => vi.restoreAllMocks());
   return { state: result.state as RunState, plannerPrompts, events };
 }
 
@@ -195,7 +204,8 @@ describe("a provider failure during a run", () => {
   });
 
   it("keeps a refusal that arrives after the run deadline terminal instead of a resumable timeout", async () => {
-    const { state } = await runWithPlannerError(OPENAI_POLICY, { maxDurationMs: 1000, delayMs: 1100 });
+    const { state, plannerPrompts } = await runWithPlannerError(OPENAI_POLICY, { maxDurationMs: 10 * 60_000, pastDeadline: true });
+    expect(plannerPrompts).toBe(1);
     expect(state.outcome).toBe("failed");
     expect(state.failureClass).toBe("policy_refusal");
     expect(resumeDisposition(state).resumable).toBe(false);
@@ -219,9 +229,18 @@ describe("a provider failure during a run", () => {
   });
 
   it("keeps a latched refusal terminal when the turn itself ended by deadline after the run deadline", async () => {
-    const { state } = await runWithPlannerError("provider policy refusal observed during this turn (turn ended with: turn deadline (1s) exceeded)", { stopReason: "aborted", maxDurationMs: 1000, delayMs: 1100, failure: { failureClass: "policy_refusal", basis: "error_code", detail: "content_policy_violation" } });
+    const { state, plannerPrompts } = await runWithPlannerError("provider policy refusal observed during this turn (turn ended with: turn deadline (1s) exceeded)", { stopReason: "aborted", maxDurationMs: 10 * 60_000, pastDeadline: true, failure: { failureClass: "policy_refusal", basis: "error_code", detail: "content_policy_violation" } });
+    expect(plannerPrompts).toBe(1);
     expect(state).toMatchObject({ outcome: "failed", failureClass: "policy_refusal", failureRecoverable: false });
     expect(resumeDisposition(state).resumable).toBe(false);
+  });
+
+  // Control for the two cases above: the same in-turn deadline passage without a refusal is a resumable timeout, so those cases exercise the refusal precedence rather than an unconditional "failed".
+  it("ends a transient provider error that arrives after the run deadline as a resumable timeout", async () => {
+    const { state, plannerPrompts } = await runWithPlannerError("503 Service Unavailable: upstream overloaded", { maxDurationMs: 10 * 60_000, pastDeadline: true });
+    expect(plannerPrompts).toBe(1);
+    expect(state.outcome).toBe("timed_out");
+    expect(resumeDisposition(state).resumable).toBe(true);
   });
 
   it("records the structured class and evidence of a recoverable failure", async () => {
