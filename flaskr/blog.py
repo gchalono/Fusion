@@ -22,7 +22,15 @@ def index():
         " FROM post p JOIN user u ON p.author_id = u.id"
         " ORDER BY created DESC"
     ).fetchall()
-    return render_template("blog/index.html", posts=posts)
+    tags = db.execute(
+        "SELECT pt.post_id, t.name"
+        " FROM post_tag pt JOIN tag t ON pt.tag_id = t.id"
+        " ORDER BY t.name"
+    ).fetchall()
+    post_tags = {}
+    for tag in tags:
+        post_tags.setdefault(tag["post_id"], []).append(tag["name"])
+    return render_template("blog/index.html", posts=posts, post_tags=post_tags)
 
 
 def get_post(id, check_author=True):
@@ -57,6 +65,32 @@ def get_post(id, check_author=True):
     return post
 
 
+def _parse_tags(raw_tags):
+    tags = []
+    seen = set()
+    for tag in raw_tags.split(","):
+        tag = tag.strip().lower()
+        if tag and tag not in seen:
+            seen.add(tag)
+            tags.append(tag)
+    return tags
+
+
+def _save_tags(db, post_id, tags):
+    db.execute("DELETE FROM post_tag WHERE post_id = ?", (post_id,))
+    for tag in tags:
+        tag_id = db.execute("SELECT id FROM tag WHERE name = ?", (tag,)).fetchone()
+        if tag_id is None:
+            cur = db.execute("INSERT INTO tag (name) VALUES (?)", (tag,))
+            tag_id = cur.lastrowid
+        else:
+            tag_id = tag_id["id"]
+        db.execute(
+            "INSERT OR IGNORE INTO post_tag (post_id, tag_id) VALUES (?, ?)",
+            (post_id, tag_id),
+        )
+
+
 @bp.route("/create", methods=("GET", "POST"))
 @login_required
 def create():
@@ -64,6 +98,7 @@ def create():
     if request.method == "POST":
         title = request.form["title"]
         body = request.form["body"]
+        raw_tags = request.form.get("tags", "")
         error = None
 
         if not title:
@@ -73,10 +108,11 @@ def create():
             flash(error)
         else:
             db = get_db()
-            db.execute(
+            cur = db.execute(
                 "INSERT INTO post (title, body, author_id) VALUES (?, ?, ?)",
                 (title, body, g.user["id"]),
             )
+            _save_tags(db, cur.lastrowid, _parse_tags(raw_tags))
             db.commit()
             return redirect(url_for("blog.index"))
 
@@ -88,10 +124,16 @@ def create():
 def update(id):
     """Update a post if the current user is the author."""
     post = get_post(id)
+    db = get_db()
+    current_tags = db.execute(
+        "SELECT t.name FROM tag t JOIN post_tag pt ON pt.tag_id = t.id WHERE pt.post_id = ? ORDER BY t.name",
+        (id,),
+    ).fetchall()
 
     if request.method == "POST":
         title = request.form["title"]
         body = request.form["body"]
+        raw_tags = request.form.get("tags", "")
         error = None
 
         if not title:
@@ -100,14 +142,43 @@ def update(id):
         if error is not None:
             flash(error)
         else:
-            db = get_db()
             db.execute(
                 "UPDATE post SET title = ?, body = ? WHERE id = ?", (title, body, id)
             )
+            _save_tags(db, id, _parse_tags(raw_tags))
             db.commit()
             return redirect(url_for("blog.index"))
 
-    return render_template("blog/update.html", post=post)
+    return render_template(
+        "blog/update.html",
+        post=post,
+        tags=", ".join(tag["name"] for tag in current_tags),
+    )
+
+
+@bp.route("/tag/<name>")
+def tag(name):
+    db = get_db()
+    posts = db.execute(
+        "SELECT p.id, title, body, created, author_id, username"
+        " FROM post p JOIN user u ON p.author_id = u.id"
+        " JOIN post_tag pt ON pt.post_id = p.id"
+        " JOIN tag t ON t.id = pt.tag_id"
+        " WHERE t.name = ?"
+        " ORDER BY created DESC",
+        (name.lower(),),
+    ).fetchall()
+    if not posts:
+        return render_template("blog/tag.html", name=name, posts=[])
+    post_ids = [post["id"] for post in posts]
+    tags = db.execute(
+        f"SELECT pt.post_id, t.name FROM post_tag pt JOIN tag t ON pt.tag_id = t.id WHERE pt.post_id IN ({','.join('?' for _ in post_ids)}) ORDER BY t.name",
+        post_ids,
+    ).fetchall()
+    post_tags = {}
+    for tag in tags:
+        post_tags.setdefault(tag["post_id"], []).append(tag["name"])
+    return render_template("blog/tag.html", name=name, posts=posts, post_tags=post_tags)
 
 
 @bp.route("/<int:id>/delete", methods=("POST",))
@@ -120,6 +191,7 @@ def delete(id):
     """
     get_post(id)
     db = get_db()
+    db.execute("DELETE FROM post_tag WHERE post_id = ?", (id,))
     db.execute("DELETE FROM post WHERE id = ?", (id,))
     db.commit()
     return redirect(url_for("blog.index"))

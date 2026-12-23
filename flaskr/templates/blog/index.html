@@ -14,6 +14,9 @@
         <div>
           <h1>{{ post['title'] }}</h1>
           <div class="about">by {{ post['username'] }} on {{ post['created'].strftime('%Y-%m-%d') }}</div>
+          {% for tag in post_tags.get(post['id'], []) %}
+            <a href="{{ url_for('blog.tag', name=tag) }}">{{ tag }}</a>
+          {% endfor %}
         </div>
         {% if g.user['id'] == post['author_id'] %}
           <a class="action" href="{{ url_for('blog.update', id=post['id']) }}">Edit</a>
