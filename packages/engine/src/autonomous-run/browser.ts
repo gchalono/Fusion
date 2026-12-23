@@ -638,7 +638,7 @@ Connections are only ever initiated from the browser side; the app side can reac
 Isolation does not make the app's rendered content trustworthy: the candidate still controls every byte it serves.
 */
 const RELAY_SOURCE = String.raw`
-import json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import errno, json, os, socket, stat, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 cfg = json.load(open(sys.argv[1]))
 if os.getpid() == 1:
     # PID 1 reaps orphans and ends the namespace when the relay ends.
@@ -741,11 +741,17 @@ def bridge_pipe(client, upstream):
                 peer.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+    # FNXC:AutonomousRunBrowser 2026-12-23-19:44: real-Chrome CI (51416380195, 51419075518) failed final health with {"pipe": 1} after every reviewer command succeeded.
+    # The accepting side closing or resetting its own connection (ECONNRESET, EPIPE, ECONNABORTED on the client socket) is ordinary HTTP client behaviour, not a bridge fault; any error on the upstream socket, and any other error, still counts.
+    def peer_closed(sock, error):
+        return sock is client and getattr(error, "errno", None) in (errno.ECONNRESET, errno.EPIPE, errno.ECONNABORTED)
     def move(source, target):
+        failing = source
         try:
             source.settimeout(1)
             target.settimeout(1)
             while not abort.is_set():
+                failing = source
                 try:
                     data = source.recv(65536)
                 except socket.timeout:
@@ -760,11 +766,13 @@ def bridge_pipe(client, upstream):
                         pass
                     return
                 last[0] = time.monotonic()
+                failing = target
                 target.sendall(data)
                 last[0] = time.monotonic()
-        except OSError:
+        except OSError as error:
             if not abort.is_set():
-                fault("pipe")
+                if not peer_closed(failing, error):
+                    fault("pipe")
                 stop_pair()
     worker = threading.Thread(target=move, args=(upstream, client), daemon=True)
     worker.start()
