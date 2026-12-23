@@ -1,0 +1,3 @@
+Updated XLS databook import to apply the same cell conversion logic as dataset import for every sheet, including dates and Excel errors. Added a regression test file for multi-sheet XLS import behavior, and verified the full test suite passes.
+
+REPORT: COMPLETE
