@@ -1,0 +1,187 @@
+{
+ "version": 1,
+ "runId": "20261223-195004-in-this-python-library-h-814c",
+ "runDir": "/home/runner/work/_temp/eval/H-BUG-fusion/runs/20261223-195004-in-this-python-library-h-814c",
+ "repo": "/home/runner/work/_temp/eval/H-BUG-fusion/start",
+ "createdAt": "2026-12-23T19:50:04.898Z",
+ "updatedAt": "2026-12-23T19:50:12.410Z",
+ "phase": "planning",
+ "completedPhases": [
+  "preparing"
+ ],
+ "verifications": [],
+ "reviews": [],
+ "filesChanged": [],
+ "usage": {
+  "planner": {
+   "inputTokens": 0,
+   "cachedInputTokens": 0,
+   "cacheWriteTokens": 0,
+   "outputTokens": 0,
+   "costUsd": 0,
+   "modelCalls": 0,
+   "toolCalls": 0
+  },
+  "coder": {
+   "inputTokens": 0,
+   "cachedInputTokens": 0,
+   "cacheWriteTokens": 0,
+   "outputTokens": 0,
+   "costUsd": 0,
+   "modelCalls": 0,
+   "toolCalls": 0
+  },
+  "reviewer": {
+   "inputTokens": 0,
+   "cachedInputTokens": 0,
+   "cacheWriteTokens": 0,
+   "outputTokens": 0,
+   "costUsd": 0,
+   "modelCalls": 0,
+   "toolCalls": 0
+  }
+ },
+ "models": {
+  "planner": "openai/gpt-5.4-mini-2026-03-17",
+  "coder": "openai/gpt-5.4-mini-2026-03-17",
+  "reviewer": "openai/gpt-5.4-mini-2026-03-17"
+ },
+ "delivery": {
+  "push": true,
+  "pr": false,
+  "draftPr": false
+ },
+ "reasoning": {
+  "mode": "fixed",
+  "ladder": [
+   "off"
+  ],
+  "rung": 0,
+  "escalations": [],
+  "usageByLevel": {
+   "off": {
+    "modelCalls": 0,
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "costUsd": 0
+   }
+  },
+  "usageByRoleLevel": {
+   "planner@off": {
+    "modelCalls": 0,
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "costUsd": 0
+   }
+  }
+ },
+ "budget": {
+  "limitUsd": 0.05,
+  "committedUsd": 0,
+  "pendingUsd": 0,
+  "reservations": 0,
+  "settled": 0,
+  "refused": 1,
+  "priorLedgerUsd": 0,
+  "maxOutputTokensPerCall": 32000,
+  "pricing": {
+   "inputPer1M": 0.75,
+   "outputPer1M": 4.5,
+   "cachedInputPer1M": 0.075
+  }
+ },
+ "provenance": {
+  "manifest": "/home/runner/work/_temp/eval/H-BUG-fusion/runs/20261223-195004-in-this-python-library-h-814c/provenance.json",
+  "engineVersion": "0.78.0-beta.9",
+  "engineRevision": "23f25b8c6fb37bb2b038e5c386c15d9f180aac21",
+  "taskSha256": "a9b4bd9f5fe56d8b7b094b7b783ba3f540052ea9038dcaab22f1f379fe4142c5",
+  "configSha256": "8ace60a779bf73ec44a3f104384b5d6d7f1c95d34552f2d93b2cb4896e85a635"
+ },
+ "commandSandbox": {
+  "kind": "bwrap",
+  "allowUnsandboxed": false,
+  "limits": {
+   "cgroup": "v2",
+   "memoryBytes": 2147483648,
+   "pids": 256,
+   "cpuQuotaUs": 200000,
+   "cpuPeriodUs": 100000,
+   "run": {
+    "memoryBytes": 3221225472,
+    "pids": 512,
+    "cpuQuotaUs": 400000,
+    "cpuPeriodUs": 100000
+   },
+   "maxConcurrentRuns": 4
+  }
+ },
+ "pythonEnv": "/home/runner/work/_temp/eval/H-BUG-fusion/runs/20261223-195004-in-this-python-library-h-814c/venv",
+ "workspace": {
+  "dir": "/home/runner/work/_temp/eval/H-BUG-fusion/runs/20261223-195004-in-this-python-library-h-814c/repo",
+  "repo": "/home/runner/work/_temp/eval/H-BUG-fusion/start",
+  "baseBranch": "main",
+  "branch": "fusion/in-this-python-library-humaniz-814c",
+  "remoteWasEmpty": false,
+  "baseCommit": "d16e6352c9785c5ab86de0133222bd22e89b0db2"
+ },
+ "scopeDigest": "6ef5bae22cb4b8f453ec51f9a0c1fc2f8518b0c5d3467026b51267d33deaba5a",
+ "inspection": {
+  "fileCount": 89,
+  "isEmpty": false,
+  "languages": {
+   "toml": 1,
+   "md": 12,
+   "ini": 1,
+   "py": 13,
+   "typed": 1,
+   "po": 36,
+   "gitignore": 1,
+   "yaml": 2,
+   "yml": 15,
+   "(none)": 1,
+   "txt": 2,
+   "json": 1,
+   "css": 1,
+   "sh": 2
+  },
+  "detectedVerifyCommand": "python3 -m pytest -q"
+ },
+ "repoMap": {
+  "text": "\n.github/workflows/benchmark.yml\n\n.github/workflows/docs.yml\n\n.github/workflows/labels.yml\n\n.github/workflows/lint.yml\n\n.github/workflows/profile-issue-authors.yml\n\n.github/workflows/profile-pr-authors.yml\n\n.github/workflows/release-drafter.yml\n\n.github/workflows/release.yml\n\n.github/workflows/require-pr-label.yml\n\n.github/workflows/test.yml\n\nREADME.md\n\npyproject.toml\n\nsrc/humanize/__init__.py:\n\u22ee\n\u2502__lazy_modules__ = \u2026\n\u22ee\n\u2502__all__ = \u2026\n\u22ee\n\nsrc/humanize/filesize.py:\n\u22ee\n\u2502__lazy_modules__ = \u2026\n\u22ee\n\u2502suffixes = \u2026\n\u22ee\n\u2502def naturalsize(\n\u22ee\n\nsrc/humanize/i18n.py:\n\u22ee\n\u2502TYPE_CHECKING = \u2026\n\u22ee\n\u2502__all__ = \u2026\n\u22ee\n\u2502_TRANSLATIONS: dict[str | None, gettext_module.NullTranslations] = \u2026\n\u22ee\n\u2502_CURRENT = \u2026\n\u22ee\n\u2502_THOUSANDS_SEPARATOR: dict[str | None, str] = \u2026\n\u22ee\n\u2502_DECIMAL_SEPARATOR: dict[str | None, str] = \u2026\n\u22ee\n\u2502def _get_default_locale_path() -> pathlib.Path | None:\n\u22ee\n\u2502def get_translation() -> gettext_module.NullTranslations:\n\u22ee\n\u2502def activate(\n\u22ee\n\u2502def deactivate() -> None:\n\u22ee\n\u2502def _gettext(message: str) -> str:\n\u22ee\n\u2502def _pgettext(msgctxt: str, message: str) -> str:\n\u22ee\n\u2502def _ngettext(message: str, plural: str, num: int) -> str:\n\u22ee\n\u2502def _gettext_noop(message: str) -> str:\n\u22ee\n\u2502def _ngettext_noop(singular: str, plural: str) -> tuple[str, str]:\n\u22ee\n\u2502def _pgettext_noop(msgctxt: str, message: str) -> tuple[str, str]:\n\u22ee\n\u2502def thousands_separator() -> str:\n\u22ee\n\u2502def decimal_separator() -> str:\n\u22ee\n\nsrc/humanize/lists.py:\n\u22ee\n\u2502TYPE_CHECKING = \u2026\n\u22ee\n\u2502__all__ = \u2026\n\u22ee\n\u2502def natural_list(items: Iterable[Any]) -> str:\n\u22ee\n\nsrc/humanize/number.py:\n\u22ee\n\u2502__lazy_modules__ = \u2026\n\u22ee\n\u2502TYPE_CHECKING = \u2026\n\u22ee\n\u2502_SUPERSCRIPT_MAP = \u2026\n\u22ee\n\u2502_SUPERSCRIPT_TRANS = \u2026\n\u22ee\n\u2502_ORDINAL_SUFFIXES = \u2026\n\u22ee\n\u2502_APNUMBER_WORDS = \u2026\n\u22ee\n\u2502def _format_not_finite(value: float) -> str:\n\u22ee\n\u2502def ordinal(value: NumberOrString, gender: str = \"male\") -> str:\n\u22ee\n\u2502def intcomma(value: NumberOrString, ndigits: int | None = None) -> str:\n\u22ee\n\u2502powers = \u2026\n\u2502human_powers = \u2026\n\u22ee\n\u2502def intword(value: NumberOrString, format: str = \"%.1f\") -> str:\n\u22ee\n\u2502def apnumber(value: NumberOrString) -> str:\n\u22ee\n\u2502def fractional(value: NumberOrString) -> str:\n\u22ee\n\u2502def scientific(value: NumberOrString, precision: int = 2) -> str:\n\u22ee\n\u2502def clamp(\n\u22ee\n\u2502def metric(value: float, unit: str = \"\", precision: int = 3) -> str:\n\u22ee\n\nsrc/humanize/time.py:\n\u22ee\n\u2502__lazy_modules__ = \u2026\n\u22ee\n\u2502TYPE_CHECKING = \u2026\n\u22ee\n\u2502__all__ = \u2026\n\u22ee\n\u2502class Unit(Enum):\n\u22ee\n\u2502    def __lt__(self, other: Any) -> Any:\n\u22ee\n\u2502def _now() -> dt.datetime:\n\u22ee\n\u2502def _abs_timedelta(delta: dt.timedelta) -> dt.timedelta:\n\u22ee\n\u2502def _date_and_delta(\n\u22ee\n\u2502def naturaldelta(\n\u22ee\n\u2502def naturaltime(\n\u22ee\n\u2502def _convert_aware_datetime(\n\u22ee\n\u2502def naturalday(value: dt.date | dt.datetime, format: str = \"%b %d\") -> str:\n\u22ee\n\u2502def naturaldate(value: dt.date | dt.datetime) -> str:\n\u22ee\n\u2502def _quotient_and_remainder(\n\u22ee\n\u2502def _suitable_minimum_unit(min_unit: Unit, suppress: Iterable[Unit]) -> Unit:\n\u22ee\n\u2502def _suppress_lower_units(min_unit: Unit, suppress: Iterable[Unit]) -> set[Unit]:\n\u22ee\n\u2502def precisedelta(\n\u22ee\n\u2502def _rounding_by_fmt(format: str, value: float) -> float | int:\n\u22ee\n\ntests/test_filesize.py:\n\u22ee\n\u2502def test_naturalsize(test_args: list[int] | list[int | bool], expected: str) -> None:\n\u22ee\n\ntests/test_lists.py:\n\u22ee\n\u2502def test_natural_list(test_args: Iterable[Any], expected: str) -> None:\n\u22ee\n\ntests/test_number.py:\n\u22ee\n\u2502def test_ordinal(test_input: str, expected: str) -> None:\n\u22ee\n\u2502def test_intcomma(\n\u22ee\n\u2502def test_intcomma_large_integer(sign: int) -> None:\n\u22ee\n\u2502def test_intword_powers() -> None:\n\u22ee\n\u2502def test_intword(test_args: list[str], expected: str) -> None:\n\u22ee\n\u2502def test_intword_rounding_rollover() -> None:\n\u22ee\n\u2502def test_scientific(test_args: list[typing.Any], expected: str) -> None:\n\u22ee\n\u2502def test_metric(test_args: list[typing.Any], expected: str) -> None:\n\u22ee\n\ntests/test_time.py:\n\u22ee\n\u2502class FakeDate:\n\u22ee\n\u2502def assert_equal_datetime(dt1: dt.datetime, dt2: dt.datetime) -> None:\n\u22ee\n\u2502def assert_equal_timedelta(td1: dt.timedelta, td2: dt.timedelta) -> None:\n\u22ee\n\ntox.ini\n",
+  "tokens": 954,
+  "tagCount": 1023,
+  "files": 89,
+  "seconds": 0.126,
+  "topFiles": [
+   "src/humanize/i18n.py",
+   "src/humanize/time.py",
+   "src/humanize/filesize.py",
+   "src/humanize/lists.py",
+   "src/humanize/__init__.py",
+   "src/humanize/number.py",
+   "tests/test_time.py",
+   "tests/test_filesize.py",
+   "tests/test_lists.py",
+   "tests/test_number.py"
+  ]
+ },
+ "turns": [
+  {
+   "role": "planner",
+   "stage": "planning",
+   "wallMs": 4,
+   "error": true,
+   "modelCalls": 0,
+   "toolCalls": 0,
+   "inputTokens": 0,
+   "cachedInputTokens": 0,
+   "cacheWriteTokens": 0,
+   "outputTokens": 0,
+   "costUsd": 0
+  }
+ ],
+ "outcome": "budget_exhausted",
+ "failureReason": "spending limit reached: FUSION_BUDGET_EXHAUSTED: out of budget: request reservation $0.166057 exceeds remaining budget $0.050000 (limit $0.0500)",
+ "failureClass": "budget",
+ "durationMs": 7510
+}
