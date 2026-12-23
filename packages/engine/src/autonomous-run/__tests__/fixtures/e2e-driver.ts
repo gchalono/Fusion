@@ -216,6 +216,29 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+  Dependency-aware planning with --task-graph required: a cyclic task graph goes through the existing bounded plan correction; the corrected graph is persisted on the plan, announced as waves, rendered to the coder in dependency order, and the run delivers.
+  */
+  "task-graph-corrected": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [
+        withFields(plan("python3 -m unittest discover -v"), { tasks: [
+          { id: "T1", title: "subtract", dependsOn: ["T2"], deliverables: ["calc.py"], acceptance: ["subtract(5, 3) returns 2"] },
+          { id: "T2", title: "tests and docs", dependsOn: ["T1"], deliverables: ["test_calc.py", "README.md"], acceptance: ["a test shows subtract(5, 3) returns 2 and README shows subtract usage"] },
+        ] }),
+        withFields(plan("python3 -m unittest discover -v"), { tasks: [
+          { id: "T1", title: "subtract", dependsOn: [], deliverables: ["calc.py"], acceptance: ["subtract(5, 3) returns 2"] },
+          { id: "T2", title: "tests and docs", dependsOn: ["T1"], deliverables: ["test_calc.py", "README.md"], acceptance: ["a test shows subtract(5, 3) returns 2 and README shows subtract usage"] },
+        ] }),
+      ],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static", taskGraph: "required" },
+  },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {
     seed: SEED, task: TRACE_TASK,

@@ -42,6 +42,25 @@ This sample matches only a specifically prepared base with `app.py`, `value.txt`
 
 The controller requires 2–16 distinguishing test cases, a failing base control, and a genuine property reference with 8–32 generated inputs. This adds setup effort, but avoids turning self-attested correctness into delivery approval.
 
+### Optional: dependency-aware planning (`--task-graph`)
+
+`--task-graph advisory|required` asks the planner to split the work into tasks. Each task has an `id`, `dependsOn`, `deliverables` (the files it owns) and `acceptance` (observable behavior such as an input and its expected output, response, stored state or error; "tests pass" alone is not enough).
+
+The controller refuses these through the normal bounded plan correction:
+- cycles, reported with the cycle path;
+- unknown or self dependencies, and duplicate IDs;
+- deliverables missing from `files`;
+- two tasks that may run concurrently owning the same file;
+- acceptance that only says tests or tools run.
+
+The accepted graph is saved in `plan.json`, announced as execution waves (`plan-graph` event), and shown to the coder in dependency order.
+
+The two modes:
+- `required` refuses a plan without tasks.
+- `advisory` checks tasks only when the planner gives them.
+
+The default, `off`, plans exactly as before.
+
 ## 3. Configure planning, coding, review and a bounded budget
 
 Create `coding.json` beside `scope.json`:

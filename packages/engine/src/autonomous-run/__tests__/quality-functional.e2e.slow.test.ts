@@ -52,6 +52,24 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunPlanning 2026-12-23-09:57:
+  Dependency-aware planning: a circular task graph is corrected through the existing bounded loop before any coder dispatch; the valid graph is persisted and the coder receives it in dependency order.
+  */
+  it("corrects a circular task graph before coding, then plans the waves and delivers", () => {
+    const r = runScenario("task-graph-corrected");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const corrections = r.events.filter((e: string) => e.startsWith("plan-correction:"));
+    expect(corrections).toHaveLength(1);
+    expect(corrections[0]).toMatch(/circular dependency T\d -> T\d -> T\d/);
+    expect(r.events).toContain("plan-graph:2 tasks in 2 waves (critical path 2, widest wave 1): T1 -> T2");
+    expect(r.state.plan.tasks.map((t: { id: string }) => t.id)).toEqual(["T1", "T2"]);
+    expect(r.roleSequence.indexOf("coder")).toBeGreaterThan(r.roleSequence.lastIndexOf("planner"));
+    // coderFirstPromptText is JSON-encoded, so the prompt newline appears as a literal backslash-n.
+    expect(r.coderFirstPromptText).toContain("Wave 2:\\n- T2 tests and docs [after T1]");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */
