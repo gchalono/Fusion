@@ -4,7 +4,7 @@ Durable handoff for the independent acceptance lane so a replacement evaluator c
 -->
 # Acceptance lane handoff
 
-Last update: 2026-12-23 23:01 UTC. Ledger: DealSpec#23 (comments 8011961203 takeover, 8012067812 classification).
+Last update: 2026-12-23 23:31 UTC. Ledger: DealSpec#23 (comments 8011961203 takeover, 8012067812 classification, 8012161926 environment, 8012870459 lane read).
 
 ## Status
 - **No candidate is acceptance-ready.** No hosted evidence exists yet for deterministic E2E, defect repair through review, interrupted-run recovery or delivery.
@@ -17,12 +17,20 @@ Last update: 2026-12-23 23:01 UTC. Ledger: DealSpec#23 (comments 8011961203 take
 | Engine review | `claude/fusion-integration-v2` | `5d2ead560c9de47847044a6ff54136674d7177bc` | failed 51444374564; F0 fixture regression + F1 |
 | Engine review WIP | `codex/fusion-live-remediation` | `62f80729fbc090f22b212c0b54931854cd2ea512` | 5d2e + eval-state docs only |
 | Runtime delivery | `codex/runtime-candidate-preservation-20261223` | `1df369c4490189a400891b4e93435f0eced77c4d` | WIP, contains `eedb9e50`; no hosted E2E |
-| Execution recovery | (owner session active, branch not yet published) | — | F2, F3 assigned |
+| Review remediation | `claude/fusion-review-remediation-20261223` | `7a9b43cf9cfb16706a9fed58098da482c43d2274` | run 51459485906 failed (review 8/85, E2E 1/67, recovery 13/13, full 47F) |
+| Execution reliability | `claude/execution-reliability` | `4a2ad3cd` (F2/F3 fixes `c2179370`, accepted as fixture intent) | combined run 51460481910 cancelled, not evidence |
+| Runtime + exec prep | `claude/runtime-integ-prep-exec` | `e7f84a176fc9944d08e2cab89d1b6d86f40c5a11` | run 51462098392 green 31/31 (runtime/CLI/seam only) |
+| Integrated candidate | `claude/fusion-integrated-candidate-20261223` | not yet published | awaiting review stable SHA |
 
 ## Compatibility (review 5d2e × runtime 1df369c4)
 - `git merge-tree` clean. Merge base `50fd0a06`. Only overlapping file: `packages/engine/src/autonomous-run/pipeline.ts`, in independent hunks.
 - Watch item: runtime's 2 s `setInterval` candidate snapshot runs alongside coder/verify/review-fingerprint git activity. It is serialized only against itself.
 - Runtime workflow edits are additive (candidate-persistence step, full delivery E2E gate, `if: always()` artifact upload). The smoke workflow does not yet pass `--base-commit "$TEST_APP_BASE"`.
+
+## Recorded limitations (for release verdict)
+- No test pins the outcome when the planner selects a verifier that `classifyVerification` deems unsubstantiated; evidence suggests repair loops until `stalled` with no corrective signal.
+- test-app has a leftover closed-PR branch `fusion/runtime-delivery-validation-20261223T231059`; main unaffected.
+- Prompt change `5af6d8ed` effect can be observed only via the single csvstats retry; no attribution claim is possible from one run. Comparative benchmark deferred by operator.
 
 ## Environment notes
 - This container lacks cgroup v2 delegation. bwrap/apt and registry.npmjs.org are blocked. Local runs cannot substitute for the hosted lane.
