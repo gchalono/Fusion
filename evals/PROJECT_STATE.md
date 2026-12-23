@@ -155,9 +155,10 @@ skipped**. The focused provider-errors + probes suite passed **117/117**. Hosted
 logs became available and established a real cause: review completion was called
 even when the initial reviewer assessment had no missing criteria, exhausting
 scripted responses and producing unintended failures. The implementation Codex
-reported a targeted fix, but that fix has not yet been independently checked at a
-new exact commit/run. The hosted candidate is not accepted. Static control flow
-routes unresolved omissions/unsupported
-judgments to operator escalation, and supported candidate-bound failures to coder
-repair, but the real review loop has not been independently exercised. No engine
-code was changed by this evaluation.
+reported and pushed fix `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Static review
+confirms it initializes the completed verdict from the initial response only when
+no criteria are missing and adds a one-turn regression test. No workflow run is
+attached to the new commit yet and focused results are pending. The hosted
+candidate is not accepted. The live review loop was exercised and failed on this
+candidate; static routing alone is insufficient evidence. No engine code was
+changed by this evaluation.
