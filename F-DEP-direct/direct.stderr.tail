@@ -1,0 +1,5 @@
+No API key found for openai-snapshot.
+
+Use /login to log into a provider via OAuth or API key. See:
+  /home/runner/work/Fusion/Fusion/fusion/node_modules/.pnpm/@earendil-works+pi-coding-agent@1.1.0/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /home/runner/work/Fusion/Fusion/fusion/node_modules/.pnpm/@earendil-works+pi-coding-agent@1.1.0/node_modules/@earendil-works/pi-coding-agent/docs/models.md
