@@ -6,5 +6,5 @@
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
   "supersede_run_id": "51257291642",
   "interrupt_after_minutes": 0,
-  "note": "Build-only, credential-free validation of the derived-capacity successor 40c4c71c (claude/m1-planner-capacity): reviewer-verdict capacity instead of fixed 24x4 caps, controller-completed coverage, file-scope items enforced, R8. No live job runs in build-only mode."
+  "note": "Build-only qualification of the derived-capacity successor 40c4c71c on the integrated #116 workflow. It is a fresh build with no qualified_run_id, and it produces qualification.json for the artifact-reuse proof run that follows. Run 51262666542 predates #116's qualification metadata, so it cannot be a reuse source. No live job runs in build-only mode."
 }
