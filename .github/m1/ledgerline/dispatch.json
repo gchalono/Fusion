@@ -1,10 +1,10 @@
 {
   "mode": "build-only",
-  "candidate_sha": "40c4c71c387df361b06be169b37ba6a79f8570ea",
-  "candidate_tree": "504ce80a43ceb4fb3f5e71fb13789c9a00b7f388",
+  "candidate_sha": "66fae21096a5e92e85bc18e82cae9def565d3725",
+  "candidate_tree": "e95f0dfc23715e82b79c472f8fadede402f3fc75",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
   "supersede_run_id": "51257291642",
   "interrupt_after_minutes": 0,
-  "note": "Build-only qualification of the derived-capacity successor 40c4c71c on the integrated #116 workflow. It is a fresh build with no qualified_run_id, and it produces qualification.json for the artifact-reuse proof run that follows. Run 51262666542 predates #116's qualification metadata, so it cannot be a reuse source. No live job runs in build-only mode."
+  "note": "Build-only qualification of successor 66fae210, which is 40c4c71c plus a test-only fix: the M1 replay scenarios now run at the authorized 12000-token output cap (run 51262666542 diagnosis). It is a fresh build on the integrated #116 workflow and produces qualification.json for the reuse proof run. No live job runs in build-only mode."
 }
