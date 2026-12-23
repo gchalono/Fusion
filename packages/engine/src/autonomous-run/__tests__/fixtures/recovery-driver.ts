@@ -6,6 +6,7 @@
  * Usage: tsx recovery-driver.ts <scenario> <scratchDir> <first|resume>; phase `resume` prints one line `E2E_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
@@ -218,6 +219,16 @@ if (phase === "first") {
 // Controller-private stores (the post-freeze challenge store) are dot-directories beside the runs.
 const runId = readdirSync(runsRoot).filter((name) => !name.startsWith("."))[0]!;
 const crashed = JSON.parse(readFileSync(join(runsRoot, runId, "state.json"), "utf8"));
+// FNXC:AutonomousRunRecovery 2026-12-23-22:59: candidate snapshots must survive the crash without claiming a disposition the run never reached, and the resumed run's final snapshot must describe exactly the delivered tree.
+const readCandidate = () => {
+  const path = join(runsRoot, runId, "candidate.json");
+  if (!existsSync(path)) return null;
+  const snapshot = JSON.parse(readFileSync(path, "utf8"));
+  const patchPath = join(runsRoot, runId, "candidate.patch");
+  const patch = existsSync(patchPath) ? readFileSync(patchPath) : null;
+  return { disposition: snapshot.disposition, accepted: snapshot.accepted, baseCommit: snapshot.baseCommit, candidateTreeSha: snapshot.candidateTreeSha, patchSha256: snapshot.patchSha256, patchMatches: patch ? createHash("sha256").update(patch).digest("hex") === snapshot.patchSha256 : snapshot.patchSha256 === null };
+};
+const candidateCrashed = readCandidate();
 if (selected.mutateCrashed) {
   selected.mutateCrashed(crashed);
   writeFileSync(join(runsRoot, runId, "state.json"), JSON.stringify(crashed, null, 2));
@@ -244,5 +255,8 @@ console.log(`E2E_RESULT ${JSON.stringify({
   budgetRecord: existsSync(join(runsRoot, runId, "budget.json")) ? JSON.parse(readFileSync(join(runsRoot, runId, "budget.json"), "utf8")) : null,
   remoteCommits: state.workspace && git(remote, "branch", "--list", state.workspace.branch) ? Number(git(remote, "rev-list", "--count", `main..${state.workspace.branch}`)) : 0,
   localCommits: ws ? Number(git(ws, "rev-list", "--count", `${state.workspace!.baseCommit}..HEAD`)) : 0,
+  candidateCrashed,
+  candidateFinal: readCandidate(),
+  commitTree: ws && state.commit ? git(ws, "rev-parse", `${state.commit}^{tree}`) : null,
 })}`);
 process.exit(0);
