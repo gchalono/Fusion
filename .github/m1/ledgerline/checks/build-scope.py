@@ -22,7 +22,7 @@ CHECKS = [
     (["DELETE", "/v1/", "3003"], "DELETE /v1/zq3003 404 json-error\n")],
    [{"oneOf": ["GET", "POST", "PUT", "DELETE", "PATCH"]}, {"oneOf": ["/", "/api/", "/v1/", "/api/v2/"]}, {"int": [1, 999999]}], 12),
   ("Registration validates email and password length, never returns the password, rejects duplicates; login issues a token that authenticates /api/expenses while missing or forged tokens are rejected", "register-login",
-   [(["4242", "12", "valid"], SUCCESS), (["5151", "12", "no-at"], "register:400 login:401\n"),
+   [(["4242", "12", "valid"], SUCCESS), (["5151", "12", "no-at"], "register:400\n"),
     (["6363", "5", "valid"], "register:400 login:401\n"), (["7171", "10", "valid-plus"], SUCCESS)],
    [{"int": [1, 999999]}, {"int": [1, 40]}, {"oneOf": ["valid", "valid-plus", "no-at", "empty-local", "space-in-local"]}], 12),
 ]

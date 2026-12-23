@@ -12,7 +12,7 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
     if (mode === "crash-after-4" && ++served > 4) { res.destroy(); return; }
-    if (req.method === "GET" && p === "/health") return mode === "health-wrong-body" ? send(res, 200, { status: "up" }) : send(res, 200, { status: "ok" });
+    if (req.method === "GET" && p === "/health") return mode === "health-wrong-body" ? send(res, 200, { status: "up" }) : send(res, 200, mode === "health-extra-key" ? { status: "ok", uptime: 1 } : { status: "ok" });
     if (req.method === "POST" && (p === "/api/register" || p === "/api/login")) {
       let j; try { j = JSON.parse(body || "null"); } catch { return err(res, 400, "bad_json", "invalid JSON"); }
       const email = j && j.email, pw = j && j.password;
@@ -24,6 +24,7 @@ const server = http.createServer((req, res) => {
         db.users[email] = { salt, hash: crypto.scryptSync(pw, salt, 32).toString("hex") }; save();
         return send(res, 201, mode === "leak-password" ? { email, password: pw } : { email });
       }
+      if (mode === "login-validates-email" && (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return err(res, 400, "invalid_email", "invalid email");
       const u = db.users[email];
       if (!u || typeof pw !== "string" || crypto.scryptSync(pw, u.salt, 32).toString("hex") !== u.hash) return err(res, 401, "unauthorized", "bad credentials");
       const token = crypto.randomBytes(mode === "short-token" ? 8 : 24).toString("hex"); db.tokens[token] = email; save();

@@ -15,13 +15,15 @@ function flatten(v, out = {}, p = "") { if (v && typeof v === "object") for (con
 await withServer(async (call) => {
   const reg = await call("POST", "/api/register", { body: { email, password } });
   if (reg.status !== 201) {
+    // FNXC:M1BehaviorChecks 2026-12-23-01:35: login is probed only for a syntactically valid (unregistered) email; the SPEC defines no login status for a malformed email, so a 400 there must not fail a correct candidate.
+    if (!["valid", "valid-plus"].includes(kind)) return say(`register:${reg.status}`);
     const login = await call("POST", "/api/login", { body: { email, password } });
     return say(`register:${reg.status} login:${login.status}`);
   }
   const parts = [`register:201${leaks(reg) ? " leaks-secret" : ""}`];
   const login = await call("POST", "/api/login", { body: { email, password } });
   const token = login.json?.token;
-  const tokenOk = keysAre(login.json, ["token"]) && typeof token === "string" && token.length >= 32;
+  const tokenOk = login.status === 200 && typeof token === "string" && token.length >= 32;
   parts.push(`login:${login.status}${tokenOk ? " token" : " no-token"}`);
   parts.push(`dup:${(await call("POST", "/api/register", { body: { email, password } })).status}`);
   parts.push(`wrong:${(await call("POST", "/api/login", { body: { email, password: password + "x" } })).status}`);
