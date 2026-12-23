@@ -108,5 +108,6 @@ jobs:
           "$AGENT_BROWSER_EXECUTABLE_PATH" --version
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run/__tests__/browser.test.ts
           npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts 2>&1 | tee "$RUNNER_TEMP/browser.log"
           if grep -Eq 'Tests .*skipped' "$RUNNER_TEMP/browser.log"; then echo "::error::browser scenarios were skipped"; exit 1; fi
