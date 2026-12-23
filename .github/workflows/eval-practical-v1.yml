@@ -42,9 +42,12 @@ jobs:
           live = d["mode"] == "live"
           if live:
               assert d["confirm"] == f"SPEND-AT-MOST-{n * c}-USD", f"live mode needs confirm=SPEND-AT-MOST-{n * c}-USD"
+          elif d["mode"] == "preflight":
+              # Keyless spec-only preparation preflight: Fusion arm only, placeholder credential, the secret is never exposed.
+              assert d["arms"] == ["fusion"], "preflight runs the fusion arm only"
           else:
               assert d["mode"] == "dry"
-          print(f"id={d['id']}"); print(f"live={'1' if live else '0'}"); print(f"sha={d['fusion_sha']}")
+          print(f"id={d['id']}"); print(f"live={'1' if live else '0'}"); print(f"preflight={'1' if d['mode'] == 'preflight' else '0'}"); print(f"sha={d['fusion_sha']}")
           print(f"arms={' '.join(d['arms'])}"); print(f"tasks={' '.join(d['tasks'])}"); print(f"ceiling={c}"); print(f"minutes={int(d['minutes_per_run'])}")
           PY
           cat "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -96,7 +99,7 @@ jobs:
           for task in ${{ steps.d.outputs.tasks }}; do for arm in ${{ steps.d.outputs.arms }}; do
             o="$out/$task-$arm"
             auth=""; [ "${{ steps.d.outputs.live }}" = 1 ] && auth="SPEND-AT-MOST-${{ steps.d.outputs.ceiling }}-USD-ON-$task-$arm"
-            env -u GH_TOKEN -u GITHUB_TOKEN EVAL_AUTHORIZATION="$auth" PI_BIN="$RUNNER_TEMP/pi" "$H/run-arm.sh" --task "$task" --arm "$arm" --fusion-bin "$RUNNER_TEMP/fn" --out "$o" \
+            env -u GH_TOKEN -u GITHUB_TOKEN EVAL_AUTHORIZATION="$auth" EVAL_PREFLIGHT="${{ steps.d.outputs.preflight }}" PI_BIN="$RUNNER_TEMP/pi" "$H/run-arm.sh" --task "$task" --arm "$arm" --fusion-bin "$RUNNER_TEMP/fn" --out "$o" \
               --ceiling-usd "${{ steps.d.outputs.ceiling }}" --minutes "${{ steps.d.outputs.minutes }}" 2>&1 | tail -5
             echo "| $task | $arm | $(cat "$o/exits.txt" 2>/dev/null | tr '\n' ' ') | $(cat "$o/timing.json" 2>/dev/null) |" >> "$GITHUB_STEP_SUMMARY"
             if [ -f "$o/timing.json" ]; then
@@ -109,6 +112,7 @@ jobs:
               mkdir -p "harness-results/$task-$arm"; cp "$o"/arm.json "$o"/timing.json "$o"/exits.txt "harness-results/$task-$arm/" 2>/dev/null || true
               for f in "$o"/run-*.json; do [ -f "$f" ] && python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); [s.pop(k,None) for k in ("task","operatorTask")]; json.dump(s,open(sys.argv[2],"w"),indent=1)' "$f" "harness-results/$task-$arm/$(basename "$f")"; done
               [ -f "$o/direct-guard.json" ] && cp "$o/direct-guard.json" "harness-results/$task-$arm/"
+              [ -f "$o/preflight.json" ] && cp "$o/preflight.json" "harness-results/$task-$arm/" && echo "| $task | preflight | $(cat "$o/preflight.json") |" >> "$GITHUB_STEP_SUMMARY"
               for f in "$o"/*.stderr; do [ -f "$f" ] && tail -n 200 "$f" > "harness-results/$task-$arm/$(basename "$f").tail"; done
               [ -f "$o/scope.json" ] && python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); print(json.dumps({"baseCommit": s["baseCommit"], "baseFiles": len(s["baseFiles"]), "changes": {k: v for k, v in s["changes"].items() if v == "A"}, "modifiable": sum(v == "M" for v in s["changes"].values())}))' "$o/scope.json" > "harness-results/$task-$arm/scope-summary.json"
               # Direct arm: the event stream minus message bodies (only types, tool names and usage).

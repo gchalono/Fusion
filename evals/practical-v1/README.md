@@ -87,3 +87,18 @@ harness/selftest.sh <dir with clones of humanize, tablib, slugify, flask> <seale
 | Spend guard | Fusion's ledger (reserve, then settle) | Harness guard over streamed usage, which kills at the ceiling | The direct guard stops a run after the ceiling is crossed, not before, so the last call can overshoot it. |
 
 **Contamination:** H-BUG, H-PAR, S-FEAT, T-DISC and T-RECOV reproduce real upstream fixes (2025-09 to 2026-11). The model may have seen the fixes or their issues. S-FEAT (2025-09) carries the highest risk. F-FULL, F-DEP and F-INT are novel tasks with independently authored acceptance. Results are reported per task, so contaminated and novel tasks can be read separately.
+
+## Baseline-relative scoring (added after the pilot)
+
+Several tasks have requirements that already pass on the unchanged start commit (H-BUG 2/5, S-FEAT 1/5, T-DISC 1/5, T-RECOV 1/4, F-FULL 1/5).
+`score-result.sh` therefore scores the start commit with the same sealed acceptance and `metrics.py` reports `requirements_gained` of
+`requirements_open_at_base`, `requirements_lost`, and `acceptance_vs_base`: `accepted` (every requirement), `partial` (at least one gain, none lost)
+or `rejected`. A run that delivered nothing is scored as its start tree and is `rejected`. `useful` requires a gain and no lost requirement or regression.
+
+## Keyless preparation preflight (Fusion arm)
+
+`dispatch.json` `mode: "preflight"` (fusion arm only, no `confirm`, the API secret is never exposed) runs `fn run` spec-only, with exactly the live arguments
+and no operator `checks`, under a placeholder credential the provider rejects. `preflight-verdict.py` passes only when the run left `preparing` **and**
+reached its first provider request (`failureClass: auth`), proving no gate between preparing and the first model call refused the spec-only run; any
+non-zero spend is an error. A consolidated Fusion candidate is dispatched live only after its preflight passes. Negative control: `0af5e3f6` fails with
+D-EVAL-1 (`missing or ambiguous behavioral criteria`), as in pilot `pv1-pilot-0002`.

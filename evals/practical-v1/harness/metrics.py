@@ -18,7 +18,8 @@ if base is not None:
     gained = [k for k, v in cr.items() if v and not br.get(k)]
     lost = [k for k, v in br.items() if v and not cr.get(k)]
     rec.update(base_requirements_pct=base.get("requirements_pct"), requirements_gained=len(gained), requirements_lost=lost,
-               requirements_open_at_base=sum(not v for v in br.values()))
+               requirements_open_at_base=sum(not v for v in br.values()),
+               acceptance_vs_base="accepted" if score.get("outcome") == "accepted" else ("partial" if gained and not lost else "rejected"))
 final = sorted(out.glob("run-*.json"))
 if arm["arm"] == "fusion" and final:
     s = json.loads(final[-1].read_text())
