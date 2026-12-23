@@ -869,6 +869,7 @@ class AutonomousRun {
   private readonly budget?: BudgetGuard;
   private readonly deadline?: number;
   private candidateSnapshotWrite: Promise<void> = Promise.resolve();
+  private candidateSnapshotQueued = false;
 
   constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
     this.factory = options.agentFactory ?? createRoleAgent;
@@ -933,43 +934,67 @@ class AutonomousRun {
     return this.state.scopeGrants?.length ? { ...scope, changes: effectiveChanges(scope.changes, this.state.scopeGrants) } : scope;
   }
 
+  /*
+  FNXC:AutonomousRunRecovery 2026-12-23-22:59:
+  The controller checkpoint (state.json) is the recovery authority: a resume decides from it which model turns, verifications and reviews already happened.
+  It is written first and never waits on, or fails because of, a candidate snapshot. A snapshot ahead of the checkpoint meant a failed or slow private-Git staging (ENOSPC, a busy workspace) lost the record of a completed, paid turn, so a resume replayed it; the extra staging on every save also consumed run deadlines before the first model request (provider-errors refusal-after-deadline cases on 51442223775 and 51444156815).
+  Candidate snapshots stay serialized and coalesced behind the checkpoint, are awaited on the failure path and once more at the end of the run, and report errors as candidate-checkpoint-error events.
+  */
   private async save(): Promise<void> {
     this.lease.assertHeld();
     this.state.updatedAt = new Date().toISOString();
-    await this.persistCandidate();
     await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
+    this.scheduleCandidateSnapshot();
   }
 
-  /** Keep candidate bytes reconstructable at every controller checkpoint without letting overlapping diff reads race. */
-  private async persistCandidate(): Promise<void> {
-    const workspace = this.state.workspace;
-    if (!workspace || !existsSync(workspace.dir)) return;
-    const persist = this.candidateSnapshotWrite.then(async () => {
-      await persistCandidateSnapshot({
-        runDir: this.runDir,
-        runId: this.state.runId,
-        task: this.state.operatorTask ?? this.state.task,
-        arm: "fusion",
-        createdAt: this.state.createdAt,
-        phase: this.state.phase,
-        models: Object.fromEntries(Object.entries(this.state.models).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-        modelConfig: {
-          ...(this.state.budget ? { budget: this.state.budget as unknown as Record<string, unknown> } : {}),
-          ...(this.state.reasoning ? { reasoning: this.state.reasoning } : {}),
-          ...(this.state.verifyCommand ? { verifyCommand: this.state.verifyCommand } : {}),
-          ...(this.state.installCommand ? { installCommand: this.state.installCommand } : {}),
-          ...(this.state.scopeDigest ? { scopeDigest: this.state.scopeDigest } : {}),
-          ...(this.state.delivery ? { delivery: this.state.delivery } : {}),
-        },
-        workspace,
-        disposition: this.state.outcome ?? "in_progress" as CandidateDisposition,
-        ...(this.state.commit ? { commit: this.state.commit } : {}),
-        verification: this.state.verifications.map(({ command, exitCode, timedOut, passed }) => ({ command, exitCode, timedOut, passed })),
-        reviews: this.state.reviews.map(({ round, verdict, summary, escalation }) => ({ round, verdict, summary, ...(escalation ? { escalation } : {}) })),
-      });
+  /** Queue one candidate snapshot behind any in flight; at most one waits, so frequent checkpoints never pile up Git staging work. */
+  private scheduleCandidateSnapshot(): void {
+    if (this.candidateSnapshotQueued) return;
+    this.candidateSnapshotQueued = true;
+    this.candidateSnapshotWrite = this.candidateSnapshotWrite.then(async () => {
+      this.candidateSnapshotQueued = false;
+      try {
+        await this.writeCandidateSnapshot();
+      } catch (error) {
+        await this.emit("candidate-checkpoint-error", error instanceof Error ? error.message.slice(0, 300) : "candidate snapshot failed").catch(() => {});
+      }
     });
+  }
+
+  /** Awaited snapshot of the current state after queued ones finish; throws when it cannot be written. */
+  private async persistCandidate(): Promise<void> {
+    const persist = this.candidateSnapshotWrite.then(() => this.writeCandidateSnapshot());
     this.candidateSnapshotWrite = persist.catch(() => {});
     await persist;
+  }
+
+  /** Keep candidate bytes reconstructable without letting overlapping diff reads race. Only the lease holder writes into the run directory. */
+  private async writeCandidateSnapshot(): Promise<void> {
+    const workspace = this.state.workspace;
+    if (!workspace || !existsSync(workspace.dir)) return;
+    this.lease.assertHeld();
+    await persistCandidateSnapshot({
+      runDir: this.runDir,
+      runId: this.state.runId,
+      task: this.state.operatorTask ?? this.state.task,
+      arm: "fusion",
+      createdAt: this.state.createdAt,
+      phase: this.state.phase,
+      models: Object.fromEntries(Object.entries(this.state.models).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      modelConfig: {
+        ...(this.state.budget ? { budget: this.state.budget as unknown as Record<string, unknown> } : {}),
+        ...(this.state.reasoning ? { reasoning: this.state.reasoning } : {}),
+        ...(this.state.verifyCommand ? { verifyCommand: this.state.verifyCommand } : {}),
+        ...(this.state.installCommand ? { installCommand: this.state.installCommand } : {}),
+        ...(this.state.scopeDigest ? { scopeDigest: this.state.scopeDigest } : {}),
+        ...(this.state.delivery ? { delivery: this.state.delivery } : {}),
+      },
+      workspace,
+      disposition: this.state.outcome ?? "in_progress" as CandidateDisposition,
+      ...(this.state.commit ? { commit: this.state.commit } : {}),
+      verification: this.state.verifications.map(({ command, exitCode, timedOut, passed }) => ({ command, exitCode, timedOut, passed })),
+      reviews: this.state.reviews.map(({ round, verdict, summary, escalation }) => ({ round, verdict, summary, ...(escalation ? { escalation } : {}) })),
+    });
   }
 
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
@@ -1175,12 +1200,9 @@ class AutonomousRun {
       this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
-      await this.persistCandidate();
-      candidateTimer = setInterval(() => {
-        void this.persistCandidate().catch((error: unknown) => {
-          void this.emit("candidate-checkpoint-error", error instanceof Error ? error.message.slice(0, 300) : "candidate snapshot failed");
-        });
-      }, 2_000);
+      this.scheduleCandidateSnapshot();
+      // Captures files a long coder turn writes between checkpoints; coalesced with checkpoint snapshots.
+      candidateTimer = setInterval(() => this.scheduleCandidateSnapshot(), 2_000);
       candidateTimer.unref();
       assertOperationalSpace(ws.dir);
       await this.openExchangeRecording(ws);
@@ -1243,6 +1265,12 @@ class AutonomousRun {
       await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
       await this.save();
+      // The last snapshot carries the terminal disposition; it completes before the caller can release the run lease or remove the workspace.
+      if (this.state.workspace && existsSync(this.state.workspace.dir)) {
+        await this.persistCandidate().catch(async (error: unknown) => {
+          await this.emit("candidate-checkpoint-error", error instanceof Error ? error.message.slice(0, 300) : "candidate snapshot failed").catch(() => {});
+        });
+      }
     }
     const reportPath = join(this.runDir, "report.md");
     await writeFile(reportPath, renderReport(this.state));
@@ -1441,6 +1469,8 @@ class AutonomousRun {
     An unfinished preparation left only a partial clone, which is removed and redone.
     */
     if (this.done("preparing")) throw new RunFailure(`the run's workspace ${this.state.workspace?.dir ?? "(unknown)"} is missing; its completed phases cannot be recovered, so start a new run`);
+    // A snapshot queued from an earlier checkpoint must not read the workspace while it is removed and cloned again.
+    await this.candidateSnapshotWrite;
     await rm(join(this.runDir, "repo"), { recursive: true, force: true });
     await this.enter("preparing");
     const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
