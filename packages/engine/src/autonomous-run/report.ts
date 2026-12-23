@@ -6,6 +6,7 @@
 import type { RunState } from "./pipeline.js";
 import type { ReviewFinding } from "./findings.js";
 import { effectiveEscalations } from "./reasoning.js";
+import { executionMetrics } from "./execution-metrics.js";
 
 function usd(value: number): string {
   return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
@@ -183,6 +184,15 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push(`| ${role} | ${state.models[role] ?? "default"} | ${u.modelCalls} | ${u.toolCalls ?? 0} | ${u.inputTokens} | ${u.cachedInputTokens ?? 0} | ${u.cacheWriteTokens ?? 0} | ${u.outputTokens} | ${usd(u.costUsd)} |`);
   }
   lines.push(`| **total** | | ${total.modelCalls} | ${total.toolCalls} | ${total.inputTokens} | ${total.cachedInputTokens} | ${total.cacheWriteTokens} | ${total.outputTokens} | ${usd(total.costUsd)} |`, "");
+  // This is a compact view of the same numeric-only export written to execution-metrics.json.
+  const metrics = executionMetrics(state);
+  if (metrics.perStageAndRole.length) {
+    lines.push("### Execution efficiency by stage", "", "| Stage / role | Model calls | Turn wall time | Accounted cost |", "|---|---:|---:|---:|");
+    for (const entry of metrics.perStageAndRole) {
+      lines.push(`| ${entry.stage} / ${entry.role} | ${entry.modelCalls} | ${(entry.wallMs / 1000).toFixed(2)}s | ${entry.costUsd.toFixed(4)} |`);
+    }
+    lines.push("", "Turn wall time includes tools and continuations; pure model latency is not available. Guard-accounted cost is not an independently verified invoice.", "");
+  }
   const compacted = (["planner", "coder", "reviewer"] as const).filter((role) => state.compactions?.[role] || state.compactionFailures?.[role]);
   if (compacted.length) lines.push(`Context compactions: ${compacted.map((role) => `${role} ${state.compactions?.[role] ?? 0}${state.compactionFailures?.[role] ? ` (${state.compactionFailures[role]} failed)` : ""}`).join(", ")}`, "");
   const repairs = state.verifications.filter((v) => !v.passed).length;

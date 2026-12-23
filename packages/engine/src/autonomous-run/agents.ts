@@ -38,8 +38,12 @@ export interface UsageTotals {
   outputTokens: number;
   /** Cost: budget-guard pricing when a guard is active, else provider/registry-reported cost. */
   costUsd: number;
+  /** Provider/registry runtime cost only when supplied; not an invoice, separate from guard accounting. */
+  runtimeReportedCostUsd?: number;
   modelCalls: number;
   toolCalls: number;
+  /** Measured tool-execution wall time when the provider runtime exposes completion events. */
+  toolExecutionMs?: number;
 }
 
 export function emptyUsage(): UsageTotals {
@@ -132,6 +136,7 @@ interface PiAgentLike {
 
 interface SessionEventLike {
   type: string;
+  toolCallId?: string;
   toolName?: string;
   args?: unknown;
   message?: { role?: string; content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string; usage?: PiUsage };
@@ -168,6 +173,8 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
       totals.cachedInputTokens += usage.cacheRead ?? 0;
       totals.cacheWriteTokens = (totals.cacheWriteTokens ?? 0) + (usage.cacheWrite ?? 0);
       totals.outputTokens += usage.output ?? 0;
+      if (typeof usage.cost?.total === "number" && Number.isFinite(usage.cost.total) && usage.cost.total >= 0)
+        totals.runtimeReportedCostUsd = (totals.runtimeReportedCostUsd ?? 0) + usage.cost.total;
     }
     totals.costUsd += cost;
   };
@@ -198,15 +205,23 @@ export function wrapSession(session: AgentSession, options: CreateRoleAgentOptio
   */
   const turn: { lastAssistant?: { content?: unknown; stopReason?: string; rawStopReason?: string; errorMessage?: string }; toolCalls: number; abortReason?: string; compactionRefusal?: string; overrun?: string } = { toolCalls: 0 };
 
+  const toolStarts = new Map<string, number>();
   const unsubscribe = session.subscribe((raw) => {
     const event = raw as unknown as SessionEventLike;
     if (event.type === "tool_execution_start") {
+      if (typeof event.toolCallId === "string") toolStarts.set(event.toolCallId, Date.now());
       turn.toolCalls += 1;
       totals.toolCalls += 1;
       options.onEvent?.({ role: options.role, type: "tool", detail: `${event.toolName}${summarizeArgs(event.args)}` });
       if (turn.toolCalls > options.maxToolCallsPerTurn && !turn.abortReason) {
         turn.abortReason = `tool call limit (${options.maxToolCallsPerTurn}) exceeded`;
         void Promise.resolve(session.abort()).catch(() => {});
+      }
+    } else if (event.type === "tool_execution_end") {
+      const started = event.toolCallId && toolStarts.get(event.toolCallId);
+      if (started !== undefined) {
+        totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - started);
+        toolStarts.delete(event.toolCallId!);
       }
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
       turn.lastAssistant = event.message;
@@ -468,6 +483,8 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
   const send = controllerTransport(model, budget, (usage, cost) => {
     totals.modelCalls++;
     totals.costUsd += cost;
+    if (typeof usage?.costUsd === "number" && Number.isFinite(usage.costUsd) && usage.costUsd >= 0)
+      totals.runtimeReportedCostUsd = (totals.runtimeReportedCostUsd ?? 0) + usage.costUsd;
     totals.inputTokens += (usage?.input ?? 0) + (usage?.cacheRead ?? 0);
     totals.cachedInputTokens += usage?.cacheRead ?? 0;
     totals.outputTokens += usage?.output ?? 0;
@@ -514,10 +531,16 @@ export const createRoleAgent: RoleAgentFactory = async (options) => {
             if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 || typeof input.command !== "string" || !input.command.trim()) throw new Error("invalid worker command");
             totals.toolCalls++;
             options.onEvent?.({ role, type: "tool", detail: "worker" });
-            const result = await runSandboxed(sandbox, input.command, {
-              cwd, writable: [cwd], readOnlyWorkspace: !writable,
-              readOnly: [...(venv ? [venv] : []), ...(options.readOnly?.() ?? [])], venv,
-            }, { timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())) });
+            const toolStart = Date.now();
+            let result;
+            try {
+              result = await runSandboxed(sandbox, input.command, {
+                cwd, writable: [cwd], readOnlyWorkspace: !writable,
+                readOnly: [...(venv ? [venv] : []), ...(options.readOnly?.() ?? [])], venv,
+              }, { timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())) });
+            } finally {
+              totals.toolExecutionMs = (totals.toolExecutionMs ?? 0) + Math.max(0, Date.now() - toolStart);
+            }
             signal.throwIfAborted();
             history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({
               exit: result.exitCode, timedOut: result.timedOut, output: result.output,
