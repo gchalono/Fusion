@@ -6,6 +6,6 @@
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "M1-A integrated non-billable qualification for candidate 6d27f926 (462b7a62 worker recovery plus corrected budget expectations, M1-A scope replay expectation, review escalation commit expectation, and exact M1-B failure replay). Preserve strict M1-A source scope. Build-only; no paid inference.",
+  "note": "M1-A integrated non-billable qualification retry after candidate 6d27f926 was made reachable from claude/m1-planner-obligations for the workflow identity gate. Includes worker recovery, corrected budget and scope expectations, review escalation local commit behavior, and exact M1-B failure replay. Strict M1-A scope. Build-only; no paid inference.",
   "qualified_run_id": ""
 }
