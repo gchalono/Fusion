@@ -27,7 +27,7 @@ function baseTask() {
     column: "in-progress" as const,
     worktree: "/tmp/fn-240-wt",
     branch: "fusion/fn-240-test",
-    baseCommitSha: "abc123",
+    baseCommitSha: "abc1230000000000000000000000000000000000",
     dependencies: [],
     steps: [{ name: "Implement", status: "done" as const }],
     currentStep: 0,
@@ -280,8 +280,8 @@ describe("workflow-step verdict note repair", () => {
       ...baseTask(),
       repositoryScope: { state: "confirmed", revision: 3, repositories: ["repo-a", "repo-b"] },
       workspaceWorktrees: {
-        "repo-a": { worktreePath: "/workspace/repo-a", baseCommitSha: "base-a" },
-        "repo-b": { worktreePath: "/workspace/repo-b", baseCommitSha: "base-b" },
+        "repo-a": { worktreePath: "/workspace/repo-a", baseCommitSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        "repo-b": { worktreePath: "/workspace/repo-b", baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc" },
       },
     } as any;
     const noteA = "I checked repository A's scoped diff and tests; both are correct.";
@@ -316,8 +316,8 @@ describe("workflow-step verdict note repair", () => {
       ...baseTask(),
       repositoryScope: { state: "confirmed", revision: 4, repositories: ["repo-a", "repo-b"] },
       workspaceWorktrees: {
-        "repo-a": { worktreePath: "/workspace/repo-a", baseCommitSha: "base-a" },
-        "repo-b": { worktreePath: "/workspace/repo-b", baseCommitSha: "base-b" },
+        "repo-a": { worktreePath: "/workspace/repo-a", baseCommitSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        "repo-b": { worktreePath: "/workspace/repo-b", baseCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc" },
       },
     } as any;
     const peerNote = "I checked repository B's scoped diff and tests; both are correct.";

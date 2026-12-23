@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import type { Task } from "@fusion/core";
 import { resolveCapturedBaseCommitSha } from "../execution/base-commit-capture.js";
 import { executorLog } from "../logger.js";
+import { isCanonicalObjectId } from "../util/canonical-object-id.js";
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -66,8 +67,16 @@ export async function resolveContaminationBaseRef(worktreePath: string): Promise
  * Uses git diff against the stored baseCommitSha to determine what changed.
  * Returns an empty array if no changes or if git commands fail.
  */
+/*
+FNXC:SecurityDisposition 2026-12-22-23:50:
+resolveDiffBaseRef is the single seam through which a stored baseCommitSha reaches the executor's diff/count sinks (verify-invariants, capture-modified-files, workflow-step diff stats, review fingerprints, merge content capture, branch-conflict handling).
+Those sinks interpolate the returned ref into shell commands, so a stored value is returned only when it is a canonical object id; anything else is logged and ignored, and the base falls back to the computed merge-base exactly as when no base was stored.
+*/
 export async function resolveDiffBaseRef(worktreePath: string, baseCommitSha?: string): Promise<string | undefined> {
-  if (baseCommitSha) return baseCommitSha;
+  if (baseCommitSha) {
+    if (isCanonicalObjectId(baseCommitSha)) return baseCommitSha;
+    executorLog.warn(`Ignoring non-canonical stored baseCommitSha for diff base in ${worktreePath}; falling back to merge-base`);
+  }
 
   try {
     const { stdout } = await execAsync(
@@ -102,7 +111,6 @@ export type CaptureBaseCommitShaStore = {
  * Needs store.updateTask — inject the store rather than TaskExecutor.
  */
 /** Canonical lowercase Git object id: SHA-1 (40 hex) or SHA-256 (64 hex). */
-const CANONICAL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export async function captureBaseCommitSha(
   store: CaptureBaseCommitShaStore,
@@ -124,7 +132,7 @@ export async function captureBaseCommitSha(
     SEC-GIT-REF-01 (ThreatCrush js-shell-exec-interpolation): the persisted baseCommitSha was interpolated into a shell command on resume.
     A stored value reaches the shell only when it is a canonical lowercase SHA-1 or SHA-256 object id; anything else is treated as stale and recaptured, never evaluated.
     */
-    if (options.isResume && task.baseCommitSha && !CANONICAL_OBJECT_ID.test(task.baseCommitSha)) {
+    if (options.isResume && task.baseCommitSha && !isCanonicalObjectId(task.baseCommitSha)) {
       executorLog.warn(`${task.id}: stored baseCommitSha is not a canonical object id; recapturing`);
     } else if (options.isResume && task.baseCommitSha) {
       try {

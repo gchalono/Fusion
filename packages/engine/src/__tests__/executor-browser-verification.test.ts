@@ -63,7 +63,7 @@ function baseTask(overrides: Record<string, unknown> = {}) {
     column: "in-progress" as const,
     worktree: "/tmp/wt",
     branch: "fusion/fn-7130",
-    baseCommitSha: "abc123",
+    baseCommitSha: "abc1230000000000000000000000000000000000",
     dependencies: [],
     steps: [{ name: "s", status: "in-progress" as const }],
     currentStep: 0,

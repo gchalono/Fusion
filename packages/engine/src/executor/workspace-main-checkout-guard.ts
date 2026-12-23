@@ -20,7 +20,7 @@
  * the main checkout now falls through to the acquired-worktree `no_commits` invariant, which
  * refuses because the acquired worktree carries no commits.
  */
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -28,8 +28,10 @@ import type { Settings, Task } from "@fusion/core";
 import { normalizeRepoRelPath, resolveRepoDeclaredScope } from "../worktree/workspace-paths.js";
 import { resolveWorktreesDir } from "../worktree/worktree-paths.js";
 import { isAlwaysAllowedScopeLeakPath, workflowPathMatchesDeclaredScope } from "./workflow-feedback-paths.js";
+import { isCanonicalObjectId } from "../util/canonical-object-id.js";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const probeOptions = { encoding: "utf-8" as const, timeout: 10_000, maxBuffer: 1024 * 1024 };
 export type MainCheckoutEvidence = "task-era-change" | "declared-scope-change" | "task-attributed-commit" | "post-anchor-commit";
 /** `uncommitted-only`: task-era or in-scope status entries with no commit behind them (2026-08-27). */
@@ -151,9 +153,13 @@ export async function detectWorkspaceMainCheckoutWork(
           || task.mergeDetails?.workspaceLandedShas?.[repo] === commit.sha
           || task.mergeDetails?.commitSha === commit.sha;
         let reachableFromBaseline = false;
-        if (entry?.baseCommitSha) {
+        /*
+        FNXC:SecurityDisposition 2026-12-22-23:50:
+        entry.baseCommitSha is stored workspace state. Only a canonical object id reaches git, through execFile with an argument vector; a non-canonical base is treated like a missing/unreadable one (not reachable), which keeps the guard fail-closed.
+        */
+        if (isCanonicalObjectId(entry?.baseCommitSha) && isCanonicalObjectId(commit.sha)) {
           try {
-            await execAsync(`git merge-base --is-ancestor ${commit.sha} ${entry.baseCommitSha}`, { ...probeOptions, cwd: checkout });
+            await execFileAsync("git", ["merge-base", "--is-ancestor", commit.sha, entry.baseCommitSha], { ...probeOptions, cwd: checkout });
             reachableFromBaseline = true;
           } catch {
             // A missing/unreadable base is handled by the timestamp fallback below.
