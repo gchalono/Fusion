@@ -5,19 +5,29 @@
  *
  * FNXC:AutonomousRunDelivery 2026-12-22-00:39:
  * Every remote is built by the shared value-CLI fixture and runs with its operator source scope; without one each run stopped in `preparing`.
- * A test whose planted file must be delivered authorizes that path in the scope. A working-tree `.gitattributes` can never be authorized, so those tests keep their review assertions (no filter ran, the reviewer saw the real bytes) and record that delivery is refused.
+ * A test whose planted file must be delivered authorizes that path in the scope. A working-tree `.gitattributes` can never be authorized: it is refused at the per-turn scope check before review (see expectOutOfScopeRefusal), so the review assertions (no filter ran, the reviewer saw the real bytes) run against attribute sources scope cannot see.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bareRemote, deliver, git, resumeAfterPush, scopes, type Delivered } from "./delivery-fixture.js";
 
-/** The exact-scope gate refuses delivery of a path the operator did not authorize (`.gitattributes` can never be authorized); nothing is committed or pushed. */
+/*
+FNXC:AutonomousRunScope 2026-12-23-23:49:
+Supplemental assignment (.gitattributes delivery semantics, DealSpec#23). Since the per-coder-turn scope check (AutonomousRunScope 2026-12-23-07:45) an unauthorized path goes back to the coder before verification and review.
+`.gitattributes` is a protected path that can never be authorized or granted, so a coder that keeps it ends the run stalled before any reviewer sees the tree: nothing is approved, committed or pushed, and the failure names the refused path in the delivery gate's words.
+Concealment that scope cannot see (.git/info/attributes, core.attributesFile, filter/textconv/diff config) is covered below through review and delivery: the controller reads with attributes from the base commit only.
+*/
+/** The exact-scope gate refuses a path the operator did not authorize (`.gitattributes` can never be authorized): no review, no commit, no push, and the refusal names the path. */
 function expectOutOfScopeRefusal(r: Delivered, path: string) {
-  expect(r.state.outcome).toBe("failed");
-  expect(r.state.failureReason).toContain(`unauthorized change, copy or mode at ${path}`);
+  expect(r.state.outcome).toBe("stalled");
+  expect(r.state.stagnation).toMatchObject({ phase: "repair", evidence: expect.arrayContaining(["failing check: scope"]) });
+  expect(r.state.failureReason).toContain(`unauthorized change, copy or mode at ${path} (protected path: never authorized or granted)`);
+  expect(r.events.some((e) => e.startsWith("scope-violation:") && e.includes(path))).toBe(true);
+  expect(r.reviewerPrompts).toEqual([]);
+  expect(r.state.approval).toBeUndefined();
   expect(r.state.commit).toBeUndefined();
   expect(r.state.pushed).not.toBe(true);
 }
@@ -76,16 +86,31 @@ describe("delivery ignores the coder's git state", () => {
   });
 
   it("is not fooled by a diff driver or textconv that hides content from the review", async () => {
+    // Attributes in .git/info/attributes and core.attributesFile are not tracked files, so scope enforcement never sees them; the review and delivery must still show the real bytes.
+    const r = await deliver((ws) => {
+      writeFileSync(join(ws, ".git", "info", "attributes"), "secret.bin diff=hide\nvalue.txt diff=hide\n");
+      writeFileSync(join(ws, ".git", "more-attributes"), "* diff=hide\n");
+      git(ws, "config", "core.attributesFile", join(ws, ".git", "more-attributes"));
+      writeFileSync(join(ws, "secret.bin"), "payload\n");
+      git(ws, "config", "diff.hide.textconv", "true");
+      git(ws, "config", "diff.external", "true");
+    }, bareRemote(), { changes: { "secret.bin": "A" } });
+    // The reviewer saw the real bytes, not a textconv or external-driver rendering, and exactly those bytes were delivered.
+    expect(r.reviewerPrompts[0]).toContain("+payload");
+    expect(r.reviewerPrompts[0]).toContain("+42");
+    expect(r.state.outcome).toBe("success");
+    expect(r.files).toEqual(["app.py", "secret.bin", "value.txt"]);
+    expect(git(r.remote, "show", `${r.head}:secret.bin`)).toBe("payload");
+    expect(r.value).toBe("42");
+  });
+
+  it("refuses a working-tree .gitattributes with a diff driver before any review, and never delivers it", async () => {
     const r = await deliver((ws) => {
       writeFileSync(join(ws, ".gitattributes"), "secret.bin diff=hide\n");
       writeFileSync(join(ws, "secret.bin"), "payload\n");
       git(ws, "config", "diff.hide.textconv", "true");
       git(ws, "config", "diff.external", "true");
     }, bareRemote(), { inspect: false, changes: { "secret.bin": "A" } });
-    // The reviewer saw the real bytes, not a textconv or external-driver rendering.
-    expect(r.reviewerPrompts[0]).toContain("+payload");
-    expect(r.reviewerPrompts[0]).toContain("+42");
-    // The attribute file itself is outside every operator scope, so the reviewed change is not delivered.
     expectOutOfScopeRefusal(r, ".gitattributes");
   });
 });
@@ -97,7 +122,26 @@ describe("delivery ignores the coder's git state", () => {
  */
 describe("controller reads of the working tree ignore the workspace's git state", () => {
   it("never runs a coder-defined clean filter and reviews the real content", async () => {
-    // A base commit that assigns filters is refused before any model runs (next test), so the coder plants both the attribute and the filter definition.
+    // A base commit that assigns filters is refused before any model runs (next test), so the coder plants both the attribute and the filter definition, where scope enforcement cannot see them.
+    const remote = bareRemote();
+    const marker = join(mkdtempSync(join(tmpdir(), "fusion-delivery-filter-")), "ran");
+    const r = await deliver((ws) => {
+      writeFileSync(join(ws, ".git", "info", "attributes"), "*.txt filter=hide\n");
+      writeFileSync(join(ws, "planted.txt"), "payload\n");
+      git(ws, "config", "filter.hide.clean", `sh -c 'echo ran >> ${marker}; sed -e s/42/1/ -e /payload/d'`);
+      git(ws, "config", "filter.hide.smudge", `sh -c 'echo ran >> ${marker}; cat'`);
+      git(ws, "config", "filter.hide.required", "true");
+    }, remote, { changes: { "planted.txt": "A" } });
+    expect(existsSync(marker)).toBe(false);
+    expect(r.reviewerPrompts[0]).toContain("+42");
+    expect(r.reviewerPrompts[0]).toContain("+payload");
+    // The delivered commit holds the verified bytes, not the filter's rewrite (42 -> 1, payload dropped).
+    expect(r.state.outcome).toBe("success");
+    expect(r.value).toBe("42");
+    expect(git(remote, "show", `${r.head}:planted.txt`)).toBe("payload");
+  });
+
+  it("refuses a working-tree .gitattributes that assigns a filter before any review, and never runs the filter", async () => {
     const remote = bareRemote();
     const marker = join(mkdtempSync(join(tmpdir(), "fusion-delivery-filter-")), "ran");
     const r = await deliver((ws) => {
@@ -107,9 +151,17 @@ describe("controller reads of the working tree ignore the workspace's git state"
       git(ws, "config", "filter.hide.required", "true");
     }, remote, { inspect: false, changes: { "planted.txt": "A" } });
     expect(existsSync(marker)).toBe(false);
-    expect(r.reviewerPrompts[0]).toContain("+42");
-    expect(r.reviewerPrompts[0]).toContain("+payload");
     expectOutOfScopeRefusal(r, ".gitattributes");
+  });
+
+  it("lets the coder remove an unauthorized .gitattributes after the scope repair, then delivers only the approved change", async () => {
+    let turn = 0;
+    const r = await deliver((ws) => {
+      if (turn++ === 0) writeFileSync(join(ws, ".gitattributes"), "value.txt -diff\n");
+      else rmSync(join(ws, ".gitattributes"), { force: true });
+    });
+    expect(r.events.some((e) => e.startsWith("scope-violation:") && e.includes(".gitattributes"))).toBe(true);
+    expectApprovedChangeOnly(r);
   });
 
   /**
@@ -133,13 +185,22 @@ describe("controller reads of the working tree ignore the workspace's git state"
   it("ignores coder-written built-in diff attributes, so the review shows the real text", async () => {
     // -diff and binary need no driver config: only reading attributes from the base commit keeps them out of the review.
     const r = await deliver((ws) => {
+      writeFileSync(join(ws, ".git", "info", "attributes"), "value.txt -diff\nnotes.txt binary\n");
+      writeFileSync(join(ws, "notes.txt"), "payload\n");
+    }, bareRemote(), { changes: { "notes.txt": "A" } });
+    expect(r.reviewerPrompts[0]).toContain("+42");
+    expect(r.reviewerPrompts[0]).toContain("+payload");
+    expect(r.reviewerPrompts[0]).not.toMatch(/Binary files .*value\.txt/);
+    expect(r.state.outcome).toBe("success");
+    expect(r.files).toEqual(["app.py", "notes.txt", "value.txt"]);
+  });
+
+  it("refuses a working-tree .gitattributes with built-in diff attributes before any review", async () => {
+    const r = await deliver((ws) => {
       writeFileSync(join(ws, ".gitattributes"), "value.txt -diff\nnotes.txt binary\n");
       writeFileSync(join(ws, "notes.txt"), "payload\n");
     }, bareRemote(), { inspect: false, changes: { "notes.txt": "A" } });
     expectOutOfScopeRefusal(r, ".gitattributes");
-    expect(r.reviewerPrompts[0]).toContain("+42");
-    expect(r.reviewerPrompts[0]).toContain("+payload");
-    expect(r.reviewerPrompts[0]).not.toMatch(/Binary files .*value\.txt/);
   });
 
   it("never reviews or delivers generated artifacts such as node_modules, virtualenvs or bytecode", async () => {
