@@ -2717,9 +2717,19 @@ class AutonomousRun {
     if (this.state.differential?.spec && criteria.at(-1)?.startsWith(DIFFERENTIAL_CRITERION)) criteria = criteria.slice(0, -1);
     const end = criteria.length - STANDARD_CRITERIA.length;
     if (end < 1 || STANDARD_CRITERIA.some((c,i) => c !== criteria[end+i])) throw new RunFailure("unmapped review criteria", "unapproved");
-    const authoritative = suppliedOperatorChecks(this.options.sourceScope!).map(check => check.criterion);
-    // FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: a run planned against operator checks never degrades to spec-only; removing the oracle after planning is refused (the same refusal behavioralContract raised before spec-only existed), not waived.
-    if (!authoritative.length && (this.state.requirements ?? []).some(r => r.source === "operator")) throw new Error("missing or ambiguous behavioral criteria");
+    /*
+    FNXC:AutonomousRunVerification 2026-12-23-19:13:
+    Claude-3 browser qualification with real Chrome (8004303923, rerun in CI 51413269696): an operator contract that is missing or ambiguous at approval time threw a plain Error before the abstention wrapper below, so the run lost its "abstaining from approval" classification.
+    It is an abstention like any other invalid operator material: unapproved, non-resumable, nothing committed.
+    */
+    let authoritative: string[];
+    try {
+      authoritative = suppliedOperatorChecks(this.options.sourceScope!).map(check => check.criterion);
+      // FNXC:AutonomousRunSpecOnly 2026-12-23-19:25: a run planned against operator checks never degrades to spec-only; removing the oracle after planning is refused (the same refusal behavioralContract raised before spec-only existed), not waived.
+      if (!authoritative.length && (this.state.requirements ?? []).some(r => r.source === "operator")) throw new Error("missing or ambiguous behavioral criteria");
+    } catch (error) {
+      throw new RunFailure(`abstaining from approval: ${error instanceof Error ? error.message : String(error)}`, "unapproved", false);
+    }
     const reviewable = criteria.slice(0, end);
     try {
       if (this.state.requirements) assertRequirementMapping(reviewable, this.state.requirements, authoritative, Boolean(this.state.decisions?.some(d => d.choice !== "reject")));

@@ -22,7 +22,7 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
   */
   it.skipIf(!findChromium())("requires browser evidence for frontend criteria and treats the controller smoke check as authoritative", () => {
     const r = runScenario("browser-review", BROWSER_SCENARIO_BUDGET_MS);
-    expect(r.state.outcome).toBe("success");
+    expect(r.state.outcome, JSON.stringify({ failureReason: r.state.failureReason, reviews: r.state.reviews, browserReviews: r.state.browserReviews, events: r.events }).slice(0, 20_000)).toBe("success");
     expect(r.state.reviews.map((rev: any) => rev.verdict)).toEqual(["revise", "revise", "approve"]);
     const [first, second, third] = r.state.browserReviews;
     expect(first.smoke.pageErrors.join(" ")).toContain("PAGE_BOOM");

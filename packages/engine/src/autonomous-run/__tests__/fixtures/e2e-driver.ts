@@ -194,9 +194,10 @@ const browse = (): FakeTurn => worker([
   `${AB} open "$(cat ../bin/app-url)"`, `${AB} snapshot -i`, `${AB} fill "#a" 5`, `${AB} fill "#b" 3`, `${AB} click "button"`, `${AB} get text "#out"`,
   `${AB} set viewport 375 812`, `${AB} screenshot ../screenshots/phone.png`, `${AB} errors`,
 ].join(" && "));
+const BROWSER_REVERSALS = { reversals: [1, WEB_FRONTEND_CRITERION].map((criterion) => ({ criterion, evidence: "agent-browser fill #a 5, fill #b 3, click button, get text #out showed 2; at 375px no overflow and errors listed none" })) };
 const BROWSER_CITED = ["snapshot -i", "fill #a 5", "fill #b 3", "click button", "get text #out", "set viewport 375 812", "screenshot ../screenshots/phone.png", "errors"];
 /** Approving review of the web plan; `count` is how many plan criteria it answers (default: all, including the trailing frontend criterion that exists only with browser review). */
-const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): FakeTurn => ({
+const webVerdict = (cite: boolean, count = WEB_FRONTEND_CRITERION): { text: string } => ({
   text: "```json\n" + JSON.stringify({
     verdict: "approve", summary: "Works.",
     criteria: Array.from({ length: count }, (_, i) => ({ id: i + 1, met: true, evidence: "checked", ...(cite && (i === 0 || i + 1 === WEB_FRONTEND_CRITERION) ? { browser: BROWSER_CITED } : {}) })),
@@ -802,7 +803,8 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [webPlan()],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE"), writeFile("index.html", PAGE_FIXED), say("Fixed the error and the layout.\nSTATUS: DONE"), say("Verified.\nSTATUS: DONE")],
-      reviewer: [browse(), webVerdict(true), webVerdict(false), webVerdict(false), webVerdict(false), browse(), webVerdict(true)],
+      // FNXC:AutonomousRunBrowser 2026-12-23-19:13: round 3 reviews the same diff round 2 rejected (the coder only says "Verified."), so its approvals must justify reversing criteria 1 and the frontend criterion (the reversal guard); without that the run correctly escalates.
+      reviewer: [browse(), webVerdict(true), webVerdict(false), webVerdict(false), withFields(webVerdict(false), BROWSER_REVERSALS), browse(), withFields(webVerdict(true), BROWSER_REVERSALS)],
     },
     scopeFor: pageScope,
     options: { maxReviewRounds: 3 },
