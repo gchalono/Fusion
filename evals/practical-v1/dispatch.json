@@ -1,11 +1,15 @@
 {
-  "id": "pv1-dry-0001",
-  "mode": "dry",
-  "confirm": "",
+  "id": "pv1-pilot-0002",
+  "mode": "live",
+  "confirm": "SPEND-AT-MOST-2-USD",
   "fusion_sha": "0af5e3f6ff628108d2d3f344714a6d5143b599eb",
-  "arms": ["fusion", "direct"],
-  "tasks": ["H-BUG", "H-PAR", "S-FEAT", "T-DISC", "T-RECOV", "F-FULL", "F-DEP", "F-INT"],
+  "arms": [
+    "fusion"
+  ],
+  "tasks": [
+    "H-BUG"
+  ],
   "ceiling_usd_per_run": 2,
   "minutes_per_run": 40,
-  "note": "Dry mode prepares and verifies every start repo, builds Fusion at fusion_sha, provisions the qualified sandbox and proves both arm binaries start. It sends no model request. Live mode needs mode=live and confirm=SPEND-AT-MOST-<runs x ceiling>-USD, committed only after operator authorization."
+  "note": "Operator-authorized pilot, attempt 2 (attempt 1 pv1-pilot-0001 stopped before any model call: harness scope bug, $0)."
 }
