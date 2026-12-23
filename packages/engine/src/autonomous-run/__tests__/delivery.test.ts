@@ -265,6 +265,32 @@ describe("pull request delivery checks what GitHub reports (Codex acceptance F3)
 });
 
 describe("delivery checks what actually happened", () => {
+  it("preserves the exact unapproved candidate when GitHub rejects branch publication", async () => {
+    const remote = bareRemote();
+    writeFileSync(join(remote, "hooks", "pre-receive"), "#!/bin/sh\necho workflow permission denied >&2\nexit 1\n");
+    chmodSync(join(remote, "hooks", "pre-receive"), 0o755);
+    const r = await deliver(() => {}, remote, { inspect: false });
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toContain("workflow permission denied");
+    expect(r.state.pushed).not.toBe(true);
+    const candidatePath = join(r.state.runDir, "candidate.json");
+    const snapshot = JSON.parse(readFileSync(candidatePath, "utf8")) as {
+      baseCommit: string;
+      patchPath: string | null;
+      patchSha256: string | null;
+      disposition: string;
+      accepted: boolean;
+    };
+    expect(snapshot).toMatchObject({
+      baseCommit: r.state.workspace!.baseCommit,
+      disposition: "failed",
+      accepted: false,
+    });
+    expect(snapshot.patchPath).toContain(`candidate-${snapshot.patchSha256}.patch`);
+    expect(readFileSync(snapshot.patchPath!, "utf8")).toContain("+42");
+    expect(readFileSync(join(r.state.runDir, "candidate.patch"), "utf8")).toContain("+42");
+  });
+
   it("fails when the remote branch head is not the pushed commit after the push", async () => {
     const remote = bareRemote();
     // A server-side hook that accepts the push and then moves the branch elsewhere.
