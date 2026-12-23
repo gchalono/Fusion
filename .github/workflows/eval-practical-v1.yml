@@ -1,0 +1,117 @@
+# FNXC:PracticalEval 2026-12-23-18:35:
+# Practical evaluation v1 runner (evals/practical-v1). Driven by the committed evals/practical-v1/dispatch.json on eval/practical-v1* branches
+# (the M1 pattern: no workflow_dispatch, so no change to main is needed). In dry mode nothing billable runs. Live mode refuses unless confirm equals
+# SPEND-AT-MOST-<runs x ceiling>-USD. Hidden acceptance never enters this workflow: delivered work is pushed to eval-results/* refs and scored privately.
+name: Practical evaluation v1
+on:
+  push:
+    branches: ["eval/practical-v1", "eval/practical-v1-run-*"]
+    paths: ["evals/practical-v1/dispatch.json", ".github/workflows/eval-practical-v1.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: eval-practical-v1
+  cancel-in-progress: false
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: harness
+      - name: Validate dispatch (fail closed)
+        id: d
+        run: |
+          python3 -I - harness/evals/practical-v1/dispatch.json <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re, sys
+          d = json.load(open(sys.argv[1]))
+          assert re.fullmatch(r"[a-z0-9-]{4,40}", d["id"]), "bad id"
+          assert re.fullmatch(r"[0-9a-f]{40}", d["fusion_sha"]), "fusion_sha must be a full SHA"
+          assert set(d["arms"]) <= {"fusion", "direct"} and d["arms"]
+          known = {"H-BUG", "H-PAR", "S-FEAT", "T-DISC", "T-RECOV", "F-FULL", "F-DEP", "F-INT"}
+          assert set(d["tasks"]) <= known and d["tasks"]
+          c = int(d["ceiling_usd_per_run"]); n = len(d["arms"]) * len(d["tasks"])
+          live = d["mode"] == "live"
+          if live:
+              assert d["confirm"] == f"SPEND-AT-MOST-{n * c}-USD", f"live mode needs confirm=SPEND-AT-MOST-{n * c}-USD"
+          else:
+              assert d["mode"] == "dry"
+          print(f"id={d['id']}"); print(f"live={'1' if live else '0'}"); print(f"sha={d['fusion_sha']}")
+          print(f"arms={' '.join(d['arms'])}"); print(f"tasks={' '.join(d['tasks'])}"); print(f"ceiling={c}"); print(f"minutes={int(d['minutes_per_run'])}")
+          PY
+          cat "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Checkout Fusion under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ steps.d.outputs.sha }}
+          path: fusion
+      - name: Install pnpm (version pinned by the Fusion checkout)
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: fusion/package.json
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: fusion/pnpm-lock.yaml
+      - name: Install Fusion dependencies
+        run: cd fusion && pnpm install --frozen-lockfile
+      - name: Provision verified OS sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build Fusion and locate both arm binaries
+        run: |
+          cd fusion && pnpm build
+          test "$(git rev-parse HEAD)" = "${{ steps.d.outputs.sha }}"
+          printf '#!/bin/sh\nexec node %s/packages/cli/bin.mjs "$@"\n' "$PWD" > "$RUNNER_TEMP/fn" && chmod +x "$RUNNER_TEMP/fn"
+          pi="$(ls -d node_modules/.pnpm/@earendil-works+pi-coding-agent@*/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js | head -1)"
+          printf '#!/bin/sh\nexec node %s/%s "$@"\n' "$PWD" "$pi" > "$RUNNER_TEMP/pi" && chmod +x "$RUNNER_TEMP/pi"
+          "$RUNNER_TEMP/fn" run --help > /dev/null && "$RUNNER_TEMP/pi" --help > /dev/null && echo "fn and pi start" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run arms
+        shell: bash --noprofile --norc -uo pipefail {0}
+        env:
+          OPENAI_API_KEY: ${{ steps.d.outputs.live == '1' && secrets.OPENAI_API_KEY || '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          H=harness/evals/practical-v1/harness; out="$RUNNER_TEMP/eval"; mkdir -p "$out"
+          git config --global user.name eval-runner; git config --global user.email eval-runner@invalid
+          for task in ${{ steps.d.outputs.tasks }}; do for arm in ${{ steps.d.outputs.arms }}; do
+            o="$out/$task-$arm"
+            auth=""; [ "${{ steps.d.outputs.live }}" = 1 ] && auth="SPEND-AT-MOST-${{ steps.d.outputs.ceiling }}-USD-ON-$task-$arm"
+            env -u GH_TOKEN -u GITHUB_TOKEN EVAL_AUTHORIZATION="$auth" PI_BIN="$RUNNER_TEMP/pi" "$H/run-arm.sh" --task "$task" --arm "$arm" --fusion-bin "$RUNNER_TEMP/fn" --out "$o" \
+              --ceiling-usd "${{ steps.d.outputs.ceiling }}" --minutes "${{ steps.d.outputs.minutes }}" 2>&1 | tail -5
+            echo "| $task | $arm | $(cat "$o/exits.txt" 2>/dev/null | tr '\n' ' ') | $(cat "$o/timing.json" 2>/dev/null) |" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$o/timing.json" ]; then
+              d="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["delivered_checkout"])' "$o/timing.json")"
+              if [ -d "$d/.git" ] || git -C "$d" rev-parse HEAD >/dev/null 2>&1; then
+                git -C "$d" add -A && git -C "$d" commit -q -m "uncommitted remainder at run end" || true
+                git -C "$d" push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/eval-results/${{ steps.d.outputs.id }}/$task-$arm" || echo "push failed for $task-$arm"
+              fi
+              # Run records without provider bodies: final state and exits only.
+              mkdir -p "harness-results/$task-$arm"; cp "$o"/arm.json "$o"/timing.json "$o"/exits.txt "harness-results/$task-$arm/" 2>/dev/null || true
+              for f in "$o"/run-*.json; do [ -f "$f" ] && python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); [s.pop(k,None) for k in ("task","operatorTask")]; json.dump(s,open(sys.argv[2],"w"),indent=1)' "$f" "harness-results/$task-$arm/$(basename "$f")"; done
+              [ -f "$o/direct-guard.json" ] && cp "$o/direct-guard.json" "harness-results/$task-$arm/"
+            fi
+          done; done
+          if [ -d harness-results ]; then
+            cd harness-results && git init -q -b r && git add -A && git commit -q -m "run records ${{ steps.d.outputs.id }}" && \
+              git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/eval-results/${{ steps.d.outputs.id }}/_records" || true
+          fi
