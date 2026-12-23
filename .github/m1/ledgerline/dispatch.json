@@ -1,10 +1,10 @@
 {
-  "mode": "build-only",
+  "mode": "live",
   "candidate_sha": "b85892eaf5d29c995ee3150a7810e667b96f117a",
   "candidate_tree": "abc0d1408cc35ecf581f196465ef8e6fd9faec6d",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-4-USD-ONCE",
   "supersede_run_id": "51236857612",
   "interrupt_after_minutes": 0,
-  "note": "Build-only, credential-free validation of the successor candidate (claude/m1-planner-obligations b85892ea: Claude-2 R1/R3/R4 fixes, PR #113 controls, recorded M1 plan fixtures, reviewer capacity sizing, budget fixture recalibration). No live job runs in build-only mode; a live run needs fresh operator approval, mode live and supersede_run_id 51236857612."
+  "note": "Live M1 run of reviewed candidate b85892ea (Claude-2 PASS DealSpec#23 7980825457); operator-authorized 2026-12-23; supersedes failed run 51236857612."
 }
