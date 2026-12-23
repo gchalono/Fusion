@@ -73,6 +73,15 @@ After the last task, the whole change is reviewed once as usual.
 
 Trade-off: staged runs use more coder turns and verifications than one whole-plan turn. In exchange, an upstream defect is caught before downstream code is built on it. Without a task graph the flag falls back to a single turn and emits an event saying so.
 
+### Optional: parallel waves (`--parallel-tasks <n>`)
+
+With `--staged-tasks`, `--parallel-tasks 2` (up to 4) runs the coder turns of independent tasks concurrently. A wave is a set of tasks that do not depend on each other; the task-graph checks already guarantee that such tasks never share a deliverable file. How a wave runs:
+- Each task gets its own coder session in the run's workspace. Its instruction names the files the concurrent tasks own as off-limits.
+- One verification, with the usual repairs, covers the whole wave. Each task's deliverables are then checked.
+- If the concurrent turns changed any file outside the wave's deliverables, the wave is redone task by task on the sequential path.
+
+Dependent tasks start only after their wave is verified. Concurrent sessions share the run's sandbox limits and spending guard. The default, 1, is the sequential path.
+
 ### Optional: evidence-driven replanning (`--max-replans <n>`)
 
 With `--staged-tasks`, `--max-replans 1` (up to 3) lets a task failure send the unfinished part of the plan back to the planner instead of ending the run. A replan happens only when the controller itself has evidence:

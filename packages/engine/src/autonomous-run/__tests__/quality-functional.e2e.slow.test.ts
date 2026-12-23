@@ -117,6 +117,20 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:36:
+  Parallel waves through the real pipeline: two independent tasks with disjoint files run in concurrent coder sessions, one verification covers the wave, then one review and delivery.
+  */
+  it("runs a wave of independent tasks in concurrent coder sessions with one wave verification, then delivers", () => {
+    const r = runScenario("staged-parallel");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("wave-start:T2+T3: 2 independent tasks"))).toBe(true);
+    expect(r.events.filter((e: string) => /^task-verified:T[23] .* in wave T2\+T3/.test(e))).toHaveLength(2);
+    expect(Object.keys(r.state.taskProgress).sort()).toEqual(["T1", "T2", "T3"]);
+    expect(r.files["README.md"]).toContain("subtract(5,3) returns 2");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */
