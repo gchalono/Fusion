@@ -158,13 +158,7 @@ export const BUILTIN_PLUGINS: BuiltinPlugin[] = [
     category: "integration",
     path: "./plugins/fusion-plugin-reports",
   },
-  {
-    id: "fusion-plugin-whatsapp-chat",
-    name: "WhatsApp Chat",
-    description: "Pairs to WhatsApp Web (multi-device) with QR or pairing code, then bridges direct chats to a Fusion agent.",
-    category: "integration",
-    path: "./plugins/fusion-plugin-whatsapp-chat",
-  },
+  // FNXC:ReleaseInstall 2026-12-22-03:49: WhatsApp Chat left the built-in catalog with its removal from the restricted distribution (DealSpec#23); offering it would install a bundle the CLI no longer ships. The pairing panel below stays dormant, keyed by plugin id, for a later return.
   {
     id: "fusion-plugin-cli-printing-press",
     name: "CLI Printing Press",

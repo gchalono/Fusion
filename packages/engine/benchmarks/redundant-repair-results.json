@@ -1,0 +1,28 @@
+{
+  "provenance": "offline Node 22.16.0, synthetic mocked-controller controls",
+  "source_git_blob": "e63bbebb91d9e1fdd38caa6ddcb4f98944fedc1c",
+  "command_typecheck": "tsc --strict --target es2022 --module nodenext --noEmit redundant-repair.ts stagnation.ts",
+  "typecheck_exit": 0,
+  "command_test": "node --experimental-strip-types --test test.mjs",
+  "unit_assertions": 16,
+  "unit_passed": 16,
+  "unit_failed": 0,
+  "unit_exit": 0,
+  "benchmark": {
+    "kind": "offline_mocked_controller",
+    "iterations": 10000,
+    "duration_ms": 21.14,
+    "scenarios": [
+      {"name":"success","baseline":{"model_calls":2,"verify_calls":2,"outcome":"accepted"},"optimized":{"model_calls":2,"verify_calls":2,"outcome":"accepted"}},
+      {"name":"unchanged_assertion","baseline":{"model_calls":3,"verify_calls":3,"outcome":"stalled"},"optimized":{"model_calls":2,"verify_calls":2,"outcome":"stalled"}},
+      {"name":"evolving_failure","baseline":{"model_calls":3,"verify_calls":3,"outcome":"stalled"},"optimized":{"model_calls":3,"verify_calls":3,"outcome":"stalled"}},
+      {"name":"infrastructure_abstention","baseline":{"model_calls":1,"verify_calls":1,"outcome":"abstention"},"optimized":{"model_calls":1,"verify_calls":1,"outcome":"abstention"}}
+    ]
+  },
+  "limitations": [
+    "Offline tests use a local type-only stub of stagnation.ts; full repository Vitest and pipeline sandbox tests were not run.",
+    "No inference API or actual Git candidate was invoked; savings are mocked call counts, not measured provider usage.",
+    "No deterministic verification results, accepted judgments or completed assignments are cached.",
+    "The optimized policy may stop sooner than the original three-observation repair policy; independent post-freeze review is required."
+  ]
+}

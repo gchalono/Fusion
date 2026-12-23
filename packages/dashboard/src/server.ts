@@ -1,3 +1,4 @@
+import { parseWebSocketRequestTarget } from "./ws-request-target.js";
 import { createLogger } from "@fusion/core";
 
 const severityAuditLog = createLogger("dashboard-server");
@@ -2686,7 +2687,7 @@ export function setupTerminalWebSocket(
   const terminalDiagnostics = createTerminalWebSocketDiagnostics(options?.runtimeLogger);
 
   server.on("upgrade", (req, socket, head) => {
-    const pathname = new URL(req.url || "", `http://${req.headers.host}`).pathname;
+    const pathname = parseWebSocketRequestTarget(req.url)?.pathname;
     if (pathname !== "/api/terminal/ws") {
       return;
     }
@@ -2711,7 +2712,8 @@ export function setupTerminalWebSocket(
 
   wss.on("connection", async (ws: WebSocket, req) => {
     // Parse query params from URL
-    const url = new URL(req.url || "", `http://${req.headers.host}`);
+    const url = parseWebSocketRequestTarget(req.url);
+    if (!url) { ws.close(4000, "Invalid WebSocket request target"); return; }
     const sessionId = url.searchParams.get("sessionId");
     const projectId = url.searchParams.get("projectId") ?? undefined;
 
@@ -3022,7 +3024,7 @@ export function setupBadgeWebSocket(
   const badgeWsDaemonToken = getDaemonToken(options);
 
   server.on("upgrade", (req, socket, head) => {
-    const pathname = new URL(req.url || "", `http://${req.headers.host}`).pathname;
+    const pathname = parseWebSocketRequestTarget(req.url)?.pathname;
     if (pathname !== "/api/ws") {
       return;
     }
@@ -3190,7 +3192,8 @@ export function setupBadgeWebSocket(
 
   wss.on("connection", (ws: WebSocket, req) => {
     // Parse projectId from URL query params
-    const url = new URL(req.url || "", `http://${req.headers.host}`);
+    const url = parseWebSocketRequestTarget(req.url);
+    if (!url) { ws.close(4000, "Invalid WebSocket request target"); return; }
     const projectId = url.searchParams.get("projectId") ?? "default";
     
     // Ensure scoped listeners are attached for this project

@@ -1,0 +1,95 @@
+{
+  "language": "python",
+  "setup": "import parse",
+  "importCheck": "parse",
+  "call": "parse.parse(fmt, text)",
+  "project": "None if result is None else (result.fixed, result.named)",
+  "inputs": {
+    "fmt": {
+      "concat": [
+        {
+          "sampledFrom": [
+            "",
+            "a",
+            "x ",
+            " "
+          ]
+        },
+        {
+          "sampledFrom": [
+            "{:<}",
+            "{:>}",
+            "{:^}",
+            "{:x<}",
+            "{:x^}",
+            "{:<5}",
+            "{:>5}",
+            "{:^7}",
+            "{}",
+            "{:d}",
+            "{:^d}"
+          ]
+        },
+        {
+          "sampledFrom": [
+            "",
+            "|",
+            " ",
+            "  ",
+            " w",
+            "-x",
+            "  z",
+            ","
+          ]
+        },
+        {
+          "sampledFrom": [
+            "",
+            "{:<}",
+            "{:>}",
+            "{:^}",
+            "{}"
+          ]
+        },
+        {
+          "sampledFrom": [
+            "",
+            "|",
+            " end"
+          ]
+        }
+      ]
+    },
+    "text": {
+      "text": {
+        "alphabet": " ax|wbc,-1",
+        "maxSize": 12
+      }
+    }
+  },
+  "examples": [
+    {
+      "fmt": "spam {:^} spam",
+      "text": "spam lovely spam"
+    },
+    {
+      "fmt": "{:<} world",
+      "text": "a world"
+    },
+    {
+      "fmt": "spam {:^} spam",
+      "text": "spam                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 x"
+    }
+  ],
+  "maxExamples": 1500,
+  "seed": 0,
+  "timeoutMs": 1500,
+  "exceptions": "type",
+  "permitted": [
+    {
+      "id": "mismatch-no-longer-hangs",
+      "reason": "The bug: non-matching input with long padding hung; it must now return None quickly.",
+      "when": "base.kind == 'timeout' and cand.kind == 'value' and cand.value == 'None'"
+    }
+  ]
+}

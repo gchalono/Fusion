@@ -1,0 +1,206 @@
+# Development-only focused tests. These tests do not qualify the OS sandbox.
+name: Artifex replay and capability preflight
+on:
+  pull_request:
+    branches: [codex/s04-s05-runtime-bridge]
+permissions:
+  contents: read
+jobs:
+  replay-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Verify replay type safety and focused regression behavior
+        run: |
+          set -euo pipefail
+          pnpm --filter @fusion/engine typecheck
+          pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/recorded-provider.test.ts src/autonomous-run/__tests__/progress.test.ts
+          pnpm --filter @runfusion/fusion exec vitest run src/__tests__/engine-build-stamp-reproducible.test.ts
+  sandbox-capabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact development candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked test toolchain
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Probe host isolation and browser capabilities without accepting skips
+        run: |
+          set -uo pipefail
+          echo "kernel=$(uname -r)"
+          echo "user=$(id -un)"
+          echo "bwrap=$(command -v bwrap || echo missing)"
+          echo "chrome=$(command -v chromium || command -v chromium-browser || command -v google-chrome || echo missing)"
+          echo "cgroup_controllers=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null || echo missing)"
+          echo "user_cgroup_delegate=$(test -w /sys/fs/cgroup/cgroup.subtree_control && echo yes || echo no)"
+          echo "sudo_cgroup_delegate=$(sudo -n test -w /sys/fs/cgroup/cgroup.subtree_control && echo yes || echo no)"
+          if unshare -Urnm true >/tmp/unshare-result 2>&1; then echo "unprivileged_user_mount_network_namespaces=pass"; else echo "unprivileged_user_mount_network_namespaces=fail: $(cat /tmp/unshare-result)"; fi
+          if sudo -n unshare -n true >/tmp/root-netns-result 2>&1; then echo "sudo_network_namespace=pass"; else echo "sudo_network_namespace=fail: $(cat /tmp/root-netns-result)"; fi
+          if sudo -n systemd-run --scope -p Delegate=yes --wait /bin/sh -c 'test -w /sys/fs/cgroup/cgroup.subtree_control' >/tmp/delegation 2>&1; then
+            echo "systemd_delegated_cgroup=pass"
+          else
+            echo "systemd_delegated_cgroup=fail: $(tail -n 2 /tmp/delegation)"
+          fi
+          echo "probe_only_not_qualification=true"
+      - name: Attempt least-privilege ephemeral sandbox setup (diagnostic only)
+        run: |
+          set -uo pipefail
+          echo "No global AppArmor restrictions are disabled."
+          if ! sudo -n apt-get update -qq >/tmp/fusion-apt-update 2>&1 ||
+             ! sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils >/tmp/fusion-apt-install 2>&1; then
+            echo "bubblewrap_install=fail"
+            tail -n 5 /tmp/fusion-apt-install 2>/dev/null || tail -n 5 /tmp/fusion-apt-update
+          else
+            echo "bubblewrap_install=pass"
+            profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if [ -f "$profile" ] && command -v apparmor_parser >/dev/null; then
+              sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+              if sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; then
+                echo "scoped_bwrap_apparmor_profile=loaded"
+              else
+                echo "scoped_bwrap_apparmor_profile=fail"
+              fi
+            else
+              echo "scoped_bwrap_apparmor_profile=unavailable"
+            fi
+            if bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true >/tmp/fusion-bwrap 2>&1; then
+              echo "bwrap_namespace_selftest=pass"
+            else
+              echo "bwrap_namespace_selftest=fail: $(tail -n 2 /tmp/fusion-bwrap)"
+            fi
+          fi
+          if sudo systemd-run --scope -p Delegate=yes /bin/sh -c 'test -w /sys/fs/cgroup/cgroup.subtree_control' >/tmp/fusion-scope 2>&1; then
+            echo "systemd_scope_delegation_probe=pass"
+          else
+            echo "systemd_scope_delegation_probe=fail: $(tail -n 2 /tmp/fusion-scope)"
+          fi
+          echo "qualification_requires_engine_behavioral_selftest=true"
+
+      - name: Require actual engine namespace and cgroup enforcement
+        run: |
+          set -euo pipefail
+          # The standard hosted runner is disposable. All privileged setup
+          # is local to this one VM and does not alter a host-wide AppArmor policy.
+          test -x "$(command -v bwrap)"
+          test -f /sys/fs/cgroup/cgroup.controllers
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          # No weakened sandbox if delegation is unavailable.
+          if ! printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control; then
+            echo "::error::Cannot enable cpu, memory, and pids in fusion-workers"; exit 1
+          fi
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          test -w /sys/fs/cgroup/fusion-workers/cgroup.procs
+          for controller in cpu memory pids; do
+            grep -qw "$controller" /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          done
+          # Cgroup v2 delegation only permits moving a worker from a source
+          # cgroup below the same writable delegate. Move the trusted test
+          # controller into its own leaf before it spawns limited workers.
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          echo "controller_delegated_cgroup=$(cat /proc/self/cgroup)"
+          # Engine detection invokes the behavioral filesystem/namespace
+          # self-test AND actual memory/pid/cpu enforcement self-tests.
+          pnpm --filter @fusion/engine exec tsx -e '
+            import { detectSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const capability = await detectSandbox();
+              console.log(JSON.stringify({ kind: capability.kind, cgroup: capability.limits?.version ?? null, reason: capability.reason ?? null }));
+              if (capability.kind === "none" || !capability.limits) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+          # Select the existing locked native agent-browser binary, not an
+          # unverified download or a repository-provided PATH command.
+          # Ubuntu's preinstalled Chromium resolves into /usr/local, which
+          # sandboxOperations intentionally forbids as a worker-selected mount.
+          # Copy the *runner-provided* executable and its sibling resources to
+          # one explicit operator-owned read-only mount instead of relaxing
+          # the forbidden /usr mount trust boundary.
+          chromium_real="$(realpath "$(command -v chromium)")"
+          chromium_parent="$(dirname "$chromium_real")"
+          if [[ "$chromium_parent" == /usr/local/* ]]; then
+            cp -a "$chromium_parent" "$RUNNER_TEMP/artifex-chromium"
+            chromium_real="$RUNNER_TEMP/artifex-chromium/$(basename "$chromium_real")"
+          fi
+          export AGENT_BROWSER_EXECUTABLE_PATH="$chromium_real"
+          test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
+          sha256sum "$AGENT_BROWSER_EXECUTABLE_PATH" | tee "$RUNNER_TEMP/chromium-executable.sha256"
+          export FUSION_AGENT_BROWSER="$GITHUB_WORKSPACE/packages/cli/node_modules/agent-browser/bin/agent-browser.js"
+          test -f "$FUSION_AGENT_BROWSER"
+          ab_native="${FUSION_AGENT_BROWSER%agent-browser.js}agent-browser-linux-x64"
+          test -f "$ab_native" || { echo "::error::Locked agent-browser native binary absent"; exit 1; }
+          chmod u+x "$ab_native"
+          sha256sum "$ab_native" | tee "$RUNNER_TEMP/agent-browser-native.sha256"
+          # Browser is a separate qualification boundary: run its REAL
+          # Chromium/agent-browser sandbox scenarios under the same namespace
+          # and cgroup delegation, and reject skipped/failed cases.
+          set +e
+          pnpm --filter @fusion/engine exec vitest run --project engine-slow src/autonomous-run/__tests__/browser-sandbox.slow.test.ts --reporter=json --outputFile="$RUNNER_TEMP/artifex-browser-sandbox.json" > "$RUNNER_TEMP/artifex-browser-sandbox.log" 2>&1
+          browser_rc=$?
+          set -e
+          cat "$RUNNER_TEMP/artifex-browser-sandbox.log"
+          python3 - "$RUNNER_TEMP" "$browser_rc" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); exitcode=int(sys.argv[2])
+          p=root/"artifex-browser-sandbox.json"
+          data=json.loads(p.read_text()) if p.is_file() else {}
+          cases=[a for suite in data.get("testResults",[]) for a in suite.get("assertionResults",[])]
+          passed=sum(a.get("status")=="passed" for a in cases)
+          skipped=sum(a.get("status") in ("pending","skipped","todo") for a in cases)
+          failed=sum(a.get("status")=="failed" for a in cases)
+          receipt={"schema":"artifex-browser-sandbox-dev-v1","passed":passed,
+                   "skipped":skipped,"failed":failed,"vitestExit":exitcode,
+                   "browserScenariosExecuted":passed>=5 and skipped==0 and failed==0 and exitcode==0,
+                   "releaseQualified":False}
+          (root/"artifex-browser-sandbox-receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\\n")
+          print(json.dumps(receipt,sort_keys=True))
+          if not receipt["browserScenariosExecuted"]:sys.exit(1)
+          PY
+          pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/sandbox.test.ts src/autonomous-run/__tests__/worker-limits.test.ts
+          echo "engine_sandbox_and_cgroup_selftest=pass"
+          # Execute the ORIGINAL 13-case sandbox runtime matrix from #83,
+          # not a substitute synthetic probe; refuse any previously skipped case.
+          set +e
+          pnpm --filter @fusion/engine exec vitest run --project engine-default src/autonomous-run/__tests__/sandbox-runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/artifex-sandbox-runtime.json" > "$RUNNER_TEMP/artifex-sandbox-runtime.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/artifex-sandbox-runtime.log"
+          python3 - "$RUNNER_TEMP" "$rc" <<'PY'
+          import json,pathlib,subprocess,sys
+          root=pathlib.Path(sys.argv[1]); exitcode=int(sys.argv[2])
+          p=root/"artifex-sandbox-runtime.json"
+          data=json.loads(p.read_text()) if p.is_file() else {}
+          cases=[a for suite in data.get("testResults",[]) for a in suite.get("assertionResults",[])]
+          passed=sum(a.get("status")=="passed" for a in cases)
+          skipped=sum(a.get("status") in ("pending","skipped","todo") for a in cases)
+          failed=sum(a.get("status")=="failed" for a in cases)
+          receipt={"schema":"artifex-original-sandbox-runtime-dev-v1","passed":passed,
+                   "skipped":skipped,"failed":failed,"vitestExit":exitcode,
+                   "all13ExecutedAndPassed":passed>=13 and skipped==0 and failed==0 and exitcode==0,
+                   "releaseQualified":False}
+          (root/"artifex-sandbox-runtime-receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\\n")
+          print(json.dumps(receipt,sort_keys=True))
+          if not receipt["all13ExecutedAndPassed"]:sys.exit(1)
+          PY
+      - name: Retain original sandbox runtime results even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: artifex-sandbox-runtime-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/artifex-sandbox-runtime.json
+            ${{ runner.temp }}/artifex-sandbox-runtime.log
+            ${{ runner.temp }}/artifex-sandbox-runtime-receipt.json
+            ${{ runner.temp }}/artifex-browser-sandbox.json
+            ${{ runner.temp }}/artifex-browser-sandbox.log
+            ${{ runner.temp }}/artifex-browser-sandbox-receipt.json
+          retention-days: 7
+          if-no-files-found: warn

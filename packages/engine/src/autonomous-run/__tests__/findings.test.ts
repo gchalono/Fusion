@@ -1,0 +1,188 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { assessFindings, formatFindingIssue, needsRecheck, parseFindings, recheckPrompt, validateFindings, type ReviewFinding } from "../findings.js";
+
+/**
+ * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
+ * These cases test result classification, not isolation (sandbox.test.ts does that): they run in the OS sandbox where one exists and, on a host without one, through the explicit operator opt-in rather than being left unverified.
+ */
+const CLASSIFY = { allowUnsandboxed: true } as const;
+
+const full = (over: Record<string, unknown> = {}) => ({
+  id: "F-a", severity: "major", kind: "reproducible", criteria: [1], file: "calc.py", line: 3, summary: "add() wrong for negatives",
+  expected: "add(-1, 1) == 0", actual: "-2", reproduction: "exit 1", acceptance: "add(-1, 1) returns 0", ...over,
+});
+
+describe("parseFindings", () => {
+  it("returns undefined for a legacy verdict without a findings field", () => {
+    expect(parseFindings(undefined, 3, 1)).toBeUndefined();
+  });
+
+  it("preserves malformed entries as blocking problems instead of dropping them", () => {
+    const findings = parseFindings([null, "bad"], 3, 4)!;
+    expect(findings).toHaveLength(2);
+    expect(findings.every((f) => f.problems.length > 0)).toBe(true);
+    expect(assessFindings(findings, []).grounds).toHaveLength(2);
+  });
+
+  it("does not treat a non-array findings payload as an empty approval", () => {
+    const [finding] = parseFindings({ summary: "malformed" }, 3, 4)!;
+    expect(finding!.problems).toContain("findings must be an array");
+    expect(assessFindings([finding!], []).grounds).toHaveLength(1);
+  });
+
+  it("assigns unique controller ids per round and keeps the reviewer's label", () => {
+    const findings = parseFindings([full(), full({ id: "F-b" })], 3, 2)!;
+    expect(findings.map((f) => f.id)).toEqual(["R2-F1", "R2-F2"]);
+    expect(findings[1]!.reviewerId).toBe("F-b");
+    expect(findings[0]!.problems).toEqual([]);
+    expect(findings[0]).toMatchObject({ severity: "major", kind: "reproducible", criteria: [1], file: "calc.py", line: 3, reproduction: "exit 1", escalate: false });
+  });
+
+  it("reports missing required fields per kind", () => {
+    const [repro, judgment] = parseFindings([{ severity: "major", kind: "reproducible", summary: "s" }, { severity: "critical", kind: "judgment", summary: "s", file: "a.py", acceptance: "x" }], 2, 1)!;
+    expect(repro!.problems).toEqual(expect.arrayContaining(["file missing", "acceptance criteria missing", "reproduction command missing", "expected behavior missing", "actual behavior missing"]));
+    expect(judgment!.problems).toEqual(["evidence missing"]);
+  });
+
+  it("fails closed to major for a missing or unknown severity and drops out-of-range criteria", () => {
+    const [missing, unknown] = parseFindings([full({ severity: undefined, criteria: [1, 9] }), full({ severity: "trivial" })], 3, 1)!;
+    expect(missing!.severity).toBe("major");
+    expect(missing!.criteria).toEqual([1]);
+    expect(missing!.problems.join(" ")).toMatch(/severity missing.*criteria outside 1-3/);
+    expect(unknown!.severity).toBe("major");
+  });
+
+  it("infers the kind from the presence of a reproduction", () => {
+    const [a, b] = parseFindings([full({ kind: undefined }), full({ kind: undefined, reproduction: undefined, evidence: "e" })], 3, 1)!;
+    expect(a!.kind).toBe("reproducible");
+    expect(b!.kind).toBe("judgment");
+  });
+});
+
+describe("validateFindings", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+  const workspace = async () => {
+    const dir = await mkdtemp(join(tmpdir(), "findings-ws-"));
+    dirs.push(dir);
+    await writeFile(join(dir, "value.txt"), "41\n");
+    return dir;
+  };
+  const one = (over: Record<string, unknown>) => parseFindings([full(over)], 3, 1)!;
+
+  it("confirms a reproduction that exits non-zero and refutes one that exits 0", async () => {
+    const dir = await workspace();
+    const [confirmed, refuted] = await validateFindings([...one({ reproduction: "grep -q 42 value.txt" }), ...one({ reproduction: "grep -q 41 value.txt" })], { workspaceDir: dir, ...CLASSIFY });
+    expect(confirmed!.validation).toMatchObject({ status: "confirmed", exitCode: 1, timedOut: false });
+    expect(refuted!.validation).toMatchObject({ status: "not_reproduced", exitCode: 0 });
+  });
+
+  it("runs reviewer commands in a disposable copy, never in the workspace", async () => {
+    const dir = await workspace();
+    await validateFindings(one({ reproduction: "echo tampered > value.txt; touch planted; exit 1" }), { workspaceDir: dir, ...CLASSIFY });
+    expect(await readFile(join(dir, "value.txt"), "utf8")).toBe("41\n");
+    expect(existsSync(join(dir, "planted"))).toBe(false);
+  });
+
+  it("does not pass credential-like environment variables to reviewer commands", async () => {
+    const dir = await workspace();
+    process.env.FUSION_FINDINGS_TEST_API_KEY = "secret-value";
+    try {
+      const [finding] = await validateFindings(one({ reproduction: 'test -f value.txt && test -z "$FUSION_FINDINGS_TEST_API_KEY"' }), { workspaceDir: dir, ...CLASSIFY });
+      expect(finding!.validation).toMatchObject({ status: "not_reproduced" });
+    } finally {
+      delete process.env.FUSION_FINDINGS_TEST_API_KEY;
+    }
+  });
+
+  it("treats a command that cannot be found or executed as unverified, not confirmed", async () => {
+    const dir = await workspace();
+    const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz value.txt" }), { workspaceDir: dir, ...CLASSIFY });
+    expect(finding!.validation).toMatchObject({ status: "unverified", exitCode: 127 });
+  });
+
+  it("treats a timeout as unverified (fail closed)", async () => {
+    const dir = await workspace();
+    const [finding] = await validateFindings(one({ reproduction: "sleep 5; grep -q 42 value.txt" }), { workspaceDir: dir, timeoutMs: 200, ...CLASSIFY });
+    expect(finding!.validation).toMatchObject({ status: "unverified", timedOut: true });
+  });
+
+  it("caps reproductions per round; the rest stay unverified without running", async () => {
+    const dir = await workspace();
+    const calls: string[] = [];
+    const run = async (command: string) => { calls.push(command); return { command, exitCode: 1, timedOut: false, output: "", durationMs: 1 }; };
+    const findings = await validateFindings(parseFindings([full({ reproduction: "grep a value.txt" }), full({ reproduction: "grep b value.txt" }), full({ reproduction: "grep c value.txt" })], 3, 1)!, { workspaceDir: dir, maxRuns: 2, run });
+    expect(calls).toEqual(["grep a value.txt", "grep b value.txt"]);
+    expect(findings.map((f) => f.validation!.status)).toEqual(["confirmed", "confirmed", "unverified"]);
+  });
+
+  it("does not execute minor or judgment findings", async () => {
+    const dir = await workspace();
+    const calls: string[] = [];
+    const run = async (command: string) => { calls.push(command); return { command, exitCode: 1, timedOut: false, output: "", durationMs: 1 }; };
+    const findings = await validateFindings(parseFindings([full({ severity: "minor" }), full({ kind: "judgment", evidence: "e" })], 3, 1)!, { workspaceDir: dir, run });
+    expect(calls).toEqual([]);
+    expect(findings.map((f) => f.validation!.status)).toEqual(["not_required", "not_required"]);
+  });
+});
+
+const finding = (over: Partial<ReviewFinding>): ReviewFinding => ({ id: "R1-F1", severity: "major", kind: "reproducible", criteria: [1], summary: "s", escalate: false, problems: [], ...over });
+
+describe("assessFindings", () => {
+  it("keeps confirmed and unverified reproductions and judgment findings as grounds, excludes refuted ones", () => {
+    const a = assessFindings([
+      finding({ id: "c", validation: { status: "confirmed" } }),
+      finding({ id: "u", validation: { status: "unverified" } }),
+      finding({ id: "r", criteria: [2], validation: { status: "not_reproduced" } }),
+      finding({ id: "j", kind: "judgment", criteria: [3], validation: { status: "not_required" } }),
+      finding({ id: "m", severity: "minor", validation: { status: "not_required" } }),
+    ], [1, 2, 3]);
+    expect(a.grounds.map((f) => f.id)).toEqual(["c", "u", "j"]);
+    expect(a.refuted.map((f) => f.id)).toEqual(["r"]);
+    expect(a.advisory.map((f) => f.id)).toEqual(["m"]);
+    expect(a.unsubstantiatedCriteria).toEqual([2]);
+    expect(a.uncoveredCriteria).toEqual([]);
+    expect(needsRecheck(a)).toBe(true);
+  });
+
+  it("separates escalations and reports uncovered criteria and malformed findings", () => {
+    const a = assessFindings([finding({ id: "e", kind: "judgment", escalate: true, validation: { status: "not_required" } }), finding({ id: "x", criteria: [1], problems: ["file missing"], validation: { status: "not_required" } })], [1, 4]);
+    expect(a.escalations.map((f) => f.id)).toEqual(["e"]);
+    expect(a.grounds.map((f) => f.id)).toEqual(["x"]);
+    expect(a.uncoveredCriteria).toEqual([4]);
+    expect(a.problems).toEqual(["x: file missing"]);
+  });
+
+  it("needs no re-check when every finding is substantiated and covers the unmet criteria", () => {
+    expect(needsRecheck(assessFindings([finding({ validation: { status: "confirmed" } })], [1]))).toBe(false);
+    // A probe that is not evidence earns the re-check.
+    const meaningless = assessFindings([finding({ validation: { status: "unverified", note: "not evidence: the command names no file or module of the repository", meaningless: true } })], [1]);
+    expect(meaningless.problems).toEqual(["R1-F1: the reproduction is not evidence: the command names no file or module of the repository"]);
+    expect(needsRecheck(meaningless)).toBe(true);
+  });
+});
+
+describe("prompts", () => {
+  it("the re-check prompt quotes the controller's observation of a refuted reproduction", () => {
+    const a = assessFindings([finding({ id: "R1-F1", summary: "wrong sum", validation: { status: "not_reproduced", command: "python3 t.py", exitCode: 0, outputTail: "ok 5" } })], [1]);
+    const prompt = recheckPrompt(a);
+    expect(prompt).toContain("R1-F1");
+    expect(prompt).toContain("`python3 t.py` EXITED 0");
+    expect(prompt).toContain("ok 5");
+  });
+
+  it("formats a confirmed ground with location, expected/actual, observation and acceptance", () => {
+    const issue = formatFindingIssue(finding({ id: "R2-F1", file: "calc.py", line: 3, expected: "0", actual: "-2", acceptance: "add(-1,1)==0", validation: { status: "confirmed", command: "t", exitCode: 1, outputTail: "AssertionError" } }));
+    expect(issue).toContain("[R2-F1 major, criteria 1] calc.py:3 s");
+    expect(issue).toContain("Expected: 0. Actual: -2.");
+    expect(issue).toContain("confirmed by the controller, exit 1");
+    expect(issue).toContain("AssertionError");
+    expect(issue).toContain("Done when: add(-1,1)==0");
+  });
+});

@@ -1,0 +1,136 @@
+diff --git a/parse/__init__.py b/parse/__init__.py
+index 3b891d8..ed3908a 100644
+--- a/parse/__init__.py
++++ b/parse/__init__.py
+@@ -622,6 +622,7 @@ class Parser(object):
+     def _generate_expression(self):
+         # turn my _format attribute into the _expression attribute
+         e = []
++        left_aligned_space_padding = False
+         for part in PARSE_RE.split(self._format):
+             if not part:
+                 continue
+@@ -632,9 +633,28 @@ class Parser(object):
+             elif part[0] == "{" and part[-1] == "}":
+                 # this will be a braces-delimited field to handle
+                 e.append(self._handle_field(part))
++                _, field_format = part[1:-1].split(":", 1) if ":" in part else (None, "")
++                field_options = (
++                    extract_format(field_format, self._extra_types)
++                    if field_format
++                    else {}
++                )
++                left_aligned_space_padding = (
++                    not field_options.get("type")
++                    and "<" in field_format
++                    and (len(field_format) == 1 or field_format[-2] == " ")
++                )
+             else:
+-                # just some text to match
+-                e.append(REGEX_SAFETY.sub(self._regex_replace, part))
++                # Possessive left-alignment padding consumes the whitespace
++                # before the next literal. Its first whitespace character is
++                # therefore already accounted for by that padding.
++                if left_aligned_space_padding and part.startswith(" "):
++                    part = re.sub(r"^ +", "", part)
++                    e.append(r"\s*" + REGEX_SAFETY.sub(self._regex_replace, part))
++                else:
++                    # just some text to match
++                    e.append(REGEX_SAFETY.sub(self._regex_replace, part))
++                left_aligned_space_padding = False
+         return "".join(e)
+ 
+     def _to_group_name(self, field):
+@@ -840,7 +860,13 @@ class Parser(object):
+         elif format.get("width"):
+             s = r".{%s,}?" % format["width"]
+         else:
+-            s = r".+?"
++            if format["align"] == "<" and not type and format["fill"] in (None, " "):
++                # Capture through the last non-padding character in one greedy
++                # pass; retain the historical one-space result for all-space
++                # fields. Trailing padding is handled separately below.
++                s = r"(?:.*[^ ]| )"
++            else:
++                s = r".+?"
+ 
+         align = format["align"]
+         fill = format["fill"]
+@@ -879,12 +905,18 @@ class Parser(object):
+             fill = "\\" + fill
+ 
+         # align "=" has been handled
++        # Make padding repetitions possessive: otherwise the unrestricted,
++        # lazy field can compete with them for the same fill characters and
++        # trigger excessive backtracking when the rest of the pattern fails.
+         if align == "<":
+-            s = "%s%s*" % (s, fill)
++            padding = "*+" if not type else "*"
++            s = "%s%s%s" % (s, fill, padding)
+         elif align == ">":
+-            s = "%s*%s" % (fill, s)
++            s = "%s*+%s" % (fill, s)
+         elif align == "^":
+-            s = "%s*%s%s*" % (fill, s, fill)
++            # Keep trailing padding backtrackable so whitespace belonging to
++            # the following literal can still be matched.
++            s = "%s*+%s%s*" % (fill, s, fill)
+ 
+         return s
+ 
+diff --git a/tests/test_parse.py b/tests/test_parse.py
+index eda0f5f..188fb48 100644
+--- a/tests/test_parse.py
++++ b/tests/test_parse.py
+@@ -76,6 +76,10 @@ def test_left():
+     r = parse.parse("{:<} world", "hello       world")
+     assert r.fixed == ("hello",)
+ 
++    # An all-padding field matched before the possessive-padding change too.
++    r = parse.parse("{:<}", "   ")
++    assert r.fixed == (" ",)
++
+ 
+ def test_right():
+     # pull right-aligned text out of string
+@@ -89,6 +93,25 @@ def test_center():
+     assert r.fixed == ("there",)
+ 
+ 
++def test_unmatched_aligned_fields_with_long_padding_are_fast():
++    import time
++
++    cases = [
++        ("spam {:^} spam", "spam " + " " * 10000 + "x"),
++        ("with {:>} herring", "with " + " " * 10000 + "x"),
++        ("{:<} world", "hello" + " " * 10000 + "x"),
++        # A larger case guards against quadratic growth that can look fast at
++        # the original 10,000-character reproduction size.
++        ("{:<} world", "hello" + " " * 30000 + "x"),
++    ]
++    for format, text in cases:
++        start = time.perf_counter()
++        result = parse.parse(format, text)
++        elapsed = time.perf_counter() - start
++        assert result is None
++        assert elapsed < 1.0
++
++
+ def test_typed():
+     # pull a named, typed values out of string
+     r = parse.parse("hello {:d} {:w}", "hello 12 people")
+diff --git a/tests/test_pattern.py b/tests/test_pattern.py
+index 039ebde..f5047e2 100644
+--- a/tests/test_pattern.py
++++ b/tests/test_pattern.py
+@@ -40,8 +40,8 @@ def test_numbered():
+ 
+ 
+ def test_bird():
+-    # skip some trailing whitespace
+-    _test_expression("{:>}", r" *(.+?)")
++    # Possessive padding prevents backtracking against the unrestricted field.
++    _test_expression("{:>}", r" *+(.+?)")
+ 
+ 
+ def test_format_variety():

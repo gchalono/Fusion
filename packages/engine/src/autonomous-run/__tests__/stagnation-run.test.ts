@@ -1,0 +1,165 @@
+/**
+ * FNXC:AutonomousRunStagnation 2026-12-21-09:33:
+ * Real pipeline runs with scripted sessions: a repair or review loop that stops making progress ends as "stalled" with a diagnostic instead of using every remaining repair and review round.
+
+ *
+ * FNXC:AutonomousRunStagnation 2026-12-22-00:26:
+ * Runs use the shared value-CLI fixture with an operator source scope; without it every run stopped in `preparing` and no stagnation path was reached.
+ * Scripts end on values the operator behavior accepts (42), and every scripted finding reproduces against a repository file, so a re-check turn cannot shift the scripted reviews onto later rounds.
+ */
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { emptyUsage, type RoleAgent } from "../agents.js";
+import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
+import { STANDARD_CRITERIA } from "../prompts.js";
+import { renderReport } from "../report.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+
+const CRITERIA = 1 + STANDARD_CRITERIA.length;
+
+const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
+const plan = (verifyCommand: string | null, criteria = ["value.txt contains exactly 42"]) => json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: criteria, verifyCommand, installCommand: null, differential: null });
+const allMet = (unmet: number[] = []) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+const finding = (over: Record<string, unknown> = {}) => ({
+  id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt does not contain 42",
+  expected: "42", actual: "something else", reproduction: "grep -qx 42 value.txt", acceptance: "value.txt contains exactly 42", ...over,
+});
+const verdict = (v: "approve" | "revise", findings: unknown[] | undefined, unmet: number[] = v === "revise" ? [1] : [], issues: string[] = []) =>
+  json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: allMet(unmet), issues, ...(findings ? { findings } : {}) });
+
+/** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
+async function run(script: { values: string[]; reviews: string[]; verify?: string; criteria?: string[]; coderTexts?: string[] }) {
+  const coderPrompts: string[] = [];
+  const reviewerPrompts: string[] = [];
+  const workspaceDuringCoding: string[] = [];
+  const events: string[] = [];
+  const fx = valueFixture({ criteria: script.criteria ?? ["value.txt contains exactly 42"], bare: false });
+  const result = await runAutonomousTask({
+    repo: fx.remote,
+    task: VALUE_TASK,
+    sourceScope: fx.scope,
+    runsRoot: mkdtempSync(join(tmpdir(), "fusion-stagnation-runs-")),
+    isolatePython: false,
+    repoMap: false,
+    browserReview: false,
+    differential: false,
+    agentFactory: async (options) => {
+      const agent = {
+        role: options.role,
+        prompt: async (text: string) => {
+          if (options.role === "planner") return { text: plan(script.verify ?? null, script.criteria), stopReason: "stop", toolCalls: 0, continuations: 0 };
+          if (options.role === "coder") {
+            const turn = coderPrompts.push(text) - 1;
+            workspaceDuringCoding.push(readFileSync(join(options.cwd, "value.txt"), "utf8"));
+            writeFileSync(join(options.cwd, "value.txt"), `${script.values[Math.min(turn, script.values.length - 1)]}\n`);
+            return { text: script.coderTexts?.[turn] ?? "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
+          }
+          const turn = reviewerPrompts.push(text) - 1;
+          return { text: script.reviews[turn] ?? verdict("approve", []), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        },
+        usage: () => emptyUsage(),
+        dispose: async () => {},
+      } as unknown as RoleAgent;
+      return agent;
+    },
+    onEvent: (e) => events.push(`${e.type}:${e.message}`),
+  });
+  return { state: result.state as RunState, coderPrompts, reviewerPrompts, workspaceDuringCoding, events };
+}
+
+const VERIFY = "grep -qx 42 value.txt";
+
+describe("repair-loop stagnation", () => {
+  it("stops when a repair leaves the patch unchanged", async () => {
+    const { state, coderPrompts, events } = await run({ verify: VERIFY, values: ["40", "41", "41"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "unchanged_patch", phase: "repair" });
+    expect(coderPrompts).toHaveLength(3);
+    expect(resumeDisposition(state).resumable).toBe(false);
+    expect(events.some((e) => e.startsWith("stalled:"))).toBe(true);
+    expect(renderReport(state)).toContain("unchanged_patch");
+    // The stalled candidate is preserved for the operator rather than discarded.
+    expect(readFileSync(join(state.runDir, "candidate.patch"), "utf8")).toContain("+41");
+  });
+
+  it("stops when the same failure repeats across different repairs", async () => {
+    const { state, coderPrompts } = await run({ verify: VERIFY, values: ["40", "41", "43"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "repeated_test_failure" });
+    expect(coderPrompts).toHaveLength(3);
+  });
+
+  it("stops when a repair restores an earlier patch", async () => {
+    const { state } = await run({ verify: "test \"$(cat value.txt)\" = 42 || { cat value.txt; exit 1; }", values: ["40", "41", "40"], reviews: [] });
+    expect(state.stagnation).toMatchObject({ kind: "oscillating_patch" });
+  });
+
+  it("lets a repair loop that makes progress finish", async () => {
+    const { state, coderPrompts } = await run({ verify: VERIFY, values: ["40", "42"], reviews: [verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.stagnation).toBeUndefined();
+  });
+});
+
+describe("repair-loop stagnation with a measured objective (Codex acceptance)", () => {
+  // Prints the measurement with the run's own timing noise, and fails until the latency reaches the 100 ms target.
+  const LATENCY = "v=$(head -n1 value.txt); echo \"expected latency 100 ms, actual latency $v ms\"; echo \"Duration $(date +%N) ms at $(date -u +%Y-%m-%dT%H:%M:%SZ)\"; test \"$v\" -le 100";
+
+  it("lets repairs that keep improving the measured value continue to success", async () => {
+    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["500", "200", "150", "42"], reviews: [verdict("approve", [])] });
+    expect(state.stagnation).toBeUndefined();
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(4);
+  });
+
+  it("stops when the measured value gets worse across repairs", async () => {
+    const { state, coderPrompts } = await run({ verify: LATENCY, values: ["150", "200", "500"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "no_progress", phase: "repair" });
+    expect(coderPrompts).toHaveLength(3);
+  });
+
+  it("still stops on the identical measured failure despite timing noise", async () => {
+    // Different patches (the second line changes), the same measured value, different timestamps and durations in the output.
+    const { state } = await run({ verify: LATENCY, values: ["500", "500\nb", "500\nc"], reviews: [] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "repeated_test_failure" });
+  });
+});
+
+describe("review-loop stagnation", () => {
+  it("tries the redesign round before declaring a review stall, then stops when the redesign does not change the patch", async () => {
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["40", "40", "40"], reviews: [verdict("revise", [finding()]), verdict("revise", [finding()]), verdict("revise", [finding()])] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "unchanged_patch", phase: "review" });
+    expect(state.redesignRounds).toBe(1);
+    expect(coderPrompts).toHaveLength(3);
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(state.pushed).toBeFalsy();
+    expect(state.approval).toBeUndefined();
+  });
+
+  it("stops when the same confirmed finding survives two revisions", async () => {
+    const { state, reviewerPrompts } = await run({ values: ["40", "41", "43"], reviews: [verdict("revise", [finding()]), verdict("revise", [finding()]), verdict("revise", [finding()])] });
+    expect(state.outcome).toBe("stalled");
+    expect(state.stagnation).toMatchObject({ kind: "repeated_findings" });
+    expect(reviewerPrompts).toHaveLength(3);
+  });
+
+  it("lets the coder answer a refuted conflict claim even when it left the patch unchanged while claiming", async () => {
+    const criteria = ["value.txt contains exactly 42", "value.txt stays 1"];
+    const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+    const all = (unmet: number[]) => Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+    // Round 1 has two grounds and round 2 one, so no redesign is due: only the claim rule keeps round 2 from being a stall.
+    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding(), finding({ id: "F2", summary: "app.py prints no usage line", file: "app.py", expected: "a usage line", actual: "none", reproduction: "grep -q usage app.py", acceptance: "app.py prints a usage line" })] });
+    const refuted = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding()], conflictGenuine: false, conflictAssessment: "Criterion 2 is about the original file; both hold." });
+    const approve = json({ verdict: "approve", summary: "Correct.", criteria: all([]), issues: [], findings: [] });
+    const { state, coderPrompts } = await run({ values: ["40", "40", "42"], criteria, coderTexts: ["Done.\nSTATUS: DONE", claim], reviews: [revise, refuted, approve] });
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("both hold");
+    expect(state.outcome).toBe("success");
+  });
+});

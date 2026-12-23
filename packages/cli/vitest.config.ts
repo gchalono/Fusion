@@ -108,11 +108,10 @@ const quarantinedCliTests: string[] = [
   */
   /*
   FNXC:CliTests 2026-09-29-17:01:
-  FN-9425 quarantines skills-get.test.ts after two independent non-blocking Full Suite timeouts.
-  Keep the 14-day deletion ratchet and direct-file diagnostic bypass; do not appease this with timeout,
-  retry, or assertion changes. This is not an engine-core merge-gate eviction.
+  FN-9425 quarantined skills-get.test.ts after two independent non-blocking Full Suite timeouts.
+  FNXC:CliTests 2026-12-21-12:59:
+  Rescued (root cause, no timeout/retry/assertion relaxation): its built-entry tests cold-started the full CLI bundle up to four times per test (about 1 s warm, 3 s cold each), so suite load pushed them past the 5 s default. Routing is now checked against a verbatim bin.mjs copy with stub entries and the guide against the real fast entry; the file runs in about 1 s, under 2 s with every core busy.
   */
-  "src/commands/__tests__/skills-get.test.ts",
 ];
 
 /*

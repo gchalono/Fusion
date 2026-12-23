@@ -1,0 +1,8 @@
+$ python -m unittest discover -s tests
+................
+----------------------------------------------------------------------
+Ran 16 tests in 0.021s
+
+OK
+
+exit=0 timedOut=false

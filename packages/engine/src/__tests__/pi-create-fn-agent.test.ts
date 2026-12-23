@@ -2093,6 +2093,72 @@ describe("createFnAgent", () => {
     expect(refreshMock).toHaveBeenCalled();
   });
 
+  describe("extensionProviders: process-cached (fn run sessions)", () => {
+    // Each test uses its own cwd: the cache is per process and keyed by project root.
+    const zaiExtension = (times = 1) => {
+      for (let n = 0; n < times; n++) {
+        packageManagerResolveMock.mockResolvedValueOnce({ extensions: [{ enabled: true, path: "/extensions/zai-provider" }] });
+        discoverAndLoadExtensionsMock.mockResolvedValueOnce({
+          runtime: { pendingProviderRegistrations: [{ name: "zai", config: { models: [{ id: "glm-5.1" }] }, extensionPath: "/extensions/zai-provider" }] },
+          errors: [],
+        });
+      }
+    };
+    const session = async (cwd: string, extra: Record<string, unknown> = {}) => {
+      const { createPiAgentSessionRaw: createFnAgent } = await import("../pi.js");
+      await createFnAgent({ cwd, systemPrompt: "test", tools: "readonly", defaultProvider: "zai", defaultModelId: "glm-5.1", ...extra });
+    };
+    const zaiRegistrations = () => registerProviderMock.mock.calls.filter(([name]) => name === "zai");
+
+    it("discovers extensions once per process and registers their providers in every session", async () => {
+      zaiExtension(); // the second session must not consume another discovery
+      await session("/tmp/fn-run-cache-a", { extensionProviders: "process-cached" });
+      await session("/tmp/fn-run-cache-a", { extensionProviders: "process-cached" });
+      expect(packageManagerResolveMock).toHaveBeenCalledTimes(1);
+      expect(discoverAndLoadExtensionsMock).toHaveBeenCalledTimes(1);
+      expect(zaiRegistrations()).toHaveLength(2);
+      expect(zaiRegistrations()[1]![1]).toEqual(expect.objectContaining({ models: [{ id: "glm-5.1" }] }));
+      expect(createAgentSessionMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("replays extension providers before custom providers, so a custom provider with the same key still wins", async () => {
+      zaiExtension();
+      readCustomProvidersMock.mockReturnValue([{ id: "zai", name: "zai", apiType: "openai-compatible", baseUrl: "https://custom.example/v1", apiKey: "K", models: [{ id: "glm-5.1", name: "GLM" }] }]);
+      await session("/tmp/fn-run-cache-b", { extensionProviders: "process-cached" });
+      registerProviderMock.mockClear();
+      await session("/tmp/fn-run-cache-b", { extensionProviders: "process-cached" });
+      const keys = registerProviderMock.mock.calls.map(([name]) => name);
+      expect(keys.filter((key) => key === "zai")).toHaveLength(2);
+      expect(registerProviderMock.mock.calls[0]![1]).toEqual(expect.objectContaining({ models: [{ id: "glm-5.1" }] }));
+      expect(registerProviderMock.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ baseUrl: "https://custom.example/v1" }));
+    });
+
+    it("does not cache a failed discovery", async () => {
+      packageManagerResolveMock.mockRejectedValueOnce(new Error("resolve failed"));
+      zaiExtension();
+      await session("/tmp/fn-run-cache-c", { extensionProviders: "process-cached" });
+      expect(zaiRegistrations()).toHaveLength(0);
+      await session("/tmp/fn-run-cache-c", { extensionProviders: "process-cached" });
+      expect(packageManagerResolveMock).toHaveBeenCalledTimes(2);
+      expect(zaiRegistrations()).toHaveLength(1);
+    });
+
+    it("discovers separately for a different project root", async () => {
+      zaiExtension(2);
+      await session("/tmp/fn-run-cache-d", { extensionProviders: "process-cached" });
+      await session("/tmp/fn-run-cache-e", { extensionProviders: "process-cached" });
+      expect(discoverAndLoadExtensionsMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves other lanes unchanged: without the option, every session rediscovers extensions", async () => {
+      zaiExtension(2);
+      await session("/tmp/fn-run-cache-f");
+      await session("/tmp/fn-run-cache-f");
+      expect(discoverAndLoadExtensionsMock).toHaveBeenCalledTimes(2);
+      expect(zaiRegistrations()).toHaveLength(2);
+    });
+  });
+
   it("registers custom providers from global settings", async () => {
     readCustomProvidersMock.mockReturnValue([
       {

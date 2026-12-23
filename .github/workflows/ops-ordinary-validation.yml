@@ -1,0 +1,89 @@
+name: Operational candidate — ordinary validation (NOT sandbox-qualified)
+
+# Post-release draft only. Ordinary hosted runners are NOT qualified for the
+# namespace/cgroup sandbox acceptance gates. This workflow never dispatches
+# paid models, protected challenges, or cloud infrastructure.
+on:
+  push:
+    branches: [codex/ops-integration-candidate, codex/post-release-unified-candidate]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-ordinary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ordinary:
+    name: Ordinary compiler and unit regression (not sandbox-qualified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: "--max-old-space-size=8192"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: "22.24.0"
+
+      - name: Identity and pinned environment
+        run: |
+          mkdir -p .ops-evidence
+          {
+            printf 'commit=%s\n' "$(git rev-parse HEAD)"
+            printf 'tree=%s\n' "$(git rev-parse HEAD^{tree})"
+            node -v
+            pnpm -v
+            python3 -V
+          } | tee .ops-evidence/identity.txt
+
+      - name: Exact dependency-free test script
+        run: |
+          set -o pipefail
+          node --experimental-strip-types --test scripts/ops-dependency-free.test.mjs 2>&1 | tee .ops-evidence/dependency-free.tap
+
+      - name: Typecheck
+        if: always()
+        run: |
+          set -o pipefail
+          pnpm typecheck 2>&1 | tee .ops-evidence/typecheck.log
+
+      - name: Lint
+        if: always()
+        run: |
+          set -o pipefail
+          pnpm lint 2>&1 | tee .ops-evidence/lint.log
+
+      - name: Targeted engine unit tests (non-sandbox)
+        if: always()
+        run: |
+          set -o pipefail
+          pnpm --filter @fusion/engine exec vitest run \
+            src/autonomous-run/__tests__/checkpoint-store.test.ts \
+            src/autonomous-run/__tests__/run-lease.test.ts \
+            src/autonomous-run/__tests__/operational-preflight.test.ts \
+            src/autonomous-run/__tests__/github-pr.test.ts \
+            src/autonomous-run/__tests__/recovery.test.ts \
+            --reporter=verbose 2>&1 | tee .ops-evidence/engine-unit.log
+
+      - name: Targeted CLI unit tests
+        if: always()
+        run: |
+          set -o pipefail
+          pnpm --filter @runfusion/fusion exec vitest run \
+            src/commands/__tests__/run.test.ts \
+            --reporter=verbose 2>&1 | tee .ops-evidence/cli-unit.log
+
+      - name: Preserve exact-commit logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-ordinary-${{ github.sha }}
+          path: .ops-evidence/
+          if-no-files-found: warn
+          retention-days: 14
