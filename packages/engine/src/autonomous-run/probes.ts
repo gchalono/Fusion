@@ -54,6 +54,7 @@ export function criterionProbeEvidenceProblem(
   evidence: string,
   probes: readonly { id: string; command: string; exitCode: number | null; timedOut: boolean; workspace?: { kind: "candidate" | "base_reference" | "unknown"; tree: string } }[],
   expectedTree: string,
+  assessmentMet = true,
 ): string | undefined {
   if (/\b(?:not fully evidenced|not fully demonstrated|insufficient evidence|not adequately demonstrated|could not verify|not verified)\b/i.test(evidence)) {
     return "the reviewer described an evidence gap, not an observed implementation defect";
@@ -66,12 +67,12 @@ export function criterionProbeEvidenceProblem(
     : /\b(?:tests?|coverage|repeatable)\b/i.test(criterion) ? "tests"
       : /\b(?:maintainability|layering|readable|style|formatting)\b/i.test(criterion) ? "maintainability" : "behavior";
   const relevant = cited.some((probe) => {
-    if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut) return false;
+    if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut || (assessmentMet && probe.exitCode !== 0)) return false;
     const command = probe.command;
     if (category === "documentation") return /(?:^|[\s/])(?:README(?:\.\w+)?|docs\/)/i.test(command);
     if (category === "tests") return /(?:^|[\s/])tests?\/|\b(?:unittest|pytest|vitest|jest|mocha|cargo test|go test)\b/i.test(command);
     if (category === "maintainability") return /\.(?:py|ts|tsx|js|jsx|go|rs)\b|\b(?:ruff|eslint|mypy|pyright)\b/i.test(command);
-    return isEvidenceProbe(probe);
+    return assessmentMet ? isEvidenceProbe(probe) : !isTrivialCommand(command) && !isReadOnlyListing(command);
   });
   return relevant ? undefined : `the cited probe does not assess the criterion's ${category} evidence`;
 }

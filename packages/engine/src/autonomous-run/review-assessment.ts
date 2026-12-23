@@ -20,6 +20,6 @@ export function reviewAssessmentGaps(
   const byId = new Map(assessments.map((assessment) => [assessment.id, assessment]));
   return criteria.flatMap((criterion, index) => {
     const assessment = byId.get(index + 1);
-    return !assessment || !assessment.evidence.trim() || criterionProbeEvidenceProblem(criterion, assessment.evidence, probes, tree) ? [index + 1] : [];
+    return !assessment || !assessment.evidence.trim() || criterionProbeEvidenceProblem(criterion, assessment.evidence, probes, tree, assessment.met) ? [index + 1] : [];
   });
 }

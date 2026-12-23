@@ -34,6 +34,8 @@ describe("criterion-specific review evidence recovery", () => {
     const probes = [candidate("P2", "python3 -m csvstats sample.csv"), candidate("P4", "python3 -m csvstats boundary.csv")];
     expect(reviewAssessmentGaps(criteria, [{ id: 1, met: false, evidence: "P2 only shows a simple value; boundary classification is not fully evidenced" }], probes, tree)).toEqual([1]);
     expect(reviewAssessmentGaps(criteria, [{ id: 1, met: false, evidence: "P4 observed a text classification for two valid numeric values" }], probes, tree)).toEqual([]);
+    const failingProbe = { ...candidate("P5", "python3 -m csvstats boundary.csv"), exitCode: 1 };
+    expect(reviewAssessmentGaps(criteria, [{ id: 1, met: false, evidence: "P5 raised the concrete assertion failure for scientific notation" }], [failingProbe], tree)).toEqual([]);
   });
 
   it("does not accept a base-reference probe as candidate evidence", () => {

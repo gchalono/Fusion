@@ -1722,7 +1722,8 @@ class AutonomousRun {
   private unsupportedCriteria(reviewer: RoleAgent, verdict: ReviewVerdict): number[] {
     // FNXC:AutonomousRunReviewEvidence 2026-12-23-17:53: a cited probe must have exited 0 without timing out and be more than a listing; presence of a citation alone let a failed probe or `ls -la` approve (Claude-3, run 51314230674).
     const probes = new Set((reviewer.executedCommands?.() ?? []).filter((p) => isEvidenceProbe(p) && p.workspace?.kind === "candidate" && p.workspace.tree === this.reviewedFingerprint).map((p) => p.id));
-    return verdict.criteria.filter((c) => c.met && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
+    const browserCriteria = new Set(this.state.frontend?.criteria ?? []);
+    return verdict.criteria.filter((c) => c.met && !(browserCriteria.has(c.id) && c.browser?.length && c.observed?.length) && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
   }
 
   /**
@@ -2672,8 +2673,9 @@ class AutonomousRun {
         const item = entry as Record<string, unknown>;
         const id = typeof item.id === "number" ? item.id : Number(item.id);
         if (!missing.includes(id) || typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) continue;
-        if (criterionProbeEvidenceProblem(criteria[id - 1]!, item.evidence, commands, this.reviewedFingerprint ?? "")) continue;
-        assessmentMap.set(id, { id, met: item.met, evidence: item.evidence.trim() });
+        if (criterionProbeEvidenceProblem(criteria[id - 1]!, item.evidence, commands, this.reviewedFingerprint ?? "", item.met)) continue;
+        const assessment = parsedById.get(id);
+        if (assessment) assessmentMap.set(id, assessment);
       }
       const completedFindings = parsed.findings ?? [];
       for (const finding of completedFindings) if (!findings.some((existing) => existing.id === finding.id && existing.summary === finding.summary)) findings.push(finding);
