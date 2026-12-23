@@ -150,11 +150,11 @@ interface Scenario {
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
 const WEB_TASK = "Add index.html: a page with a form that subtracts two numbers and shows the result, and an error message for non-numeric input.";
 const WEB_FRONTEND_CRITERION = 1 + STANDARD_CRITERIA.length + 1;
-const webPlan = (): FakeTurn => ({
+const webPlan = (verifyCommand = "test -f index.html"): FakeTurn => ({
   text: "```json\n" + JSON.stringify({
     title: "Add subtraction page", summary: "Static page with a subtraction form.", steps: ["Write index.html"], files: ["index.html"],
     acceptanceCriteria: ["Entering 5 and 3 and pressing Subtract shows 2; non-numeric input shows an error message"],
-    verifyCommand: "test -f index.html", installCommand: null, differential: null,
+    verifyCommand, installCommand: null, differential: null,
     frontend: { start: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/index.html", criteria: [1] },
   }) + "\n```",
 });
@@ -163,6 +163,8 @@ const PAGE = (extra: string) => `<!doctype html><html><head><meta name="viewport
 <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); const a = Number(document.getElementById("a").value), b = Number(document.getElementById("b").value); document.getElementById("out").textContent = Number.isNaN(a) || Number.isNaN(b) ? "Please enter numbers" : String(a - b); });</script></body></html>`;
 // Operator-trusted check for the page scenarios: does index.html contain the given text?
 const PAGE_CHECK = "import os, sys\nprint('yes' if os.path.exists('index.html') and sys.argv[1] in open('index.html').read() else 'no')\n";
+// Markup-only unit test for the no-browser baseline: passes on the broken page too, because it cannot execute scripts or measure layout.
+const PAGE_MARKUP_TEST = "import unittest\n\n\nclass PageMarkup(unittest.TestCase):\n    def test_subtract_form(self):\n        html = open('index.html').read()\n        self.assertIn('<form', html)\n        self.assertIn('>Subtract</button>', html)\n\n\nif __name__ == '__main__':\n    unittest.main()\n";
 const pageScope = (baseCommit: string, baseFiles: string[], task: string) => ({
   task, baseCommit, baseFiles: [...baseFiles].sort(), changes: { "index.html": "A" as const },
   checks: [{
@@ -692,11 +694,16 @@ const scenarios: Record<string, Scenario> = {
     options: { maxReviewRounds: 1, push: true },
   },
   // Baseline (--no-browser-review): the same broken page is approved on code reading alone.
+  /*
+  FNXC:AutonomousRunBrowser 2026-12-23-11:14:
+  A planner-selected verifier must produce recognizable evidence (probes.ts classifyVerification): `test -f index.html` only sets an exit status and is refused as unsubstantiated, which sent this baseline into an unscripted repair.
+  The baseline therefore verifies with a real unittest over the page markup; the runtime error and phone overflow it cannot see remain what only browser review catches.
+  */
   "browser-review-off": {
-    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK },
+    seed: { "README.md": "# Site\n", "page_check.py": PAGE_CHECK, "test_page.py": PAGE_MARKUP_TEST },
     task: WEB_TASK,
     scripts: {
-      planner: [webPlan()],
+      planner: [webPlan("python3 -m unittest discover -v")],
       coder: [writeFile("index.html", PAGE_BROKEN), say("STATUS: DONE")],
       // FNXC:AutonomousRunBrowser 2026-12-23-10:47: operator checks now lead the plan (operator, planner obligation, standard criteria), so the browser-free plan has WEB_FRONTEND_CRITERION criteria and the verdict must cover all of them.
       reviewer: [webVerdict(false)],
