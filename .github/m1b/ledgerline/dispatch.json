@@ -1,0 +1,11 @@
+{
+  "mode": "build-only",
+  "candidate_sha": "84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6",
+  "candidate_tree": "86887278a2ff7839860e3f092bc208d3a70704ea",
+  "source_scope_sha256": "fc3945dfcd18fb3e92096a9d351b904b7736da8a6df5ac2b0097a928750f291d",
+  "confirm": "SPEND-AT-MOST-40-USD-ONCE",
+  "supersede_run_id": "",
+  "interrupt_after_minutes": 0,
+  "qualified_run_id": "51269867961",
+  "note": "M1-B build-only: reuses candidate 84b4dbb1's qualified tarball from M1 run 51269867961 (no rebuild, no planning regression). The SPEC is identical to M1. The file scope grows from 14 to 202 permitted additions, and the independent black-box acceptance gate is proven against its controls. No model request is sent in build-only mode."
+}
