@@ -29,7 +29,7 @@ import { workerPython, commandSandbox, runSandboxed, sandboxEnv, type SandboxCap
 import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, admitRun, bindRunGroup, retireRunGroup, withRunScope, type RunGroup, type WorkerLimits } from "./worker-limits.js";
 import { tailText, type CommandResult } from "./process.js";
 import {
-  CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
+  CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
@@ -2515,7 +2515,7 @@ class AutonomousRun {
       }
       if (this.state.baseSnapshot) probeBase = await snapshotBase(objectsDirOf(ws), ws.baseCommit, join(probeRoot, "base")).catch(() => undefined);
     }
-    const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
+    const systemPrompt = probe ? [REVIEWER_SYSTEM_PROMPT, PROBE_REVIEW_ADDENDUM, probeDir ? probeLocationNote(probeDir, probeBase) : "", probeBase ? baseReferenceNote(probeBase) : ""].filter(Boolean).join("\n") : REVIEWER_SYSTEM_PROMPT;
     // Frontend changes: start the app in the probe copy inside the sandboxed browser session, run the controller smoke pass and hand the reviewer a logged browser (browser-review.ts).
     const frontend = this.state.frontend;
     const browserActive = Boolean(frontend?.spec && !frontend.disabledReason);

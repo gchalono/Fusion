@@ -146,6 +146,18 @@ function parseInventory(task: string): { items: InventoryItem[]; problems: strin
       // A paragraph at the margin ends any open list.
       if (indent === 0) stack = [];
       current = create(i + 1, 0, indent, undefined, raw.trim());
+      /*
+      FNXC:AutonomousRunPlanning 2026-12-23-19:55:
+      Spec-only smoke run 51421078987: a one-line label such as "Requirements:" directly before a list became its own requirement (S-002), which no obligation can satisfy, and the reviewer escalated it.
+      A one-line paragraph ending in ":" whose next non-blank line is a list item introduces that list, exactly like a parent bullet: its items nest under it, so it is exempt from citation and its text reaches the reviewer as each item's context.
+      Only a bare label (at most four plain words, no code or numbers) qualifies; a label with content of its own ("`GET /api/expenses` (authenticated):") stays a required requirement, so the M1 inventory is unchanged.
+      */
+      let next = i + 1;
+      while (next < lines.length && !lines[next]!.replace(QUOTE, "").trim()) next++;
+      if (/^[A-Za-z][A-Za-z ]{0,40}:$/.test(raw.trim()) && raw.trim().split(/\s+/).length <= 4 && next < lines.length && BULLET.test(lines[next]!.replace(QUOTE, ""))) {
+        current.indent = -1;
+        stack = [current];
+      }
     }
     blankSince = false;
   }

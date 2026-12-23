@@ -206,6 +206,15 @@ You MUST exercise the behavior yourself: for every acceptance criterion about ru
 For a network service, probe the running server over real requests, including malformed, null, oversized and unauthorized requests, and check the server still answers afterwards. Run the test suite a second time to check it is repeatable.
 Keep probes quick; stop any server you start before you answer.`;
 
+/**
+ * FNXC:AutonomousRunReview 2026-12-23-19:55:
+ * Spec-only smoke run 51421078987: the reviewer ran its behavior probes in the base checkout or in the probe root, got "No module named csvstats" for a new package, and refuted every behavioral criterion of a candidate whose tests had passed four times.
+ * The probing reviewer is told the absolute path of the changed code (its working directory) and that behavior probes run there; the base checkout is only for comparing behavior the assignment leaves unchanged.
+ */
+export function probeLocationNote(workDir: string, baseDir?: string): string {
+  return `The CHANGED code under review is the repository copy at \`${workDir}\` (your working directory). Run every probe of the change from there (for example \`cd ${workDir} && <command>\`).${baseDir ? ` Never probe the change in \`${baseDir}\` or in its parent directory: the base checkout does not contain the new or changed files.` : ""}`;
+}
+
 /** Differential-check instruction appended to the probing reviewer prompt when a base snapshot exists (see snapshotBase). */
 export function baseReferenceNote(baseDir: string): string {
   return `An UNMODIFIED checkout of the base revision (the code before this change) is at \`${baseDir}\`. For behavior the assignment does not ask to change, run the same probes against that checkout and against the changed code, on varied inputs that worked before (short and long values, separators, custom options), and report every difference the assignment did not request as a regression.`;
