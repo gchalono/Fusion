@@ -1,10 +1,11 @@
 {
   "mode": "build-only",
-  "candidate_sha": "ecfeb5a80344e44117b846a9054ba1f700f1b33e",
-  "candidate_tree": "90350507ab769829f71e423030c7d70c7d487774",
+  "candidate_sha": "6d27f92677432c79224dcb8b1da991e29eb9e906",
+  "candidate_tree": "0bd7bf6e511d0681675cf15aca6857cfe00290d4",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
-  "supersede_run_id": "51277139284",
+  "supersede_run_id": "",
   "interrupt_after_minutes": 0,
-  "note": "Fresh build-only qualification of candidate ecfeb5a8 = 78e19ad8 + Claude-2's two pre-live recommendations (in-round review reversal guard; never change a specified default to keep data out of the repo). Operator chose this candidate over 78e19ad8; run 51282901949 cancelled as superseded. Reasoning off, 32000 tokens, $40, 80 minutes (unchanged). No live job runs in build-only mode."
+  "note": "M1-A integrated non-billable qualification for candidate 6d27f926 (462b7a62 worker recovery plus corrected budget expectations, M1-A scope replay expectation, review escalation commit expectation, and exact M1-B failure replay). Preserve strict M1-A source scope. Build-only; no paid inference.",
+  "qualified_run_id": ""
 }
