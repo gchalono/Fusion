@@ -69,6 +69,49 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  /*
+  FNXC:AutonomousRunScope 2026-12-23-08:04:
+  Operator directive (Claude-2 R1-a): scope is checked again after verification, before review; a file the test command writes is routed into the same bounded repair loop, attributed to the verification command, and the coder sees the permitted paths before its first turn.
+  */
+  it("returns a file written by the test command to the coder after verification, naming the command, then delivers without it", () => {
+    const r = runScenario("scope-after-verify");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual(["scope-violation:file scope refused the change after verification (python3 -m unittest discover -v): state.json (unauthorized-path)"]);
+    expect(r.coderScopeRepairPrompts).toHaveLength(1);
+    const prompt = r.coderScopeRepairPrompts[0];
+    expect(prompt).toContain("after verification, before review");
+    expect(prompt).toContain("These files appeared while the controller ran the verification command `python3 -m unittest discover -v`");
+    expect(prompt).toContain("- state.json: unauthorized-path");
+    expect(r.coderFirstPromptText).toContain("File scope: only these operator-permitted paths may be created (A) or modified (M)");
+    for (const line of ["- README.md (A)", "- calc.py (M)", "- test_calc.py (M)"]) expect(r.coderFirstPromptText).toContain(line);
+    expect(r.roleSequence.indexOf("reviewer")).toBeGreaterThan(r.roleSequence.lastIndexOf("coder"));
+    expect(r.remoteBranchFiles).not.toContain("state.json");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-23-08:04:
+  Operator directive: a reviewer that reverses a rejection without new implementation changes or test evidence must justify it explicitly; an unjustified reversal is restated once and then escalated, a justified one is approved and its evidence recorded.
+  */
+  it("escalates an approval that reverses the previous same-diff rejection without justification", () => {
+    const r = runScenario("review-reversal-unjustified");
+    expect(r.state.outcome, r.state.failureReason).toBe("review_escalated");
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "revise"]);
+    expect(r.state.reviews[1].escalation).toMatch(/approves criteria 1 that round 1 judged unmet on this identical diff/);
+    expect(r.reviewerPrompts[1]).toContain("This diff is byte-identical to the one round 1 reviewed, which judged criteria 1 unmet");
+    expect(r.state.commit).toBeUndefined();
+    expect(r.state.pushed).toBeFalsy();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("approves a justified reversal of the previous same-diff rejection and records its evidence", () => {
+    const r = runScenario("review-reversal-justified");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
+    expect(r.state.reviews[1].reversals).toEqual([{ criterion: 1, evidence: "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point" }]);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {
     const r = runScenario("scope-persistent");
     expect(r.state.outcome, r.state.failureReason).toBe("stalled");
@@ -80,14 +123,21 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.pushed).toBeFalsy();
   });
 
-  it("replays M1 live run 51277139284 offline: its src/service.js is returned to the coder as a scope repair before any review", () => {
+  /*
+  FNXC:AutonomousRunScope 2026-12-23-07:58:
+  Live run 51277139284 created src/service.js (outside the M1 allowlist) in its second coder turn, after review round 1 returned REVISE, and was refused only at approval three review rounds later.
+  The replay covers the recorded planner, first coder turn, first review round and second coder turn: the per-turn scope check must return the file to the coder before any further review.
+  */
+  it("replays M1 live run 51277139284 offline: its src/service.js is returned to the coder as a scope repair before re-review", () => {
     const r = runScenario("scope-recorded-m1");
-    expect(r.roleSequence.slice(0, 2), r.state.failureReason).toEqual(["planner", "planner"]);
-    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual(["scope-violation:file scope refused the change after the coder turn: src/service.js (unauthorized-path)"]);
+    const detail = `${r.state.outcome}: ${r.state.failureReason}; last events ${JSON.stringify(r.events.slice(-6))}`;
+    expect(r.roleSequence.slice(0, 2), detail).toEqual(["planner", "planner"]);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict), detail).toEqual(["revise"]);
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:")), detail).toEqual(["scope-violation:file scope refused the change after the coder turn: src/service.js (unauthorized-path)"]);
     expect(r.coderScopeRepairPrompts).toHaveLength(1);
     expect(r.coderScopeRepairPrompts[0]).toContain("- src/service.js: unauthorized-path");
     expect(r.coderScopeRepairPrompts[0]).toContain("- src/store.js (A)");
-    expect(r.roleSequence).not.toContain("reviewer");
+    expect(r.roleSequence.lastIndexOf("reviewer")).toBeLessThan(r.roleSequence.lastIndexOf("coder"));
     expect(r.state.outcome).toBe("blocked");
     expect(r.state.commit).toBeUndefined();
   });

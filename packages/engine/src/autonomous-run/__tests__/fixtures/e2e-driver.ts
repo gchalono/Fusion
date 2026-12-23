@@ -88,11 +88,17 @@ const M1_RECORDED_2 = recordedPlans("./m1-recorded-plans-2.json");
  * FNXC:AutonomousRunScope 2026-12-23-07:45:
  * M1 live run 51277139284 replayed without paid inference: its recorded planner answers and the coder's first turn (verbatim responses; the first coder command creates src/service.js, outside the M1 allowlist), played by the fake provider through the real controller and sandbox.
  */
-const M1_SCOPE_RUN = JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorded-scope-run.json", import.meta.url)), "utf8")) as { planner: Array<{ command?: string; text?: string }>; coder: Array<{ command?: string; text?: string }> };
+const M1_SCOPE_RUN = JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorded-scope-run.json", import.meta.url)), "utf8")) as Record<"planner" | "coder" | "reviewer" | "coderRevision", Array<{ command?: string; text?: string }>>;
 const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.command !== undefined ? worker(t.command) : say(t.text!));
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+/** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
+const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
+const withReversal = (turn: { text: string }, criterion: number, evidence: string) => {
+  const body = JSON.parse(turn.text.replace(/^```json\n|\n```$/g, ""));
+  return { text: "```json\n" + JSON.stringify({ ...body, reversals: [{ criterion, evidence }] }) + "\n```" };
+};
 /*
 FNXC:AutonomousRunPlanning 2026-12-23-05:54:
 Operator directive after M1 live run 51257291642: exercise the actual production planning path on both failed M1 exchanges and the transition into coding.
@@ -229,9 +235,44 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
+  // FNXC:AutonomousRunScope 2026-12-23-08:04: Claude-2 R1-a: a file the tests write into the repository appears only when verification runs; it is caught after verification, before review, and the repair names the verification command so the coder fixes the test instead of only deleting the file.
+  "scope-after-verify": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST + "\nopen('state.json', 'w').write('{}')\n"), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+        writeFile("test_calc.py", TEST), worker("rm state.json"), say("The test no longer writes into the repository; state.json removed.\nSTATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  // FNXC:AutonomousRunReview 2026-12-23-08:04: an approval that reverses the previous round's rejection on a byte-identical diff must justify each reversed criterion with new evidence; without it the verdict is restated once and then escalated, never approved.
+  "review-reversal-unjustified": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [REVERSAL_REJECTION, SCOPE_APPROVAL, SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "review-reversal-justified": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), say("Nothing to change; the implementation already satisfies criterion 1.\nSTATUS: DONE")],
+      reviewer: [REVERSAL_REJECTION, withReversal(SCOPE_APPROVAL, 1, "python3 subtract_cli.py 5 3 printed 2 and -1 1 printed -2; round 1 misread the CLI entry point")],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
   "scope-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,
-    scripts: { planner: M1_SCOPE_RUN.planner.map(recordedTurn), coder: [...M1_SCOPE_RUN.coder.map(recordedTurn), M1_STOP], reviewer: [] },
+    scripts: { planner: M1_SCOPE_RUN.planner.map(recordedTurn), coder: [...M1_SCOPE_RUN.coder.map(recordedTurn), ...M1_SCOPE_RUN.coderRevision.map(recordedTurn), M1_STOP], reviewer: M1_SCOPE_RUN.reviewer.map(recordedTurn) },
     scopeFor: m1Scope,
     options: { push: true, browserReview: false, budget: M1_BUDGET },
   },
@@ -927,6 +968,8 @@ const result = {
   coderFirstPrompt: scenario.startsWith("trace-recorded-m1") ? JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []) : "",
   requestCount: server.requests.length,
   // FNXC:AutonomousRunScope 2026-12-23-07:45: the scope repair instructions the coder received (last message of each coder request that carries one).
+  coderFirstPromptText: JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []),
+  reviewerPrompts: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify((r.messages as unknown[]).at(-1))),
   coderScopeRepairPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("file-scope check refused")).map((m) => m.content as string)))],
   // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
   plannerLastPrompts: scenario.startsWith("trace-recorded-m1") ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],

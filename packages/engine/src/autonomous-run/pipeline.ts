@@ -31,7 +31,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type Plan, type ReviewVerdict, scopeRepairPrompt } from "./prompts.js";
+  type CriterionResult, type Plan, type ReversalGuard, type ReviewVerdict, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -182,6 +182,8 @@ export interface ReviewRecord {
   escalation?: string;
   /** SHA-256 of the diff this round reviewed (stagnation detection). */
   diffSha256?: string;
+  /** Justified reversals of criteria an earlier round judged unmet on this same diff. */
+  reversals?: Array<{ criterion: number; evidence: string }>;
 }
 
 export interface RunState {
@@ -1625,6 +1627,31 @@ class AutonomousRun {
     return record;
   }
 
+  /**
+   * FNXC:AutonomousRunScope 2026-12-23-07:45:
+   * One file-scope repair step of verifyWithRepairs: true when the work tree violates the operator scope and a repair turn was run (the caller re-verifies), false when it is within scope.
+   * The violation spends the shared repair budget and feeds the shared stagnation rules; `verifyCommand` names the verification that just passed, so the coder is told the files came from running it.
+   */
+  private async scopeRepair(ws: Workspace, iteration: number, maxRepairs: number, attempts: RepairAttempt[], verifyCommand?: string): Promise<boolean> {
+    const scope = this.options.sourceScope;
+    if (!scope) return false;
+    const violations = await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree);
+    if (!violations.length) return false;
+    const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
+    await this.emit("scope-violation", `file scope refused the change ${verifyCommand ? `after verification (${verifyCommand})` : "after the coder turn"}: ${listed}`, "coder");
+    attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
+    const stall = detectRepairStagnation(attempts);
+    if (stall) await this.stall(stall);
+    if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
+    const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand);
+    this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
+    await this.enter("coding");
+    await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
+    await this.coderTurn(repairInstruction);
+    await this.enter("verifying");
+    return true;
+  }
+
   /** Verify (tests, then the behavioral differential when configured); on failure feed the evidence back to the coder and retry, bounded by maxRepairIterations. */
   private async verifyWithRepairs(ws: Workspace): Promise<VerificationRecord | undefined> {
     await this.enter("verifying");
@@ -1640,27 +1667,15 @@ class AutonomousRun {
       A violation goes back to the coder with each offending path, its kind and the permitted paths, as a repair that spends the same repair budget; the attempts list feeds the existing stagnation rules, so a repeated or oscillating violation stalls instead of looping.
       Approval, commit and the delivery clone still refuse through checkSourceTree; the coder has only the shell worker tool, so this post-turn check also covers files created indirectly by commands.
       */
-      const scope = this.options.sourceScope;
-      const violations = scope ? await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree) : [];
-      if (violations.length) {
-        const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
-        await this.emit("scope-violation", `file scope refused the change after the coder turn: ${listed}`, "coder");
-        attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
-        const stall = detectRepairStagnation(attempts);
-        if (stall) await this.stall(stall);
-        if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
-        const repairInstruction = scopeRepairPrompt(violations, scope!.changes);
-        this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
-        await this.enter("coding");
-        await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
-        await this.coderTurn(repairInstruction);
-        await this.enter("verifying");
-        continue;
-      }
+      if (await this.scopeRepair(ws, iteration, maxRepairs, attempts)) continue;
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
-      if ((!record || record.passed) && (!differential || differential.passed)) return record;
+      if ((!record || record.passed) && (!differential || differential.passed)) {
+        // FNXC:AutonomousRunScope 2026-12-23-07:54: Claude-2 R1 review (R1-a): verification runs in the writable workspace, so a file the verify command creates (e.g. a default ./data.json) is re-checked here, before review, instead of failing at approval.
+        if (record && await this.scopeRepair(ws, iteration, maxRepairs, attempts, record.command)) continue;
+        return record;
+      }
       const failingTests = Boolean(record && !record.passed);
       const measurement = failingTests ? measureFailure(record!.outputTail, record!.exitCode, record!.timedOut) : undefined;
       attempts.push({
@@ -1816,6 +1831,8 @@ class AutonomousRun {
 
   /** Files left out of the current review round's diff; an approval must attest inspecting each (see review-diff.ts). */
   private reviewMustInspect: string[] = [];
+  /** Criteria an earlier round of this session judged unmet on the identical diff; an approval of them needs a justified reversal (see ReversalGuard). */
+  private reviewReversal: ReversalGuard | undefined;
   /** Fingerprint of the tree the current review round was shown (set before the diff is rendered, checked after it and again at approval). */
   private reviewedFingerprint: string | undefined;
 
@@ -1838,7 +1855,7 @@ class AutonomousRun {
         this.state.cursor = { step: "code", kind: "decision", prompt: decisionResumePrompt(this.state.task, this.state.plan!, report, decision, pending.implementedAlready) };
         this.state.pendingDecision = undefined;
       } else {
-        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined) +
+        this.state.cursor = { step: "code", kind: "initial", prompt: codingPrompt(this.state.task, this.state.plan!, this.state.verifyCommand, this.resumed, this.state.repoMap && "text" in this.state.repoMap ? this.state.repoMap.text : undefined, this.options.sourceScope?.changes) +
           (this.state.requirements?.length ? "\n\nStable requirement identifiers (do not omit any):\n" + this.state.requirements.map(r => `[${r.id}] ${r.source}: ${r.criterion}`).join("\n") : "") };
       }
       await this.save();
@@ -1891,6 +1908,7 @@ class AutonomousRun {
         ...(claim ? { conflictGenuine: verdict.conflictGenuine === true, conflictAssessment: verdict.conflictAssessment } : {}),
         ...(verdict.findings ? { findings: verdict.findings, falsePositives: verdict.falsePositives ?? [], recheck: verdict.recheck === true } : {}),
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
+        ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
       });
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
@@ -2041,6 +2059,11 @@ class AutonomousRun {
     const diffForReview = partition.text;
     // Every parse of this round's answers (first verdict, format repair, evidence and finding re-checks) requires the same attestation.
     this.reviewMustInspect = partition.omitted;
+    // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
+    const currentDiff = await diffFingerprint(ws);
+    const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
+    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
     const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
       : "No automated verification command exists for this repository; judge test adequacy yourself.";
@@ -2083,8 +2106,8 @@ class AutonomousRun {
         ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n")
         : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior)}${legend}${assessment}${browserText}`);
-      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect));
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
+      const first = await this.repairMalformedReview(reviewer, parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal));
       let verdict = first.escalationKind === "malformed" ? first : await this.substantiateFindings(ws, reviewer, first);
       if (!browser) {
         /*
@@ -2109,7 +2132,7 @@ class AutonomousRun {
         const retry = await this.turn(reviewer, evidenceRequest(missing.issues));
         let parsed: ReturnType<typeof parseReview> | undefined;
         try {
-          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect) : undefined;
+          parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, this.reviewReversal) : undefined;
           // A malformed evidence answer counts as no answer: the first verdict and its downgrades stand.
           if (parsed?.malformed?.length) parsed = undefined;
         } catch {
@@ -2175,7 +2198,7 @@ class AutonomousRun {
     }
     await this.emit("review-malformed", `${first.malformed.join("; ")}; asking the reviewer once to restate its verdict`, "reviewer");
     const retry = await this.turn(reviewer, malformedReviewRequest(first.malformed));
-    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect);
+    const second = parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
     if (!second.malformed?.length) return second;
     await this.emit("review-malformed", `still not a usable verdict: ${second.malformed.join("; ")}; escalating to the operator`, "reviewer");
     return escalate(second, true);
@@ -2203,7 +2226,7 @@ class AutonomousRun {
       await this.emit("findings-recheck", `${assessment.refuted.length} finding(s) did not reproduce, ${assessment.problems.length} incomplete, ${assessment.uncoveredCriteria.length} unmet criteria without a finding${unexplained(assessment, verdict) ? ", rejection without findings" : ""}; asking the reviewer to re-check`, "reviewer");
       const retry = await this.turn(reviewer, recheckPrompt(assessment, unexplained(assessment, verdict) ? (verdict.reviewerIssues ?? []) : []));
       // Re-check ids use their own round label so they never collide with the first answer's ids.
-      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect) : undefined;
+      const parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${round}r`, this.reviewMustInspect, this.reviewReversal) : undefined;
       // An unparseable or legacy re-check answer keeps the first verdict and its validation.
       if (parsed?.findings && parsed.verdict !== "tradeoff" && !parsed.malformed?.length) {
         ({ verdict, assessment } = await check(parsed));
