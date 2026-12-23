@@ -11,7 +11,7 @@ The runner image version is recorded for audit but not bound: runtime conditions
 FNXC:M1Qualification 2026-12-23-06:17:
 Integration owner's condition for #116: a different runner ImageVersion is accepted only when ImageOS, node, pnpm and the tarball sha256 all match, and the drift is reported as a ::warning:: and in the step summary; a different ImageOS refuses.
 No ImageVersion component is bound, deliberately. Its leading component is the image's weekly build date (for example 20261214.1), so binding any "major series" would expire every qualification within a week without adding a check: node is installed from nodejs.org at a pinned, sha256-verified version (not the image's), pnpm's version is bound, the tarball bytes are bound, and the reuse path's own build job re-runs every per-run check on the current image before m1-run may start.
-A qualified run must have passed the build job and the planning-regression gate steps (traceability e2e, zero new failing identities) for the same candidate, from this repository's M1 workflow on the dedicated branch.
+A qualified run must have passed the build job and planning-regression gate steps (traceability e2e, zero new failing identities) for the same candidate, from this repository's M1-B workflow on its dedicated branch.
 Subcommands:
   recipe WORKFLOW                                   print the build-recipe sha256
   record OUT --sha S --tree T --tgz F --recipe R --node N --pnpm P --run-id I
@@ -21,8 +21,8 @@ Subcommands:
 import argparse, hashlib, json, os, pathlib, re, sys
 
 SCHEMA = "fusion-m1-qualification-v1"
-WORKFLOW_PATH = ".github/workflows/m1-live-run.yml"
-BRANCH = "ci/m1-live-run"
+WORKFLOW_PATH = ".github/workflows/m1b-live-run.yml"
+BRANCH = "ci/m1b-live-run"
 BUILD_JOB = "Build and pack candidate (no secrets)"
 PACK_STEP = "Build, pack, check clean build stamp"
 GATE_STEPS = ("Traceability e2e scenarios", "Failing test identities, candidate vs base")
@@ -62,7 +62,7 @@ def verify_run(run: dict, jobs: list, artifacts: list, repo: str, sha: str, run_
     """Problems that disqualify a run as the qualification source for `sha`; empty when it qualifies."""
     problems = []
     if str(run.get("id")) != str(run_id): problems.append(f"run id {run.get('id')} is not {run_id}")
-    if run.get("path") != WORKFLOW_PATH: problems.append(f"run is not the M1 workflow ({run.get('path')})")
+    if run.get("path") != WORKFLOW_PATH: problems.append(f"run is not the M1-B workflow ({run.get('path')})")
     if (run.get("repository") or {}).get("full_name") != repo or (run.get("head_repository") or {}).get("full_name") != repo:
         problems.append("run is not from this repository's own branch")
     if run.get("head_branch") != BRANCH: problems.append(f"run head branch {run.get('head_branch')} is not {BRANCH}")

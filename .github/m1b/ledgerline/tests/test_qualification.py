@@ -1,7 +1,7 @@
 """
 FNXC:M1Qualification 2026-12-23-05:54:
 Regression tests for qualified-artifact reuse (qualification.py and its wiring).
-Reuse must be impossible unless the named run is this repository's M1 workflow on the dedicated branch with a successful build job, successful planning-regression gate steps and unexpired artifacts for the same candidate,
+Reuse must be impossible unless the named run is this repository's M1-B workflow on the dedicated branch with a successful build job, successful planning-regression gate steps and unexpired artifacts for the same candidate,
 and unless every input bound in qualification.json (candidate, build recipe, toolchain, runner OS, tarball bytes) is unchanged. Per-run checks and behavioral acceptance must run identically on both paths.
 Run shapes mirror the Actions API responses of run 51252782021 (qualified b85892ea) and 51244619251 (refused: 3 new failing identities).
 Credential-free and network-free; run with: python3 -I -m unittest discover -s .github/m1b/ledgerline/tests -v
@@ -18,11 +18,11 @@ spec.loader.exec_module(q)
 REPO = "gchalono/Fusion"
 SHA = "b85892eaf5d29c995ee3150a7810e667b96f117a"
 TREE = "abc0d1408cc35ecf581f196465ef8e6fd9faec6d"
-RUN_ID = "51252782021"
+RUN_ID = "51294393434"
 
 
 def qualified_run():
-    run = {"id": int(RUN_ID), "path": ".github/workflows/m1-live-run.yml", "head_branch": "ci/m1-live-run", "event": "pull_request", "status": "completed",
+    run = {"id": int(RUN_ID), "path": ".github/workflows/m1b-live-run.yml", "head_branch": "ci/m1b-live-run", "event": "pull_request", "status": "completed",
            "conclusion": "failure", "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
     jobs = [{"name": "Preflight (dispatch file, pins, rerun guard)", "conclusion": "success", "steps": []},
             {"name": "Build and pack candidate (no secrets)", "conclusion": "success", "steps": []},
