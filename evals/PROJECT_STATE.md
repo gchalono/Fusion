@@ -120,12 +120,14 @@ were rejected because candidate commits touched `.github/workflows/` and the
 workflow token lacks permission to update workflow files. The records branch keeps
 metadata, timing, sanitized event types, and final self-reports, but the candidate
 patches for H-BUG, H-PAR, S-FEAT, T-DISC, and T-RECOV were not retained. Two
-candidate branches (F-FULL and F-DEP) persisted. There are no independent functional
-scores yet; the five absent candidates cannot be scored. I reconstructed the F-FULL
-and F-DEP outputs from their exact task base and remote changed-file blobs. Their
-test runs remain blocked: the local environment lacks pytest/Flask and an isolated
-pip install failed TLS certificate validation while retrieving `flit_core` from
-PyPI. Agent self-reports are not independent results. Per-task elapsed seconds were
+candidate branches (F-FULL and F-DEP) persisted. The five absent candidates cannot
+be scored. I reconstructed F-FULL and F-DEP from their exact task base and verified
+remote changed-file blobs. Their tests now pass after provisioning with certificate
+verification enabled: F-FULL **32/32**, F-DEP **30/30**. The local Python 3.13
+default CA path was missing; `SSL_CERT_FILE=/etc/ssl/cert.pem` and pip
+`--cert /etc/ssl/cert.pem` fixed PyPI TLS without disabling verification. Reference
+dependency provisioning is still being validated. Agent self-reports are not
+independent results. Per-task elapsed seconds were
 19, 19, 118, 94, 32, 25, and 46 (353 seconds summed); reported estimated usage
 costs total $0.3977, diagnostic only. No task reported hitting its $2 ceiling.
 Existing keyless preflight 51423582347 reached the intended
@@ -158,9 +160,10 @@ scripted responses and producing unintended failures. The implementation Codex
 reported and pushed fix `a09b5e39680885aeb10f8081bf1df5a1e2c809b4`. Static review
 confirms it initializes the completed verdict from the initial response only when
 no criteria are missing and adds a one-turn regression test. Hosted run
-[51439534319](https://github.com/gchalono/Fusion/actions/runs/51439534319) is now
-validating that exact commit; typecheck/build, unit fault injection, and sandbox
-setup passed, and offline E2E is in progress. Focused/hosted results are pending. The hosted
-candidate is not accepted. The live review loop was exercised and failed on this
-candidate; static routing alone is insufficient evidence. No engine code was
-changed by this evaluation.
+[51439534319](https://github.com/gchalono/Fusion/actions/runs/51439534319) completed
+failure at that exact commit. The full sandbox unit suite had **62 failed / 1,006
+passed / 1 skipped**. Review-finding and interrupted-recovery fixtures still
+escalate or exhaust scripted reviewers; delivery and resume fixtures report missing
+refs and stalled outcomes. The implementation agent has the concrete failures.
+The candidate is not accepted and no sealed acceptance case was run against it. No
+engine code was changed by this evaluation.

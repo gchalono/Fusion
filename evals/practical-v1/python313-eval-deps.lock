@@ -1,0 +1,34 @@
+# Shared task/test tooling for direct-agent and Fusion Python evaluation arms.
+# Install on CPython 3.13.3. Candidate packages are installed separately from the
+# exact task checkout with --no-deps after this lock is provisioned.
+blinker==1.9.0
+click==8.5.1
+coverage==7.18.0
+defusedxml==0.7.1
+et-xmlfile==2.0.0
+Flask==3.1.3
+freezegun==1.5.5
+iniconfig==2.3.1
+itsdangerous==2.2.0
+Jinja2==3.1.6
+markdown-it-py==4.4.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+odfpy==1.4.1
+openpyxl==3.1.5
+packaging==26.4
+pluggy==1.7.0
+py-cpuinfo2==10.1.1
+Pygments==2.21.1
+pytest==9.2.0
+pytest-benchmark==5.3.1
+pytest-codspeed==5.1.0
+pytest-cov==7.1.0
+python-dateutil==4.0.0
+PyYAML==6.0.5
+rich==15.0.0
+tabulate==0.10.0
+tzdata==2026.6
+Werkzeug==3.1.9
+xlrd==2.0.2
+xlwt==1.3.0
