@@ -118,7 +118,8 @@ export function failureMeasurement(output: string, exitCode: number | null, time
 /** State after each verification in one repair loop: index 0 is the coder's work before any repair, index i the work after repair turn i. */
 export interface RepairAttempt {
   diffSha256: string;
-  outcome: "tests" | "differential" | "pass";
+  /** FNXC:AutonomousRunScope 2026-12-23-07:45: "scope" is a post-coder-turn file-scope violation; it shares the repair budget and these stagnation rules, so a repeated violation stops the loop. */
+  outcome: "tests" | "differential" | "scope" | "pass";
   /** failureSignature of the failing verification (tests) or the differential report. */
   signature?: string;
   /** failureMeasurement of the failing verification, when it measured something. */
@@ -159,6 +160,8 @@ export const REPEATED_FAILURE_LIMIT = 3;
  */
 export const MIN_REPAIR_ATTEMPTS = 3;
 
+const failureLabel = (outcome: RepairAttempt["outcome"]) => outcome === "tests" ? "verification" : outcome === "scope" ? "file-scope" : "differential";
+
 export function detectRepairStagnation(attempts: readonly RepairAttempt[]): StagnationDiagnostic | undefined {
   const latest = attempts.at(-1);
   if (!latest || latest.outcome === "pass" || attempts.length < MIN_REPAIR_ATTEMPTS) return undefined;
@@ -175,7 +178,7 @@ export function detectRepairStagnation(attempts: readonly RepairAttempt[]): Stag
   }
   const tail = attempts.slice(-REPEATED_FAILURE_LIMIT);
   if (tail.length === REPEATED_FAILURE_LIMIT && tail.every(sameFailure)) {
-    return { kind: "repeated_test_failure", phase: "repair", message: `the same ${latest.outcome === "tests" ? "verification" : "differential"} failure repeated ${REPEATED_FAILURE_LIMIT} times despite ${REPEATED_FAILURE_LIMIT - 1} different repair attempts`, evidence: [`failure signature ${short(latest.signature!)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
+    return { kind: "repeated_test_failure", phase: "repair", message: `the same ${failureLabel(latest.outcome)} failure repeated ${REPEATED_FAILURE_LIMIT} times despite ${REPEATED_FAILURE_LIMIT - 1} different repair attempts`, evidence: [`failure signature ${short(latest.signature!)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
   }
   // FNXC:AutonomousRunStagnation 2026-12-21-19:12: the same check failing with changed measured values is progress only while the values improve; oscillating or worsening values are a loop.
   if (tail.every(a => a.invalidMeasurement && a.outcome === latest.outcome)) {
@@ -184,7 +187,7 @@ export function detectRepairStagnation(attempts: readonly RepairAttempt[]): Stag
   const measured = tail.map((a) => a.measurement);
   if (tail.length === REPEATED_FAILURE_LIMIT && tail.every((a) => a.outcome === latest.outcome) && measured.every((m) => m && m.shape === latest.measurement!.shape) && !measuredProgress(measured as FailureMeasurement[])) {
     const trend = measured.map((m) => m!.distance ?? m!.values.join("/")).join(" -> ");
-    return { kind: "no_progress", phase: "repair", message: `the measured values of the failing ${latest.outcome === "tests" ? "verification" : "differential"} did not improve over ${REPEATED_FAILURE_LIMIT - 1} repair attempts (${trend})`, evidence: [`failure shape ${short(latest.measurement!.shape)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `${measured.every((m) => m!.distance !== undefined) ? "expected/actual distance" : "measured values"}: ${trend}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
+    return { kind: "no_progress", phase: "repair", message: `the measured values of the failing ${failureLabel(latest.outcome)} did not improve over ${REPEATED_FAILURE_LIMIT - 1} repair attempts (${trend})`, evidence: [`failure shape ${short(latest.measurement!.shape)} at attempts ${n - REPEATED_FAILURE_LIMIT + 1}-${n}`, `${measured.every((m) => m!.distance !== undefined) ? "expected/actual distance" : "measured values"}: ${trend}`, `diffs ${tail.map((a) => short(a.diffSha256)).join(", ")}`] };
   }
   return undefined;
 }

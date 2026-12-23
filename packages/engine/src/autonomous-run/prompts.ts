@@ -193,6 +193,25 @@ export function repairPrompt(command: string, output: string, exitCode: number |
   return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\nDiagnose the root cause, fix the implementation (not the tests, unless a test you wrote is genuinely wrong), rerun the command yourself, and finish with the STATUS line.`;
 }
 
+/**
+ * FNXC:AutonomousRunScope 2026-12-23-07:45:
+ * Scope repair instruction (M1 live run 51277139284): names each offending path with its violation kind and lists every permitted path, so the coder can move the code into permitted files and remove the rest.
+ * The permitted set is the operator's; the coder is never invited to argue for a new path.
+ */
+export function scopeRepairPrompt(violations: ReadonlyArray<{ path: string; kind: string }>, permitted: Readonly<Record<string, "A" | "M">>): string {
+  const reason: Record<string, string> = {
+    "unauthorized-path": "not a permitted path; remove it and put its code in permitted files",
+    "wrong-action": "permitted with a different action (A = create a new file, M = modify an existing one)",
+    mode: "file mode changed (for example made executable); keep the base mode, or 100644 for new files",
+    copy: "content is an exact copy of a base file; write the content the assignment needs instead",
+    deleted: "an existing base file was deleted or renamed; restore it",
+    binary: "binary, oversized or not valid UTF-8 text; only text files are deliverable",
+  };
+  const offending = violations.map(v => `- ${v.path}: ${v.kind} (${reason[v.kind] ?? v.kind})`).join("\n");
+  const allowed = Object.entries(permitted).sort(([a], [b]) => a.localeCompare(b)).map(([path, action]) => `- ${path} (${action})`).join("\n");
+  return `The controller's file-scope check refused the current change before verification and review. Only the operator-permitted paths below may be created or modified; nothing else is deliverable, and this list will not be extended.\nOffending paths:\n${offending}\nPermitted paths (A = create, M = modify):\n${allowed}\nFix every offending path (move code into permitted files, delete files that are not permitted with rm, restore anything deleted), keep the implementation working, rerun the tests yourself, and finish with the STATUS line.`;
+}
+
 export const DIFFERENTIAL_CRITERION = "Behavior preservation: the controller's differential check (identical inputs against the original and the changed code) reports no difference outside the specification's permitted changes, and each permitted change is required by the assignment.";
 
 export const FRONTEND_CRITERION = "Frontend behavior in a real browser: the changed pages load without console errors or uncaught page errors, remain usable at a 375px-wide phone viewport without horizontal scrolling, and handle error cases (invalid input, failed requests) visibly instead of breaking.";

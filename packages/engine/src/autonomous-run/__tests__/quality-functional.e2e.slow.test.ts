@@ -45,7 +45,51 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events.some((e: string) => e.startsWith("plan-normalized:") && /4 uncited requirement\(s\): S-001, S-002, S-003, S-004/.test(e))).toBe(true);
     expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(false);
     expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(1);
+    // FNXC:AutonomousRunScope 2026-12-23-07:45: an authorized implementation passes the post-turn scope check without a repair turn.
+    expect(r.events.some((e: string) => e.startsWith("scope-violation:"))).toBe(false);
+    expect(r.coderScopeRepairPrompts).toEqual([]);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
+  FNXC:AutonomousRunScope 2026-12-23-07:45:
+  Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
+  */
+  it("returns an unauthorized file to the coder before review, then reviews and delivers the repaired change", () => {
+    const r = runScenario("scope-repair");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual(["scope-violation:file scope refused the change after the coder turn: helper.py (unauthorized-path)"]);
+    expect(r.coderScopeRepairPrompts).toHaveLength(1);
+    const prompt = r.coderScopeRepairPrompts[0];
+    expect(prompt).toContain("- helper.py: unauthorized-path");
+    for (const line of ["- README.md (A)", "- calc.py (M)", "- test_calc.py (M)"]) expect(prompt).toContain(line);
+    // The reviewer saw only the repaired change: its first request comes after the last coder turn.
+    expect(r.roleSequence.indexOf("reviewer")).toBeGreaterThan(r.roleSequence.lastIndexOf("coder"));
+    expect(r.remoteBranchFiles).not.toContain("helper.py");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {
+    const r = runScenario("scope-persistent");
+    expect(r.state.outcome, r.state.failureReason).toBe("stalled");
+    expect(r.state.stagnation).toMatchObject({ phase: "repair", kind: "unchanged_patch" });
+    expect(r.state.stagnation.evidence).toContain("failing check: scope");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toHaveLength(3);
+    expect(r.roleSequence).not.toContain("reviewer");
+    expect(r.state.commit).toBeUndefined();
+    expect(r.state.pushed).toBeFalsy();
+  });
+
+  it("replays M1 live run 51277139284 offline: its src/service.js is returned to the coder as a scope repair before any review", () => {
+    const r = runScenario("scope-recorded-m1");
+    expect(r.roleSequence.slice(0, 2), r.state.failureReason).toEqual(["planner", "planner"]);
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual(["scope-violation:file scope refused the change after the coder turn: src/service.js (unauthorized-path)"]);
+    expect(r.coderScopeRepairPrompts).toHaveLength(1);
+    expect(r.coderScopeRepairPrompts[0]).toContain("- src/service.js: unauthorized-path");
+    expect(r.coderScopeRepairPrompts[0]).toContain("- src/store.js (A)");
+    expect(r.roleSequence).not.toContain("reviewer");
+    expect(r.state.outcome).toBe("blocked");
+    expect(r.state.commit).toBeUndefined();
   });
 
   // FNXC:AutonomousRunPlanning 2026-12-23-05:54: both failed M1 live runs' first planner answers, replayed through the real controller with the real M1 allowlist, are accepted without a correction and reach the coder with every required requirement traced.

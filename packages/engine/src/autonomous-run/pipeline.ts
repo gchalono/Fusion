@@ -31,8 +31,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt,
   codingPrompt, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type Plan, type ReviewVerdict,
-} from "./prompts.js";
+  type CriterionResult, type Plan, type ReviewVerdict, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -59,7 +58,7 @@ import { decisionAmendment, decisionSchema, interruptId, parseTradeoffClaim, ren
 import { behavioralContract, judgeBehavior, observeBehavior, type BehaviorEvidence } from "./behavior-evidence.js";
 import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
-import { assertScope, checkSourceTree, type SourceScope } from "./source-scope.js";
+import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
@@ -1635,6 +1634,29 @@ class AutonomousRun {
     const attempts: RepairAttempt[] = [...(this.state.cursor?.attempts ?? [])];
     // Repair turns already used by this verification step before an interruption still count toward the limit.
     for (let iteration = this.state.cursor?.repairs ?? 0; ; iteration++) {
+      /*
+      FNXC:AutonomousRunScope 2026-12-23-07:45:
+      Operator directive after M1 live run 51277139284: check file scope right after every coder turn (first turn, repairs and post-review revisions all enter here), before verification and before the reviewer.
+      A violation goes back to the coder with each offending path, its kind and the permitted paths, as a repair that spends the same repair budget; the attempts list feeds the existing stagnation rules, so a repeated or oscillating violation stalls instead of looping.
+      Approval, commit and the delivery clone still refuse through checkSourceTree; the coder has only the shell worker tool, so this post-turn check also covers files created indirectly by commands.
+      */
+      const scope = this.options.sourceScope;
+      const violations = scope ? await sourceScopeViolations(ws, scope, (await stagedCandidate(ws)).tree) : [];
+      if (violations.length) {
+        const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
+        await this.emit("scope-violation", `file scope refused the change after the coder turn: ${listed}`, "coder");
+        attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
+        const stall = detectRepairStagnation(attempts);
+        if (stall) await this.stall(stall);
+        if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
+        const repairInstruction = scopeRepairPrompt(violations, scope!.changes);
+        this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
+        await this.enter("coding");
+        await this.emit("repair", `repair attempt ${iteration + 1}/${maxRepairs} (file scope)`, "coder");
+        await this.coderTurn(repairInstruction);
+        await this.enter("verifying");
+        continue;
+      }
       const record = await this.verifyOnce(ws, iteration);
       const differential = record && !record.passed ? undefined : await this.differentialCheck(ws);
       outcomes.push(record && !record.passed ? "tests" : differential && !differential.passed ? "differential" : "pass");
