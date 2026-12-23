@@ -150,6 +150,34 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunScope 2026-12-23-09:44:
+  Controlled expansion: a file inside the operator's expansion envelope is granted without a repair turn, persisted in run state and delivered; a file outside it is repaired exactly as without an envelope.
+  */
+  it("grants a file inside the operator expansion envelope without a repair turn, then reviews and delivers it", () => {
+    const r = runScenario("scope-expansion-grant");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual([]);
+    expect(r.events.filter((e: string) => e.startsWith("scope-grant:"))).toEqual(["scope-grant:granted 1 file(s) inside the operator expansion envelope (1/2): helper.py (A, unplanned)"]);
+    expect(r.state.scopeGrants).toEqual([{ path: "helper.py", action: "A", anticipated: false }]);
+    expect(r.coderScopeRepairPrompts).toEqual([]);
+    expect(r.coderFirstPromptText).toContain("Controlled expansion: the operator also allows the controller to grant up to 2 additional file(s) (A/M) under: helper.py, lib/.");
+    expect(r.remoteBranchFiles).toContain("helper.py");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("repairs a file outside the operator expansion envelope exactly as without an envelope, and grants nothing", () => {
+    const r = runScenario("scope-expansion-outside");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("scope-violation:"))).toEqual(["scope-violation:file scope refused the change after the coder turn: helper.py (unauthorized-path)"]);
+    expect(r.events.some((e: string) => e.startsWith("scope-grant:"))).toBe(false);
+    expect(r.state.scopeGrants).toBeUndefined();
+    expect(r.coderScopeRepairPrompts).toHaveLength(1);
+    expect(r.coderScopeRepairPrompts[0]).toContain("outside what the controlled expansion can grant");
+    expect(r.remoteBranchFiles).not.toContain("helper.py");
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-08:04:
   Operator directive (Claude-2 R1-a): scope is checked again after verification, before review; a file the test command writes is routed into the same bounded repair loop, attributed to the verification command, and the coder sees the permitted paths before its first turn.
   */
