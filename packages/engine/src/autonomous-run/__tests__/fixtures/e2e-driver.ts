@@ -16,6 +16,8 @@ import { M1_MAX_OUTPUT_TOKENS, M1_PERMITTED_PATHS } from "./m1-scope.js";
 import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
+/** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
+const RESULT_FILE = "e2e-result.json";
 // Post-release requirement trace adds exactly one planner review obligation;
 // the operator behavioral criterion and all STANDARD_CRITERIA remain unchanged.
 const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
@@ -926,5 +928,11 @@ const result = {
   reviewerSawOperatorDecision: server.requests.filter((r) => roleOf(r) === "reviewer").some((r) => JSON.stringify(r.messages).includes("[Operator decision")),
   outputCaps: server.requests.map((r) => r.max_completion_tokens ?? r.max_tokens ?? r.max_output_tokens ?? null),
 };
+/*
+FNXC:AutonomousRun 2026-12-23-06:50:
+The result is handed to the test runner through a file written synchronously before exit, not only through stdout.
+A piped stdout may still be flushing when process.exit runs, so a large result line (the M1 replays carry the full coder prompt, ~150 KB) can arrive truncated: build-only run 51268960572 failed trace-recorded-m1 with "Unterminated string in JSON" while the same-sized trace-recorded-m1-2 passed.
+*/
+writeFileSync(join(scratch, RESULT_FILE), JSON.stringify(result));
 console.log(`E2E_RESULT ${JSON.stringify(result)}`);
 process.exit(0);
