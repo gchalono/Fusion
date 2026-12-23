@@ -157,7 +157,7 @@ describe("publication rejection never loses the candidate", () => {
     expect(rejection?.message).toContain("refusing to allow a token without workflow scope");
     expect(git(f.remote, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
 
-    const approval = { diffSha256: "a".repeat(64), round: 1, at: "2026-12-23T00:00:01.000Z" };
+    const approval = { diffSha256: `fp2:sha256:${"a".repeat(64)}`, round: 1, at: "2026-12-23T00:00:01.000Z" };
     const snap = await snapshot(runDir, workspace, {
       commit, approval,
       delivery: { status: "failed", requested: { push: true, pr: true, draftPr: false }, branch: workspace.branch, baseBranch: "main", error: rejection!.message.slice(0, 500) },

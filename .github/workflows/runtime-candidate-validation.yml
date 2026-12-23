@@ -1,5 +1,7 @@
 # FNXC:AutonomousRunPersistence 2026-12-23-22:55:
 # Runtime-lane gate for candidate preservation, exact-base acquisition, publication rejection and cancellation.
+# FNXC:AutonomousRunApproval 2026-12-23-23:27:
+# Also gates the lossless, versioned approval fingerprint (fp2) on its own branch: the adversarial non-UTF-8 collision test plus every existing test that consumes fingerprints.
 # Every test here uses runtime-owned seams and real Git only: no model provider, no reviewer, no sandbox, no secrets. It runs while the review stack is still being repaired, so the full delivery/e2e suites (which depend on review convergence) are deliberately NOT run from this workflow.
 name: Runtime candidate validation (credential-free)
 on:
@@ -41,12 +43,23 @@ jobs:
             src/autonomous-run/__tests__/workspace-base-commit.test.ts \
             src/autonomous-run/__tests__/checkout-network-env.test.ts \
             src/autonomous-run/__tests__/github-pr.test.ts
+      - name: Approval fingerprint (fp2) adversarial and consumer tests
+        run: |
+          set -euo pipefail
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/approval-fingerprint.test.ts \
+            src/autonomous-run/__tests__/workspace-diff.test.ts \
+            src/autonomous-run/__tests__/delivery-isolation.test.ts \
+            src/autonomous-run/__tests__/stagnation.test.ts \
+            src/autonomous-run/__tests__/source-scope-gate.test.ts \
+            src/autonomous-run/__tests__/requirement-report.test.ts
       - name: CLI exact-base and cancellation tests
         run: |
           set -euo pipefail
           cd packages/cli
           npx vitest run src/__tests__/run-base-commit.test.ts src/__tests__/run-cancellation.test.ts
-      # The checkpoint-ordering seam starts a real (scripted) run, which refuses untrusted execution without the OS sandbox and delegated cgroup.
+      # The scripted-run tests start a real run, which refuses untrusted execution without the OS sandbox and delegated cgroup.
       - name: Provision the OS sandbox (same configuration as the M1 live workflow)
         run: |
           set -euo pipefail
@@ -58,6 +71,15 @@ jobs:
           printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Fingerprint consumers inside real scripted runs (review snapshot, redundant repair)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/review-snapshot.test.ts \
+            src/autonomous-run/__tests__/redundant-repair.test.ts
       - name: Checkpoint-before-snapshot seam (real scripted run in the sandbox)
         run: |
           set -euo pipefail
