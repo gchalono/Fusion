@@ -15,6 +15,9 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      # The engine tests never start Electron; skipping its binary download removes an unrelated network dependency (run 51304534801 failed in electron postinstall with ECONNRESET).
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
