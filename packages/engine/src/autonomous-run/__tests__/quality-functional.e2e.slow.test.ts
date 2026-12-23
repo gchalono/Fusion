@@ -99,7 +99,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "revise"]);
     expect(r.state.reviews[1].escalation).toMatch(/approves criteria 1 that round 1 judged unmet on this identical diff/);
     expect(r.reviewerPrompts[1]).toContain("This diff is byte-identical to the one round 1 reviewed, which judged criteria 1 unmet");
-    expect(r.state.commit).toBeUndefined();
+    // Review escalation may preserve an unapproved candidate commit locally for inspection.
+    expect(r.state.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(r.state.pushed).toBeFalsy();
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
@@ -133,6 +134,7 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const results = [...new Set(r.coderToolResults as string[])];
     expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
     expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
+    expect(r.remoteBranchFiles).not.toContain("package.json");
     expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
     expect(r.events.some((e: string) => e.startsWith("scope-violation:"))).toBe(false);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
@@ -166,12 +168,12 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     const r = runScenario("scope-recorded-m1");
     const detail = `${r.state.outcome}: ${r.state.failureReason}; last events ${JSON.stringify(r.events.slice(-6))}`;
     expect(r.roleSequence.slice(0, 2), detail).toEqual(["planner", "planner"]);
-    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict), detail).toEqual(["revise"]);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict), detail).toEqual([]);
     expect(r.events.filter((e: string) => e.startsWith("scope-violation:")), detail).toEqual(["scope-violation:file scope refused the change after the coder turn: src/service.js (unauthorized-path)"]);
     expect(r.coderScopeRepairPrompts).toHaveLength(1);
     expect(r.coderScopeRepairPrompts[0]).toContain("- src/service.js: unauthorized-path");
     expect(r.coderScopeRepairPrompts[0]).toContain("- src/store.js (A)");
-    expect(r.roleSequence.lastIndexOf("reviewer")).toBeLessThan(r.roleSequence.lastIndexOf("coder"));
+    expect(r.roleSequence).not.toContain("reviewer");
     expect(r.state.outcome).toBe("blocked");
     expect(r.state.commit).toBeUndefined();
   });

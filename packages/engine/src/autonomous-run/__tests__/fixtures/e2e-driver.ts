@@ -18,6 +18,8 @@ import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_C
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
 /** File in the scratch dir that carries the scenario result to run-scenario.ts (see the FNXC note at the end of this driver). */
 const RESULT_FILE = "e2e-result.json";
+// Exact first failing worker call preserved from M1-B live run 51284781456.
+const M1B_INVALID_WORKER_CALL = JSON.parse(readFileSync(new URL("./m1b-invalid-worker-call.json", import.meta.url), "utf8")) as { command: string; timeout: number };
 // Post-release requirement trace adds exactly one planner review obligation;
 // the operator behavioral criterion and all STANDARD_CRITERIA remain unchanged.
 const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
@@ -282,13 +284,13 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
-  // FNXC:AutonomousRunProvider 2026-12-23-08:30: M1-B live run 51284781456 died on worker arguments {"command", "timeout"}; an invalid call is answered with an error tool result, nothing in its batch runs, and the turn continues.
+  // FNXC:AutonomousRunProvider 2026-12-23-08:30: M1-B live run 51284781456 died on the exact preserved first coder response: a 14 KB package.json write with unsupported timeout. The following valid worker call must run after the whole invalid batch is refused.
   "worker-extra-key": {
     seed: SEED, task: TRACE_TASK,
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [
-        { toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED_1", timeout: 120000 } }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        { toolCalls: [{ name: "worker", arguments: M1B_INVALID_WORKER_CALL }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
         writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
       ],
       reviewer: [SCOPE_APPROVAL],
@@ -448,8 +450,9 @@ const scenarios: Record<string, Scenario> = {
     },
     // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
     // FNXC:AutonomousRunBudget 2026-12-23-04:49: the planner system prompt now states the acceptanceCriteria limit and grouping rule (REVIEW_OBLIGATION_GUIDE, +469 bytes), so the planner reservation grew past the $0.0012 these scenarios left (CI 51244619251: zero requests sent). Remaining is now $0.0013: the planner reservation (at most ~$0.00125) fits, and after it settles (~$0.00002 at the fake server's default usage) less than the first coder reservation (~$0.00134 measured) remains.
+    // The planner prompt has grown by 469 bytes since this fixture was calibrated. Leave $0.00132 after prior spend: enough for the current ~$0.001316 planner reservation, but still less than the ~$0.00134 coder reservation.
     priorSpendUsd: 0.0102,
-    options: { budget: { maxCostUsd: 0.0115, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
+    options: { budget: { maxCostUsd: 0.01152, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // As budget, but the refusal text reads "(limit $0.0500)": digits Pi's transient-error pattern matches as HTTP 500, so an unguarded refusal is retried.
   "budget-digits": {
@@ -464,7 +467,7 @@ const scenarios: Record<string, Scenario> = {
     // FNXC:AutonomousRunBrowser 2026-12-22-04:29: the planner prompt carries the frontend instructions again (browser review is on by default), so its reservation grew to ~$0.00113; the prior spend leaves $0.0012, enough for the planner and not for the first coder request.
     // FNXC:AutonomousRunBudget 2026-12-23-04:49: the planner system prompt now states the acceptanceCriteria limit and grouping rule (REVIEW_OBLIGATION_GUIDE, +469 bytes), so the planner reservation grew past the $0.0012 these scenarios left (CI 51244619251: zero requests sent). Remaining is now $0.0013: the planner reservation (at most ~$0.00125) fits, and after it settles (~$0.00002 at the fake server's default usage) less than the first coder reservation (~$0.00134 measured) remains.
     priorSpendUsd: 0.0487,
-    options: { budget: { maxCostUsd: 0.05, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
+    options: { budget: { maxCostUsd: 0.05002, pricing: { inputPer1M: 0.1, outputPer1M: 0.5 }, maxOutputTokensPerCall: 1000 }, push: true },
   },
   // A context compaction whose summary the spending guard refuses: the run must end budget_exhausted, not as a recoverable model failure.
   // FNXC:AutonomousRunBudget 2026-12-22-01:42: the controller compacts at the start of a prompt once the history passes 128 KB (no overflow recovery since Pi was removed). Two quote-heavy tool outputs (~160 KB turn bodies; each extra JSON layer doubles every quote) make the summary body ~314 KB, so its byte-sized reservation (measured $0.0407 at the 3000-token cap) is about twice the last turn's (~$0.018). The prior spend leaves $0.0329 at the repair prompt: every coder turn fits, the summary is refused before it is sent.
