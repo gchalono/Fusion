@@ -952,6 +952,17 @@ const scenarios: Record<string, Scenario> = {
     },
     options: { maxRepairIterations: 3, push: true },
   },
+  // --deliver-unverified: the same exhausted repair loop still pushes its candidate as an explicitly unverified delivery; the outcome stays failed.
+  "repair-exhausted-unverified": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), ...failedRepair()],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 1, push: true, deliverUnverified: true },
+  },
   "repair-exhausted": {
     seed: SEED,
     task: TASK,

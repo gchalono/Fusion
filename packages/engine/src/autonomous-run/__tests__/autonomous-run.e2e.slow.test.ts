@@ -464,6 +464,19 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.leftover.coder).toBe(0);
   });
 
+  it("delivers an exhausted candidate as an explicitly unverified push without converting the failure", () => {
+    const r = runScenario("repair-exhausted-unverified");
+    expect(r.state.outcome).toBe("failed");
+    expect(r.state.failureReason).toContain("verification still failing");
+    expect(r.state.deliveredAs).toBe("unverified");
+    expect(r.state.pushed).toBe(true);
+    expect(r.remoteBranches).toContain(r.state.workspace.branch);
+    expect(r.state.approval).toBeUndefined();
+    expect(r.events.some((e: string) => e.startsWith("delivered-unverified:"))).toBe(true);
+    expect(r.report).toContain("UNVERIFIED DELIVERY: not accepted");
+    expect(r.report).toContain("**Execution outcome:** partial_delivery");
+  });
+
   it("fails without pushing when repairs are exhausted, preserving the candidate patch", () => {
     const r = runScenario("repair-exhausted");
     expect(r.state.outcome).toBe("failed");

@@ -3,7 +3,7 @@
  * Final report for an autonomous run, written to `<runDir>/report.md` and reused as the pull-request body.
  * It states measured facts only: verification commands and exit codes the controller observed, reviewer verdicts, files changed, provider-reported usage. It never claims success the controller did not verify.
  */
-import type { RunState } from "./pipeline.js";
+import { resumeDisposition, type RunState } from "./pipeline.js";
 import type { ReviewFinding } from "./findings.js";
 import { effectiveEscalations } from "./reasoning.js";
 import { executionMetrics } from "./execution-metrics.js";
@@ -17,7 +17,12 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   const title = state.plan?.title ?? state.task.split("\n")[0];
   if (!options.forPullRequest) lines.push(`# Fusion run report: ${title}`, "");
   const outcome = state.outcome ?? "in progress";
+  // FNXC:AutonomousRunDelivery 2026-12-23-18:07: an unverified delivery says so before anything else, so a reader of the draft PR cannot mistake it for accepted work.
+  if (state.deliveredAs === "unverified") {
+    lines.push(`> **UNVERIFIED DELIVERY: not accepted.** Fusion did not complete verified, approved delivery (outcome: ${outcome}). This draft contains the candidate as it stood. Read the verification and review sections below for failed and unverified requirements. No independent acceptance has taken place. Do not merge without human review.`, "");
+  }
   lines.push(
+    `- **Execution outcome:** ${executionOutcome(state)}`,
     `- **Outcome:** ${outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`,
     ...(state.provenance ? [`- **Provenance:** engine ${state.provenance.engineVersion ?? "unknown"} @ ${state.provenance.engineRevision}; task sha256 ${state.provenance.taskSha256.slice(0, 16)}…${state.provenance.parentRunId ? `; parent run ${state.provenance.parentRunId}` : ""}${options.forPullRequest ? "" : `; manifest ${state.provenance.manifest}`}`] : []),
     ...(state.failureClass ? [`- **Provider failure class:** ${state.failureClass}${state.failureClass === "policy_refusal" ? " (terminal: not retried, rephrased or rerouted; needs operator review)" : ""}${evidenceNote(state.failureEvidence)}`] : []),
@@ -255,4 +260,18 @@ function validationText(f: ReviewFinding): string {
     case "unverified": return `unverified (${v.note ?? "inconclusive"}; counted as grounds)`;
     default: return f.severity === "minor" ? "advisory" : f.problems.length ? `not validated: ${f.problems.join("; ")}` : "reviewer judgment (no executable reproduction)";
   }
+}
+
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-23-18:07:
+ * Operator direction: execution outcomes distinguish verified delivery, unverified delivery, partial delivery, recoverable interruption, blocked execution and unrecoverable failure.
+ * Unverified: delivered while the last verification passed but approval was not obtained. Partial: delivered while verification failed or never ran.
+ */
+export type ExecutionOutcome = "verified_delivery" | "unverified_delivery" | "partial_delivery" | "verified_local" | "recoverable_interruption" | "blocked" | "unrecoverable_failure";
+export function executionOutcome(state: RunState): ExecutionOutcome {
+  if (state.deliveredAs === "unverified") return state.verifications.at(-1)?.passed ? "unverified_delivery" : "partial_delivery";
+  if (state.outcome === "success") return state.pushed ? "verified_delivery" : "verified_local";
+  if (state.outcome === "blocked" || state.outcome === "tradeoff_required") return "blocked";
+  if (state.outcome === undefined || resumeDisposition(state).resumable) return "recoverable_interruption";
+  return "unrecoverable_failure";
 }

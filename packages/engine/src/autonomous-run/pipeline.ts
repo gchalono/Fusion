@@ -122,6 +122,14 @@ export interface AutonomousRunOptions {
   push?: boolean;
   pr?: boolean;
   draftPr?: boolean;
+  /**
+   * FNXC:AutonomousRunDelivery 2026-12-23-18:07:
+   * Operator direction (practical autonomous execution): meaningful work must not be discarded because comprehensive acceptance did not pass.
+   * With --deliver-unverified (requires --push or --pr), a run that ends without verified approval but with a real change still commits it through the controller-owned delivery clone, pushes the run branch and, with --pr, opens it as a DRAFT pull request labelled unverified.
+   * The run outcome is unchanged (failed, stalled, unapproved, ...): delivery never converts failed verification into success, never marks a PR ready and never merges.
+   * Integrity gates still apply: source scope, protected-blob and filename checks, credentials isolation, and the browser-authorization boundary (an unapproved browser-reviewed tree is never committed).
+   */
+  deliverUnverified?: boolean;
   /** Operator-provided differential spec (parsed JSON); authoritative over the planner's. */
   differentialSpec?: unknown;
   /** false disables planner-authored differential specs (baseline for controlled comparisons). Default true. */
@@ -279,6 +287,8 @@ export interface RunState {
   resumes?: ResumeRecord[];
   /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
   delivery?: { push: boolean; pr: boolean; draftPr: boolean };
+  /** How the delivered commit relates to acceptance: "verified" (approved and verified) or "unverified" (--deliver-unverified; outcome is not success). */
+  deliveredAs?: "verified" | "unverified";
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
@@ -1071,6 +1081,7 @@ class AutonomousRun {
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
         const diff = await diffAgainstBase(this.state.workspace).catch(() => "");
         if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
+        if (diff) await this.deliverUnverified(this.state.workspace, failure.message);
       }
     } finally {
       // On failure also attempt cleanup before disposing other resources. Retain the original failure.
@@ -1211,7 +1222,7 @@ class AutonomousRun {
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
       browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, differential: o.differential !== false,
-      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
+      differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true, ...(o.deliverUnverified ? { deliverUnverified: true } : {}),
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
     };
@@ -2572,6 +2583,10 @@ class AutonomousRun {
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
     if (this.state.outcome === "unapproved" || !this.state.approval || (lastVerification && !lastVerification.passed)) {
+      if (this.options.deliverUnverified && this.state.commit) {
+        await this.pushAndOpenPr(ws, "unverified");
+        return;
+      }
       await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
       return;
     }
@@ -2586,10 +2601,30 @@ class AutonomousRun {
       throw new RunFailure(`refusing to deliver: the delivery clone no longer holds the run's approved commit ${this.state.commit?.slice(0, 12)}; start a new run`);
     }
     await this.validateDeliveryTree(ws, this.state.commit);
+    await this.pushAndOpenPr(ws, "verified");
+    await this.complete("delivering");
+  }
+
+  /**
+   * FNXC:AutonomousRunDelivery 2026-12-23-18:07:
+   * Push the delivery clone's commit and optionally open the pull request. Verified delivery keeps the operator's --draft choice; unverified delivery is always a draft PR whose body starts with the unverified notice from renderReport.
+   * The pushed and reported commit is always the delivery clone's HEAD, re-validated against the tree checks first.
+   */
+  private async pushAndOpenPr(ws: Workspace, kind: "verified" | "unverified"): Promise<void> {
+    const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
+    const draft = kind === "unverified" ? true : Boolean(this.options.draftPr);
+    if (kind === "unverified") {
+      const head = existsSync(join(delivery.dir, ".git")) ? (await git(delivery.dir, ["rev-parse", "HEAD"])).output.trim() : "";
+      if (!this.state.commit || head !== this.state.commit) throw new RunFailure(`refusing unverified delivery: the delivery clone does not hold the run's commit ${this.state.commit?.slice(0, 12)}`, this.state.outcome ?? "failed", false);
+      await this.validateDeliveryTree(ws, this.state.commit);
+    }
+    const commit = this.state.commit;
+    if (!commit) throw new RunFailure("refusing to deliver: the run has no commit", this.state.outcome ?? "failed", false);
+    this.state.deliveredAs = kind;
     await this.releaseWorkers();
     if (!this.state.pushed) {
       this.lease.assertHeld();
-      await pushBranch(delivery, this.state.commit, ws.remoteWasEmpty);
+      await pushBranch(delivery, commit, ws.remoteWasEmpty);
       this.state.pushed = true;
       await this.emit("pushed", `origin/${ws.branch}${ws.remoteWasEmpty ? ` (also created base branch ${ws.baseBranch} on the empty remote)` : ""}`);
       await this.save();
@@ -2600,26 +2635,47 @@ class AutonomousRun {
         throw new RunFailure(`refusing to continue delivery: origin/${ws.branch} now points at ${remoteHead || "nothing"}, not the delivered commit ${this.state.commit}; inspect the remote branch and start a new run`);
       }
     }
-    await revalidateSavedPr(this.state, Boolean(this.options.draftPr));
+    await revalidateSavedPr(this.state, draft);
     if (this.options.pr && !this.state.prUrl) {
       const gh = parseGitHubRepo(ws.repo);
       if (!gh) {
         await this.emit("pr-skipped", "repository is not on GitHub; branch pushed only");
         return;
       }
-      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, this.state.commit, delivery.dir) : undefined;
+      const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
       this.lease.assertHeld();
       const pr = existingPr ?? await createPullRequest({
         ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
-        body: renderReport(this.state, { forPullRequest: true }), draft: this.options.draftPr,
+        body: renderReport(this.state, { forPullRequest: true }), draft,
       }, delivery.dir);
       // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. The run reports a pull request only when GitHub says it is exactly the delivered commit, from this repository's run branch, into the run's base, with the requested draft state; anything else fails closed and names the URL for the operator to inspect.
-      const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit: this.state.commit, draft: Boolean(this.options.draftPr) });
+      const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit, draft });
       if (problems.length > 0) throw new RunFailure(`refusing to report pull request ${pr.url}: ${problems.join("; ")}`);
       this.state.prUrl = pr.url;
-      await this.emit("pr", this.state.prUrl);
+      await this.emit("pr", `${this.state.prUrl}${kind === "unverified" ? " (draft, UNVERIFIED)" : ""}`);
     }
-    await this.complete("delivering");
+  }
+
+  /**
+   * FNXC:AutonomousRunDelivery 2026-12-23-18:07:
+   * Failure-path delivery for --deliver-unverified: commit the candidate through the same delivery clone and gates, then push it as an unverified draft.
+   * Any refusal (scope, protected blobs, browser authorization, push or PR problems) is reported as an event and never replaces the original failure.
+   */
+  private async deliverUnverified(ws: Workspace, reason: string): Promise<void> {
+    if (!this.options.deliverUnverified || (!this.options.push && !this.options.pr)) return;
+    if (this.state.outcome === "success" || this.state.failureClass === "policy_refusal") return;
+    // A resumable interruption (deadline, budget, transient provider or infrastructure failure) keeps its candidate for --resume instead: committing now would freeze the work at this point.
+    if (resumeDisposition(this.state).resumable) {
+      await this.emit("unverified-delivery-deferred", "the run is resumable; the candidate is preserved for --resume instead of being delivered now");
+      return;
+    }
+    try {
+      await this.commit(ws);
+      await this.pushAndOpenPr(ws, "unverified");
+      await this.emit("delivered-unverified", `${this.state.commit?.slice(0, 12)} pushed to ${ws.branch}${this.state.prUrl ? ` as draft ${this.state.prUrl}` : ""}; outcome stays ${this.state.outcome}: ${reason.slice(0, 200)}`);
+    } catch (error) {
+      await this.emit("unverified-delivery-refused", error instanceof Error ? error.message : String(error)).catch(() => {});
+    }
   }
 }
