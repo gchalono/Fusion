@@ -1,0 +1,24 @@
+# Independent evaluation checkpoint — 2026-12-23
+
+## Smoke candidate
+
+- Fusion workflow: [run 51424720342](https://github.com/gchalono/Fusion/actions/runs/51424720342), engine SHA `1a535a7077d822ded1e910647322163b26af81d1`.
+- Reconstructed from exact `gchalono/test-app` base `a8257eec7f306e452f62bc7308f5143e72ab4f46`; all seven patch blob prefixes matched. Original generated commit `33a35ded4d1a8bcd144bcbdcd58292833c88e2d8` was unpushed; commit-object match remains unverified.
+- Original Claude-3 checker (DealSpec blob `81923ce7cd7f661fd00870685559ddecefba3cb6`) scored **16/16**; candidate's own tests passed **12/12**.
+- V2 checker is separately persisted in [DealSpec branch](https://github.com/gchalono/DealSpec/tree/claude/csvstats-evaluator-v2), commit `6444f43fda575e3bcced73ccac4ee09cfada3237`. Same app scores **19/20**. Its only failure is exponent-form numeric classification (`1e2` parsed as text despite parsing as float). V1 history is unchanged.
+- Review causality: criteria 10/11 lacked supported findings; README rejection used unrelated multiline output; header-only claim contradicted its probe. The final numeric review finding asserted the opposite of the uncovered defect. Refusal is functionally defensible on the defect, but the review evidence was materially inaccurate.
+
+## Engine review recovery
+
+- Candidate branch head evaluated: `9c5592ebb2510e2f0ab1bae602023e31dc963d80` (PR #131, implementation through `262ce5d80`).
+- Helper checks: review assessment **5/5**; pure finding assessment **3/3**.
+- Broader local findings/probes run: **56 passed, 8 unverified/environment-limited**. This macOS host has no OS sandbox and the pipeline lease tests require Linux `flock`; this is not evidence of a Linux behavior regression.
+- Static control-flow supports separating incomplete assessments and irrelevant evidence from candidate-bound defects. End-to-end recovery and correction without operator intervention remain **unverified**: no PR workflow runs were associated with the candidate at last check.
+
+## Direct practical baseline
+
+- Existing authorized workflow `51424430265`; gate passed and its live job is in progress after `m1-live` approval. No new dispatch was made.
+- Keep its seven direct tasks matched to the manifest's exact task specs, starting commits, GPT-5.4-mini snapshot, reasoning setting, token limits, and evaluator. Score only after per-task records publish.
+- Compare functional acceptance, delivery, recovery, repair cycles, wall time, and operator intervention; report cost as a secondary diagnostic.
+
+The detailed local report is in the Fusion evaluation workspace. Sealed next-candidate acceptance expectations remain private and are not included here.
