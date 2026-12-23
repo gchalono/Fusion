@@ -342,7 +342,8 @@ describe("errored planner integration", () => {
       assert.equal(existsSync(join(state.runDir, "plan.json")), false);
       assert.equal(workerState.calls.length, 0);
       assert.deepEqual(roles, ["planner"]);
-      assert.equal(requests.length, 1);
+      // FNXC:AutonomousRunProviderRecovery 2026-12-23-09:47: a truncation is discarded and re-requested exactly once (provider-retry.ts); a second truncation still fails planning with no plan.
+      assert.equal(requests.length, 2);
       assert.equal(state.budget?.pendingUsd, 0);
     } finally {
       rmSync(runsRoot, { recursive: true, force: true });
@@ -371,7 +372,8 @@ describe("run-level exchange recording", () => {
     try {
       const { state } = await plannerRun(fixture, runsRoot, file);
       assert.equal(state.outcome, "failed");
-      assert.equal(requests.length, 1);
+      // One truncated response plus its single recovery request, both recorded.
+      assert.equal(requests.length, 2);
       assert.equal(state.recordExchanges, file);
       assert.equal(statSync(file).mode & 0o777, 0o600);
       const text = readFileSync(file, "utf8");
