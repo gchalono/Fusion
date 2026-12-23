@@ -443,17 +443,8 @@ jobs:
             packages/engine/dist
             packages/plugin-sdk/dist
             packages/cli/dist
-            plugins/fusion-plugin-dependency-graph/dist
-            plugins/fusion-plugin-hermes-runtime/dist
-            plugins/fusion-plugin-openclaw-runtime/dist
-            plugins/fusion-plugin-paperclip-runtime/dist
-            plugins/fusion-plugin-roadmap/dist
-            plugins/fusion-plugin-antigravity-runtime/dist
-            plugins/fusion-plugin-claude-runtime/dist
-            plugins/fusion-plugin-cursor-runtime/dist
-            plugins/fusion-plugin-droid-runtime/dist
-            plugins/fusion-plugin-grok-runtime/dist
-            plugins/fusion-plugin-omp-runtime/dist
+            plugins/*/dist
+            plugins/examples/*/dist
             .fusion/cache/plugin-build-cache.json
           key: gate-dist-${{ runner.os }}-${{ steps.dist-hash.outputs.hash }}
           restore-keys: |

@@ -186,6 +186,32 @@ describe("Merge gate (.github/workflows/pr-checks.yml)", () => {
   });
 
   /*
+  FNXC:CIGateSpeed 2026-12-23-07:09:
+  Every plugin package that build-workspace.mjs builds must have its dist in the gate-dist cache.
+  An uncovered dist restores as `missing-output`, so the package rebuilds on every run even though its content hash is unchanged.
+  Measured locally: with 14 plugin packages uncovered, the gate-shape build took 102.8 s instead of 0.5 s and the Build-shape build 238.8 s instead of 140-163 s.
+  Coverage uses globs so a newly added plugin is cached without editing three workflow blocks.
+  packages/desktop/dist stays uncached on purpose: the CLI build reuses it whenever it exists, without a content-hash check, so a stale restore could package an outdated desktop runtime.
+  */
+  it("gate dist cache covers every built plugin package", () => {
+    const gateCache = (workflow.jobs?.gate?.steps ?? []).find(
+      (step: any) => typeof step.uses === "string" && step.uses.startsWith("actions/cache"),
+    );
+    const patterns = String(gateCache?.with?.path ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+    const toRegExp = (glob: string) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]+")}$`);
+    const covered = (dist: string) => patterns.some((pattern) => toRegExp(pattern).test(dist));
+    const pluginDirs = ["plugins", join("plugins", "examples")].flatMap((parent) =>
+      readdirSync(join(workspaceRoot, parent), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && existsSync(join(workspaceRoot, parent, entry.name, "package.json")))
+        .map((entry) => `${parent}/${entry.name}`),
+    );
+    const built = pluginDirs.filter((dir) => Boolean(JSON.parse(readFileSync(join(workspaceRoot, dir, "package.json"), "utf-8")).scripts?.build));
+    expect(built.length).toBeGreaterThan(10);
+    expect(built.filter((dir) => !covered(`${dir}/dist`))).toEqual([]);
+    expect(covered("packages/desktop/dist")).toBe(false);
+  });
+
+  /*
   FNXC:CIGateSpeed 2026-07-22-23:30:
   The Gate job's dist cache is INCREMENTAL (`gate-dist-*` with restore-keys), which is only
   safe because `pnpm build` always runs after restore and reconciles a near-match restore via

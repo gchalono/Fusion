@@ -166,17 +166,8 @@ jobs:
             packages/engine/dist
             packages/plugin-sdk/dist
             packages/cli/dist
-            plugins/fusion-plugin-dependency-graph/dist
-            plugins/fusion-plugin-hermes-runtime/dist
-            plugins/fusion-plugin-openclaw-runtime/dist
-            plugins/fusion-plugin-paperclip-runtime/dist
-            plugins/fusion-plugin-roadmap/dist
-            plugins/fusion-plugin-antigravity-runtime/dist
-            plugins/fusion-plugin-claude-runtime/dist
-            plugins/fusion-plugin-cursor-runtime/dist
-            plugins/fusion-plugin-droid-runtime/dist
-            plugins/fusion-plugin-grok-runtime/dist
-            plugins/fusion-plugin-omp-runtime/dist
+            plugins/*/dist
+            plugins/examples/*/dist
             .fusion/cache/plugin-build-cache.json
           key: gate-dist-${{ runner.os }}-${{ steps.dist-hash.outputs.hash }}
           restore-keys: |
@@ -247,6 +238,10 @@ jobs:
       # (identical path list — actions/cache versions caches by path list, so
       # the two blocks must stay in sync) on every push to main so a PR's FIRST
       # gate run restores main's build instead of building cold.
+      # FNXC:CIGateSpeed 2026-12-23-07:09:
+      # Plugin dist is covered by globs (plugins/*/dist, plugins/examples/*/dist). The old
+      # hand-maintained list missed 14 built plugins, which then rebuilt as `missing-output` on
+      # every run. packages/desktop/dist stays out: the CLI build reuses it without a hash check.
       - name: Compute dist source hash
         id: dist-hash
         run: echo "hash=$(node scripts/ensure-test-artifacts.mjs --print-source-hash)" >> "$GITHUB_OUTPUT"
@@ -261,17 +256,8 @@ jobs:
             packages/engine/dist
             packages/plugin-sdk/dist
             packages/cli/dist
-            plugins/fusion-plugin-dependency-graph/dist
-            plugins/fusion-plugin-hermes-runtime/dist
-            plugins/fusion-plugin-openclaw-runtime/dist
-            plugins/fusion-plugin-paperclip-runtime/dist
-            plugins/fusion-plugin-roadmap/dist
-            plugins/fusion-plugin-antigravity-runtime/dist
-            plugins/fusion-plugin-claude-runtime/dist
-            plugins/fusion-plugin-cursor-runtime/dist
-            plugins/fusion-plugin-droid-runtime/dist
-            plugins/fusion-plugin-grok-runtime/dist
-            plugins/fusion-plugin-omp-runtime/dist
+            plugins/*/dist
+            plugins/examples/*/dist
             .fusion/cache/plugin-build-cache.json
           key: gate-dist-${{ runner.os }}-${{ steps.dist-hash.outputs.hash }}
           restore-keys: |
