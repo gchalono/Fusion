@@ -80,16 +80,30 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
   const fromGh = gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
   if (fromGh) return fromGh;
 
+  /*
+  FNXC:AutonomousRunDelivery 2026-12-23-23:12:
+  External validation on gchalono/test-app: a duplicate PR create was reported only as "fetch failed", because the REST fallback threw (no proxy support in fetch) and GitHub's real reason from gh ("A pull request already exists", HTTP 422) was discarded.
+  Every refusal now carries gh's own reason alongside the fallback's, so the operator sees why publication failed.
+  */
+  const ghReason = gh.output.trim().slice(0, 300) || `gh exited ${gh.exitCode ?? "without a code"}`;
   const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
-  if (!token) throw new Error(`could not create pull request: gh failed (${gh.output.trim().slice(0, 300)}) and no GH_TOKEN/GITHUB_TOKEN is set`);
-  const response = await fetch(`https://api.github.com/repos/${request.owner}/${request.repo}/pulls`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "fusion-run" },
-    body: JSON.stringify({ title: request.title, head: request.head, base: request.base, body: request.body, draft: Boolean(request.draft) }),
-  });
-  const data = (await response.json().catch(() => ({}))) as { html_url?: string; message?: string };
+  if (!token) throw new Error(`could not create pull request: gh failed (${ghReason}) and no GH_TOKEN/GITHUB_TOKEN is set`);
+  let response: Response;
+  try {
+    response = await fetch(`https://api.github.com/repos/${request.owner}/${request.repo}/pulls`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "fusion-run" },
+      body: JSON.stringify({ title: request.title, head: request.head, base: request.base, body: request.body, draft: Boolean(request.draft) }),
+    });
+  } catch (error) {
+    throw new Error(`could not create pull request: gh failed (${ghReason}); REST fallback failed (${error instanceof Error ? error.message : String(error)})`);
+  }
+  const data = (await response.json().catch(() => ({}))) as { html_url?: string; message?: string; errors?: Array<{ message?: string }> };
   const info = response.ok ? toInfo(data) : undefined;
-  if (!info) throw new Error(`could not create pull request: HTTP ${response.status} ${data.message ?? ""}`.trim());
+  if (!info) {
+    const detail = [data.message, ...(data.errors ?? []).map((e) => e.message)].filter(Boolean).join("; ");
+    throw new Error(`could not create pull request: HTTP ${response.status} ${detail} (gh: ${ghReason})`.trim());
+  }
   return info;
 }
 
