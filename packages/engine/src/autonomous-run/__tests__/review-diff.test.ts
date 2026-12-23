@@ -78,6 +78,13 @@ describe("review diff partition", () => {
  * The pipeline runs use the scoped value-CLI fixture with big.txt authorized: it passes the scope gate (text, under 4 MiB) but its diff exceeds the prompt limit, so the review omits it.
  * Binary files and deletions are refused by every operator scope, so they stay in the partition tests above.
  */
+/*
+FNXC:AutonomousRunReview 2026-12-23-22:59:
+The reviewed plan is the operator check fixed at the front, the planner's obligation (here the same text), then the standard criteria (pipeline.ts since 0f42b1b0); a scripted approval must assess all of them or it is malformed and escalates.
+*/
+const PLAN_CRITERIA = [CRITERIA[0]!, ...CRITERIA];
+const pipelineApprove = (extra: Record<string, unknown> = {}) => json({ verdict: "approve", summary: "ok", criteria: PLAN_CRITERIA.map((_, i) => ({ id: i + 1, met: true, evidence: "e" })), findings: [], ...extra });
+
 async function run(reviews: string[]) {
   const reviewerPrompts: string[] = [];
   const fx = valueFixture({ criteria: [CRITERIA[0]!], bare: false });
@@ -94,7 +101,7 @@ async function run(reviews: string[]) {
           return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
         }
         const turn = reviewerPrompts.push(text) - 1;
-        return { text: reviews[turn] ?? approve(), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        return { text: reviews[turn] ?? pipelineApprove(), stopReason: "stop", toolCalls: 0, continuations: 0 };
       },
       usage: () => emptyUsage(),
       dispose: async () => {},
@@ -105,7 +112,7 @@ async function run(reviews: string[]) {
 
 describe("pipeline: omitted files must be attested", () => {
   it("escalates an approval that never confirms inspecting the omitted files", async () => {
-    const r = await run([approve(), approve()]);
+    const r = await run([pipelineApprove(), pipelineApprove()]);
     expect(r.state.outcome).toBe("review_escalated");
     expect(r.state.approval).toBeUndefined();
     expect(r.reviewerPrompts[0]).toContain("NOT shown below");
@@ -114,7 +121,7 @@ describe("pipeline: omitted files must be attested", () => {
   });
 
   it("accepts an approval that attests them", async () => {
-    const r = await run([approve({ inspected: ["big.txt"] })]);
+    const r = await run([pipelineApprove({ inspected: ["big.txt"] })]);
     expect(r.state.outcome).toBe("success");
     expect(r.reviewerPrompts).toHaveLength(1);
   });

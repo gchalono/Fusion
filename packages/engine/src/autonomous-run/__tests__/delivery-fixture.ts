@@ -13,7 +13,12 @@ import { STANDARD_CRITERIA } from "../prompts.js";
 import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
-export const CRITERIA = 1 + STANDARD_CRITERIA.length;
+/*
+FNXC:AutonomousRunReview 2026-12-23-22:59:
+Scripted verdicts assess every plan criterion: the operator check the controller fixes at the front, the planner's one obligation, then the standard criteria (pipeline.ts since 0f42b1b0).
+The former 1 + standard count left the last criterion unassessed, so every scripted approval was malformed and escalated (baseline failures in hosted runs 51417769358 and 51444374564).
+*/
+export const CRITERIA = 2 + STANDARD_CRITERIA.length;
 export const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 export const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 
