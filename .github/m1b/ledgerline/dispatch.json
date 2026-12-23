@@ -1,11 +1,11 @@
 {
-  "mode": "build-only",
+  "mode": "live",
   "candidate_sha": "6d27f92677432c79224dcb8b1da991e29eb9e906",
   "candidate_tree": "0bd7bf6e511d0681675cf15aca6857cfe00290d4",
   "source_scope_sha256": "fc3945dfcd18fb3e92096a9d351b904b7736da8a6df5ac2b0097a928750f291d",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
-  "supersede_run_id": "",
+  "supersede_run_id": "51284781456",
   "interrupt_after_minutes": 0,
-  "qualified_run_id": "",
-  "note": "M1-B integrated non-billable qualification of the shared M1 engine candidate 6d27f926 (worker-command recovery and exact M1-B failure replay included). Retain M1-B flexible source scope, full application specification, and 67-check independent acceptance suite. No paid inference."
+  "qualified_run_id": "51294393434",
+  "note": "M1-B live dispatch prepared for shared candidate 6d27f926: retain flexible scope, full app specification and 67-check acceptance; release only after operator authorization."
 }
