@@ -1,5 +1,5 @@
 {
-  "mode": "build-only",
+  "mode": "live",
   "candidate_sha": "84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6",
   "candidate_tree": "86887278a2ff7839860e3f092bc208d3a70704ea",
   "source_scope_sha256": "fc3945dfcd18fb3e92096a9d351b904b7736da8a6df5ac2b0097a928750f291d",
@@ -7,5 +7,5 @@
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
   "qualified_run_id": "51269867961",
-  "note": "M1-B build-only: reuses candidate 84b4dbb1's qualified tarball from M1 run 51269867961 (no rebuild, no planning regression). The SPEC is identical to M1. The file scope grows from 14 to 202 permitted additions, and the independent black-box acceptance gate is proven against its controls. No model request is sent in build-only mode."
+  "note": "M1-B live: the operator authorized one paid run (2026-12-23) on candidate 84b4dbb1 with the corrected workflow at 3cd6001f2, reusing qualification run 51269867961. Build-only run 51284396149 was cancelled by operator direction: the live workflow's build job runs every pre-spending check first (zero-spend preflight, dispatch boundary, sandbox probes, operator and independent acceptance controls), and the paid step waits for it plus the m1-live approval. The SPEC is identical to M1; the scope has 202 permitted additions. gpt-5.4-mini-2026-03-17, reasoning off, 32000 output tokens, $40 reservation ceiling, 80 minutes. No automatic reruns."
 }
