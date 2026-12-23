@@ -18,8 +18,10 @@ def index():
     """Show all the posts, most recent first."""
     db = get_db()
     posts = db.execute(
-        "SELECT p.id, title, body, created, author_id, username"
+        "SELECT p.id, title, body, created, author_id, username, COUNT(l.user_id) AS like_count"
         " FROM post p JOIN user u ON p.author_id = u.id"
+        " LEFT JOIN `like` l ON p.id = l.post_id"
+        " GROUP BY p.id"
         " ORDER BY created DESC"
     ).fetchall()
     return render_template("blog/index.html", posts=posts)
@@ -108,6 +110,23 @@ def update(id):
             return redirect(url_for("blog.index"))
 
     return render_template("blog/update.html", post=post)
+
+
+@bp.route("/<int:id>/like", methods=("POST",))
+@login_required
+def like(id):
+    get_post(id, check_author=False)
+    db = get_db()
+    existing_like = db.execute(
+        "SELECT 1 FROM `like` WHERE user_id = ? AND post_id = ?",
+        (g.user["id"], id),
+    ).fetchone()
+    if existing_like is None:
+        db.execute("INSERT INTO `like` (user_id, post_id) VALUES (?, ?)", (g.user["id"], id))
+    else:
+        db.execute("DELETE FROM `like` WHERE user_id = ? AND post_id = ?", (g.user["id"], id))
+    db.commit()
+    return redirect(url_for("blog.index"))
 
 
 @bp.route("/<int:id>/delete", methods=("POST",))
