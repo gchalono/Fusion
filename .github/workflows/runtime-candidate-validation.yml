@@ -1,0 +1,46 @@
+# FNXC:AutonomousRunPersistence 2026-12-23-22:55:
+# Runtime-lane gate for candidate preservation, exact-base acquisition, publication rejection and cancellation.
+# Every test here uses runtime-owned seams and real Git only: no model provider, no reviewer, no sandbox, no secrets. It runs while the review stack is still being repaired, so the full delivery/e2e suites (which depend on review convergence) are deliberately NOT run from this workflow.
+name: Runtime candidate validation (credential-free)
+on:
+  push:
+    branches: [claude/runtime-integration-20261223]
+permissions:
+  contents: read
+concurrency:
+  group: runtime-candidate-validation-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Identity
+        run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Typecheck engine and CLI
+        run: |
+          set -euo pipefail
+          pnpm --filter @fusion/core build
+          pnpm --filter @fusion/engine typecheck
+          pnpm --filter @fusion/engine build
+          pnpm --filter @runfusion/fusion typecheck
+      - name: Candidate persistence, reconstruction, publication rejection and exact-base tests
+        run: |
+          set -euo pipefail
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/candidate-store.test.ts \
+            src/autonomous-run/__tests__/candidate-store-roundtrip.test.ts \
+            src/autonomous-run/__tests__/candidate-publication-rejection.test.ts \
+            src/autonomous-run/__tests__/workspace-base-commit.test.ts
+      - name: CLI exact-base and cancellation tests
+        run: |
+          set -euo pipefail
+          cd packages/cli
+          npx vitest run src/__tests__/run-base-commit.test.ts src/__tests__/run-cancellation.test.ts
