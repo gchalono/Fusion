@@ -141,4 +141,6 @@ jobs:
           PY
           echo "::group::events"; tail -n 200 "$RUN_DIR/events.jsonl" 2>/dev/null || true; echo "::endgroup::"
           echo "::group::report.md"; cat "$RUN_DIR/report.md" 2>/dev/null || true; echo "::endgroup::"
+          # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
+          echo "::group::candidate patch (base..HEAD)"; git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" 2>&1 || true; echo "::endgroup::"
           python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
