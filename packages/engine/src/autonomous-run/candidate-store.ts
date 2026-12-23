@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { access, open, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { replaceCheckpoint } from "./checkpoint-store.js";
-import { binaryDiffAgainstBase, workTreeFingerprint, type Workspace } from "./workspace.js";
+import { baseTreeSha, binaryDiffAgainstBase, stagedCandidate, type Workspace } from "./workspace.js";
 
 export type CandidateDisposition = "in_progress" | "success" | "failed" | "blocked" | "unapproved" | "review_escalated" | "stalled" | "budget_exhausted" | "timed_out" | "tradeoff_required";
 
@@ -24,8 +24,11 @@ export interface CandidateSnapshot {
   schemaVersion: 1;
   runId: string;
   baseCommit: string;
+  baseTreeSha: string;
+  candidateTreeSha: string;
   patchPath: string | null;
   patchSha256: string | null;
+  patchSizeBytes: number;
   candidateSha256: string;
   updatedAt: string;
   disposition: CandidateDisposition;
@@ -71,15 +74,20 @@ export async function replaceCandidatePatch(path: string, contents: string, hook
 export async function persistCandidateSnapshot(input: CandidateSnapshotInput): Promise<CandidateSnapshot> {
   let patch = "";
   let candidateSha256 = "";
+  let recordedBaseTreeSha = "";
+  let candidateTreeSha = "";
   for (let attempt = 0; attempt < 3; attempt++) {
-    const [candidatePatch, fingerprint] = await Promise.all([
+    const [candidatePatch, staged, baseTree] = await Promise.all([
       binaryDiffAgainstBase(input.workspace),
-      workTreeFingerprint(input.workspace, input.workspace.dir),
+      stagedCandidate(input.workspace),
+      baseTreeSha(input.workspace),
     ]);
     const patchSha256 = createHash("sha256").update(candidatePatch).digest("hex");
-    if (patchSha256 !== fingerprint) continue;
+    if (patchSha256 !== staged.fingerprint) continue;
     patch = candidatePatch;
-    candidateSha256 = fingerprint;
+    candidateSha256 = staged.fingerprint;
+    recordedBaseTreeSha = baseTree;
+    candidateTreeSha = staged.tree;
     break;
   }
   if (!candidateSha256) throw new Error("candidate changed while its persistent snapshot was being captured");
@@ -99,8 +107,11 @@ export async function persistCandidateSnapshot(input: CandidateSnapshotInput): P
     schemaVersion: 1,
     runId: input.runId,
     baseCommit: input.workspace.baseCommit,
+    baseTreeSha: recordedBaseTreeSha,
+    candidateTreeSha,
     patchPath,
     patchSha256: patch ? candidateSha256 : null,
+    patchSizeBytes: Buffer.byteLength(patch, "utf8"),
     candidateSha256,
     updatedAt: new Date().toISOString(),
     disposition: input.disposition,

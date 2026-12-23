@@ -382,6 +382,11 @@ export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fi
   });
 }
 
+/** Git tree object ID for the exact recorded base commit, read through the controller's private Git view. */
+export async function baseTreeSha(ws: Workspace): Promise<string> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => g.ok(["rev-parse", `${ws.baseCommit}^{tree}`]));
+}
+
 /** Full diff of the working tree (including untracked files) against the base commit. */
 export async function diffAgainstBase(ws: Workspace): Promise<string> {
   return fullDiff(ws, []);
