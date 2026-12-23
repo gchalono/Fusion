@@ -206,7 +206,26 @@ describe("controller reads of the working tree ignore the workspace's git state"
 /**
  * A bare remote at `<tmp>/github.com/acme/app.git`, so the run treats it as GitHub, plus a fake `gh` on PATH.
  * The fake answers pull request creation with the branch head it reads from that remote, then applies `drift` (FNXC:AutonomousRunDelivery 2026-12-21-19:14, Codex acceptance F3).
+ *
+ * FNXC:AutonomousRunDelivery 2026-12-23-23:49:
+ * The pull request request travels as JSON on stdin since the PR-privacy fix (`gh api --method POST repos/<o>/<r>/pulls --input -`); the old fake read `head=`/`draft=` from argv, found no head, and every case failed before delivery was judged.
+ * The fake now reads the request exactly as the real `gh` does and, like a real `gh` with an update notice, writes to stderr on success, so the run must parse GitHub's JSON from stdout alone.
  */
+const FAKE_GH = [
+  "const fs = require(\"fs\"), cp = require(\"child_process\");",
+  "const [root, remote, ...args] = process.argv.slice(2);",
+  "const path = args.find((a) => a.startsWith(\"repos/\")) ?? \"\";",
+  "if (!args.includes(\"POST\") || !args.includes(\"--input\")) { process.stderr.write(`fake gh: unexpected call ${args.join(\" \")}\\n`); process.exit(1); }",
+  "const request = JSON.parse(fs.readFileSync(0, \"utf8\"));",
+  "const draft = request.draft === true;",
+  "fs.appendFileSync(`${root}/calls`, `${path} head=${request.head} draft=${draft}\\n`);",
+  "let sha = \"\";",
+  "try { sha = cp.execFileSync(\"git\", [\"--git-dir\", remote, \"rev-parse\", \"--verify\", \"-q\", `refs/heads/${request.head}`], { encoding: \"utf8\" }).trim(); } catch {}",
+  "const drift = JSON.parse(fs.readFileSync(`${root}/drift.json`, \"utf8\"));",
+  "process.stderr.write(\"A new release of gh is available (fake notice on stderr)\\n\");",
+  "console.log(JSON.stringify({ url: \"https://github.com/acme/app/pull/7\", headSha: sha, headRepo: \"acme/app\", baseRepo: \"acme/app\", state: \"open\", merged: false, headRef: request.head, baseRef: request.base, draft, ...drift }));",
+].join("\n");
+
 function fakeGitHub(drift: Record<string, unknown> = {}): { remote: string; restore: () => void; calls: () => string[] } {
   const root = mkdtempSync(join(tmpdir(), "fusion-delivery-gh-"));
   const remote = join(root, "github.com", "acme", "app.git");
@@ -217,13 +236,8 @@ function fakeGitHub(drift: Record<string, unknown> = {}): { remote: string; rest
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(root, "drift.json"), JSON.stringify(drift));
-  writeFileSync(join(bin, "gh"), `#!/bin/bash
-head=""; draft=false
-for a in "$@"; do case "$a" in head=*) head="\${a#head=}";; draft=true) draft=true;; esac; done
-echo "$2 head=$head draft=$draft" >> "${root}/calls"
-sha=$(git --git-dir="${remote}" rev-parse "refs/heads/$head")
-node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const pr={url:"https://github.com/acme/app/pull/7",headSha:process.argv[2],headRepo:"acme/app",baseRepo:"acme/app",state:"open",merged:false,headRef:process.argv[3],baseRef:"main",draft:process.argv[4]==="true",...d}; console.log(JSON.stringify(pr))' "${root}/drift.json" "$sha" "$head" "$draft"
-`);
+  writeFileSync(join(root, "fake-gh.cjs"), FAKE_GH);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nexec node "${root}/fake-gh.cjs" "${root}" "${remote}" "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
   const saved = process.env.PATH;
   process.env.PATH = `${bin}:${saved}`;

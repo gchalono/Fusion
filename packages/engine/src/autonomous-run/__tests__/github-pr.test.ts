@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createPullRequest, findOpenPullRequest, pullRequestMismatch, type PullRequestInfo } from "../github.js";
+import { createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch, type PullRequestInfo } from "../github.js";
 
 const hasJq = (() => {
   try {
@@ -62,6 +62,7 @@ cat > "${dir}/request.json"
 expr=""; prev=""
 for a in "$@"; do [ "$prev" = "--jq" ] && expr="$a"; prev="$a"; done
 [ -n "$FAKE_GH_EXIT" ] && { echo "boom" >&2; exit "$FAKE_GH_EXIT"; }
+[ -n "$FAKE_GH_NOTICE" ] && echo "A new release of gh is available: 2.99.0" >&2
 jq -c "$expr" "${dir}/response.json"
 `);
     chmodSync(join(dir, "gh"), 0o755);
@@ -71,6 +72,7 @@ jq -c "$expr" "${dir}/response.json"
     delete process.env.GH_TOKEN;
     delete process.env.GITHUB_TOKEN;
     delete process.env.FAKE_GH_EXIT;
+    delete process.env.FAKE_GH_NOTICE;
   });
 
   afterEach(() => {
@@ -78,6 +80,7 @@ jq -c "$expr" "${dir}/response.json"
     if (savedTokens[0] !== undefined) process.env.GH_TOKEN = savedTokens[0];
     if (savedTokens[1] !== undefined) process.env.GITHUB_TOKEN = savedTokens[1];
     delete process.env.FAKE_GH_EXIT;
+    delete process.env.FAKE_GH_NOTICE;
   });
 
   const args = () => readFileSync(join(dir, "args"), "utf8").split("\0").filter(Boolean);
@@ -140,5 +143,23 @@ jq -c "$expr" "${dir}/response.json"
     expect(await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir)).toBeUndefined();
     writeFileSync(join(dir, "response.json"), "[]");
     expect(await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir)).toBeUndefined();
+  });
+
+  // FNXC:AutonomousRunDelivery 2026-12-23-23:49: gh stderr (update notices, warnings) was merged into the parsed JSON, so a pull request GitHub created, an open one to adopt on resume, or a saved one to revalidate read as failures.
+  it("reads GitHub's answer from stdout even when gh writes a notice to stderr, on creation, recovery and revalidation", async () => {
+    process.env.FAKE_GH_NOTICE = "1";
+    writeFileSync(join(dir, "response.json"), JSON.stringify(pr()));
+    const created = await createPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1", base: "main", title: "t", body: "b", draft: true }, dir);
+    expect(pullRequestMismatch(created, EXPECTED)).toEqual([]);
+    const revalidated = await fetchPullRequest("https://github.com/acme/app/pull/7", dir);
+    expect(revalidated).toEqual(created);
+    writeFileSync(join(dir, "response.json"), JSON.stringify([pr()]));
+    expect(await findOpenPullRequest({ owner: "acme", repo: "app", head: "fusion/run-1" }, COMMIT, dir)).toEqual(created);
+  });
+
+  it("names gh's stderr, not its stdout, when revalidation fails", async () => {
+    writeFileSync(join(dir, "response.json"), "{}");
+    process.env.FAKE_GH_EXIT = "1";
+    await expect(fetchPullRequest("https://github.com/acme/app/pull/7", dir)).rejects.toThrow("could not revalidate saved pull request: boom");
   });
 });

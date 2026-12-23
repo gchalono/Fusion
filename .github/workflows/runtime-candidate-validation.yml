@@ -80,6 +80,21 @@ jobs:
           cd packages/engine
           npx vitest run --project engine-default \
             src/autonomous-run/__tests__/redundant-repair.test.ts
+      # FNXC:AutonomousRunDelivery 2026-12-23-23:49: the six GitHub PR delivery cases (Codex acceptance F3) run real scripted deliveries against a fake gh that reads the request from stdin and writes a stderr notice.
+      - name: GitHub pull request delivery (F3) inside real scripted runs
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run/__tests__/delivery.test.ts -t "pull request delivery checks what GitHub reports"
+      # Informational only: the whole delivery file, so the remaining split (the three .gitattributes scope-contract cases) is visible. Not a gate.
+      - name: Whole delivery file (informational, not gating)
+        continue-on-error: true
+        run: |
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run/__tests__/delivery.test.ts
       - name: Checkpoint-before-snapshot seam (real scripted run in the sandbox)
         run: |
           set -euo pipefail

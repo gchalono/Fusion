@@ -8,7 +8,7 @@
  * Codex acceptance F3: a returned URL is not proof that the pull request is the one the run meant to open.
  * Creation and recovery return what GitHub reports (head SHA, head repository, base branch, draft state), and `pullRequestMismatch` compares it with the delivered commit so the pipeline fails closed on drift.
  */
-import { runProcess } from "./process.js";
+import { runProcessBytes } from "./process.js";
 
 export interface PullRequestRequest {
   owner: string;
@@ -57,6 +57,24 @@ function toInfo(data: unknown): PullRequestInfo | undefined {
   };
 }
 
+/**
+ * FNXC:AutonomousRunDelivery 2026-12-23-23:49:
+ * Every `gh` call merged stderr into the text it parsed as JSON, so any stderr output (an update notice, a deprecation warning, a failing helper) made a pull request GitHub really created or returned unreadable.
+ * Creation then fell back or failed as recoverable (a retry meets "already exists"), resume adoption missed the open pull request, and revalidation refused a valid saved one.
+ * JSON is now parsed from stdout alone; stderr is kept only as the refusal reason.
+ */
+interface GhResult { exitCode: number | null; stdout: string; reason: string }
+
+/** Bounds `gh` metadata output; a pull request response is a few kilobytes. */
+const GH_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+
+async function runGh(args: string[], cwd: string, label: string, input?: string): Promise<GhResult> {
+  const result = await runProcessBytes("gh", args, { cwd, timeoutMs: 60_000, maxStdoutBytes: GH_MAX_STDOUT_BYTES, ...(input !== undefined ? { input } : {}) }, label);
+  const stdout = result.overflowed ? "" : result.stdout.toString("utf8");
+  const reason = (result.stderr.trim() || stdout.trim()).slice(0, 300) || (result.overflowed ? "gh output exceeded the metadata limit" : `gh exited ${result.exitCode ?? "without a code"}`);
+  return { exitCode: result.overflowed ? null : result.exitCode, stdout, reason };
+}
+
 function parseInfo(output: string): PullRequestInfo | undefined {
   try {
     return toInfo(JSON.parse(output.trim()));
@@ -73,11 +91,11 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
     title: request.title, head: request.head, base: request.base,
     body: request.body, draft: Boolean(request.draft),
   });
-  const gh = await runProcess("gh", [
+  const gh = await runGh([
     "api", "--method", "POST", `repos/${request.owner}/${request.repo}/pulls`,
     "--input", "-", "--jq", INFO_JQ,
-  ], { cwd, timeoutMs: 60_000, input }, "gh api POST /pulls (body via stdin)");
-  const fromGh = gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
+  ], cwd, "gh api POST /pulls (body via stdin)", input);
+  const fromGh = gh.exitCode === 0 ? parseInfo(gh.stdout) : undefined;
   if (fromGh) return fromGh;
 
   /*
@@ -85,7 +103,7 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
   External validation on gchalono/test-app: a duplicate PR create was reported only as "fetch failed", because the REST fallback threw (no proxy support in fetch) and GitHub's real reason from gh ("A pull request already exists", HTTP 422) was discarded.
   Every refusal now carries gh's own reason alongside the fallback's, so the operator sees why publication failed.
   */
-  const ghReason = gh.output.trim().slice(0, 300) || `gh exited ${gh.exitCode ?? "without a code"}`;
+  const ghReason = gh.reason;
   const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
   if (!token) throw new Error(`could not create pull request: gh failed (${ghReason}) and no GH_TOKEN/GITHUB_TOKEN is set`);
   let response: Response;
@@ -114,8 +132,8 @@ export async function createPullRequest(request: PullRequestRequest, cwd: string
  */
 export async function findOpenPullRequest(request: Pick<PullRequestRequest, "owner" | "repo" | "head">, headSha: string, cwd: string): Promise<PullRequestInfo | undefined> {
   // Only a PR whose head is the run's own commit is adopted, so an unrelated open PR on a reused --branch name is never reported as this run's.
-  const gh = await runProcess("gh", ["api", `repos/${request.owner}/${request.repo}/pulls?state=open&head=${encodeURIComponent(`${request.owner}:${request.head}`)}`, "--jq", `[.[] | select(.head.sha == "${headSha}")][0] // empty | ${INFO_JQ}`], { cwd, timeoutMs: 60_000 });
-  return gh.exitCode === 0 ? parseInfo(gh.output) : undefined;
+  const gh = await runGh(["api", `repos/${request.owner}/${request.repo}/pulls?state=open&head=${encodeURIComponent(`${request.owner}:${request.head}`)}`, "--jq", `[.[] | select(.head.sha == "${headSha}")][0] // empty | ${INFO_JQ}`], cwd, "gh api GET /pulls (open, by head)");
+  return gh.exitCode === 0 ? parseInfo(gh.stdout) : undefined;
 }
 
 // FNXC:AutonomousRunDelivery 2026-12-21-22:02: Bind the target repository and number independently of the source branch.
@@ -131,9 +149,9 @@ export async function fetchPullRequest(url: string, cwd: string): Promise<PullRe
   const match = pullUrl.exec(url);
   if (!match) throw new Error("saved pull request URL is not a canonical GitHub pull URL");
   const [, owner, repo, number] = match;
-  const result = await runProcess("gh", ["api", `repos/${owner}/${repo}/pulls/${number}`, "--jq", INFO_JQ], { cwd, timeoutMs: 60_000 });
-  const info = result.exitCode === 0 ? parseInfo(result.output) : undefined;
-  if (!info) throw new Error(`could not revalidate saved pull request: ${result.output.trim().slice(0, 300) || "GitHub metadata unavailable"}`);
+  const result = await runGh(["api", `repos/${owner}/${repo}/pulls/${number}`, "--jq", INFO_JQ], cwd, `gh api GET /pulls/${number}`);
+  const info = result.exitCode === 0 ? parseInfo(result.stdout) : undefined;
+  if (!info) throw new Error(`could not revalidate saved pull request: ${result.reason || "GitHub metadata unavailable"}`);
   if (url.toLowerCase() !== info.url.toLowerCase()) throw new Error("saved pull request identity changed");
   return info;
 }
