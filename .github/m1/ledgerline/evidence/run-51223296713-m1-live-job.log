@@ -1,0 +1,829 @@
+﻿2026-12-23T02:14:54.1949527Z Current runner version: '2.338.2'
+2026-12-23T02:14:54.1977452Z ##[group]Runner Image Provisioner
+2026-12-23T02:14:54.1978302Z Hosted Compute Agent
+2026-12-23T02:14:54.1978970Z Version: 20261111.635
+2026-12-23T02:14:54.1979666Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-23T02:14:54.1980374Z Build Date: 2026-11-11T01:49:01Z
+2026-12-23T02:14:54.1981184Z Worker ID: {10d2ce89-733b-4ff4-97f8-b7b9f26a65bd}
+2026-12-23T02:14:54.1981839Z Region: westus3
+2026-12-23T02:14:54.1982635Z Cloud: Azure
+2026-12-23T02:14:54.1983264Z ##[endgroup]
+2026-12-23T02:14:54.1984983Z ##[group]Operating System
+2026-12-23T02:14:54.1985660Z Ubuntu
+2026-12-23T02:14:54.1986147Z 24.04.5
+2026-12-23T02:14:54.1986713Z LTS
+2026-12-23T02:14:54.1987293Z ##[endgroup]
+2026-12-23T02:14:54.1987838Z ##[group]Runner Image
+2026-12-23T02:14:54.1988419Z Image: ubuntu-24.04
+2026-12-23T02:14:54.1989110Z Version: 20261129.29.1
+2026-12-23T02:14:54.1990307Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-23T02:14:54.1991837Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-23T02:14:54.1993158Z ##[endgroup]
+2026-12-23T02:14:54.1994205Z ##[group]GITHUB_TOKEN Permissions
+2026-12-23T02:14:54.1996780Z Contents: read
+2026-12-23T02:14:54.1997404Z Metadata: read
+2026-12-23T02:14:54.1997956Z ##[endgroup]
+2026-12-23T02:14:54.2000315Z Secret source: Actions
+2026-12-23T02:14:54.2001395Z Cache mode: write
+2026-12-23T02:14:54.2002070Z Prepare workflow directory
+2026-12-23T02:14:54.2485524Z Prepare all required actions
+2026-12-23T02:14:54.2559185Z Getting action download info
+2026-12-23T02:14:54.6973475Z Download action repository 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333' (SHA:9000827ccba6bdab643e8b6fd33ac0654aef8333)
+2026-12-23T02:14:55.4019344Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-23T02:14:55.4520955Z Download action repository 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' (SHA:043fb46d1a93c77aae656e7c1c64a875d1fc6a0a)
+2026-12-23T02:14:55.6182724Z Complete job name: M1 live (protected environment)
+2026-12-23T02:14:55.7048675Z ##[group]Run { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; } >> "$GITHUB_ENV"
+2026-12-23T02:14:55.7050590Z [36;1m{ echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; } >> "$GITHUB_ENV"[0m
+2026-12-23T02:14:55.7081212Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:14:55.7082130Z env:
+2026-12-23T02:14:55.7082850Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:14:55.7083793Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:14:55.7084720Z   TEST_APP: gchalono/test-app
+2026-12-23T02:14:55.7085455Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:14:55.7086332Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:14:55.7087197Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:14:55.7087801Z   PRICE_INPUT: 0.75
+2026-12-23T02:14:55.7088363Z   PRICE_CACHED: 0.075
+2026-12-23T02:14:55.7088885Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:14:55.7089376Z   MAX_COST_USD: 4
+2026-12-23T02:14:55.7089912Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:14:55.7090461Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:14:55.7091041Z   NODE_VERSION: v22.24.0
+2026-12-23T02:14:55.7091635Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:14:55.7092395Z ##[endgroup]
+2026-12-23T02:14:55.7387219Z ##[group]Run set -euo pipefail
+2026-12-23T02:14:55.7387939Z [36;1mset -euo pipefail[0m
+2026-12-23T02:14:55.7388875Z [36;1mmkdir -p "$EV" "$RUNNER_TEMP/node-dl" && cd "$RUNNER_TEMP/node-dl"[0m
+2026-12-23T02:14:55.7389720Z [36;1mf="node-$NODE_VERSION-linux-x64.tar.xz"[0m
+2026-12-23T02:14:55.7390631Z [36;1mcurl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/$f"[0m
+2026-12-23T02:14:55.7391807Z [36;1mcurl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"[0m
+2026-12-23T02:14:55.7392893Z [36;1mgrep " $f\$" SHASUMS256.txt | sha256sum -c -[0m
+2026-12-23T02:14:55.7393955Z [36;1msudo mkdir -p /opt/fusion-node && sudo tar -C /opt/fusion-node --strip-components=1 -xJf "$f"[0m
+2026-12-23T02:14:55.7395100Z [36;1mtest "$(/opt/fusion-node/bin/node --version)" = "$NODE_VERSION"[0m
+2026-12-23T02:14:55.7421283Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:14:55.7421904Z env:
+2026-12-23T02:14:55.7422690Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:14:55.7423683Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:14:55.7424534Z   TEST_APP: gchalono/test-app
+2026-12-23T02:14:55.7425223Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:14:55.7426112Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:14:55.7426931Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:14:55.7427603Z   PRICE_INPUT: 0.75
+2026-12-23T02:14:55.7428142Z   PRICE_CACHED: 0.075
+2026-12-23T02:14:55.7428645Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:14:55.7429180Z   MAX_COST_USD: 4
+2026-12-23T02:14:55.7429707Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:14:55.7430249Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:14:55.7430823Z   NODE_VERSION: v22.24.0
+2026-12-23T02:14:55.7431462Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:14:55.7432201Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:14:55.7433136Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:14:55.7433918Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:14:55.7434562Z ##[endgroup]
+2026-12-23T02:14:56.0988157Z node-v22.24.0-linux-x64.tar.xz: OK
+2026-12-23T02:14:58.2833515Z ##[group]Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+2026-12-23T02:14:58.2834134Z with:
+2026-12-23T02:14:58.2834581Z   name: m1-candidate-tgz-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713
+2026-12-23T02:14:58.2835108Z   path: /home/runner/work/_temp/pkg
+2026-12-23T02:14:58.2835473Z   merge-multiple: false
+2026-12-23T02:14:58.2835782Z   repository: gchalono/Fusion
+2026-12-23T02:14:58.2836081Z   run-id: 51223296713
+2026-12-23T02:14:58.2836362Z   skip-decompress: false
+2026-12-23T02:14:58.2836662Z   digest-mismatch: error
+2026-12-23T02:14:58.2836934Z env:
+2026-12-23T02:14:58.2837230Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:14:58.2837706Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:14:58.2838172Z   TEST_APP: gchalono/test-app
+2026-12-23T02:14:58.2838536Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:14:58.2839039Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:14:58.2839486Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:14:58.2839803Z   PRICE_INPUT: 0.75
+2026-12-23T02:14:58.2840068Z   PRICE_CACHED: 0.075
+2026-12-23T02:14:58.2840343Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:14:58.2840608Z   MAX_COST_USD: 4
+2026-12-23T02:14:58.2840887Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:14:58.2841182Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:14:58.2841484Z   NODE_VERSION: v22.24.0
+2026-12-23T02:14:58.2841808Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:14:58.2842422Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:14:58.2842899Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:14:58.2843500Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:14:58.2844009Z ##[endgroup]
+2026-12-23T02:14:58.5730329Z Downloading single artifact
+2026-12-23T02:14:58.8375203Z Preparing to download the following artifacts:
+2026-12-23T02:14:58.8377222Z - m1-candidate-tgz-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713 (ID: 17618360037, Size: 27114721, Expected Digest: sha256:4d253f21c3739e2654905bc41cb96195bd2b91d00f69c9ca6b0727b2473df7c9)
+2026-12-23T02:14:59.3120125Z Redirecting to blob download url: https://productionresultssa18.blob.core.windows.net/actions-results/4e00411b-15c3-8403-85d1-bac9b06f4f2d/workflow-job-run-1236453f-ab99-57b2-bbf4-90c6149250f1/artifacts/15c84fe90141b3b723124377dc3d42a4e8acd61a7bb93be8c43e2354d51c85be.zip
+2026-12-23T02:14:59.3123351Z Starting download of artifact to: /home/runner/work/_temp/pkg
+2026-12-23T02:14:59.5878260Z (node:2152) [DEP0005] DeprecationWarning: Buffer() is deprecated due to security and usability issues. Please use the Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.
+2026-12-23T02:14:59.5880148Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-23T02:15:00.7718633Z SHA256 digest of downloaded artifact is 4d253f21c3739e2654905bc41cb96195bd2b91d00f69c9ca6b0727b2473df7c9
+2026-12-23T02:15:00.7738273Z Artifact download completed successfully.
+2026-12-23T02:15:00.7739010Z Total of 1 artifact(s) downloaded
+2026-12-23T02:15:00.7739742Z Download artifact has finished successfully
+2026-12-23T02:15:00.7854996Z ##[group]Run set -euo pipefail
+2026-12-23T02:15:00.7855368Z [36;1mset -euo pipefail[0m
+2026-12-23T02:15:00.7855672Z [36;1mtgz="$RUNNER_TEMP/pkg/candidate.tgz"[0m
+2026-12-23T02:15:00.7856002Z [36;1mecho "$TGZ_SHA256  $tgz" | sha256sum -c -[0m
+2026-12-23T02:15:00.7856344Z [36;1mexport PATH="/opt/fusion-node/bin:$PATH"[0m
+2026-12-23T02:15:00.7856932Z [36;1mnpm install --global --prefix "$PREFIX" --cache "$RUNNER_TEMP/npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$tgz"[0m
+2026-12-23T02:15:00.7857490Z [36;1mfn="$PREFIX/bin/fn"[0m
+2026-12-23T02:15:00.7857741Z [36;1mtest -x "$fn"[0m
+2026-12-23T02:15:00.7858277Z [36;1m{ echo "tgz_sha256=$TGZ_SHA256"; echo "which_fn=$fn"; echo "fn_version=$("$fn" --version)"; echo "node=$(node --version)"; } | tee "$EV/install.txt"[0m
+2026-12-23T02:15:00.7858870Z [36;1m"$fn" run --help > "$EV/run-help.txt"[0m
+2026-12-23T02:15:00.7859575Z [36;1mfor f in --source-scope --record-exchanges --no-browser-review; do grep -q -- "$f" "$EV/run-help.txt" || { echo "::error::installed fn lacks $f"; exit 1; }; done[0m
+2026-12-23T02:15:00.7860340Z [36;1mnpm ls -g --all --json --prefix "$PREFIX" > "$EV/installed-dependencies.json"[0m
+2026-12-23T02:15:00.7860883Z [36;1m# The engine build stamp must name the candidate commit and a clean source.[0m
+2026-12-23T02:15:00.7861365Z [36;1mpython3 -I - "$PREFIX" "$IN_SHA" "$EV/build-stamp.json" <<'PY'[0m
+2026-12-23T02:15:00.7861731Z [36;1mimport json, pathlib, re, sys[0m
+2026-12-23T02:15:00.7862130Z [36;1mroot = pathlib.Path(sys.argv[1]) / "lib/node_modules/@runfusion/fusion/dist"[0m
+2026-12-23T02:15:00.7862753Z [36;1mstamps = [][0m
+2026-12-23T02:15:00.7863008Z [36;1mfor f in sorted(root.glob("*.js")):[0m
+2026-12-23T02:15:00.7863533Z [36;1m    for m in re.finditer(r"ENGINE_BUILD_STAMP_TEXT = (['\"`])((?:\\.|(?!\1).)*)\1", f.read_text(encoding="utf-8", errors="replace")):[0m
+2026-12-23T02:15:00.7864039Z [36;1m        raw = m.group(2)[0m
+2026-12-23T02:15:00.7864307Z [36;1m        try:[0m
+2026-12-23T02:15:00.7864681Z [36;1m            stamps.append(json.loads(json.loads('"' + raw + '"') if m.group(1) == '"' else raw))[0m
+2026-12-23T02:15:00.7865119Z [36;1m        except ValueError:[0m
+2026-12-23T02:15:00.7865400Z [36;1m            stamps.append(None)[0m
+2026-12-23T02:15:00.7865866Z [36;1mpathlib.Path(sys.argv[3]).write_text(json.dumps(stamps, indent=2, sort_keys=True) + "\n")[0m
+2026-12-23T02:15:00.7866525Z [36;1mok = stamps and all(s and s.get("engineCommit") == sys.argv[2] and s.get("engineDirty") is False for s in stamps)[0m
+2026-12-23T02:15:00.7867090Z [36;1mprint("build stamps:", json.dumps(stamps, sort_keys=True))[0m
+2026-12-23T02:15:00.7867610Z [36;1msys.exit(0 if ok else "engine build stamp does not attest the clean candidate commit")[0m
+2026-12-23T02:15:00.7868015Z [36;1mPY[0m
+2026-12-23T02:15:00.7896511Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:00.7896832Z env:
+2026-12-23T02:15:00.7897080Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:00.7897524Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:00.7897919Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:00.7898373Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:00.7898760Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:00.7899112Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:00.7899388Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:00.7899602Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:00.7899820Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:00.7900040Z   MAX_COST_USD: 4
+2026-12-23T02:15:00.7900250Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:00.7900486Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:00.7900718Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:00.7900989Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:00.7901300Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:00.7901650Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:00.7902081Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:00.7902744Z   TGZ_SHA256: aa290738c8a2e8f1ba65ecda990b08ebe1fd820ee96c8c7e5093002ae9c5e45b
+2026-12-23T02:15:00.7903171Z   IN_SHA: 374192597730d64bbae7c1f6cf9687deec1b7b28
+2026-12-23T02:15:00.7903466Z ##[endgroup]
+2026-12-23T02:15:00.8206039Z /home/runner/work/_temp/pkg/candidate.tgz: OK
+2026-12-23T02:15:22.5947472Z npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+2026-12-23T02:15:22.9679863Z npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2026-12-23T02:15:34.1873778Z 
+2026-12-23T02:15:34.1874341Z added 393 packages in 33s
+2026-12-23T02:15:34.2326403Z tgz_sha256=aa290738c8a2e8f1ba65ecda990b08ebe1fd820ee96c8c7e5093002ae9c5e45b
+2026-12-23T02:15:34.2327163Z which_fn=/home/runner/work/_temp/fusion-installed/bin/fn
+2026-12-23T02:15:35.8484776Z fn_version=0.78.0-beta.9
+2026-12-23T02:15:35.8533744Z node=v22.24.0
+2026-12-23T02:15:38.2364064Z build stamps: [{"builtAt": "2026-12-23T02:04:00.162Z", "engineCommit": "374192597730d64bbae7c1f6cf9687deec1b7b28", "engineDirty": false, "engineSourceFile": "/home/runner/work/Fusion/Fusion/packages/engine/src/autonomous-run/provenance.ts", "engineVersion": "0.78.0-beta.9", "sourceTrees": {"packages": "cb8b24701e3a6c3de2b0cccb7683d16f2f0cfd6a"}}, {"builtAt": "2026-12-23T02:04:00.162Z", "engineCommit": "374192597730d64bbae7c1f6cf9687deec1b7b28", "engineDirty": false, "engineSourceFile": "/home/runner/work/Fusion/Fusion/packages/engine/src/autonomous-run/provenance.ts", "engineVersion": "0.78.0-beta.9", "sourceTrees": {"packages": "cb8b24701e3a6c3de2b0cccb7683d16f2f0cfd6a"}}]
+2026-12-23T02:15:38.2555276Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-23T02:15:38.2555667Z with:
+2026-12-23T02:15:38.2555914Z   ref: 83a60ce7312d16ff7f2dd1de52050b6265469861
+2026-12-23T02:15:38.2556236Z   persist-credentials: false
+2026-12-23T02:15:38.2556493Z   sparse-checkout: .github/m1
+2026-12-23T02:15:38.2556743Z   path: m1-inputs
+2026-12-23T02:15:38.2556961Z   repository: gchalono/Fusion
+2026-12-23T02:15:38.2559747Z   token: ***
+2026-12-23T02:15:38.2559977Z   ssh-strict: true
+2026-12-23T02:15:38.2560185Z   ssh-user: git
+2026-12-23T02:15:38.2560396Z   clean: true
+2026-12-23T02:15:38.2560624Z   sparse-checkout-cone-mode: true
+2026-12-23T02:15:38.2560884Z   fetch-depth: 1
+2026-12-23T02:15:38.2561101Z   fetch-tags: false
+2026-12-23T02:15:38.2561313Z   show-progress: true
+2026-12-23T02:15:38.2561524Z   lfs: false
+2026-12-23T02:15:38.2561729Z   submodules: false
+2026-12-23T02:15:38.2561946Z   set-safe-directory: true
+2026-12-23T02:15:38.2562475Z   allow-unsafe-pr-checkout: false
+2026-12-23T02:15:38.2562751Z env:
+2026-12-23T02:15:38.2562990Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:38.2563404Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:38.2563798Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:38.2564099Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:38.2564486Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:38.2565005Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:38.2565276Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:38.2565491Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:38.2565729Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:38.2565941Z   MAX_COST_USD: 4
+2026-12-23T02:15:38.2566152Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:38.2566401Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:38.2566643Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:38.2566909Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:38.2567237Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:38.2567550Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:38.2567876Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:38.2568135Z ##[endgroup]
+2026-12-23T02:15:38.3516480Z Syncing repository: gchalono/Fusion
+2026-12-23T02:15:38.3517862Z ##[group]Getting Git version info
+2026-12-23T02:15:38.3518278Z Working directory is '/home/runner/work/Fusion/Fusion/m1-inputs'
+2026-12-23T02:15:38.3518838Z [command]/usr/bin/git version
+2026-12-23T02:15:38.3637923Z git version 2.56.1
+2026-12-23T02:15:38.3671391Z ##[endgroup]
+2026-12-23T02:15:38.3679431Z Temporarily overriding HOME='/home/runner/work/_temp/76dc75ae-d881-4b6f-8c2f-95284888f85d' before making global git config changes
+2026-12-23T02:15:38.3700979Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-23T02:15:38.3702108Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Fusion/Fusion/m1-inputs
+2026-12-23T02:15:38.3739372Z ##[group]Determining repository object format
+2026-12-23T02:15:38.3741517Z ##[endgroup]
+2026-12-23T02:15:38.3742119Z ##[group]Initializing the repository
+2026-12-23T02:15:38.3749467Z [command]/usr/bin/git init /home/runner/work/Fusion/Fusion/m1-inputs
+2026-12-23T02:15:38.3857997Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-23T02:15:38.3858954Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-23T02:15:38.3860204Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-23T02:15:38.3990577Z hint: call:
+2026-12-23T02:15:38.3990917Z hint:
+2026-12-23T02:15:38.3991394Z hint: 	git config --global init.defaultBranch <name>
+2026-12-23T02:15:38.3992004Z hint:
+2026-12-23T02:15:38.3992663Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-23T02:15:38.3993544Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-23T02:15:38.3994174Z hint:
+2026-12-23T02:15:38.3994766Z hint: 	git branch -m <name>
+2026-12-23T02:15:38.3995091Z hint:
+2026-12-23T02:15:38.3995554Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-23T02:15:38.3996430Z Initialized empty Git repository in /home/runner/work/Fusion/Fusion/m1-inputs/.git/
+2026-12-23T02:15:38.3998072Z [command]/usr/bin/git remote add origin https://github.com/gchalono/Fusion
+2026-12-23T02:15:38.3999331Z ##[endgroup]
+2026-12-23T02:15:38.3999898Z ##[group]Disabling automatic garbage collection
+2026-12-23T02:15:38.4000398Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-23T02:15:38.4026447Z ##[endgroup]
+2026-12-23T02:15:38.4027434Z ##[group]Setting up auth
+2026-12-23T02:15:38.4028071Z Removing SSH command configuration
+2026-12-23T02:15:38.4038387Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-23T02:15:38.4079074Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-23T02:15:38.4413404Z Removing HTTP extra header
+2026-12-23T02:15:38.4419042Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-23T02:15:38.4460237Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-23T02:15:38.4696615Z Removing includeIf entries pointing to credentials config files
+2026-12-23T02:15:38.4702569Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-23T02:15:38.4737559Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-23T02:15:38.4932916Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-23T02:15:38.4971202Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git.path /home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:38.5005529Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:38.5038575Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/m1-inputs/.git.path /github/runner_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:38.5069975Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/m1-inputs/.git/worktrees/*.path /github/runner_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:38.5098396Z ##[endgroup]
+2026-12-23T02:15:38.5098791Z ##[group]Fetching the repository
+2026-12-23T02:15:38.5105726Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin 83a60ce7312d16ff7f2dd1de52050b6265469861
+2026-12-23T02:15:39.2300355Z From https://github.com/gchalono/Fusion
+2026-12-23T02:15:39.2301067Z  * branch            83a60ce7312d16ff7f2dd1de52050b6265469861 -> FETCH_HEAD
+2026-12-23T02:15:39.2313434Z [command]/usr/bin/git rev-parse --verify --quiet 83a60ce7312d16ff7f2dd1de52050b6265469861^{object}
+2026-12-23T02:15:39.2343428Z 83a60ce7312d16ff7f2dd1de52050b6265469861
+2026-12-23T02:15:39.2347050Z ##[endgroup]
+2026-12-23T02:15:39.2347435Z ##[group]Determining the checkout info
+2026-12-23T02:15:39.2348304Z ##[endgroup]
+2026-12-23T02:15:39.2348701Z ##[group]Setting up sparse checkout
+2026-12-23T02:15:39.2353883Z [command]/usr/bin/git sparse-checkout set .github/m1
+2026-12-23T02:15:39.2412768Z ##[endgroup]
+2026-12-23T02:15:39.2413213Z ##[group]Checking out the ref
+2026-12-23T02:15:39.2418389Z [command]/usr/bin/git checkout --progress --force 83a60ce7312d16ff7f2dd1de52050b6265469861
+2026-12-23T02:15:40.0543166Z Note: switching to '83a60ce7312d16ff7f2dd1de52050b6265469861'.
+2026-12-23T02:15:40.0543782Z 
+2026-12-23T02:15:40.0544320Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-23T02:15:40.0544995Z changes and commit them, and you can discard any commits you make in this
+2026-12-23T02:15:40.0545469Z state without impacting any branches by switching back to a branch.
+2026-12-23T02:15:40.0545762Z 
+2026-12-23T02:15:40.0546049Z If you want to create a new branch to retain commits you create, you may
+2026-12-23T02:15:40.0546810Z do so (now or later) by using -c with the switch command. Example:
+2026-12-23T02:15:40.0547252Z 
+2026-12-23T02:15:40.0547453Z   git switch -c <new-branch-name>
+2026-12-23T02:15:40.0547772Z 
+2026-12-23T02:15:40.0547956Z Or undo this operation with:
+2026-12-23T02:15:40.0548266Z 
+2026-12-23T02:15:40.0548399Z   git switch -
+2026-12-23T02:15:40.0548574Z 
+2026-12-23T02:15:40.0548901Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-23T02:15:40.0549385Z 
+2026-12-23T02:15:40.0556880Z HEAD is now at 83a60ce m1: dispatch the single live Ledgerline run (dispatch.json only)
+2026-12-23T02:15:40.0557990Z ##[endgroup]
+2026-12-23T02:15:40.0605828Z [command]/usr/bin/git log -1 --format=%H
+2026-12-23T02:15:40.0635462Z 83a60ce7312d16ff7f2dd1de52050b6265469861
+2026-12-23T02:15:40.0644190Z ##[group]Removing auth
+2026-12-23T02:15:40.0644490Z Removing SSH command configuration
+2026-12-23T02:15:40.0648340Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-23T02:15:40.0681523Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-23T02:15:40.0887878Z Removing HTTP extra header
+2026-12-23T02:15:40.0893122Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-23T02:15:40.0928878Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-23T02:15:40.1135935Z Removing includeIf entries pointing to credentials config files
+2026-12-23T02:15:40.1140685Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-23T02:15:40.1177438Z includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git.path
+2026-12-23T02:15:40.1178247Z includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git/worktrees/*.path
+2026-12-23T02:15:40.1178719Z includeif.gitdir:/github/workspace/m1-inputs/.git.path
+2026-12-23T02:15:40.1179150Z includeif.gitdir:/github/workspace/m1-inputs/.git/worktrees/*.path
+2026-12-23T02:15:40.1189270Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git.path
+2026-12-23T02:15:40.1244079Z /home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:40.1258701Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-47db8eb1\-bc5d\-40c4\-aa19\-f0400068023d\.config
+2026-12-23T02:15:40.1308542Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git/worktrees/*.path
+2026-12-23T02:15:40.1336763Z /home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:40.1345441Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Fusion/Fusion/m1-inputs/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-47db8eb1\-bc5d\-40c4\-aa19\-f0400068023d\.config
+2026-12-23T02:15:40.1380383Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/m1-inputs/.git.path
+2026-12-23T02:15:40.1405789Z /github/runner_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:40.1412813Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/m1-inputs/.git.path \/github\/runner_temp\/git\-credentials\-47db8eb1\-bc5d\-40c4\-aa19\-f0400068023d\.config
+2026-12-23T02:15:40.1449131Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/m1-inputs/.git/worktrees/*.path
+2026-12-23T02:15:40.1477419Z /github/runner_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config
+2026-12-23T02:15:40.1487282Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/m1-inputs/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-47db8eb1\-bc5d\-40c4\-aa19\-f0400068023d\.config
+2026-12-23T02:15:40.1521511Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-23T02:15:40.1725487Z Removing credentials config '/home/runner/work/_temp/git-credentials-47db8eb1-bc5d-40c4-aa19-f0400068023d.config'
+2026-12-23T02:15:40.1736650Z ##[endgroup]
+2026-12-23T02:15:40.1843002Z ##[group]Run set -euo pipefail
+2026-12-23T02:15:40.1843357Z [36;1mset -euo pipefail[0m
+2026-12-23T02:15:40.1843679Z [36;1md="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"[0m
+2026-12-23T02:15:40.1844075Z [36;1mecho "$SPEC_SHA256  $d/SPEC.md" | sha256sum -c -[0m
+2026-12-23T02:15:40.1844463Z [36;1mecho "$IN_SCOPE  $d/source-scope.json" | sha256sum -c -[0m
+2026-12-23T02:15:40.1844948Z [36;1mmkdir -p "$RUNNER_TEMP/m1-in"[0m
+2026-12-23T02:15:40.1845309Z [36;1mcp "$d/SPEC.md" "$d/source-scope.json" "$RUNNER_TEMP/m1-in/"[0m
+2026-12-23T02:15:40.1845699Z [36;1mcp "$d/SPEC.md" "$d/source-scope.json" "$EV/"[0m
+2026-12-23T02:15:40.1874333Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:40.1874603Z env:
+2026-12-23T02:15:40.1874857Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:40.1875294Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:40.1875690Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:40.1876036Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:40.1876421Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:40.1876777Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:40.1877042Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:40.1877257Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:40.1877483Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:40.1877696Z   MAX_COST_USD: 4
+2026-12-23T02:15:40.1877921Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:40.1878167Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:40.1878393Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:40.1878700Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:40.1879011Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:40.1879327Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:40.1879639Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:40.1880031Z   IN_SCOPE: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:40.1880425Z ##[endgroup]
+2026-12-23T02:15:40.1940021Z /home/runner/work/Fusion/Fusion/m1-inputs/.github/m1/ledgerline/SPEC.md: OK
+2026-12-23T02:15:40.1955118Z /home/runner/work/Fusion/Fusion/m1-inputs/.github/m1/ledgerline/source-scope.json: OK
+2026-12-23T02:15:40.2019360Z ##[group]Run set -euo pipefail
+2026-12-23T02:15:40.2019699Z [36;1mset -euo pipefail[0m
+2026-12-23T02:15:40.2019958Z [36;1md="$RUNNER_TEMP/m1-in"[0m
+2026-12-23T02:15:40.2020710Z [36;1mpython3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/make-execution-payload.py" "$d/SPEC.md" "$d/source-scope.json" "$d/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE"[0m
+2026-12-23T02:15:40.2021572Z [36;1mecho "M1_SPEC_SHA256=$(sha256sum "$d/SPEC.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"[0m
+2026-12-23T02:15:40.2022186Z [36;1mecho "M1_EXECUTION_PAYLOAD_SHA256=$(sha256sum "$d/execution-task.md" | cut -d' ' -f1)" >> "$GITHUB_ENV"[0m
+2026-12-23T02:15:40.2023307Z [36;1mecho "M1_SOURCE_SCOPE_SHA256=$(sha256sum "$d/source-scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"[0m
+2026-12-23T02:15:40.2024004Z [36;1mecho "M1_EFFECTIVE_SCOPE_SHA256=$(sha256sum "$d/execution-task.md.scope.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"[0m
+2026-12-23T02:15:40.2024569Z [36;1mcp "$d/execution-task.md" "$EV/"[0m
+2026-12-23T02:15:40.2024998Z [36;1mcp "$d/execution-task.md.scope.json" "$EV/effective-source-scope.json"[0m
+2026-12-23T02:15:40.2050290Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:40.2050569Z env:
+2026-12-23T02:15:40.2050813Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:40.2051239Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:40.2051639Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:40.2051935Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:40.2052488Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:40.2052865Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:40.2053136Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:40.2053367Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:40.2053590Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:40.2053807Z   MAX_COST_USD: 4
+2026-12-23T02:15:40.2054031Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:40.2054277Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:40.2054522Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:40.2054794Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:40.2055107Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:40.2055671Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:40.2055993Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:40.2056387Z   IN_SCOPE: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:40.2056774Z ##[endgroup]
+2026-12-23T02:15:40.2356580Z spec_sha256=61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:40.2357245Z execution_payload_sha256=4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:15:40.2357849Z source_scope_sha256=66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:40.2358287Z permitted_paths=14
+2026-12-23T02:15:40.2358515Z behavioral_checks=3
+2026-12-23T02:15:40.2526367Z ##[group]Run set -euo pipefail
+2026-12-23T02:15:40.2526741Z [36;1mset -euo pipefail[0m
+2026-12-23T02:15:40.2527023Z [36;1msudo apt-get update -qq[0m
+2026-12-23T02:15:40.2527550Z [36;1msudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils[0m
+2026-12-23T02:15:40.2528197Z [36;1mprofile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict[0m
+2026-12-23T02:15:40.2528706Z [36;1msudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict[0m
+2026-12-23T02:15:40.2529183Z [36;1msudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict[0m
+2026-12-23T02:15:40.2529786Z [36;1mbwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true[0m
+2026-12-23T02:15:40.2530358Z [36;1msudo mkdir -p /sys/fs/cgroup/fusion-workers/controller[0m
+2026-12-23T02:15:40.2530882Z [36;1mprintf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control[0m
+2026-12-23T02:15:40.2531725Z [36;1msudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control[0m
+2026-12-23T02:15:40.2532976Z [36;1msudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs[0m
+2026-12-23T02:15:40.2533518Z [36;1m{[0m
+2026-12-23T02:15:40.2533967Z [36;1m  echo "apparmor_restrict_unprivileged_userns=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"[0m
+2026-12-23T02:15:40.2534740Z [36;1m  if unshare -Urn true 2>/dev/null; then echo raw_unprivileged_userns=allowed; else echo raw_unprivileged_userns=refused; fi[0m
+2026-12-23T02:15:40.2535467Z [36;1m  echo "delegated_controllers=$(cat /sys/fs/cgroup/fusion-workers/cgroup.subtree_control)"[0m
+2026-12-23T02:15:40.2535923Z [36;1m} | tee "$EV/sandbox-host.txt"[0m
+2026-12-23T02:15:40.2561760Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:40.2562039Z env:
+2026-12-23T02:15:40.2562624Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:40.2563074Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:40.2563481Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:40.2563789Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:40.2564189Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:40.2564546Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:40.2564828Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:40.2565047Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:40.2565275Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:40.2565497Z   MAX_COST_USD: 4
+2026-12-23T02:15:40.2565708Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:40.2565957Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:40.2566190Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:40.2566451Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:40.2566769Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:40.2567085Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:40.2567393Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:40.2567787Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:40.2568350Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:15:40.2569153Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:40.2569745Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:15:40.2570166Z ##[endgroup]
+2026-12-23T02:15:49.0982907Z Selecting previously unselected package python3-libapparmor.
+2026-12-23T02:15:49.1494537Z (Reading database ... 
+2026-12-23T02:15:49.1494914Z (Reading database ... 5%
+2026-12-23T02:15:49.1495310Z (Reading database ... 10%
+2026-12-23T02:15:49.1495702Z (Reading database ... 15%
+2026-12-23T02:15:49.1496086Z (Reading database ... 20%
+2026-12-23T02:15:49.1496802Z (Reading database ... 25%
+2026-12-23T02:15:49.1497290Z (Reading database ... 30%
+2026-12-23T02:15:49.1497676Z (Reading database ... 35%
+2026-12-23T02:15:49.1498134Z (Reading database ... 40%
+2026-12-23T02:15:49.1498559Z (Reading database ... 45%
+2026-12-23T02:15:49.1498985Z (Reading database ... 50%
+2026-12-23T02:15:49.1553492Z (Reading database ... 55%
+2026-12-23T02:15:49.9893498Z (Reading database ... 60%
+2026-12-23T02:15:50.1279457Z (Reading database ... 65%
+2026-12-23T02:15:50.2859388Z (Reading database ... 70%
+2026-12-23T02:15:50.4775403Z (Reading database ... 75%
+2026-12-23T02:15:50.6376168Z (Reading database ... 80%
+2026-12-23T02:15:50.7836740Z (Reading database ... 85%
+2026-12-23T02:15:50.9829645Z (Reading database ... 90%
+2026-12-23T02:15:51.1377168Z (Reading database ... 95%
+2026-12-23T02:15:51.1377671Z (Reading database ... 100%
+2026-12-23T02:15:51.1378109Z (Reading database ... 217194 files and directories currently installed.)
+2026-12-23T02:15:51.1426267Z Preparing to unpack .../python3-libapparmor_4.0.1really4.0.1-0ubuntu0.24.04.9_amd64.deb ...
+2026-12-23T02:15:51.1457278Z Unpacking python3-libapparmor (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:51.1653417Z Selecting previously unselected package python3-apparmor.
+2026-12-23T02:15:51.1780728Z Preparing to unpack .../python3-apparmor_4.0.1really4.0.1-0ubuntu0.24.04.9_all.deb ...
+2026-12-23T02:15:51.1792471Z Unpacking python3-apparmor (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:51.2018828Z Selecting previously unselected package apparmor-utils.
+2026-12-23T02:15:51.2144801Z Preparing to unpack .../apparmor-utils_4.0.1really4.0.1-0ubuntu0.24.04.9_all.deb ...
+2026-12-23T02:15:51.2154895Z Unpacking apparmor-utils (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:51.2438999Z Selecting previously unselected package bubblewrap.
+2026-12-23T02:15:51.2564773Z Preparing to unpack .../bubblewrap_0.9.0-1ubuntu0.3_amd64.deb ...
+2026-12-23T02:15:51.2574040Z Unpacking bubblewrap (0.9.0-1ubuntu0.3) ...
+2026-12-23T02:15:51.2805149Z Selecting previously unselected package apparmor-profiles.
+2026-12-23T02:15:51.2931766Z Preparing to unpack .../apparmor-profiles_4.0.1really4.0.1-0ubuntu0.24.04.9_all.deb ...
+2026-12-23T02:15:51.3430467Z Unpacking apparmor-profiles (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:51.3922668Z Setting up python3-libapparmor (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:51.4918126Z Setting up bubblewrap (0.9.0-1ubuntu0.3) ...
+2026-12-23T02:15:51.4960001Z Setting up apparmor-profiles (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:52.2589753Z Setting up python3-apparmor (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:52.4305750Z Setting up apparmor-utils (4.0.1really4.0.1-0ubuntu0.24.04.9) ...
+2026-12-23T02:15:52.4339514Z Processing triggers for man-db (2.12.0-4build2) ...
+2026-12-23T02:15:52.4361750Z Not building database; man-db/auto-update is not 'true'.
+2026-12-23T02:15:53.0339332Z 
+2026-12-23T02:15:53.0340069Z Running kernel seems to be up-to-date.
+2026-12-23T02:15:53.0340375Z 
+2026-12-23T02:15:53.0340483Z No services need to be restarted.
+2026-12-23T02:15:53.0340670Z 
+2026-12-23T02:15:53.0340789Z No containers need to be restarted.
+2026-12-23T02:15:53.0340976Z 
+2026-12-23T02:15:53.0341101Z No user sessions are running outdated binaries.
+2026-12-23T02:15:53.0341314Z 
+2026-12-23T02:15:53.0341848Z No VM guests are running outdated hypervisor (qemu) binaries on this host.
+2026-12-23T02:15:54.3847828Z +cpu +memory +pids
+2026-12-23T02:15:54.4039386Z apparmor_restrict_unprivileged_userns=1
+2026-12-23T02:15:54.4063082Z raw_unprivileged_userns=refused
+2026-12-23T02:15:54.4073119Z delegated_controllers=cpu memory pids
+2026-12-23T02:15:54.4107637Z ##[group]Run set -euo pipefail
+2026-12-23T02:15:54.4108029Z [36;1mset -euo pipefail[0m
+2026-12-23T02:15:54.4108275Z [36;1mumask 077[0m
+2026-12-23T02:15:54.4108527Z [36;1mr="$EV/credential-checks.txt"; : > "$r"[0m
+2026-12-23T02:15:54.4109077Z [36;1m[[ -n "${OPENAI_API_KEY:-}" ]] || { echo "::error::secret OPENAI_API_KEY is missing from environment m1-live"; exit 1; }[0m
+2026-12-23T02:15:54.4109810Z [36;1m[[ -n "${GH_TOKEN:-}" ]] || { echo "::error::secret TEST_APP_DELIVERY_TOKEN is missing from environment m1-live"; exit 1; }[0m
+2026-12-23T02:15:54.4110567Z [36;1m[[ "$GH_TOKEN" == github_pat_* ]] || { echo "::error::TEST_APP_DELIVERY_TOKEN must be a fine-grained personal access token"; exit 1; }[0m
+2026-12-23T02:15:54.4111289Z [36;1mecho "secrets present: OPENAI_API_KEY, TEST_APP_DELIVERY_TOKEN (fine-grained)" >> "$r"[0m
+2026-12-23T02:15:54.4111863Z [36;1m# Model metadata only: not billable. Header via curl config on stdin, never argv.[0m
+2026-12-23T02:15:54.4113643Z [36;1mcode="$(printf 'header = "Authorization: ***"\n' "$OPENAI_API_KEY" | curl -sS -K - -o "$RUNNER_TEMP/model.json" -w '%{http_code}' "https://api.openai.com/v1/models/${MODEL#openai/}")"[0m
+2026-12-23T02:15:54.4114529Z [36;1m[[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }[0m
+2026-12-23T02:15:54.4115327Z [36;1mpython3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("id")==sys.argv[2], "model id mismatch"' "$RUNNER_TEMP/model.json" "${MODEL#openai/}"[0m
+2026-12-23T02:15:54.4115958Z [36;1mrm -f "$RUNNER_TEMP/model.json"[0m
+2026-12-23T02:15:54.4116432Z [36;1mecho "openai: model ${MODEL#openai/} visible to the key (metadata request, not billable)" >> "$r"[0m
+2026-12-23T02:15:54.4117371Z [36;1mgh_code() { printf 'header = "Authorization: ***"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }[0m
+2026-12-23T02:15:54.4118352Z [36;1m[[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::TEST_APP_DELIVERY_TOKEN cannot read $TEST_APP"; exit 1; }[0m
+2026-12-23T02:15:54.4118866Z [36;1mfor repo in $ACCEPTANCE_REPOS; do[0m
+2026-12-23T02:15:54.4119175Z [36;1m  c="$(gh_code "repos/$repo")"[0m
+2026-12-23T02:15:54.4119806Z [36;1m  [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::TEST_APP_DELIVERY_TOKEN can read $repo (HTTP $c); scope it to $TEST_APP only"; exit 1; }[0m
+2026-12-23T02:15:54.4120339Z [36;1mdone[0m
+2026-12-23T02:15:54.4120758Z [36;1mecho "github: token reads $TEST_APP and cannot read the private acceptance repositories" >> "$r"[0m
+2026-12-23T02:15:54.4121419Z [36;1m# Write permission without creating anything: git push --dry-run authenticates to receive-pack.[0m
+2026-12-23T02:15:54.4122017Z [36;1mgit init -q "$RUNNER_TEMP/permprobe" && cd "$RUNNER_TEMP/permprobe"[0m
+2026-12-23T02:15:54.4122767Z [36;1mgit fetch -q --depth=1 "https://github.com/$TEST_APP.git" "$TEST_APP_BASE"[0m
+2026-12-23T02:15:54.4123240Z [36;1mGIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \[0m
+2026-12-23T02:15:54.4123960Z [36;1m  git -c credential.helper= -c 'credential.https://github.com.helper=!f() { echo username=x-access-token; echo "***"; }; f' \[0m
+2026-12-23T02:15:54.4124788Z [36;1m  push --dry-run "https://github.com/$TEST_APP.git" "$TEST_APP_BASE:refs/heads/m1-permission-probe" > /dev/null 2>&1 \[0m
+2026-12-23T02:15:54.4125516Z [36;1m  || { echo "::error::TEST_APP_DELIVERY_TOKEN cannot push to $TEST_APP (Contents: write required)"; exit 1; }[0m
+2026-12-23T02:15:54.4126118Z [36;1mecho "github: push authorized to $TEST_APP (dry run, no ref created)" >> "$r"[0m
+2026-12-23T02:15:54.4126522Z [36;1mcat "$r"[0m
+2026-12-23T02:15:54.4151851Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:54.4152132Z env:
+2026-12-23T02:15:54.4152564Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:54.4152990Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:54.4153597Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:54.4153907Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:54.4154301Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:54.4154671Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:54.4154939Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:54.4155161Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:54.4155376Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:54.4155586Z   MAX_COST_USD: 4
+2026-12-23T02:15:54.4155804Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:54.4156036Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:54.4156267Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:54.4156536Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:54.4156846Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:54.4157161Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:54.4157471Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:54.4157857Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:54.4158434Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:15:54.4159031Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:54.4159619Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:15:54.4160719Z   OPENAI_API_KEY: ***
+2026-12-23T02:15:54.4161266Z   GH_TOKEN: ***
+2026-12-23T02:15:54.4161480Z ##[endgroup]
+2026-12-23T02:15:57.0148886Z secrets present: OPENAI_API_KEY, TEST_APP_DELIVERY_TOKEN (fine-grained)
+2026-12-23T02:15:57.0150067Z openai: model gpt-5.4-mini-2026-03-17 visible to the key (metadata request, not billable)
+2026-12-23T02:15:57.0151741Z github: token reads gchalono/test-app and cannot read the private acceptance repositories
+2026-12-23T02:15:57.0152780Z github: push authorized to gchalono/test-app (dry run, no ref created)
+2026-12-23T02:15:57.0188793Z ##[group]Run set -uo pipefail
+2026-12-23T02:15:57.0189200Z [36;1mset -uo pipefail[0m
+2026-12-23T02:15:57.0189450Z [36;1mumask 077[0m
+2026-12-23T02:15:57.0189861Z [36;1msudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"[0m
+2026-12-23T02:15:57.0190396Z [36;1mgrep -q '/fusion-workers/controller$' /proc/self/cgroup[0m
+2026-12-23T02:15:57.0191084Z [36;1m# Delivery pushes use the operator's global git config; the helper reads GH_TOKEN from the controller environment, so no token is written to disk.[0m
+2026-12-23T02:15:57.0191816Z [36;1mgit config --global credential.https://github.com.helper ''[0m
+2026-12-23T02:15:57.0192766Z [36;1mgit config --global --add credential.https://github.com.helper '!gh auth git-credential'[0m
+2026-12-23T02:15:57.0193270Z [36;1mmkdir -p "$RUNS"[0m
+2026-12-23T02:15:57.0193766Z [36;1m# Controller environment: an allowlist built by unsetting, so no secret ever appears in argv or /proc/*/cmdline.[0m
+2026-12-23T02:15:57.0194504Z [36;1m# Values are captured before the unset loop: PREFIX and RUNS are themselves unset by it.[0m
+2026-12-23T02:15:57.0195076Z [36;1mctl_path="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin"; ctl_runs="$RUNS"[0m
+2026-12-23T02:15:57.0195480Z [36;1mcontroller() {[0m
+2026-12-23T02:15:57.0195703Z [36;1m  ([0m
+2026-12-23T02:15:57.0195917Z [36;1m    for v in $(compgen -e); do[0m
+2026-12-23T02:15:57.0196410Z [36;1m      case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN|FUSION_RUNS_DIR) ;; *) unset "$v" 2>/dev/null ;; esac[0m
+2026-12-23T02:15:57.0196884Z [36;1m    done[0m
+2026-12-23T02:15:57.0197199Z [36;1m    export PATH="$ctl_path" LANG=C.UTF-8 FUSION_RUNS_DIR="$ctl_runs"[0m
+2026-12-23T02:15:57.0197565Z [36;1m    exec "$@"[0m
+2026-12-23T02:15:57.0198033Z [36;1m  )[0m
+2026-12-23T02:15:57.0198246Z [36;1m}[0m
+2026-12-23T02:15:57.0198679Z [36;1mcommon=(--source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" --runs-dir "$RUNS" --json)[0m
+2026-12-23T02:15:57.0199409Z [36;1mspend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$RUNS/ledger.json"[0m
+2026-12-23T02:15:57.0200224Z [36;1m       --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")[0m
+2026-12-23T02:15:57.0201353Z [36;1m# Claude-1 M1 decisions: record every provider exchange (bodies only) into the scanned evidence directory, outside the repo and workspace; no browser review (the byte reservation is proven for text/JSON only).[0m
+2026-12-23T02:15:57.0202894Z [36;1m# Both are restated on resume: the recorder continues only the same stored path, and --no-browser-review matters if planning had not finished.[0m
+2026-12-23T02:15:57.0203626Z [36;1mrunopts=(--no-browser-review --record-exchanges "$EV/exchanges.json")[0m
+2026-12-23T02:15:57.0204357Z [36;1mstart=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"[0m
+2026-12-23T02:15:57.0205043Z [36;1m       --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)[0m
+2026-12-23T02:15:57.0205883Z [36;1m# FNXC:M1LiveRun 2026-12-23-00:45: exits are captured with `|| rc=$?` so a non-zero fn exit under GitHub's `bash -e` still reaches the segment bookkeeping, resume decision and fn-exit-code record.[0m
+2026-12-23T02:15:57.0206598Z [36;1mrc=0[0m
+2026-12-23T02:15:57.0206834Z [36;1mif [[ "$INTERRUPT" -gt 0 ]]; then[0m
+2026-12-23T02:15:57.0207468Z [36;1m  controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?[0m
+2026-12-23T02:15:57.0208162Z [36;1m  echo "first segment exit $rc" | tee "$EV/run-segments.txt"[0m
+2026-12-23T02:15:57.0208738Z [36;1m  id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"[0m
+2026-12-23T02:15:57.0209235Z [36;1m  if [[ "$rc" == 124 && -n "$id" ]]; then[0m
+2026-12-23T02:15:57.0209875Z [36;1m    echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"[0m
+2026-12-23T02:15:57.0210663Z [36;1m    # A resume never inherits spending authorization: restate the same ceiling, ledger and prices so cumulative spend stays under $MAX_COST_USD.[0m
+2026-12-23T02:15:57.0211275Z [36;1m    rc=0[0m
+2026-12-23T02:15:57.0211979Z [36;1m    controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" "${runopts[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr" || rc=$?[0m
+2026-12-23T02:15:57.0213002Z [36;1m    echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"[0m
+2026-12-23T02:15:57.0213383Z [36;1m  fi[0m
+2026-12-23T02:15:57.0213595Z [36;1melse[0m
+2026-12-23T02:15:57.0214012Z [36;1m  controller "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?[0m
+2026-12-23T02:15:57.0214542Z [36;1m  echo "single segment exit $rc" | tee "$EV/run-segments.txt"[0m
+2026-12-23T02:15:57.0214884Z [36;1mfi[0m
+2026-12-23T02:15:57.0215119Z [36;1mtail -n 40 "$EV"/run-*.stderr || true[0m
+2026-12-23T02:15:57.0215419Z [36;1mecho "$rc" > "$EV/fn-exit-code"[0m
+2026-12-23T02:15:57.0215689Z [36;1mexit 0[0m
+2026-12-23T02:15:57.0240645Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:57.0240926Z env:
+2026-12-23T02:15:57.0241178Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:57.0241604Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:57.0242012Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:57.0242511Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:57.0242907Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:57.0243436Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:57.0243711Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:57.0243950Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:57.0244175Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:57.0244402Z   MAX_COST_USD: 4
+2026-12-23T02:15:57.0244628Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:57.0244865Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:57.0245093Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:57.0245361Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:57.0245663Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:57.0245968Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:57.0246283Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:57.0246662Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:57.0247225Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:15:57.0247827Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:57.0248416Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:15:57.0249558Z   OPENAI_API_KEY: ***
+2026-12-23T02:15:57.0250083Z   GH_TOKEN: ***
+2026-12-23T02:15:57.0250290Z   INTERRUPT: 0
+2026-12-23T02:15:57.0250491Z ##[endgroup]
+2026-12-23T02:15:58.9002423Z single segment exit 2
+2026-12-23T02:15:58.9014047Z ledger must be outside the runs directory and worker runtimes, in a trusted directory without links
+2026-12-23T02:15:58.9077459Z ##[group]Run set -uo pipefail
+2026-12-23T02:15:58.9077872Z [36;1mset -uo pipefail[0m
+2026-12-23T02:15:58.9078117Z [36;1mumask 077[0m
+2026-12-23T02:15:58.9078381Z [36;1mcp -R "$RUNS" "$EV/runs" 2>/dev/null || true[0m
+2026-12-23T02:15:58.9078940Z [36;1mid="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2)"[0m
+2026-12-23T02:15:58.9079665Z [36;1m[[ -n "$id" ]] && "$PREFIX/bin/fn" run status "$id" --runs-dir "$RUNS" --json > "$EV/run-status.json" 2>&1 || true[0m
+2026-12-23T02:15:58.9080173Z [36;1mpython3 -I - "$EV" "$id" <<'PY'[0m
+2026-12-23T02:15:58.9080489Z [36;1mimport json, os, pathlib, subprocess, sys[0m
+2026-12-23T02:15:58.9080854Z [36;1mev = pathlib.Path(sys.argv[1]); run_id = sys.argv[2][0m
+2026-12-23T02:15:58.9081189Z [36;1mdef load(p):[0m
+2026-12-23T02:15:58.9081443Z [36;1m    try: return json.loads(p.read_text())[0m
+2026-12-23T02:15:58.9081789Z [36;1m    except Exception: return None[0m
+2026-12-23T02:15:58.9082107Z [36;1mstatus = load(ev / "run-status.json") or {}[0m
+2026-12-23T02:15:58.9082821Z [36;1mledger = load(ev / "runs/ledger.json")[0m
+2026-12-23T02:15:58.9083125Z [36;1mpr_url = status.get("prUrl")[0m
+2026-12-23T02:15:58.9083391Z [36;1mreceipt = {[0m
+2026-12-23T02:15:58.9083762Z [36;1m  "schema": "fusion-m1-live-receipt-v1", "workflowRun": os.environ["RUN_URL"],[0m
+2026-12-23T02:15:58.9084396Z [36;1m  "candidate": {"sha": os.environ["IN_SHA"], "tree": os.environ["IN_TREE"], "tarballSha256": os.environ["TGZ_SHA256"]},[0m
+2026-12-23T02:15:58.9085043Z [36;1m  "installed": (ev / "install.txt").read_text() if (ev / "install.txt").is_file() else None,[0m
+2026-12-23T02:15:58.9085517Z [36;1m  "buildStamps": load(ev / "build-stamp.json"),[0m
+2026-12-23T02:15:58.9085995Z [36;1m  "spec": {"path": ".github/m1/ledgerline/SPEC.md", "sha256": os.environ["M1_SPEC_SHA256"]},[0m
+2026-12-23T02:15:58.9086638Z [36;1m  "executionPayload": {"path": "execution-task.md", "sha256": os.environ["M1_EXECUTION_PAYLOAD_SHA256"]},[0m
+2026-12-23T02:15:58.9087187Z [36;1m  "sourceScopeSha256": os.environ["M1_SOURCE_SCOPE_SHA256"],[0m
+2026-12-23T02:15:58.9087647Z [36;1m  "effectiveScopeSha256": os.environ["M1_EFFECTIVE_SCOPE_SHA256"],[0m
+2026-12-23T02:15:58.9088144Z [36;1m  "testApp": {"repo": os.environ["TEST_APP"], "base": os.environ["TEST_APP_BASE"]},[0m
+2026-12-23T02:15:58.9088875Z [36;1m  "model": os.environ["MODEL"], "prices": {"input": os.environ["PRICE_INPUT"], "cached": os.environ["PRICE_CACHED"], "output": os.environ["PRICE_OUTPUT"]},[0m
+2026-12-23T02:15:58.9090020Z [36;1m  "ceilingUsd": os.environ["MAX_COST_USD"], "ceilingKind": "internal controller reservation ceiling (operator-authorized); not a provider-enforced limit",[0m
+2026-12-23T02:15:58.9090919Z [36;1m  "runId": run_id or None, "fnExitCode": (ev / "fn-exit-code").read_text().strip() if (ev / "fn-exit-code").is_file() else None,[0m
+2026-12-23T02:15:58.9091771Z [36;1m  "phase": status.get("phase"), "outcome": status.get("outcome"), "deliveredCommit": status.get("commit"), "ledger": ledger, "pullRequestUrl": pr_url,[0m
+2026-12-23T02:15:58.9092922Z [36;1m  "acceptance": "not run here: Merlin's independent suite runs separately, credential-free, against the delivered PR head",[0m
+2026-12-23T02:15:58.9093886Z [36;1m  "modelRecordings": {"file": "exchanges.json", "format": "fusion-recorded-chat-v1", "writer": "fn run --record-exchanges (controller, bodies only, never headers or keys)",[0m
+2026-12-23T02:15:58.9094897Z [36;1m                      "sha256": (__import__("hashlib").sha256((ev / "exchanges.json").read_bytes()).hexdigest() if (ev / "exchanges.json").is_file() else None)},[0m
+2026-12-23T02:15:58.9095482Z [36;1m}[0m
+2026-12-23T02:15:58.9095850Z [36;1m(ev / "m1-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")[0m
+2026-12-23T02:15:58.9096711Z [36;1mprint(json.dumps({k: receipt[k] for k in ("runId", "fnExitCode", "phase", "outcome", "deliveredCommit", "pullRequestUrl")}, sort_keys=True))[0m
+2026-12-23T02:15:58.9097277Z [36;1mPY[0m
+2026-12-23T02:15:58.9097769Z [36;1murl="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pullRequestUrl") or "")' "$EV/m1-receipt.json")"[0m
+2026-12-23T02:15:58.9098440Z [36;1mif [[ "$url" =~ ^https://github\.com/gchalono/test-app/pull/([0-9]+)$ ]]; then[0m
+2026-12-23T02:15:58.9099277Z [36;1m  printf 'header = "Authorization: ***"\n' "$GH_TOKEN" | curl -sS -K - -H 'Accept: application/vnd.github+json' \[0m
+2026-12-23T02:15:58.9099901Z [36;1m    "https://api.github.com/repos/$TEST_APP/pulls/${BASH_REMATCH[1]}" \[0m
+2026-12-23T02:15:58.9100985Z [36;1m    | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"url":d["html_url"],"draft":d["draft"],"state":d["state"],"head":d["head"]["sha"],"headRef":d["head"]["ref"],"headRepo":d["head"]["repo"]["full_name"],"base":d["base"]["ref"],"baseSha":d["base"]["sha"]},sort_keys=True))' \[0m
+2026-12-23T02:15:58.9101967Z [36;1m    | tee "$EV/pull-request.json"[0m
+2026-12-23T02:15:58.9102470Z [36;1mfi[0m
+2026-12-23T02:15:58.9127223Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:15:58.9127497Z env:
+2026-12-23T02:15:58.9127763Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:15:58.9128188Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:58.9128590Z   TEST_APP: gchalono/test-app
+2026-12-23T02:15:58.9128898Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:15:58.9129293Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:15:58.9129658Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:15:58.9129931Z   PRICE_INPUT: 0.75
+2026-12-23T02:15:58.9130146Z   PRICE_CACHED: 0.075
+2026-12-23T02:15:58.9130369Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:15:58.9130579Z   MAX_COST_USD: 4
+2026-12-23T02:15:58.9130793Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:15:58.9131045Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:15:58.9131278Z   NODE_VERSION: v22.24.0
+2026-12-23T02:15:58.9131556Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:15:58.9131863Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:15:58.9132174Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:15:58.9132694Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:15:58.9133084Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:15:58.9133646Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:15:58.9134424Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:58.9135018Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:15:58.9135788Z   GH_TOKEN: ***
+2026-12-23T02:15:58.9136038Z   IN_SHA: 374192597730d64bbae7c1f6cf9687deec1b7b28
+2026-12-23T02:15:58.9136377Z   IN_TREE: 4108c2e657fa84a1a57ab2ee626cb6f4d9edff27
+2026-12-23T02:15:58.9136810Z   TGZ_SHA256: aa290738c8a2e8f1ba65ecda990b08ebe1fd820ee96c8c7e5093002ae9c5e45b
+2026-12-23T02:15:58.9137339Z   SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:15:58.9137846Z   RUN_URL: https://github.com/gchalono/Fusion/actions/runs/51223296713
+2026-12-23T02:15:58.9138205Z ##[endgroup]
+2026-12-23T02:16:00.9211936Z {"deliveredCommit": null, "fnExitCode": "2", "outcome": null, "phase": null, "pullRequestUrl": null, "runId": "20261223-021558-ledgerline-milestone-1-a-8f42"}
+2026-12-23T02:16:00.9487960Z ##[group]Run set -uo pipefail
+2026-12-23T02:16:00.9488326Z [36;1mset -uo pipefail[0m
+2026-12-23T02:16:00.9488575Z [36;1mmkdir -p "$EV"[0m
+2026-12-23T02:16:00.9488850Z [36;1mpats="$RUNNER_TEMP/.pats"; umask 077[0m
+2026-12-23T02:16:00.9489432Z [36;1m{ [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true[0m
+2026-12-23T02:16:00.9490768Z [36;1m# An exact secret value anywhere withholds all evidence. A credential-SHAPED string that is not one of our secrets (for example a fixture the model wrote) is redacted in place and listed with the pre-redaction sha256, so the single live run's authentic recordings are not destroyed by a false positive.[0m
+2026-12-23T02:16:00.9491861Z [36;1mhit=0[0m
+2026-12-23T02:16:00.9492159Z [36;1mif [[ -s "$pats" ]] && grep -rqlF -f "$pats" "$EV"; then hit=1; fi[0m
+2026-12-23T02:16:00.9492811Z [36;1mrm -f "$pats"[0m
+2026-12-23T02:16:00.9493092Z [36;1mif [[ "$hit" == 1 ]]; then[0m
+2026-12-23T02:16:00.9493578Z [36;1m  rm -rf "$EV"; mkdir -p "$EV"; echo "evidence withheld: a configured secret value was found" > "$EV/WITHHELD"[0m
+2026-12-23T02:16:00.9494226Z [36;1m  echo "::error::a configured secret value was found in evidence; evidence withheld"; exit 1[0m
+2026-12-23T02:16:00.9494659Z [36;1mfi[0m
+2026-12-23T02:16:00.9494871Z [36;1mpython3 -I - "$EV" <<'PY'[0m
+2026-12-23T02:16:00.9495179Z [36;1mimport hashlib, json, pathlib, re, sys[0m
+2026-12-23T02:16:00.9495491Z [36;1mev = pathlib.Path(sys.argv[1])[0m
+2026-12-23T02:16:00.9495977Z [36;1mpat = re.compile(rb"(sk-(proj-)?[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[opsu]_[A-Za-z0-9]{30,})")[0m
+2026-12-23T02:16:00.9496457Z [36;1mredactions = [][0m
+2026-12-23T02:16:00.9496826Z [36;1mfor f in sorted(p for p in ev.rglob("*") if p.is_file() and not p.is_symlink()):[0m
+2026-12-23T02:16:00.9497241Z [36;1m    data = f.read_bytes()[0m
+2026-12-23T02:16:00.9497585Z [36;1m    new, n = pat.subn(b"[REDACTED-CREDENTIAL-SHAPED]", data)[0m
+2026-12-23T02:16:00.9497933Z [36;1m    if n:[0m
+2026-12-23T02:16:00.9498445Z [36;1m        redactions.append({"file": str(f.relative_to(ev)), "matches": n, "sha256BeforeRedaction": hashlib.sha256(data).hexdigest()})[0m
+2026-12-23T02:16:00.9499005Z [36;1m        f.write_bytes(new)[0m
+2026-12-23T02:16:00.9499277Z [36;1mif redactions:[0m
+2026-12-23T02:16:00.9499643Z [36;1m    (ev / "REDACTIONS.json").write_text(json.dumps(redactions, indent=2) + "\n")[0m
+2026-12-23T02:16:00.9500227Z [36;1m    print("::warning::credential-shaped strings redacted: " + json.dumps(redactions))[0m
+2026-12-23T02:16:00.9500663Z [36;1melse:[0m
+2026-12-23T02:16:00.9501000Z [36;1m    print("evidence scan: no credential values or credential-shaped strings")[0m
+2026-12-23T02:16:00.9501393Z [36;1mPY[0m
+2026-12-23T02:16:00.9525752Z shell: /usr/bin/bash -e {0}
+2026-12-23T02:16:00.9526037Z env:
+2026-12-23T02:16:00.9526301Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:16:00.9526896Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:16:00.9527314Z   TEST_APP: gchalono/test-app
+2026-12-23T02:16:00.9527641Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:16:00.9528038Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:16:00.9528404Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:16:00.9528675Z   PRICE_INPUT: 0.75
+2026-12-23T02:16:00.9528902Z   PRICE_CACHED: 0.075
+2026-12-23T02:16:00.9529148Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:16:00.9529374Z   MAX_COST_USD: 4
+2026-12-23T02:16:00.9529589Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:16:00.9529850Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:16:00.9530095Z   NODE_VERSION: v22.24.0
+2026-12-23T02:16:00.9530376Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:16:00.9530714Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:16:00.9531029Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:16:00.9531492Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:16:00.9531889Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:16:00.9532610Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:16:00.9533233Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:16:00.9533827Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:16:00.9534952Z   OPENAI_API_KEY: ***
+2026-12-23T02:16:00.9535476Z   GH_TOKEN: ***
+2026-12-23T02:16:00.9535703Z ##[endgroup]
+2026-12-23T02:16:00.9866280Z evidence scan: no credential values or credential-shaped strings
+2026-12-23T02:16:00.9956236Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-23T02:16:00.9956643Z with:
+2026-12-23T02:16:00.9956999Z   name: m1-live-evidence-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713
+2026-12-23T02:16:00.9957453Z   path: /home/runner/work/_temp/m1-evidence/
+2026-12-23T02:16:00.9957736Z   retention-days: 90
+2026-12-23T02:16:00.9957970Z   if-no-files-found: error
+2026-12-23T02:16:00.9958218Z   compression-level: 6
+2026-12-23T02:16:00.9958436Z   overwrite: false
+2026-12-23T02:16:00.9958657Z   include-hidden-files: false
+2026-12-23T02:16:00.9958905Z   archive: true
+2026-12-23T02:16:00.9959104Z env:
+2026-12-23T02:16:00.9959334Z   CANDIDATE_BRANCH: claude/production-successor
+2026-12-23T02:16:00.9959761Z   SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:16:00.9960156Z   TEST_APP: gchalono/test-app
+2026-12-23T02:16:00.9960467Z   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+2026-12-23T02:16:00.9960885Z   ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+2026-12-23T02:16:00.9961240Z   MODEL: openai/gpt-5.4-mini-2026-03-17
+2026-12-23T02:16:00.9961504Z   PRICE_INPUT: 0.75
+2026-12-23T02:16:00.9961722Z   PRICE_CACHED: 0.075
+2026-12-23T02:16:00.9961934Z   PRICE_OUTPUT: 4.50
+2026-12-23T02:16:00.9962157Z   MAX_COST_USD: 4
+2026-12-23T02:16:00.9962561Z   MAX_OUTPUT_TOKENS: 12000
+2026-12-23T02:16:00.9962799Z   MAX_DURATION_MINUTES: 80
+2026-12-23T02:16:00.9963039Z   NODE_VERSION: v22.24.0
+2026-12-23T02:16:00.9963298Z   LIVE_CONFIRMATION: SPEND-AT-MOST-4-USD-ONCE
+2026-12-23T02:16:00.9963598Z   EV: /home/runner/work/_temp/m1-evidence
+2026-12-23T02:16:00.9963911Z   PREFIX: /home/runner/work/_temp/fusion-installed
+2026-12-23T02:16:00.9964223Z   RUNS: /home/runner/work/_temp/m1-runs
+2026-12-23T02:16:00.9964606Z   M1_SPEC_SHA256: 61f802f838ce1a511453534fc224112d8fa0e170006611a80664145126da5d30
+2026-12-23T02:16:00.9965172Z   M1_EXECUTION_PAYLOAD_SHA256: 4401470da685379cbc5edac784a6e5e3d17a389db5a9890f6869e982752b123c
+2026-12-23T02:16:00.9965761Z   M1_SOURCE_SCOPE_SHA256: 66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567
+2026-12-23T02:16:00.9966347Z   M1_EFFECTIVE_SCOPE_SHA256: 02300d58b85df6e432c3068313ce85b1b8342beec3c78b6116db32ab8ead3789
+2026-12-23T02:16:00.9966920Z ##[endgroup]
+2026-12-23T02:16:01.1442117Z With the provided path, there will be 16 files uploaded
+2026-12-23T02:16:01.1448987Z Artifact name is valid!
+2026-12-23T02:16:01.1450281Z Root directory input is valid!
+2026-12-23T02:16:01.5146884Z Uploading artifact: m1-live-evidence-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713.zip
+2026-12-23T02:16:01.5184355Z Beginning upload of artifact content to blob storage
+2026-12-23T02:16:01.8277542Z Uploaded bytes 35642
+2026-12-23T02:16:01.8837422Z Finished uploading artifact content to blob storage!
+2026-12-23T02:16:01.8838463Z SHA256 digest of uploaded artifact is 04c129e677efd5722492ca21a25ad9895920e212a8095019a23959e3f7ab530a
+2026-12-23T02:16:01.8839218Z Finalizing artifact upload
+2026-12-23T02:16:02.3796336Z Artifact m1-live-evidence-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713 successfully finalized. Artifact ID 17618795502
+2026-12-23T02:16:02.3797623Z Artifact m1-live-evidence-374192597730d64bbae7c1f6cf9687deec1b7b28-51223296713 has been successfully uploaded! Final size is 35642 bytes. Artifact ID is 17618795502
+2026-12-23T02:16:02.3801309Z Artifact download URL: https://github.com/gchalono/Fusion/actions/runs/51223296713/artifacts/17618795502
+2026-12-23T02:16:02.3983650Z Post job cleanup.
+2026-12-23T02:16:02.4822530Z [command]/usr/bin/git version
+2026-12-23T02:16:02.4865335Z git version 2.56.1
+2026-12-23T02:16:02.4893171Z Copying '/home/runner/.gitconfig' to '/home/runner/work/_temp/811e1e3a-1fad-4878-ad39-d0e1a326a100/.gitconfig'
+2026-12-23T02:16:02.4904056Z Temporarily overriding HOME='/home/runner/work/_temp/811e1e3a-1fad-4878-ad39-d0e1a326a100' before making global git config changes
+2026-12-23T02:16:02.4905726Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-23T02:16:02.4909633Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Fusion/Fusion/m1-inputs
+2026-12-23T02:16:02.4940648Z Removing SSH command configuration
+2026-12-23T02:16:02.4947433Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-23T02:16:02.4981626Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-23T02:16:02.5201782Z Removing HTTP extra header
+2026-12-23T02:16:02.5220651Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-23T02:16:02.5264290Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-23T02:16:02.5504304Z Removing includeIf entries pointing to credentials config files
+2026-12-23T02:16:02.5511536Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-23T02:16:02.5546459Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-23T02:16:02.5940749Z Cleaning up orphan processes

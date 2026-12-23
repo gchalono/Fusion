@@ -266,6 +266,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/m1
           path: m1-inputs
+      - name: Evidence, install and run directories (same layout as m1-run)
+        run: |
+          { echo "EV=$RUNNER_TEMP/m1-evidence"; echo "PREFIX=$RUNNER_TEMP/fusion-installed"; echo "RUNS=$RUNNER_TEMP/m1-runs"; echo "LEDGER=$RUNNER_TEMP/m1-ledger/ledger.json"; } >> "$GITHUB_ENV"
       - name: Install Node from nodejs.org (sha256-verified, same pin as m1-run)
         timeout-minutes: 10
         run: |
@@ -284,12 +287,40 @@ jobs:
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
-          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; in="$RUNNER_TEMP/zs-in"; mkdir -p "$in"
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"; in="$RUNNER_TEMP/m1-in"; mkdir -p "$in"
+          python3 -I -m unittest discover -s "$d/tests" -v
           cp "$d/SPEC.md" "$d/source-scope.json" "$in/"
           python3 -I "$d/make-execution-payload.py" "$in/SPEC.md" "$in/source-scope.json" "$in/execution-task.md" "$SPEC_SHA256" "$IN_SCOPE"
           echo "$TGZ_SHA256  $RUNNER_TEMP/pkg/candidate.tgz" | sha256sum -c -
-          PATH="/opt/fusion-node/bin:$PATH" npm install --global --prefix "$RUNNER_TEMP/zs-installed" --cache "$RUNNER_TEMP/zs-npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$RUNNER_TEMP/pkg/candidate.tgz"
-          bash "$d/zero-spend-check.sh" "$RUNNER_TEMP/zs-installed/bin/fn" /opt/fusion-node/bin "$in" "$RUNNER_TEMP/zs-evidence" "$RUNNER_TEMP/zs-work"
+          # Same install prefix as the live job, so the exact-command preflight below runs the same paths.
+          PATH="/opt/fusion-node/bin:$PATH" npm install --global --prefix "$PREFIX" --cache "$RUNNER_TEMP/zs-npm-cache" --nodedir=/opt/fusion-node --no-audit --no-fund "$RUNNER_TEMP/pkg/candidate.tgz"
+          bash "$d/zero-spend-check.sh" "$PREFIX/bin/fn" /opt/fusion-node/bin "$in" "$RUNNER_TEMP/zs-evidence" "$RUNNER_TEMP/zs-work"
+      # FNXC:M1LiveRun 2026-12-23-02:26: operator directive after run 51223296713 (engine refused the ledger path at startup): exercise the exact live command credential-free before any approval, changing only the credentials (dummy model key, no delivery token) and the ceiling (below one request's reservation).
+      # Same runner layout, same argv (live-command.sh), same controller environment and cgroup as the billable step; it must initialize the ledger and the exchange recording, pass every startup prerequisite and stop at the first reservation with $0.
+      - name: Exact live command, credential-free (dummy key, sub-request ceiling)
+        run: |
+          set -uo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          d="$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline"
+          source "$d/live-command.sh"
+          m1_controller_setup
+          m1_live_command 0.000001
+          printf '%q ' fn "${M1_START[@]}" "${M1_COMMON[@]}" | tee "$EV/preflight-argv.txt"; echo
+          rc=0
+          OPENAI_API_KEY=m1-preflight-dummy controller "$PREFIX/bin/fn" "${M1_START[@]}" "${M1_COMMON[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
+          echo "$rc" > "$EV/fn-exit-code"
+          tail -n 40 "$EV/run-1.stderr"
+          cp "$LEDGER" "$EV/ledger.json" 2>/dev/null || true
+          python3 -I "$d/m1-verdict.py" preflight "$rc" "$EV/run-1.json" "$LEDGER" "$EV/exchanges.json" "$RUNS"
+      - name: Upload preflight evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: m1-preflight-evidence-${{ needs.preflight.outputs.candidate_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/m1-evidence/
+          retention-days: 90
+          if-no-files-found: warn
       # FNXC:M1BehaviorChecks 2026-12-23-01:24: the operator probes are first exercised at approval (after paid work); prove here, credential-free, that each runs in the real sandbox as observeBehavior launches it.
       - name: Operator behavioral probes in the real sandbox (empty base and SPEC-following fixture)
         run: |
@@ -468,46 +499,26 @@ jobs:
           umask 077
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
-          # Delivery pushes use the operator's global git config; the helper reads GH_TOKEN from the controller environment, so no token is written to disk.
-          git config --global credential.https://github.com.helper ''
-          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
-          mkdir -p "$RUNS" "$(dirname "$LEDGER")"
-          # Controller environment: an allowlist built by unsetting, so no secret ever appears in argv or /proc/*/cmdline.
-          # Values are captured before the unset loop: PREFIX and RUNS are themselves unset by it.
-          ctl_path="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin"; ctl_runs="$RUNS"
-          controller() {
-            (
-              for v in $(compgen -e); do
-                case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN|FUSION_RUNS_DIR) ;; *) unset "$v" 2>/dev/null ;; esac
-              done
-              export PATH="$ctl_path" LANG=C.UTF-8 FUSION_RUNS_DIR="$ctl_runs"
-              exec "$@"
-            )
-          }
-          common=(--source-scope "$RUNNER_TEMP/m1-in/execution-task.md.scope.json" --runs-dir "$RUNS" --json)
-          # FNXC:M1LiveRun 2026-12-23-02:17: the engine refuses a ledger inside the runs directory (run 51223296713 exited 2 before any model request), so the ledger lives in its own controller directory and is copied into evidence.
-          spend=(--max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
-                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS")
-          # Claude-1 M1 decisions: record every provider exchange (bodies only) into the scanned evidence directory, outside the repo and workspace; no browser review (the byte reservation is proven for text/JSON only).
-          # Both are restated on resume: the recorder continues only the same stored path, and --no-browser-review matters if planning had not finished.
-          runopts=(--no-browser-review --record-exchanges "$EV/exchanges.json")
-          start=(run --repo "$TEST_APP" --base main --task-file "$RUNNER_TEMP/m1-in/execution-task.md" --model "$MODEL" "${spend[@]}" "${runopts[@]}"
-                 --max-duration-minutes "$MAX_DURATION_MINUTES" --pr --draft)
+          # Argv, controller environment and credential helper come from live-command.sh, the definition the build job's credential-free preflight also ran.
+          source "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/live-command.sh"
+          m1_controller_setup
+          m1_live_command "$MAX_COST_USD"
+          printf '%q ' fn "${M1_START[@]}" "${M1_COMMON[@]}" | tee "$EV/live-argv.txt"; echo
           # FNXC:M1LiveRun 2026-12-23-00:45: exits are captured with `|| rc=$?` so a non-zero fn exit under GitHub's `bash -e` still reaches the segment bookkeeping, resume decision and fn-exit-code record.
           rc=0
           if [[ "$INTERRUPT" -gt 0 ]]; then
-            controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
+            controller timeout --signal=INT --kill-after=60s "${INTERRUPT}m" "$PREFIX/bin/fn" "${M1_START[@]}" "${M1_COMMON[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
             echo "first segment exit $rc" | tee "$EV/run-segments.txt"
             id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
             if [[ "$rc" == 124 && -n "$id" ]]; then
               echo "interrupted run $id; resuming under the same ledger" | tee -a "$EV/run-segments.txt"
               # A resume never inherits spending authorization: restate the same ceiling, ledger and prices so cumulative spend stays under $MAX_COST_USD.
               rc=0
-              controller "$PREFIX/bin/fn" run --resume "$id" "${spend[@]}" "${runopts[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${common[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr" || rc=$?
+              controller "$PREFIX/bin/fn" run --resume "$id" "${M1_SPEND[@]}" "${M1_RUNOPTS[@]}" --max-duration-minutes "$((MAX_DURATION_MINUTES - INTERRUPT))" "${M1_COMMON[@]}" > "$EV/run-2.json" 2> "$EV/run-2.stderr" || rc=$?
               echo "resumed segment exit $rc" | tee -a "$EV/run-segments.txt"
             fi
           else
-            controller "$PREFIX/bin/fn" "${start[@]}" "${common[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
+            controller "$PREFIX/bin/fn" "${M1_START[@]}" "${M1_COMMON[@]}" > "$EV/run-1.json" 2> "$EV/run-1.stderr" || rc=$?
             echo "single segment exit $rc" | tee "$EV/run-segments.txt"
           fi
           tail -n 40 "$EV"/run-*.stderr || true
@@ -601,6 +612,13 @@ jobs:
           else:
               print("evidence scan: no credential values or credential-shaped strings")
           PY
+      # FNXC:M1LiveRun 2026-12-23-02:26: run 51223296713 reported success although fn exited 2 at startup: the billable step exits 0 so evidence is always collected, and nothing judged the result.
+      # Operator directive: a successful workflow requires affirmative evidence of successful execution and delivery. This step fails the job unless m1-verdict.py positively confirms fn exit 0, outcome success at phase done, a delivered commit, GitHub's open draft PR at exactly that commit, and ledger spend within the ceiling.
+      - name: M1 verdict (success requires execution and delivery evidence)
+        if: ${{ always() && needs.preflight.outputs.mode == 'live' }}
+        run: |
+          set -uo pipefail
+          python3 -I "$GITHUB_WORKSPACE/m1-inputs/.github/m1/ledgerline/m1-verdict.py" live "$EV" | tee "$EV/m1-verdict.txt"
       - name: Upload M1 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
