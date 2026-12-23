@@ -64,7 +64,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events).toContain("plan-graph:2 tasks in 2 waves (critical path 2, widest wave 1): T1 -> T2");
     expect(r.state.plan.tasks.map((t: { id: string }) => t.id)).toEqual(["T1", "T2"]);
     expect(r.roleSequence.indexOf("coder")).toBeGreaterThan(r.roleSequence.lastIndexOf("planner"));
-    expect(r.coderFirstPromptText).toContain("Wave 2:\n- T2 tests and docs [after T1]");
+    // coderFirstPromptText is JSON-encoded, so the prompt newline appears as a literal backslash-n.
+    expect(r.coderFirstPromptText).toContain("Wave 2:\\n- T2 tests and docs [after T1]");
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
