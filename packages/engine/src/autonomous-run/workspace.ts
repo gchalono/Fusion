@@ -80,15 +80,21 @@ export interface PrepareWorkspaceOptions {
   dir: string;
   branch: string;
   baseBranch?: string;
+  /** Exact full commit ID to use as the candidate's starting point. */
+  baseCommit?: string;
 }
 
 export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promise<Workspace> {
+  if (options.baseCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(options.baseCommit)) {
+    throw new Error("base commit must be a full 40- or 64-character hexadecimal commit ID");
+  }
   const repo = normalizeRepoSpec(options.repo);
   await mkdir(options.dir, { recursive: true });
   const clone = await runProcess("git", [...NO_HOOKS, "clone", "--template=", "--no-local", "--no-checkout", "--quiet", ...(options.baseBranch ? ["--branch", options.baseBranch] : []), "--", repo, options.dir], { cwd: process.cwd(), timeoutMs: 10 * 60_000, env: checkoutEnv, inheritEnv: false });
   if (clone.exitCode !== 0) throw new GitError(`could not clone ${repo}`, clone);
 
   const hasHead = (await git(options.dir, ["rev-parse", "--verify", "HEAD"])).exitCode === 0;
+  if (!hasHead && options.baseCommit) throw new Error("an exact base commit cannot be used with an empty repository");
   let baseBranch = options.baseBranch ?? "";
   if (!hasHead) {
     // Empty remote: create the base branch with an empty root commit so the feature branch (and a PR) has something to target.
@@ -101,7 +107,20 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
   // Keep generated artifacts out of the agent's commit without touching the repo's own .gitignore (info/exclude is local-only).
   await mkdir(join(options.dir, ".git", "info"), { recursive: true });
   await appendFile(join(options.dir, ".git", "info", "exclude"), `\n# fusion run: generated artifacts\n${GENERATED_ARTIFACTS.join("\n")}\n`);
-  const baseCommit = await gitOk(options.dir, ["rev-parse", "HEAD"]);
+  let baseCommit = await gitOk(options.dir, ["rev-parse", "HEAD"]);
+  if (options.baseCommit) {
+    const requested = options.baseCommit.toLowerCase();
+    let resolved = await git(options.dir, ["rev-parse", "--verify", `${requested}^{commit}`]);
+    if (resolved.exitCode !== 0) {
+      const fetched = await git(options.dir, ["fetch", "--no-tags", "origin", requested]);
+      if (fetched.exitCode !== 0) throw new GitError(`could not acquire requested base commit ${requested}`, fetched);
+      resolved = await git(options.dir, ["rev-parse", "--verify", `${requested}^{commit}`]);
+    }
+    if (resolved.exitCode !== 0 || resolved.output.trim() !== requested) {
+      throw new GitError(`repository did not provide requested base commit ${requested}`, resolved);
+    }
+    baseCommit = requested;
+  }
   const filtered = await filterAttributeFiles(options.dir, baseCommit);
   if (filtered.length) throw new GitError(`refusing checkout of git filter drivers in ${filtered.join(", ")}`);
   await gitOk(options.dir, ["checkout", "-q", "-f", "-b", options.branch, baseCommit]);
@@ -361,6 +380,20 @@ export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fi
     const patch = await stagedDiff(g, ws.baseCommit, ["--binary"]);
     return { tree: await g.ok(["write-tree"]), fingerprint: createHash("sha256").update(patch).digest("hex") };
   });
+}
+
+/** Atomic candidate snapshot with a binary, full-index patch and its exact staged tree object ID. */
+export async function stagedCandidateArtifact(ws: Workspace): Promise<{ tree: string; patch: string; fingerprint: string }> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
+    await stageWorkTree(g, ws.baseCommit);
+    const patch = await stagedDiff(g, ws.baseCommit, ["--binary", "--full-index"]);
+    return { tree: await g.ok(["write-tree"]), patch, fingerprint: createHash("sha256").update(patch).digest("hex") };
+  });
+}
+
+/** Git tree object ID for the exact recorded base commit, read through the controller's private Git view. */
+export async function baseTreeSha(ws: Workspace): Promise<string> {
+  return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => g.ok(["rev-parse", `${ws.baseCommit}^{tree}`]));
 }
 
 /** Full diff of the working tree (including untracked files) against the base commit. */

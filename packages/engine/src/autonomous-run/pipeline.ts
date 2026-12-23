@@ -74,6 +74,7 @@ export const MAX_CODER_SESSION_RECOVERIES = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
+import { persistCandidateSnapshot, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
@@ -112,6 +113,8 @@ export interface AutonomousRunOptions {
   runId?: string;
   branch?: string;
   baseBranch?: string;
+  /** Exact full commit ID from which to create the candidate branch. A resume inherits and verifies the original value. */
+  baseCommit?: string;
   verifyCommand?: string;
   installCommand?: string;
   sourceScope?: SourceScope;
@@ -262,6 +265,7 @@ export interface RunState {
    */
   operatorTask?: string;
   repo: string;
+  requestedBaseCommit?: string;
   createdAt: string;
   updatedAt: string;
   phase: RunPhase;
@@ -723,6 +727,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(runId) || Object.hasOwn(Object.prototype, runId)) throw new Error("invalid run id");
   const runDir = join(runsRoot, runId);
   if (requested.repo) validateRepositorySpec(requested.repo);
+  if (requested.baseCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(requested.baseCommit)) throw new Error("--base-commit must be a full 40- or 64-character hexadecimal commit ID");
   if (lstatSync(runDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unsafe run directory");
   // Own the entire load/execute/save/reconcile lifecycle. Acquire BEFORE reading
   // the checkpoint so a second process cannot race the first into paid work.
@@ -732,6 +737,10 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   const now = new Date().toISOString();
   const existing = existsSync(join(runDir, "state.json"));
   const prior = existing ? await loadRunState(runDir) : undefined;
+  const boundBaseCommit = prior?.requestedBaseCommit ?? prior?.workspace?.baseCommit;
+  if (boundBaseCommit && requested.baseCommit && requested.baseCommit.toLowerCase() !== boundBaseCommit.toLowerCase()) {
+    throw new ResumeRefusedError(`run ${prior!.runId} is bound to base commit ${boundBaseCommit}; start a new run to use another base`);
+  }
   if (prior) validateRepositorySpec(prior.repo);
   if (prior && (prior.runId !== runId || resolve(prior.runDir) !== resolve(runDir))) throw new Error("run directory identity changed");
   // FNXC:AutonomousRunRecovery 2026-12-21-13:34: every read-only refusal of a resume comes before the spending policy, so resuming a finished run reports why it cannot continue rather than a model or budget error.
@@ -743,6 +752,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   }
   // A resume runs on the models and delivery recorded at the start unless the operator overrides them; policy and sessions see the same options.
   const options = prior ? inheritResumeOptions(requested, prior, storedModels(runDir)) : requested;
+  if (boundBaseCommit && !options.baseCommit) options.baseCommit = boundBaseCommit;
   /*
   FNXC:AutonomousRunRecovery 2026-12-21-13:48:
   Independent review of the resume fix: a decision resume still hit the spending policy before its own refusals ("not waiting for a decision", an invalid decision), and a model override on resume was never recorded, so the report and provenance named the wrong model and the next plain resume silently reverted.
@@ -772,6 +782,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   const state: RunState = decided ?? prior
     ?? {
       version: 1, runId, runDir, task: options.task, operatorTask: options.task, repo: options.repo, createdAt: now, updatedAt: now,
+      ...(options.baseCommit ? { requestedBaseCommit: options.baseCommit.toLowerCase() } : {}),
       phase: "preparing", completedPhases: [], verifications: [], reviews: [], filesChanged: [],
       usage: { planner: emptyUsage(), coder: emptyUsage(), reviewer: emptyUsage() },
       models: recordedModels,
@@ -857,6 +868,7 @@ class AutonomousRun {
   private policyIgnored = false;
   private readonly budget?: BudgetGuard;
   private readonly deadline?: number;
+  private candidateSnapshotWrite: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
     this.factory = options.agentFactory ?? createRoleAgent;
@@ -924,7 +936,40 @@ class AutonomousRun {
   private async save(): Promise<void> {
     this.lease.assertHeld();
     this.state.updatedAt = new Date().toISOString();
+    await this.persistCandidate();
     await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
+  }
+
+  /** Keep candidate bytes reconstructable at every controller checkpoint without letting overlapping diff reads race. */
+  private async persistCandidate(): Promise<void> {
+    const workspace = this.state.workspace;
+    if (!workspace || !existsSync(workspace.dir)) return;
+    const persist = this.candidateSnapshotWrite.then(async () => {
+      await persistCandidateSnapshot({
+        runDir: this.runDir,
+        runId: this.state.runId,
+        task: this.state.operatorTask ?? this.state.task,
+        arm: "fusion",
+        createdAt: this.state.createdAt,
+        phase: this.state.phase,
+        models: Object.fromEntries(Object.entries(this.state.models).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+        modelConfig: {
+          ...(this.state.budget ? { budget: this.state.budget as unknown as Record<string, unknown> } : {}),
+          ...(this.state.reasoning ? { reasoning: this.state.reasoning } : {}),
+          ...(this.state.verifyCommand ? { verifyCommand: this.state.verifyCommand } : {}),
+          ...(this.state.installCommand ? { installCommand: this.state.installCommand } : {}),
+          ...(this.state.scopeDigest ? { scopeDigest: this.state.scopeDigest } : {}),
+          ...(this.state.delivery ? { delivery: this.state.delivery } : {}),
+        },
+        workspace,
+        disposition: this.state.outcome ?? "in_progress" as CandidateDisposition,
+        ...(this.state.commit ? { commit: this.state.commit } : {}),
+        verification: this.state.verifications.map(({ command, exitCode, timedOut, passed }) => ({ command, exitCode, timedOut, passed })),
+        reviews: this.state.reviews.map(({ round, verdict, summary, escalation }) => ({ round, verdict, summary, ...(escalation ? { escalation } : {}) })),
+      });
+    });
+    this.candidateSnapshotWrite = persist.catch(() => {});
+    await persist;
   }
 
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
@@ -1119,6 +1164,7 @@ class AutonomousRun {
   }
 
   private async executeInRunScope(): Promise<AutonomousRunResult> {
+    let candidateTimer: NodeJS.Timeout | undefined;
     try {
       if (this.resumed) {
         const last = this.state.resumes?.at(-1);
@@ -1129,6 +1175,13 @@ class AutonomousRun {
       this.state.pythonEnv = undefined;
       if (this.policyIgnored) await this.emit("reasoning-options-ignored", `this run keeps its original thinking policy (${this.state.reasoning!.mode}: ${this.state.reasoning!.ladder.join(",") || "default"}, rung ${this.state.reasoning!.rung}); --thinking flags on resume are not applied`);
       const ws = await this.prepare();
+      await this.persistCandidate();
+      candidateTimer = setInterval(() => {
+        void this.persistCandidate().catch((error: unknown) => {
+          void this.emit("candidate-checkpoint-error", error instanceof Error ? error.message.slice(0, 300) : "candidate snapshot failed");
+        });
+      }, 2_000);
+      candidateTimer.unref();
       assertOperationalSpace(ws.dir);
       await this.openExchangeRecording(ws);
       const scope = this.options.sourceScope;
@@ -1160,11 +1213,13 @@ class AutonomousRun {
       await this.emit("failed", failure.message);
       // Preserve whatever the coder produced so the operator can inspect it.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
-        const diff = await diffAgainstBase(this.state.workspace).catch(() => "");
-        if (diff) await writeFile(join(this.runDir, "candidate.patch"), diff).catch(() => {});
-        if (diff) await this.deliverUnverified(this.state.workspace, failure.message);
+        await this.persistCandidate().catch((persistError: unknown) => {
+          this.state.failureReason = `${failure.message}; candidate persistence failed: ${persistError instanceof Error ? persistError.message : "unknown error"}`;
+        });
+        if (existsSync(join(this.runDir, "candidate.patch"))) await this.deliverUnverified(this.state.workspace, failure.message);
       }
     } finally {
+      if (candidateTimer) clearInterval(candidateTimer);
       // On failure also attempt cleanup before disposing other resources. Retain the original failure.
       try {
         await this.releaseWorkers();
@@ -1301,6 +1356,7 @@ class AutonomousRun {
   private async recordProvenance(): Promise<void> {
     const o = this.options;
     const config = {
+      baseCommit: o.baseCommit?.toLowerCase(),
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
       browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), ...(o.inheritFromParent ? { inheritFromParent: true } : {}), ...(o.parallelTasks && o.parallelTasks > 1 ? { parallelTasks: o.parallelTasks } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true, ...(o.deliverUnverified ? { deliverUnverified: true } : {}),
@@ -1309,7 +1365,7 @@ class AutonomousRun {
     };
     const manifest = await collectProvenance({
       runId: this.state.runId, parentRunId: o.parentRunId ?? this.state.provenance?.parentRunId, attempt: (await this.previousAttempts()).length + 1,
-      task: this.state.task, repo: this.state.repo, baseBranch: o.baseBranch, invoker: o.invoker,
+      task: this.state.task, repo: this.state.repo, baseBranch: o.baseBranch, baseCommit: o.baseCommit, invoker: o.invoker,
       models: this.state.models ?? {}, reasoning: this.state.reasoning, pricing: o.budget?.pricing, maxCostUsd: o.budget?.maxCostUsd,
       verifyCommand: o.verifyCommand ?? this.state.verifyCommand, installCommand: o.installCommand ?? this.state.installCommand, config,
       ...(o.engineBuildStamp !== undefined ? { stamp: o.engineBuildStamp } : {}),
@@ -1388,7 +1444,8 @@ class AutonomousRun {
     await rm(join(this.runDir, "repo"), { recursive: true, force: true });
     await this.enter("preparing");
     const branch = this.options.branch ?? `fusion/${slugify(this.state.task).slice(0, 30)}-${this.state.runId.slice(-4)}`;
-    const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch });
+    const ws = await prepareWorkspace({ repo: this.state.repo, dir: join(this.runDir, "repo"), branch, baseBranch: this.options.baseBranch, baseCommit: this.options.baseCommit });
+    if (this.options.baseCommit && ws.baseCommit !== this.options.baseCommit.toLowerCase()) throw new RunFailure(`repository resolved base ${ws.baseCommit}, not requested ${this.options.baseCommit}`, "failed", false);
     this.state.workspace = ws;
     await this.emit("workspace", `${ws.repo} -> ${ws.dir} (base ${ws.baseBranch}${ws.remoteWasEmpty ? ", remote was empty" : ""}, branch ${ws.branch})`);
     await this.complete("preparing");

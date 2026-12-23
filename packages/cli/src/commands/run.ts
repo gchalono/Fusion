@@ -35,6 +35,7 @@ Options:
   --install <command>       Dependency install command run before verification
   --branch <name>           Branch to create (default: fusion/<task-slug>-<id>)
   --base <branch>           Base branch to clone and target (default: remote default branch)
+  --base-commit <sha>       Exact full 40/64-character commit ID to start from (resumes stay bound)
   --max-repairs <n>         Verify/repair iterations (default 6; stagnation detection stops earlier)
   --max-review-rounds <n>   Independent review rounds (default 2)
   --no-review               Skip the independent review
@@ -89,7 +90,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--base-commit", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--deliver-unverified", "--json", "--quiet", "--help", "-h"]);
 
 /**
@@ -220,6 +221,8 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     const resume = values.get("--resume");
     const repo = values.get("--repo");
     if (!resume && (!repo || !task?.trim())) return { json, quiet, error: "fn run requires --repo and --task (or --resume)" };
+    const baseCommit = values.get("--base-commit");
+    if (baseCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(baseCommit)) return { json, quiet, error: "--base-commit must be a full 40- or 64-character hexadecimal commit ID" };
     if (values.has("--decision") && values.has("--decision-file")) return { json, quiet, error: "use either --decision or --decision-file, not both" };
     let decisionText = values.get("--decision");
     if (values.has("--decision-file")) {
@@ -268,6 +271,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       installCommand: values.get("--install"),
       branch: values.get("--branch"),
       baseBranch: values.get("--base"),
+      baseCommit,
       maxRepairIterations: int("--max-repairs"),
       maxReviewRounds: int("--max-review-rounds"),
       skipReview: flags.has("--no-review"),
