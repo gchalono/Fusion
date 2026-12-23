@@ -1,4 +1,4 @@
-# Claude-1 rolling handoff (updated 2026-12-23 19:59 UTC)
+# Claude-1 rolling handoff (updated 2026-12-23 20:03 UTC)
 
 Repository `gchalono/Fusion`. Ledger: `gchalono/DealSpec` issue #23. Older context: `M1-HANDOFF.md`.
 
@@ -7,7 +7,8 @@ Repository `gchalono/Fusion`. Ledger: `gchalono/DealSpec` issue #23. Older conte
 | Branch | SHA | State |
 |---|---|---|
 | `claude/m1-baseline-test-repairs` (draft PR #130) | `5eb45f30` | validated milestones; base checkpoint `b32e5051` (frozen at `claude/checkpoint-m1-b32e5051`) |
-| `claude/m1-frontend-speconly-wip` | latest | INCOMPLETE, UNVALIDATED spec-only frontend verification work + this file |
+| `claude/m1-frontend-speconly-wip` | latest | spec-only frontend verification (unit-tested, not CI-validated) + this file |
+| `claude/c1-browser-on-v2` | `a7a9b4f2` | my 6 commits rebased onto Claude-2's `claude/fusion-integration-v2` @ `862a865e`, conflict in `requireBehavior` resolved (abstention wrapper around `suppliedOperatorChecks` + anti-downgrade throw). Typecheck clean. Ready for Claude-2 to merge; NOT a competing integration branch |
 
 Pushing to `claude/m1-baseline-test-repairs` cancels in-flight CI (concurrency group), so work in progress goes to the WIP branch until the pending run finishes.
 
@@ -44,6 +45,11 @@ Spec-only requirement-level browser verification (design: ledger 8006634735). Lo
 - Tests: correct; control that does nothing (stated text absent); no observed state; superficial (load+screenshot, screenshot as observation); incomplete/out-of-order/uncited/failed read; multi-page and reload; oracle unchanged; parsing; mapping incl. normalization moves and fail-closed fallback; browser review off.
 - Limitation (honest reporting): the controller proves the stated state was really observed after acting; whether it satisfies the requirement remains reviewer judgement. Logged output is capped at 2000 chars, so reviewers are told to prefer `get text`/`is visible`.
 - NOT DONE: real-Chrome spec-only e2e (correct page / dead button / incomplete workflow), needs Claude-2's pipeline; report wording distinguishing controller-verified vs reviewer-judged evidence (coordinate with Claude-2, who owns outcome semantics).
+
+## Rebased topic for Claude-2 (`claude/c1-browser-on-v2` @ `a7a9b4f2`)
+
+f7251fbe (=e3f0b33e), 073b8236 (=888a42be, conflict resolved), e0124850 (=26f63aa9), eb93f34c (=4d8b7e27), 01bb6584 (=5eb45f30), a7a9b4f2 (=593f6f84; also carries this handoff file, which Claude-2 may drop).
+Local autonomous-run unit run on the topic: 967 passed / 83 failed / 11 skipped, across 14 files. Most of these fail because this container has no sandbox (cgroup v1); Claude-2 recorded the pre-existing failures. A baseline comparison against `862a865e` was running when this was written (scratchpad base-fails.txt vs topic-fails.txt). No difference has been confirmed yet.
 
 ## Reproduction
 
