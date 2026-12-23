@@ -132,6 +132,12 @@ export const STANDARD_CRITERIA = [
   "Maintainability: the change follows the repository's existing style, structure and layering (business logic stays out of the CLI/UI layer); code is readable with normal formatting, not compressed into semicolon-chained or code-golfed lines.",
 ] as const;
 
+/**
+ * FNXC:AutonomousRunQuality 2026-12-23-23:07:
+ * Historical csvstats smoke passed the candidate's 12 self-tests and V1 acceptance, but the implementation and its own test expected exponent-form numbers to be text even though the assignment defines numeric values as those parsing as int or float. The repair guidance makes the task contract authoritative, requires task-derived boundary coverage, and asks repairs to preserve unrelated behavior.
+ */
+export const CODER_ENGINEERING_RULES = `Treat the operator's assignment as the source of truth. Existing code, existing tests, and tests you add are evidence, not the specification; when a test or implementation conflicts with an explicit requirement, follow the requirement and update the conflicting test only after confirming the mismatch. Turn each stated validation, limit, error, permission, persistence, and concurrency rule into a concrete case through the real interface, including negative and boundary inputs. On repair, identify the root cause, make the narrowest implementation change that satisfies the requirement, preserve unrelated behavior that already works, add a regression for the defect, and rerun the relevant verification.`;
+
 /*
 FNXC:AutonomousRunDifferential 2026-12-21-01:03:
 The planner, which has not seen any fix yet, writes the differential spec, so permitted behavioral changes are derived from the assignment rather than from a candidate implementation; the coder cannot edit it.
@@ -253,6 +259,7 @@ export function codingPrompt(task: string, plan: Plan, verifyCommand: string | u
     verifyCommand
       ? `The controller will independently verify your work with: \`${verifyCommand}\` (run from the repository root). Make sure it passes.`
       : "No verification command is known yet. Add tests appropriate for the project and make sure they run.",
+    CODER_ENGINEERING_RULES,
     permitted && Object.keys(permitted).length ? `File scope: only these operator-permitted paths may be created (A) or modified (M). The controller checks the repository after every turn and after verification; any other file left in it, including files your tests or the application write while running, is refused and returned to you${expansion ? " unless the controlled expansion below grants it" : ", and this list will not be extended"}.\n${permittedList(permitted)}${expansion ? `\n${expansion}` : ""}` : "",
     resumed ? "NOTE: this run was resumed. The working tree may already contain partial work from an earlier attempt; inspect `git status` and `git diff` first and continue from there." : "",
     "Begin now.",
@@ -275,7 +282,7 @@ export function repairHistoryNote(attempt: number, unchanged: boolean, sameFailu
 }
 
 export function repairPrompt(command: string, output: string, exitCode: number | null, timedOut: boolean): string {
-  return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\nDiagnose the root cause, fix the implementation (not the tests, unless a test you wrote is genuinely wrong), rerun the command yourself, and finish with the STATUS line.`;
+  return `Independent verification failed.\nCommand: \`${command}\`\nResult: ${timedOut ? "timed out" : `exit code ${exitCode}`}\nOutput (tail):\n\`\`\`\n${output}\n\`\`\`\n${CODER_ENGINEERING_RULES}\nDiagnose the root cause from this evidence. Do not weaken acceptance criteria or change a test merely to make it pass; change a test only when it demonstrably contradicts the operator's assignment. Rerun the command yourself and finish with the STATUS line.`;
 }
 
 /**
