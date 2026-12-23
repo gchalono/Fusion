@@ -113,8 +113,9 @@ commit `6444f43fda575e3bcced73ccac4ee09cfada3237`, file blob
 under V2; only exponent notation fails. V1's 16/16 result remains unchanged.
 
 The corrected direct-agent baseline dispatch already exists as workflow 51424430265:
-gate succeeded and the live job is in progress after its `m1-live` approval. No new
-dispatch was initiated. Existing keyless preflight 51423582347 reached the intended
+gate, checkout, build, and sandbox provisioning succeeded; the approved `Run arms`
+step is still in progress after its `m1-live` approval. No new dispatch was
+initiated. Existing keyless preflight 51423582347 reached the intended
 placeholder-key 401; its published old verdict misclassified the one reservation
 settlement ($0.1660565625) as an error. The updated verifier was run locally against
 the sanitized run state and returned `pass` while marking the amount as rejected
@@ -132,9 +133,13 @@ unsupported/unsubstantiated grounds.
 End-to-end recovery is not accepted yet. The combined findings/probes run passed
 56/64 tests locally; eight failed because this macOS environment has no configured
 Linux sandbox and the pipeline's lease tests require Linux `flock`. Reproduction
-classification was therefore unverified locally. This does not establish a Linux
-candidate regression. PR #131 had zero associated pull-request workflow runs at
-the last check. Static control flow routes unresolved omissions/unsupported
+classification was therefore unverified locally. Hosted Linux run
+[51434761026](https://github.com/gchalono/Fusion/actions/runs/51434761026) is now
+validating the exact candidate: typecheck/build, unit fault injection, and OS
+sandbox provisioning passed; offline sandbox E2E is running, and recovery,
+provider-failure, and full-suite steps are pending. This is not an end-to-end pass.
+It has not resolved whether the eight local failures are stale fixture behavior or
+Linux blockers. Static control flow routes unresolved omissions/unsupported
 judgments to operator escalation, and supported candidate-bound failures to coder
 repair, but the real review loop has not been independently exercised. No engine
 code was changed by this evaluation.
