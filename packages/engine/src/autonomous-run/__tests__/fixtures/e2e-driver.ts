@@ -102,6 +102,7 @@ const recordedTurn = (t: { command?: string; text?: string }): FakeTurn => (t.co
 /** A calculator change with one file outside calcScope's permitted paths (calc.py M, test_calc.py M, README.md A). */
 const SCOPE_CODER_FIRST_TURN = [writeFile("calc.py", CALC_FIXED), writeFile("helper.py", "def unused():\n    return 0\n"), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")];
 const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
+const traceApproval: FakeTurn = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 // The same approval with every criterion citing the reviewer's first controller probe (P1).
 const PROBED_APPROVAL = { text: SCOPE_APPROVAL.text.replace(/"evidence":"/g, '"evidence":"P1 printed 2; ') };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
@@ -319,6 +320,31 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
+  },
+  // M1-B run 51298429950: rejected scaffold calls were followed by a successful write/read,
+  // yet the model claimed that file creation was not persisting. This is a model-state
+  // recovery control: the controller must surface the successful tool evidence and allow a
+  // corrected turn, rather than treating the unsupported claim as an infrastructure failure.
+  "worker-m1b-state-confusion": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        // Keep both calls invalid even on engines that ignore numeric timeout hints.
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: "120000" } }] },
+        { toolCalls: [{ name: "worker", arguments: { command: "printf '%s\\n' should-not-exist > rejected.txt", timeout: "120000" } }] },
+        worker("npm test --silent"),
+        worker("node --test test/health.test.js test/api.test.js"),
+        worker("test ! -e rejected.txt"),
+        worker("printf '%s\\n' hi > calc.py"),
+        worker("cat calc.py"),
+        say("STATUS: BLOCKED: The checkout appears to be empty and file creation commands are not persisting in this environment, so I can't complete the implementation or run the required tests."),
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5, 3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [traceApproval],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static", recordExchanges: join(scratch, "worker-exchanges.json") },
   },
   // FNXC:AutonomousRunWorkerRecovery 2026-12-23-09:56: M1-B 51298429950 shapes. A numeric time limit is dropped and the call runs; a BLOCKED conclusion while a rejected command never ran is sent back once with the controller's workspace observation.
   "worker-time-limit-repaired": {
