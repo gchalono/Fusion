@@ -1,4 +1,5 @@
 # FNXC:IndependentQualification 2026-12-23-11:08:
+# Third bisection wave (interval 93c2d265..53c648c9 every 3rd, 57d3e266..62b45b1e every 2nd); see the second wave note below.
 # Second bisection wave for the 12 baseline failures reported on #127 (ledger DealSpec#23 7989629085). Wave 1 (run 51313789488) showed the 5 autonomous-run e2e failures already at 2ef84cdc,
 # and its provider-errors leg never ran because the default shell is `bash -e`. This wave adds f914c077 ("e2e suite green, 24/24") through 4007c8ab and runs both suites at every point with errexit off.
 # Vehicle only: HEAD~1 is candidate e91a3610 and HEAD adds this file only; each matrix leg checks out its own pinned commit. Free runners, no secrets, no paid inference.
@@ -20,27 +21,28 @@ jobs:
       fail-fast: false
       matrix:
         commit:
-          - f914c07748e7d125de10cc3ba9deb3c82ddff035
-          - 93c2d2656c44331c587e34f3bae0cb3624c6d9b7
-          - 53c648c9107b7075163ec9f437dc73ce2ba31c23
-          - 779d2bb9300588169e9ee706396639b045f3a61e
-          - ebe25a2534dc30d7a0def7cdd3bb852c93688b4a
-          - 57d3e266c216341e62c25d6ccd47e01ca0126f03
+          - 593883ad5f42e4ced20c7754e8fde63202a9514b
+          - dddd80abbea762c7fb4073f2218b23bd146faa26
+          - 01ead8bef239605eba3123b88ce3665c1302c18b
+          - 46d66878a028c0f235771021c9bc6c459c4440e0
+          - 404ade79ceb2f7ac01ca578c1ad3efb2b23b7a63
+          - f9c89f9836281f24bbbc612a52e917f6f0148fd0
+          - 6c84ac30b487dea7431819f4351245b119e7b65a
+          - 0e769174c13fa5e536f3f3f17ad57fddf8268224
+          - f01711f2ad03619fdea0c0ee4759f4fa8d0a793a
+          - 654eeaba55121f59aaf9ea022ce546165a377788
+          - d8d3711f15c95195af48ff70f87a62a4ff6d3a57
+          - b91e3a18c9b14bc0ab58ca7074c2454240a1f64e
+          - 6260b13697a1a1022c456435e85407495866b62f
+          - 5f40f9c040a9b061051eaea112e4b0776e098ec8
+          - 6f49a247d936407459994dae17091d48af8998d5
+          - e5865145a567e68d3b8918f9d2d96194842295d5
+          - ba9d94ffd8681be7a4d18cac38c465f6448d5560
+          - 1922a6337b0912b9ed2cc615b9c0516127c29a32
+          - 189b66fe0e4948ced1937f40e50531db1ac887db
+          - def2134ed60aa7d45af6e29b16411935956c5bf5
+          - c7ca3201fa1115d7cbcd848d7a030b0808ba2833
           - 62b45b1ed0e838bc679effec660cac47f95d806b
-          - 55dcef6bb80ddb6bd903442dc73efd5c48aa1263
-          - 1adc19a37c1c1ae63796ed694e4267905b4fa8e1
-          - 4007c8abdb7b952a43b024a781144bfcd2691e55
-          - 2ef84cdceab32c8c7e3253090631ccaa05cb1c02
-          - b85892eaf5d29c995ee3150a7810e667b96f117a
-          - 3f68fb2274db19cc10f7cf5ab27ac12afcd77804
-          - 66fae21096a5e92e85bc18e82cae9def565d3725
-          - 84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6
-          - 5f59d96b308e14c0cd06ae27b564a1d556766b59
-          - 78e19ad84455adadd95ad3de903fc1f28fbbe192
-          - ecfeb5a80344e44117b846a9054ba1f700f1b33e
-          - 462b7a621e3653175efba10f56fbd0ef89fc63d2
-          - 6d27f92677432c79224dcb8b1da991e29eb9e906
-          - e91a3610a48411d5562d6eefdb39987e0dd49e01
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
