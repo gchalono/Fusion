@@ -189,3 +189,64 @@ Post the verdict to DealSpec#23.
   - `review-traceability.test.ts`, `plan-capacity.test.ts`;
   - `fixtures/plan-capacity.ts` (from #112), `fixtures/ledgerline-execution-task.md`;
   - e2e driver scenarios `trace-plan-corrects` and `trace-over-capacity`, with assertions in `quality-functional.e2e.slow.test.ts`.
+
+## 10. Addendum (2026-12-23 ~04:20 UTC): ownership, CI result, Claude-2 review
+
+**Ownership.** Local Claude is now the **primary Artifex implementation engineer**. The operator directed this on 2026-12-23. Claude-1 has moved to DealSpec independent review and will not create competing Artifex implementations, PRs or CI runs.
+
+**CI run 51244619251 on candidate `1c7cd1f6`: FAILED, for a real reason that needs triage.**
+- Preflight and the `build` job passed (all existing M1 credential-free checks).
+- Both new e2e scenarios **passed on the qualified runner**, along with the 4 existing quality-functional cases (6/6):
+  - `trace-plan-corrects` (12.1 s);
+  - `trace-over-capacity` (8.2 s).
+- The failing-identity comparison against base `37419259` (autonomous-run, default plus slow, same runner) found:
+  - base: 851 passed, 83 failed;
+  - candidate: 883 passed, 86 failed;
+  - **3 new failing identities:**
+    1. `autonomous-run.e2e.slow.test.ts > … fails fast on a refusal whose amounts look like an HTTP status, without the runtime retrying it`
+    2. `autonomous-run.e2e.slow.test.ts > … refuses a request whose worst-case cost exceeds the remaining budget before it is sent`
+    3. `provider-errors.test.ts > a provider failure during a run keeps a latched refusal terminal when the turn itself ended by deadline after the run deadline`
+- **Hypothesis, unverified:**
+  - (1) and (2) are budget and refusal e2e cases sized against reservation bytes. `PLANNER_SYSTEM_PROMPT` changed for every task because the shared `REVIEW_OBLIGATION_GUIDE` is now longer, so byte-sized reservations shifted across a fixture threshold.
+  - (3) may be timing-sensitive; check whether it passes in isolation.
+  - Fix the fixture sizing, not the gate, per AGENTS.md "A Behavior Change Owns Every Test".
+  - The full lists are in artifact `m1-planning-regression-1c7cd1f6…-51244619251`, file `identities.txt`.
+
+**Claude-2 review of `429dae82` (DealSpec#23 comment 7978928182)**
+- Failing-first tests are in draft **gchalono/Fusion#113** (base: this branch).
+- **R1 (high, fix before live): introducers carry real requirements but were exempt.**
+  - S-015 and S-021 define the register/login body `{"email","password"}`; S-042 says the filters "combine".
+  - Fix: require introducers too (70 IDs, at least 18 of 24 at k=4).
+  - An **untested draft patch** follows. Tests still assert 65/17 and the "introducer needs no citation" case, so they must be updated to 70/18, and #113 rerun.
+- R3 (medium, general, not M1): an unclosed fence swallows the rest; tables, `a.` lists and `> -` lists collapse to one ID. Fail closed on an unclosed fence or unrecognized structure.
+- R2 (medium): evidence is per criterion, not per ID. Require evidence to mention each cited ID, or use a per-ID evidence map.
+- R4 (low): duplicate normalization erases `<`/`>`. Keep operator characters (the draft patch does).
+- Nit: when comparing with the #112 oracle, pass `MAX_REQUIREMENTS_PER_OBLIGATION` (4); the oracle defaults to 3.
+- The 12000-token reviewer cap is still unmeasured at SPEC scale (D2).
+- The inventory adds about 7 KB to every planner, coder and reviewer prompt (≈$0.007 reservation per call).
+
+**Untested draft patch for R1 and R4** (apply with `git apply`, then update tests):
+
+```diff
+--- a/packages/engine/src/autonomous-run/requirement-inventory.ts
++++ b/packages/engine/src/autonomous-run/requirement-inventory.ts
+-/** Requirements an obligation must cite: every requirement except an introducer, which is implied by its nested requirements. */
+-export const requiredRequirements = (inventory: readonly InventoryItem[]) => inventory.filter(item => !item.introducer);
++/** Claude-2 R1: introducers carry real requirements that no child restates, so every inventory item must be cited. */
++export const requiredRequirements = (inventory: readonly InventoryItem[]) => [...inventory];
+-(an item that introduces nested items is covered by citing those items)
++(including items that introduce nested items)
+--- a/packages/engine/src/autonomous-run/plan-quality.ts
++++ b/packages/engine/src/autonomous-run/plan-quality.ts
+-  if (new Set(planned.map(x => typeof x === "string" ? x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() : x)).size !== planned.length)
++  if (new Set(planned.map(x => typeof x === "string" ? x.toLowerCase().replace(/[\s.,;:!?]+/g, " ").trim() : x)).size !== planned.length)
+```
+
+**Updated priorities for local Claude:**
+1. Triage the 3 new failing identities.
+2. R1 (with test updates), then rerun #113.
+3. R3 fail-closed on an unclosed fence.
+4. D1 (recorded-plan fixture) and D2 (reviewer budget test).
+5. Rerun build-only CI on the new tip. In `ci/m1-live-run`, update `dispatch.json` candidate_sha/tree. The workflow's `planning-regression` job does the identity comparison.
+6. Independent re-review.
+7. Operator authorization (§7).
