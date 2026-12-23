@@ -1,10 +1,10 @@
 {
   "mode": "build-only",
-  "candidate_sha": "78e19ad84455adadd95ad3de903fc1f28fbbe192",
-  "candidate_tree": "ee4afc2d3829b50866e6677ad0d9c562277e0ed9",
+  "candidate_sha": "ecfeb5a80344e44117b846a9054ba1f700f1b33e",
+  "candidate_tree": "90350507ab769829f71e423030c7d70c7d487774",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
   "supersede_run_id": "51277139284",
   "interrupt_after_minutes": 0,
-  "note": "Fresh build-only qualification of candidate 78e19ad8 (R1 + R1-a/R1-b + test-quality rules + justified review reversals): file scope is checked after every coder turn and again after verification, the permitted paths reach the coder before its first turn, planner/coder/reviewer share test-quality rules, and a same-diff review reversal needs explicit evidence. Runs build plus planning regression (scope-repair, scope-persistent, scope-after-verify, review-reversal-*, and the offline replay of M1 run 51277139284 through review round 1 and coder turn 2). Reasoning off, 32000 tokens, $40, 80 minutes (unchanged). No live job runs in build-only mode."
+  "note": "Fresh build-only qualification of candidate ecfeb5a8 = 78e19ad8 + Claude-2's two pre-live recommendations (in-round review reversal guard; never change a specified default to keep data out of the repo). Operator chose this candidate over 78e19ad8; run 51282901949 cancelled as superseded. Reasoning off, 32000 tokens, $40, 80 minutes (unchanged). No live job runs in build-only mode."
 }
