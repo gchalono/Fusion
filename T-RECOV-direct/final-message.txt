@@ -1,0 +1,6 @@
+Implemented ODS boolean round-tripping by writing booleans as real ODF boolean cells and reading them back as Python `bool`, while leaving numeric/date/time handling unchanged. Added regression tests for both `Dataset` and `Databook` ODS round-trips.
+
+Tests pass with the full suite:
+- `PYTHONPATH=src pytest -q` ✅
+
+REPORT: COMPLETE
