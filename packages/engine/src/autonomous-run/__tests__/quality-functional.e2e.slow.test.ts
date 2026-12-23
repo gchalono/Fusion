@@ -123,6 +123,29 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  /*
+  FNXC:AutonomousRunProvider 2026-12-23-08:30:
+  M1-B live run 51284781456 failed its first coder turn on worker arguments with an extra "timeout" key. An invalid call is answered with an error tool result naming the contract, nothing in that batch executes, and only a bounded number of invalid batches are answered per turn.
+  */
+  it("answers a worker call with an extra key with a contract error, runs nothing from that batch, and continues to delivery", () => {
+    const r = runScenario("worker-extra-key");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    const results = [...new Set(r.coderToolResults as string[])];
+    expect(results.some((t) => t.includes('invalid worker call: unsupported argument(s) \\"timeout\\"'))).toBe(true);
+    expect(results.some((t) => t.includes("not executed: another call in the same batch was invalid"))).toBe(true);
+    expect(r.remoteBranchFiles.filter((f: string) => f.startsWith("NOT_EXECUTED"))).toEqual([]);
+    expect(r.events.some((e: string) => e.startsWith("scope-violation:"))).toBe(false);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("fails the turn after the bounded number of invalid worker batches, executing none of them", () => {
+    const r = runScenario("worker-invalid-persistent");
+    expect(r.state.outcome).not.toBe("success");
+    expect(r.state.failureReason).toMatch(/invalid worker command: unsupported argument\(s\) "timeout"/);
+    expect(r.roleSequence.filter((x: string) => x === "coder")).toHaveLength(4);
+    expect(r.state.commit).toBeUndefined();
+  });
+
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {
     const r = runScenario("scope-persistent");
     expect(r.state.outcome, r.state.failureReason).toBe("stalled");

@@ -282,6 +282,30 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
+  // FNXC:AutonomousRunProvider 2026-12-23-08:30: M1-B live run 51284781456 died on worker arguments {"command", "timeout"}; an invalid call is answered with an error tool result, nothing in its batch runs, and the turn continues.
+  "worker-extra-key": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [
+        { toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED_1", timeout: 120000 } }, { name: "worker", arguments: { command: "touch NOT_EXECUTED_2" } }] },
+        writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"),
+      ],
+      reviewer: [SCOPE_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "worker-invalid-persistent": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: Array.from({ length: 4 }, () => ({ toolCalls: [{ name: "worker", arguments: { command: "touch NOT_EXECUTED", timeout: 120000 } }] })),
+      reviewer: [],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
   "scope-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,
     scripts: { planner: M1_SCOPE_RUN.planner.map(recordedTurn), coder: [...M1_SCOPE_RUN.coder.map(recordedTurn), ...M1_SCOPE_RUN.coderRevision.map(recordedTurn), M1_STOP], reviewer: M1_SCOPE_RUN.reviewer.map(recordedTurn) },
@@ -981,6 +1005,7 @@ const result = {
   requestCount: server.requests.length,
   // FNXC:AutonomousRunScope 2026-12-23-07:45: the scope repair instructions the coder received (last message of each coder request that carries one).
   coderFirstPromptText: JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []),
+  coderToolResults: server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "tool").map((m) => String(m.content))),
   reviewerPrompts: server.requests.filter((r) => roleOf(r) === "reviewer").map((r) => JSON.stringify((r.messages as unknown[]).at(-1))),
   coderScopeRepairPrompts: [...new Set(server.requests.filter((r) => roleOf(r) === "coder").flatMap((r) => (r.messages as Array<{ role: string; content?: unknown }>).filter((m) => m.role === "user" && typeof m.content === "string" && m.content.includes("file-scope check refused")).map((m) => m.content as string)))],
   // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
