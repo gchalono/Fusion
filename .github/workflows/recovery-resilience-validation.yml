@@ -5,7 +5,7 @@
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs]
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2]
 permissions:
   contents: read
 concurrency:
@@ -82,6 +82,15 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
           npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts src/autonomous-run/__tests__/probes.test.ts
+      # FNXC:AutonomousRunIntegration 2026-12-23-19:20:
+      # Integration candidate regression: the whole autonomous-run unit suite inside the delegated cgroup (locally 83 tests in 14 files fail only because they need this sandbox).
+      - name: Full autonomous-run unit suite in the sandbox (integration regression)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run
       # FNXC:AutonomousRunRecoveryCI 2026-12-23-11:22:
       # No workflow ran the browser page scenarios. This non-blocking step records whether they pass with the shared page plan's real verifier; each test skips itself when no Chromium is found.
       - name: Browser page scenarios (non-blocking evidence)
