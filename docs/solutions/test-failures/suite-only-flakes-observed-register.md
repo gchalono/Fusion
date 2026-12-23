@@ -1006,3 +1006,16 @@ Session creation dropped from ~1.7 s to ~65 ms (~225 ms for the first session, w
   - Not reproducible on macOS (the pipeline requires Linux `flock`).
 - **Suspected cause, unverified:** the 1 s run deadline expires during run preparation (clone, sandbox and lease setup) on a loaded runner, before the scripted planner returns, so the run ends as a timeout rather than on the refusal.
 - **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.
+
+## Entry: browser `positive control` ended `unapproved` once with real Chrome (first sighting)
+
+- **Status:** first sighting, recorded and not quarantined. The file holds the 7 real-Chrome browser scenarios; it ran with Chromium for the first time on 2026-12-23. A file-level quarantine would evict the only real-browser coverage.
+- **File:** `packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts`
+- **Exact test:** "fn run offline end-to-end: browser-enabled review > positive control: genuine browser and operator evidence authorizes a local test branch".
+- **Observed tree/SHA:**
+  - Failed: `claude/m1-baseline-test-repairs` @ `888a42be`, CI https://github.com/gchalono/Fusion/actions/runs/51416380195, Google Chrome 158 via `/usr/bin/google-chrome`.
+  - Passed: `e3f0b33e` in run 51413269696, the previous run.
+  - `888a42be` changes only the approval-time contract classification (which raises only when the operator contract is invalid) and the `browser-review` fixture. Neither is on this scenario's path.
+- **Reproduction data:** `outcome: "unapproved"` instead of `success`. That run recorded no failure reason; the assertion now carries the reason, reviews, browser records and events.
+- **Suspected cause, unverified:** timing in the operator behavioral observation or the browser round on a loaded runner. Not established.
+- **Handling:** no timeout widened, no retry added, no assertion changed. A second sighting means quarantine.

@@ -45,7 +45,8 @@ describe("fn run offline end-to-end: browser-enabled review", () => {
 
   it.skipIf(!findChromium())("positive control: genuine browser and operator evidence authorizes a local test branch", () => {
     const r = runScenario("browser-trust-positive", BROWSER_SCENARIO_BUDGET_MS);
-    expect(r.state.outcome).toBe("success");
+    // FNXC:AutonomousRunBrowser 2026-12-23-19:28: failed once (unapproved, CI 51416380195) after passing in 51413269696 with no change on its path; a failure now reports the run's reason, reviews, browser records and events. Asserted conditions are unchanged.
+    expect(r.state.outcome, JSON.stringify({ phase: r.state.phase, failureReason: r.state.failureReason, reviews: r.state.reviews, browserReviews: r.state.browserReviews, events: r.events }).slice(0, 20_000)).toBe("success");
     expect(r.state.reviews.map((rev: { verdict: string }) => rev.verdict)).toEqual(["approve"]);
     expect(r.state.browserReviews).toHaveLength(1);
     expect(r.state.browserReviews[0].downgraded).toEqual([]);
