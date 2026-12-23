@@ -1,11 +1,21 @@
 {
-  "id": "pv1-dry-0001",
-  "mode": "dry",
-  "confirm": "",
+  "id": "pv1-direct-0001",
+  "mode": "live",
+  "confirm": "SPEND-AT-MOST-14-USD",
   "fusion_sha": "0af5e3f6ff628108d2d3f344714a6d5143b599eb",
-  "arms": ["fusion", "direct"],
-  "tasks": ["H-BUG", "H-PAR", "S-FEAT", "T-DISC", "T-RECOV", "F-FULL", "F-DEP", "F-INT"],
+  "arms": [
+    "direct"
+  ],
+  "tasks": [
+    "H-BUG",
+    "H-PAR",
+    "S-FEAT",
+    "T-DISC",
+    "T-RECOV",
+    "F-FULL",
+    "F-DEP"
+  ],
   "ceiling_usd_per_run": 2,
   "minutes_per_run": 40,
-  "note": "Dry mode prepares and verifies every start repo, builds Fusion at fusion_sha, provisions the qualified sandbox and proves both arm binaries start. It sends no model request. Live mode needs mode=live and confirm=SPEND-AT-MOST-<runs x ceiling>-USD, committed only after operator authorization."
+  "note": "Operator-authorized Stage 1 direct-agent baseline (2026-12-23): 7 runs, at most $2 each."
 }
