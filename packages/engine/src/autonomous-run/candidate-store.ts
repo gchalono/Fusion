@@ -13,6 +13,18 @@ export type CandidateDisposition = "in_progress" | "success" | "failed" | "block
 export interface CandidateSnapshotInput {
   runDir: string;
   runId: string;
+  task: string;
+  arm: string;
+  createdAt: string;
+  phase: string;
+  models: Record<string, string>;
+  modelConfig: {
+    budget?: Record<string, unknown>;
+    verifyCommand?: string;
+    installCommand?: string;
+    scopeDigest?: string;
+    delivery?: { push: boolean; pr: boolean; draftPr: boolean };
+  };
   workspace: Workspace;
   disposition: CandidateDisposition;
   commit?: string;
@@ -21,8 +33,17 @@ export interface CandidateSnapshotInput {
 }
 
 export interface CandidateSnapshot {
-  schemaVersion: 1;
+  schemaVersion: 2;
   runId: string;
+  task: string;
+  taskSha256: string;
+  arm: string;
+  createdAt: string;
+  phase: string;
+  runExitCode: number | null;
+  models: Record<string, string>;
+  modelConfigSha256: string;
+  repo: string;
   baseCommit: string;
   baseTreeSha: string;
   candidateTreeSha: string;
@@ -92,6 +113,9 @@ export async function persistCandidateSnapshot(input: CandidateSnapshotInput): P
   }
   if (!candidateSha256) throw new Error("candidate changed while its persistent snapshot was being captured");
 
+  const runExitCode = input.disposition === "success" ? 0 : input.disposition === "in_progress" ? null : 1;
+  const modelConfigSha256 = createHash("sha256").update(canonicalJson({ models: input.models, ...input.modelConfig })).digest("hex");
+
   const patchPath = patch ? join(input.runDir, `candidate-${candidateSha256}.patch`) : null;
   if (patch && patchPath) {
     try {
@@ -104,8 +128,17 @@ export async function persistCandidateSnapshot(input: CandidateSnapshotInput): P
     }
   }
   const snapshot: CandidateSnapshot = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     runId: input.runId,
+    task: input.task,
+    taskSha256: createHash("sha256").update(input.task).digest("hex"),
+    arm: input.arm,
+    createdAt: input.createdAt,
+    phase: input.phase,
+    runExitCode,
+    models: input.models,
+    modelConfigSha256,
+    repo: input.workspace.repo,
     baseCommit: input.workspace.baseCommit,
     baseTreeSha: recordedBaseTreeSha,
     candidateTreeSha,
@@ -126,4 +159,13 @@ export async function persistCandidateSnapshot(input: CandidateSnapshotInput): P
   if (patch) await replaceCandidatePatch(join(input.runDir, "candidate.patch"), patch);
   else await rm(join(input.runDir, "candidate.patch"), { force: true });
   return snapshot;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }

@@ -39,11 +39,13 @@ describe("candidate artifact reconstruction", () => {
       writeFileSync(join(workspaceDir, "new.txt"), "untracked candidate\n");
 
       const snapshot = await persistCandidateSnapshot({
-        runDir: artifactDir, runId: "run-roundtrip", workspace, disposition: "failed",
+        runDir: artifactDir, runId: "run-roundtrip", task: "preserve binary changes", arm: "fusion", createdAt: "2026-12-23T00:00:00.000Z", phase: "delivering",
+        models: { planner: "replay/test", coder: "replay/test", reviewer: "replay/test" }, modelConfig: { verifyCommand: "pytest", scopeDigest: "scope-sha" },
+        workspace, disposition: "failed",
         verification: [{ command: "pytest", exitCode: 1, timedOut: false, passed: false }],
         reviews: [{ round: 1, verdict: "revise", summary: "publication unavailable" }],
       });
-      expect(snapshot).toMatchObject({ baseCommit, baseTreeSha, disposition: "failed", accepted: false });
+      expect(snapshot).toMatchObject({ baseCommit, baseTreeSha, task: "preserve binary changes", arm: "fusion", phase: "delivering", runExitCode: 1, disposition: "failed", accepted: false });
       expect(snapshot.candidateTreeSha).not.toBe(baseTreeSha);
       expect(snapshot.patchSizeBytes).toBeGreaterThan(0);
       const patch = readFileSync(snapshot.patchPath!, "utf8");
@@ -59,7 +61,7 @@ describe("candidate artifact reconstruction", () => {
       expect(readFileSync(join(reconstructed, "base.bin"))).toEqual(Buffer.from([255, 128, 127, 2, 1, 0]));
       expect(readFileSync(join(reconstructed, "new.bin"))).toEqual(Buffer.from([0, 255, 42, 10, 13, 128]));
       expect(readFileSync(join(reconstructed, "new.txt"), "utf8")).toBe("untracked candidate\n");
-      expect(JSON.parse(readFileSync(join(artifactDir, "candidate.json"), "utf8"))).toMatchObject({ baseCommit, baseTreeSha, candidateTreeSha: snapshot.candidateTreeSha, accepted: false, disposition: "failed" });
+      expect(JSON.parse(readFileSync(join(artifactDir, "candidate.json"), "utf8"))).toMatchObject({ baseCommit, baseTreeSha, candidateTreeSha: snapshot.candidateTreeSha, accepted: false, disposition: "failed", taskSha256: expect.any(String), modelConfigSha256: expect.any(String) });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
