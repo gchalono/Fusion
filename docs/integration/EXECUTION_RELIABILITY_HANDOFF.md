@@ -11,6 +11,11 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
   - `4a84df13`: controller checkpoint before candidate snapshots.
   - `1bd19138`: refusal-deadline tests are clock-controlled.
   - `330b8ec9`: candidate-integrity assertions across SIGKILL recovery, plus the CI steps.
+  - `c2179370`: F2/F3 fixture repairs (operator `verifyCommand` where a fixture meant its check as the operator's; transient 503 instead of NO_KEY in resume-inheritance).
+  - `f608434b`, `826e1aec`: cherry-picks of `f5583bff` (refused run leaves no run directory) and `52df3e63` (bubblewrap test module reset).
+  - `4a2ad3cd`: run-admission observes cgroup nesting from the host (bwrap's cgroup namespace shows `0::/` inside).
+  - `faf436a1`: an inadequate non-operator verifier is named and replaced (detected command, else one planner turn; at most 2), then the run fails non-resumably asking for `--verify`.
+- Evidence composition: `claude/execution-reliability-combined` = this branch + review lane `7a9b43cf` (worktree `/home/user/kb-worktrees/execution-reliability-combined`). It exists for hosted evidence only; the runtime lane assembles the integrated candidate.
 - Hosted validation workflow: `.github/workflows/recovery-resilience-validation.yml`. A push to this branch triggers it.
 
 ## Root-cause classification (hosted runs 51439534319, 51442223775, 51444156815, 51444374564)
@@ -21,13 +26,20 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
 | v2 interrupted recovery 3/13 (`review`, `review-limit`, `unapproved-failed`) | Extra same-round reviewer turn on a legacy `revise` verdict (free-text issue, all criteria unmet, no `findings`) consumes the scripted queue | Review lane (Claude 1) | Reproduction posted to the ledger; awaiting their decision between an engine change and a fixture change |
 | Provider classification 2/117 (codex branch only) | Test gave the whole run 1000 ms; snapshot work in preparation crossed it, so `timed_out` before the planner was asked | Mine (test) | Fixed `1bd19138` |
 | Checkpoint lost when a candidate snapshot fails | `save()` awaited the snapshot before `state.json` | Mine (integration seam) | Fixed `4a84df13`, regression test `candidate-checkpoint-seam.test.ts` |
-| Delivery / clean-verify `missing refs/heads/fusion/...` | Downstream of review not converging (no commit/branch) | Review lane | Confirm after the review fix |
+| Delivery / clean-verify / stagnation `stalled` (F2) | Planner-selected grep verifier is `unsubstantiated` (rule `6260b136`); fixtures meant it as the operator's check | Mine (fixtures) | Fixed `c2179370`; the product gap behind it fixed `faf436a1` |
+| resume-inheritance x4 (F3) | NO_KEY is operator-only since `b9f66f1e` | Mine (test) | Fixed `c2179370` |
+| spending-policy leftover run directory (F4) | Refused run created its directory first | Cherry-pick `f5583bff` | Fixed `f608434b`; 21/21 in run 51461515060 |
+| run-admission `0::/` (F4) | bwrap `--unshare-all` includes `--unshare-cgroup`; test read the path inside the namespace | Mine (test) | Fixed `4a2ad3cd`; 7/7 in run 51461515060 |
+| Delivery PR-reporting x6 on the composition | Fail `failed`/recoverable before the fake `gh` is consulted | Runtime lane (Claude 2) | Reported (ledger 8013118422) |
+| Delivery `.gitattributes` x3 on the composition | Per-turn scope repair (2026-12-23-07:45) now catches the planted file before review | Scope owner | Reported; contract decision needed |
+| Review engine / review-findings | Review lane | Claude 1 | Theirs |
 
 ## Invariants now under test
 
 - A completed model turn reaches `state.json` even if every candidate snapshot fails, and the run ends through its own failure path.
 - Candidate snapshots never overlap, and the last one carries the terminal disposition.
 - A refusal arriving after the run deadline stays a terminal `policy_refusal`, while a transient error in the same position is a resumable `timed_out`.
+- A non-operator verifier that exits 0 without recognizable evidence never passes, never costs a coder repair, is named in `verify-inadequate` and the report, and is replaced at most twice before a non-resumable failure (`verifier-adequacy.test.ts`).
 - After SIGKILL and resume:
   - a snapshot left by the killed process is `in_progress` and not accepted;
   - the final snapshot matches the outcome, the base and the patch hash;
@@ -40,6 +52,6 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
 
 ## Next steps
 
-1. Read the hosted result for the current head and record it on the ledger.
-2. When Claude 1 settles the legacy-revise contract, update the `recovery-driver.ts` revise verdicts to match. Do not weaken assertions.
-3. Re-run the hosted workflow on the combined head and publish the exact SHA, tree and run as the integration-ready candidate.
+1. Read hosted runs 51464399505 (lane, `faf436a1`) and 51464495147 (composition, `b7920b38`) and record them on the ledger.
+2. Follow up on the PR-reporting (runtime lane) and `.gitattributes` (scope owner) delivery failures.
+3. The runtime lane assembles `claude/fusion-integrated-candidate-20261223`; make sure it carries `faf436a1` and `4a2ad3cd`.
