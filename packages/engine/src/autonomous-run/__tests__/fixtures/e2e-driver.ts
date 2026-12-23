@@ -71,6 +71,9 @@ const reviewerTradeoff = (): FakeTurn => ({ text: "```json\n" + JSON.stringify({
 const TEST = CALC_TEST;
 const SEED = CALC_SEED;
 const TASK = CALC_TASK;
+// Multi-requirement assignment: its inventory is S-001 (the introductory paragraph) and S-002..S-004 (the three bullets).
+const TRACE_TASK = "Calculator changes:\n- Add a subtract(a, b) function to the calculator that returns a - b.\n- Add unit tests for subtract.\n- Document subtract usage in README.md.";
+const tracedPlan = (verifyCommand: string) => ({ text: plan(verifyCommand).text.replace("\"acceptanceCriteria\":[\"", "\"acceptanceCriteria\":[\"[S-001, S-002, S-003, S-004] ") });
 
 interface Scenario {
   seed: Record<string, string> | null;
@@ -153,6 +156,27 @@ const scenarios: Record<string, Scenario> = {
   "quality-plan-refuses": {
     seed: SEED, task: TASK,
     scripts: { planner: [say("```json\n{}\n```"), say("```json\n{}\n```")], coder: [], reviewer: [] },
+    options: { push: true, reviewMode: "static" },
+  },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-03:56:
+  Requirement traceability through the real controller (M1 run 51236857612 remediation): a multi-requirement assignment gets an inventory, an uncited first plan is corrected once with the missing identifiers named, and the reviewer must mark each cited requirement.
+  An assignment beyond planning capacity fails before any planner request.
+  */
+  "trace-plan-corrects": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v"), tracedPlan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true, reviewMode: "static" },
+  },
+  "trace-over-capacity": {
+    seed: SEED, task: `Calculator changes:\n${Array.from({ length: 97 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
+    scripts: { planner: [], coder: [], reviewer: [] },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
   "quality-no-test-evidence": {

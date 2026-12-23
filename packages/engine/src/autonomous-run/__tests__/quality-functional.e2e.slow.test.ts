@@ -34,6 +34,27 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.pushed).not.toBe(true);
   });
 
+  // FNXC:AutonomousRunPlanning 2026-12-23-03:56: M1 run 51236857612 remediation through the real controller: inventory, one targeted correction, per-requirement review, explicit capacity refusal.
+  it("corrects an uncited plan once by naming its uncovered requirements, then delivers with per-requirement review", () => {
+    const r = runScenario("trace-plan-corrects");
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.plan?.requirementInventory?.map((x: { id: string }) => x.id)).toEqual(["S-001", "S-002", "S-003", "S-004"]);
+    expect(r.state.requirements?.[1]).toMatchObject({ id: "REQ-001", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    const correction = r.events.find((e: string) => e.startsWith("plan-correction:")) ?? "";
+    expect(correction).toMatch(/cites no requirement identifier/);
+    expect(correction).toMatch(/4 requirement\(s\) are not covered by any review obligation: S-001/);
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("refuses an assignment beyond planning capacity before any planner request", () => {
+    const r = runScenario("trace-over-capacity");
+    expect(r.state.outcome).not.toBe("success");
+    expect(r.state.failureReason).toMatch(/exceeds supported planning capacity: 98 requirements need at least 25 review obligations/);
+    expect(r.roleSequence).toEqual([]);
+    expect(r.state.commit).toBeUndefined();
+  });
+
   it("rejects superficial exit-zero verification instead of approving or pushing", () => {
     const r = runScenario("quality-no-test-evidence");
     expect(r.state.outcome).not.toBe("success");

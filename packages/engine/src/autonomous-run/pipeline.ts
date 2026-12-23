@@ -39,7 +39,8 @@ import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, front
 import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
-import { planDiagnostics, planCorrectionPrompt } from "./plan-quality.js";
+import { planCorrectionPrompt } from "./plan-quality.js";
+import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, planGate } from "./requirement-inventory.js";
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -1336,6 +1337,15 @@ class AutonomousRun {
       return;
     }
     await this.enter("planning");
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-03:56:
+    The requirement inventory is built from the assignment before any planner request. An assignment that cannot be represented within the bounded review contract fails here explicitly, with no model call, instead of failing after paid planning turns.
+    Plan diagnostics then combine the structural plan checks with deterministic traceability (missing, unknown and over-grouped identifiers), and the single correction names each one.
+    */
+    const inventory = buildRequirementInventory(this.state.task);
+    const overCapacity = capacityFailure(inventory);
+    if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
+    const traced = isTraced(inventory);
     const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
     const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
@@ -1343,15 +1353,15 @@ class AutonomousRun {
       // appends planner review obligations. Never map browser IDs by position
       // in the planner-authored acceptance list.
       const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws)) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
+      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
-      let problems = planDiagnostics(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length);
+      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory);
       if (problems.length) {
         await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
         const corrected = await this.turn(planner,
-          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined));
+          planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory) : ""));
         proposed = parsePlan(corrected.text, this.state.task);
         // P-10: an earlier frontend declaration cannot silently disappear in
         // a structural correction; that would skip Claude-3's browser gate.
@@ -1359,14 +1369,15 @@ class AutonomousRun {
         if (frontendBeforeCorrection && !proposed.frontend) {
           throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
         }
-        problems = planDiagnostics(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length);
+        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory);
         if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
       }
       this.state.plan = proposed;
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);
       if (!plannerObligations.length) throw new RunFailure("planner did not enumerate requirement review obligations", "failed", false);
-      this.state.requirements = createRequirements(operator, plannerObligations);
+      this.state.requirements = createRequirements(operator, plannerObligations, inventory);
+      if (traced) this.state.plan.requirementInventory = inventory;
       // The operator's checks are fixed at the front, and the planner may only
       // ADD review obligations. They can never replace or relax operator checks.
       this.state.plan.acceptanceCriteria = [...operator, ...plannerObligations, ...STANDARD_CRITERIA];
