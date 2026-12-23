@@ -42,6 +42,7 @@ import { planCorrectionPrompt } from "./plan-quality.js";
 import { executionWaves, parsePlanTasks, TASK_GRAPH_GUIDE, taskGraphDiagnostics, type PlanTask } from "./task-graph.js";
 import { runStagedTasks, StagedTaskFailure, type StagedEffects, type TaskProgress } from "./staged-tasks.js";
 import { MAX_REPLANS, runStagedWithReplanning, type ReplanRecord } from "./replan.js";
+import { decideInheritance, loadParent, parentContextSection, type Inheritance } from "./inherit.js";
 
 /**
  * FNXC:AutonomousRunPlanning 2026-12-23-09:57:
@@ -162,6 +163,11 @@ export interface AutonomousRunOptions {
   agentFactory?: RoleAgentFactory;
   /** Run this one continues or re-attempts (recorded in provenance and commit trailers). */
   parentRunId?: string;
+  /**
+   * FNXC:AutonomousRunPlanning 2026-12-23-10:33:
+   * With parentRunId: inherit the parent's plan (same task, scope and base, plan not refuted by execution) or its plan and controller evidence as planner context (inherit.ts). Never its workspace or candidate; `--resume` continues a run in place.
+   */
+  inheritFromParent?: boolean;
   /** The program that started the run (the CLI passes its name, version, entry and package directory); used for provenance and the resolution preflight. */
   invoker?: InvokerIdentity;
   /** Test seam: replaces the engine build stamp (null = unbundled). */
@@ -316,6 +322,8 @@ export interface RunState {
   stagedComplete?: boolean;
   /** Accepted replans, in order (replan.ts); their count is the budget already spent on resume. */
   replans?: ReplanRecord[];
+  /** How this run inherited from its parent (inherit.ts), recorded at planning. */
+  inherited?: { parentRunId: string; mode: Inheritance["mode"]; reasons: string[] };
   /** Stable review obligations; reviewer citations are not independent proof. */
   requirements?: RequirementRecord[];
   behaviorEvidence?: BehaviorEvidence;
@@ -1240,7 +1248,7 @@ class AutonomousRun {
     const o = this.options;
     const config = {
       maxRepairIterations: o.maxRepairIterations, maxReviewRounds: o.maxReviewRounds, reviewMode: o.reviewMode ?? "probe", skipReview: o.skipReview === true,
-      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), differential: o.differential !== false,
+      browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), ...(o.inheritFromParent ? { inheritFromParent: true } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true,
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
       budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
@@ -1418,7 +1426,10 @@ class AutonomousRun {
       // appends planner review obligations. Never map browser IDs by position
       // in the planner-authored acceptance list.
       const operatorForGuide = (this.options.sourceScope?.checks ?? []).map(check => check.criterion).filter((c): c is string => typeof c === "string");
-      const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
+      const inheritance = await this.inheritance(ws);
+      const prompt = planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : "") + (inheritance?.mode === "context" ? `\n\n${parentContextSection(inheritance.parent)}` : "");
+      // FNXC:AutonomousRunPlanning 2026-12-23-10:33: a reusable parent plan replaces only the first planner response; the plan gate, corrections, normalization and every later planning step run exactly as for a fresh plan.
+      const result = inheritance?.mode === "reuse-plan" ? { text: inheritance.raw, error: undefined } : await this.turn(planner, prompt);
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
       let problems = gate(proposed, Boolean(extractJson(result.text)));
@@ -1481,6 +1492,20 @@ class AutonomousRun {
     await writeFile(join(this.runDir, "plan.json"), `${JSON.stringify(this.state.plan, null, 2)}\n`);
     await this.emit("plan", `${this.state.plan.title} (${this.state.plan.steps.length} steps; verify: ${this.state.verifyCommand ?? "none yet"})`);
     await this.complete("planning");
+  }
+
+  /** The parent inheritance for this run's planning, recorded in state and the event log; undefined without --inherit-from-parent. */
+  private async inheritance(ws: Workspace): Promise<Inheritance | undefined> {
+    if (!this.options.inheritFromParent) return undefined;
+    if (!this.options.parentRunId) throw new RunFailure("--inherit-from-parent needs --parent-run-id", "failed", false);
+    let parent;
+    try { parent = loadParent(resolveRunDir(this.options.parentRunId, this.options.runsRoot ?? defaultRunsRoot())); } catch (error) { throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false); }
+    const decision = decideInheritance(parent, { task: this.state.operatorTask ?? this.state.task, scopeDigest: this.state.scopeDigest ?? "", baseCommit: ws.baseCommit });
+    this.state.inherited = { parentRunId: parent.runId, mode: decision.mode, reasons: decision.reasons };
+    await this.emit("inherit", decision.mode === "reuse-plan"
+      ? `reusing the plan of parent run ${parent.runId} (same task, scope and base; its execution did not refute the plan); no planner turn unless the plan gate asks for a correction`
+      : `planning with the context of parent run ${parent.runId}: ${decision.reasons.join("; ")}`, "planner");
+    return decision;
   }
 
   /**

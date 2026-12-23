@@ -89,6 +89,21 @@ An unacceptable revision gets one correction. If the correction is still unaccep
 
 Provider errors, timeouts, spending limits and sandbox refusals are never replanned. The default, 0, keeps the earlier behavior.
 
+### Optional: follow-up runs that inherit context (`--inherit-from-parent`)
+
+A new run that follows up an earlier one can pass `--parent-run-id <id> --inherit-from-parent`. The parent's saved state is read from `--runs-dir` and never modified.
+
+The new run **reuses the parent's accepted plan**, including any replanned task graph, when all of these hold:
+- the task text is unchanged;
+- the operator scope is unchanged;
+- the base commit is unchanged;
+- the parent finished planning;
+- the parent's execution did not refute the plan (no staged task failure, and no exhausted or stalled repairs before review).
+
+A reused plan still goes through the normal plan gate, so it costs no planner request unless the gate asks for a correction. Otherwise the planner plans afresh, with the parent's plan, outcome and controller evidence (failure reason, last failing verification output and replans) added to its prompt.
+
+The parent's workspace and candidate are never applied, and the follow-up starts from a fresh workspace. Use `--resume` to continue a run in place. The decision and its reasons are recorded in run state (`inherited`) and as an `inherit` event.
+
 ## 3. Configure planning, coding, review and a bounded budget
 
 Create `coding.json` beside `scope.json`:

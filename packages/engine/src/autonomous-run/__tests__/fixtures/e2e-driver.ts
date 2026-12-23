@@ -136,6 +136,8 @@ interface Scenario {
   /** Builds the operator scope for a non-calculator seed once its base commit exists. */
   scopeFor?: (baseCommit: string, baseFiles: string[], task: string) => NonNullable<AutonomousRunOptions["sourceScope"]>;
   resume?: { decision: unknown; scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
+  /** FNXC:AutonomousRunPlanning 2026-12-23-10:33: a follow-up run of the first one, with --parent-run-id and --inherit-from-parent (inherit.ts). */
+  followUp?: { scripts: Record<Exclude<Role, "summarizer">, FakeTurn[]>; options?: Partial<AutonomousRunOptions> };
 }
 
 // Browser review fixtures: a static page served by python3 -m http.server. The plan has 1 own criterion + STANDARD_CRITERIA + the frontend criterion (last).
@@ -276,6 +278,28 @@ const scenarios: Record<string, Scenario> = {
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static", taskGraph: "required", taskExecution: "staged", maxReplans: 1 },
+  },
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:33:
+  Context inheritance: the parent planned, then its coder stopped BLOCKED (not a refutation of the plan); the follow-up with --inherit-from-parent reuses the parent's accepted plan without a planner request, then codes, verifies, reviews and delivers.
+  */
+  "inherit-reuse": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [say("I need the operator to confirm the README section name.\nSTATUS: BLOCKED: waiting for operator input")],
+      reviewer: [],
+    },
+    followUp: {
+      scripts: {
+        planner: [],
+        coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+        reviewer: [SCOPE_APPROVAL],
+      },
+      options: { push: true, reviewMode: "static" },
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { reviewMode: "static" },
   },
   // FNXC:AutonomousRunScope 2026-12-23-07:45: an unauthorized file after the coder turn is returned as a repair before verification and review; the repaired change is reviewed and delivered without it.
   "scope-repair": {
@@ -1041,6 +1065,17 @@ if (selected.resume) {
   ({ state, reportPath } = await runAutonomousTask({ ...common, ...selected.resume.options, runId: state.runId, decision: selected.resume.decision }));
   if (state.decisions?.at(-1)?.choice === "reject") resumeAfterReject = await runAutonomousTask({ ...common, runId: state.runId }).then(() => "accepted", (error: Error) => `${error.constructor.name}: ${error.message}`);
 }
+let parentState: Record<string, any> | null = null;
+let plannerRequestsBeforeFollowUp = 0;
+if (selected.followUp) {
+  parentState = state;
+  plannerRequestsBeforeFollowUp = server.requests.filter((r) => roleOf(r) === "planner").length;
+  queues.planner.push(...selected.followUp.scripts.planner);
+  queues.coder.push(...selected.followUp.scripts.coder);
+  queues.reviewer.push(...selected.followUp.scripts.reviewer);
+  events.push("follow-up:start");
+  ({ state, reportPath } = await runAutonomousTask({ ...common, ...selected.followUp.options, parentRunId: state.runId, inheritFromParent: true }));
+}
 await server.close();
 
 const remoteBranches = sh(remote, "branch", "--format=%(refname:short)").split("\n").filter(Boolean);
@@ -1060,6 +1095,8 @@ const result = {
   workspaceStatus: ws ? sh(ws, "status", "--porcelain") : null,
   files: { "calc.py": read("calc.py"), "README.md": read("README.md"), "greet.py": read("greet.py") },
   candidatePatchExists: existsSync(join(state.runDir, "candidate.patch")),
+  parentState,
+  followUpPlannerRequests: selected.followUp ? server.requests.filter((r) => roleOf(r) === "planner").length - plannerRequestsBeforeFollowUp : 0,
   leftover: { planner: queues.planner.length, coder: queues.coder.length, reviewer: queues.reviewer.length, ...(selected.scripts.summarizer ? { summarizer: queues.summarizer.length } : {}) },
   // Per coder request: does it carry the controller's history summary, and does it still state the assignment?
   coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("## Progress")),

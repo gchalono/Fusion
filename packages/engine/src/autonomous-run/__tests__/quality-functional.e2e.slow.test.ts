@@ -101,6 +101,22 @@ describe("quality integration: controller-level acceptance and refusal", () => {
   });
 
   /*
+  FNXC:AutonomousRunPlanning 2026-12-23-10:33:
+  Context inheritance through the real pipeline: a follow-up of a parent whose plan was not refuted reuses that plan with no planner request, and the plan still passes the normal plan gate before coding.
+  */
+  it("reuses the parent's accepted plan in a follow-up run without a planner request, then delivers", () => {
+    const r = runScenario("inherit-reuse");
+    expect(r.parentState.outcome).toBe("blocked");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.inherited).toEqual({ parentRunId: r.parentState.runId, mode: "reuse-plan", reasons: [] });
+    expect(r.followUpPlannerRequests).toBe(0);
+    expect(r.state.plan.title).toBe(r.parentState.plan.title);
+    expect(r.state.plan.acceptanceCriteria).toEqual(r.parentState.plan.acceptanceCriteria);
+    expect(r.events.some((e: string) => e.startsWith("inherit:reusing the plan of parent run"))).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  /*
   FNXC:AutonomousRunScope 2026-12-23-07:45:
   Operator directive after M1 live run 51277139284: file scope is checked after every coder turn, before verification and review; a violation is a repair with the exact paths, kinds and permitted paths, inside the repair budget; a persistent violation stalls and nothing is delivered.
   */
