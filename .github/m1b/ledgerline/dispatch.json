@@ -1,11 +1,11 @@
 {
   "mode": "build-only",
-  "candidate_sha": "570ced5623361733e6e05e4cd16260d372379200",
-  "candidate_tree": "495a4ebe53276022f76c0f45703f39fe8df98876",
+  "candidate_sha": "6d27f92677432c79224dcb8b1da991e29eb9e906",
+  "candidate_tree": "0bd7bf6e511d0681675cf15aca6857cfe00290d4",
   "source_scope_sha256": "fc3945dfcd18fb3e92096a9d351b904b7736da8a6df5ac2b0097a928750f291d",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
   "supersede_run_id": "",
   "interrupt_after_minutes": 0,
   "qualified_run_id": "",
-  "note": "M1-B integrated non-billable qualification for candidate 570ced56 (recovery fix applied to M1-B candidate 84b4dbb1; exact preserved invalid call replay; bounded persistent-invalid test). Retain M1-B flexible source scope, full application specification, and 67-check independent acceptance suite. Build-only; no paid inference."
+  "note": "M1-B integrated non-billable qualification of the shared M1 engine candidate 6d27f926 (worker-command recovery and exact M1-B failure replay included). Retain M1-B flexible source scope, full application specification, and 67-check independent acceptance suite. No paid inference."
 }
