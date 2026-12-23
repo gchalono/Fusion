@@ -44,3 +44,8 @@ Approved workflow [51424430265](https://github.com/gchalono/Fusion/actions/runs/
 ### Retained direct candidates and test environment
 
 F-FULL and F-DEP were reconstructed from the exact Flask tutorial subtree base and the remote branch changed-file blobs. Their hidden acceptance scores are still unavailable. An isolated Python venv install was attempted for test execution, but pytest/Flask were absent and pip failed TLS certificate verification against PyPI while resolving `flit_core`; no test pass/fail is claimed. The other five patches remain unpersisted and cannot be reconstructed from sanitized run records. Direct-arm self-reports are not independent scores.
+
+
+## Review recovery cause — hosted run 51434761026
+
+Full Linux logs are available. Candidate `9c5592ebb2510e2f0ab1bae602023e31dc963d80` produced offline scripted E2E 47 failed / 20 passed, recovery E2E 12 failed / 1 passed, and autonomous-run unit 63 failed / 1,004 passed / 1 skipped; focused provider-errors + probes passed 117/117. A concrete defect explains extra reviewer calls and many queue-exhaustion failures: completion ran even when the initial assessment had no missing criteria. The implementation Codex reports a targeted fix, pending exact-commit and focused/hosted verification. Acceptance remains open. Ledger comment #23 `8009037853`.
