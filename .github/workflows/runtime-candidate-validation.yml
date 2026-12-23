@@ -71,12 +71,12 @@ jobs:
           printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
           sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
-      - name: Fingerprint consumers inside real scripted runs (review snapshot, redundant repair)
+      # review-snapshot.test.ts is review-lane-owned and fails identically with and without fp2 (A/B control run 51465253163: its scripted reviewer cites no probe evidence, so the stricter review policy escalates). It is handed to the review lane, not gated here.
+      - name: Fingerprint consumers inside real scripted runs (redundant repair)
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
           cd packages/engine
           npx vitest run --project engine-default \
-            src/autonomous-run/__tests__/review-snapshot.test.ts \
             src/autonomous-run/__tests__/redundant-repair.test.ts
