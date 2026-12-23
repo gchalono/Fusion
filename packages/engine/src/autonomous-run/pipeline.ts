@@ -40,7 +40,10 @@ import { renderReport } from "./report.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt } from "./plan-quality.js";
-import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, planGate, structureFailure } from "./requirement-inventory.js";
+import { buildRequirementInventory, capacityFailure, inventoryPlanningSection, isTraced, normalizeObligations, planGate, structureFailure } from "./requirement-inventory.js";
+import { reviewVerdictBudget } from "./review-capacity.js";
+/** FNXC:AutonomousRunPlanning 2026-12-23-05:54: bounded plan corrections; each sees every current problem, and an unchanged problem set ends planning early. */
+const MAX_PLAN_CORRECTIONS = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
@@ -1348,11 +1351,20 @@ class AutonomousRun {
     */
     const malformed = structureFailure(this.state.task);
     if (malformed) throw new RunFailure(malformed, "failed", false);
-    const inventory = buildRequirementInventory(this.state.task);
-    const overCapacity = capacityFailure(inventory);
+    /*
+    FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+    Operator directive after M1 live run 51257291642: limits are derived from the reviewer's actual capacity, bookkeeping is the controller's, and corrections see every constraint at once.
+    The inventory exempts the section that only restates the source scope's allowlist (checkSourceTree enforces it). The capacity refusal and the plan gate size the reviewer's verdict for the real criteria against half the run's per-call output cap (review-capacity.ts).
+    A plan is accepted when it is structurally usable and its normalized obligations (normalizeObligations: unknown identifiers removed, repeated entries merged, uncited requirements added verbatim) fit that verdict; it is never refused for citation bookkeeping.
+    Up to MAX_PLAN_CORRECTIONS corrections are requested, each with all current problems; a correction that returns exactly the same problems ends planning, since repeating the request would only spend.
+    */
+    const scope = this.options.sourceScope;
+    const inventory = buildRequirementInventory(this.state.task, scope ? Object.keys(scope.changes) : []);
+    const capacity = { operatorChecks: behavioralContract(scope!).map(check => check.criterion), standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(this.options.budget?.maxOutputTokensPerCall) };
+    const overCapacity = capacityFailure(inventory, capacity);
     if (overCapacity) throw new RunFailure(overCapacity, "failed", false);
     const traced = isTraced(inventory);
-    const operatorChecks = traced ? behavioralContract(this.options.sourceScope!).map(check => check.criterion) : [];
+    const operatorChecks = traced ? capacity.operatorChecks : [];
     const frontendGuide = this.options.browserReview !== false && !this.options.skipReview && this.options.reviewMode !== "static";
     const planner = await this.agent("planner", plannerSystemPrompt(frontendGuide), ws.dir);
     try {
@@ -1363,12 +1375,14 @@ class AutonomousRun {
       const result = await this.turn(planner, planningPrompt(this.state.task, inspection, await this.buildRepoMap(ws), inventory, operatorChecks) + (frontendGuide ? frontendCriteriaGuide(operatorForGuide) : ""));
       if (result.error) throw new RunFailure(`planner failed: ${result.error}`, "failed", true);
       let proposed = parsePlan(result.text, this.state.task);
-      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory);
-      if (problems.length) {
-        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting one bounded correction`, "planner");
+      let problems = planGate(proposed, Boolean(extractJson(result.text)), STANDARD_CRITERIA.length, inventory, capacity);
+      for (let attempt = 1; problems.length; attempt++) {
+        if (attempt > MAX_PLAN_CORRECTIONS) throw new RunFailure(`planner did not provide a usable plan after ${MAX_PLAN_CORRECTIONS} corrections: ${problems.join("; ")}`, "failed", false);
+        await this.emit("plan-correction", `planner response incomplete: ${problems.join("; ")}; requesting bounded correction ${attempt} of ${MAX_PLAN_CORRECTIONS}`, "planner");
         const frontendBeforeCorrection = proposed.frontend;
         const corrected = await this.turn(planner,
           planCorrectionPrompt(problems, this.state.task, frontendGuide ? frontendCriteriaGuide(operatorForGuide) : undefined, traced ? inventoryPlanningSection(inventory, operatorChecks) : ""));
+        if (corrected.error) throw new RunFailure(`planner failed: ${corrected.error}`, "failed", true);
         proposed = parsePlan(corrected.text, this.state.task);
         // P-10: an earlier frontend declaration cannot silently disappear in
         // a structural correction; that would skip Claude-3's browser gate.
@@ -1376,9 +1390,13 @@ class AutonomousRun {
         if (frontendBeforeCorrection && !proposed.frontend) {
           throw new RunFailure("corrected plan omitted the previously declared frontend; browser evidence must not be skipped", "failed", false);
         }
-        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory);
-        if (problems.length) throw new RunFailure(`planner did not provide a usable plan after one correction: ${problems.join("; ")}`, "failed", false);
+        const previous = problems;
+        problems = planGate(proposed, Boolean(extractJson(corrected.text)), STANDARD_CRITERIA.length, inventory, capacity);
+        if (problems.length && problems.join("\n") === previous.join("\n")) throw new RunFailure(`planner did not provide a usable plan: correction ${attempt} returned the same problems: ${problems.join("; ")}`, "failed", false);
       }
+      const normalized = normalizeObligations(inventory, proposed.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length));
+      if (normalized.notes.length) await this.emit("plan-normalized", normalized.notes.join("; "), "planner");
+      proposed = { ...proposed, acceptanceCriteria: [...normalized.obligations, ...STANDARD_CRITERIA] };
       this.state.plan = proposed;
       const operator = behavioralContract(this.options.sourceScope!).map(check => check.criterion);
       const plannerObligations = this.state.plan.acceptanceCriteria.slice(0, -STANDARD_CRITERIA.length);

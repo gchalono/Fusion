@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assertRequirementMapping, createRequirements, withOperatorProof, withReviewAssessments } from "../requirement-trace.js";
+import { buildRequirementInventory } from "../requirement-inventory.js";
 
 describe("stable operator and planner requirement identity", () => {
   const operator = ["API returns correct value", "CLI returns appropriate error"];
@@ -35,8 +36,13 @@ describe("stable operator and planner requirement identity", () => {
     expect(() => assertRequirementMapping([amendment, operator[1]!, ...planner], records, ["different original", operator[1]!], true)).toThrow();
   });
 
-  it("refuses 25 planner obligations before an unbounded reviewer prompt can be constructed", () => {
-    expect(() => createRequirements(operator, Array.from({ length: 25 }, (_, i) => `criterion ${i}`))).toThrow(/24-item/);
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: the fixed 24-obligation refusal is gone (the plan gate sizes the reviewer's verdict); an obligation set that leaves a required identifier uncited or cites an unknown one is still refused, since normalization makes either a controller defect.
+  it("records any number of obligations, but refuses obligations that do not trace to the inventory", () => {
+    expect(createRequirements(operator, Array.from({ length: 25 }, (_, i) => `criterion ${i}`))).toHaveLength(27);
+    const inventory = buildRequirementInventory("Intro.\n- first\n- second");
+    expect(() => createRequirements(operator, ["[S-001, S-002] a"], inventory)).toThrow(/uncited S-003/);
+    expect(() => createRequirements(operator, ["[S-001, S-002, S-003, S-009] a"], inventory)).toThrow(/unknown S-009/);
+    expect(createRequirements(operator, ["[S-001, S-002, S-003] a"], inventory)[2]!.covers).toEqual(["S-001", "S-002", "S-003"]);
   });
 
 });

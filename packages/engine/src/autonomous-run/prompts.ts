@@ -7,6 +7,7 @@
  */
 import { formatInspection, type RepoInspection } from "./inspect.js";
 import { REVIEW_OBLIGATION_GUIDE } from "./plan-quality.js";
+import { EVIDENCE_WORDS_PER_REQUIREMENT, MAX_REVIEW_FINDINGS } from "./review-capacity.js";
 import { citedRequirements, formatInventory, inventoryPlanningSection, isTraced, type InventoryItem } from "./requirement-inventory.js";
 import { FINDINGS_GUIDE, isBlocking, parseFindings, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
@@ -267,8 +268,8 @@ The bound is therefore about 12 words per cited requirement, an unmet criterion'
 A full revision with one brief finding per unmet criterion measured about 10500 tokens (29 findings of about 330 tokens), so a traced review reports every blocking issue in at most MAX_REVIEW_FINDINGS findings, grouping related defects into one finding that names every criterion it affects (findings already accept several criteria).
 These are prompted bounds: the per-call output cap remains the only hard limit, and a truncated answer still fails as an incomplete provider response.
 */
-export const EVIDENCE_WORDS_PER_REQUIREMENT = 12;
-export const MAX_REVIEW_FINDINGS = 12;
+// FNXC:AutonomousRunReview 2026-12-23-05:54: the bounds moved to review-capacity.ts, which also sizes the verdict they produce for the plan gate.
+export { EVIDENCE_WORDS_PER_REQUIREMENT, MAX_REVIEW_FINDINGS };
 export const REQUIREMENT_REVIEW_NOTE = `\nSome criteria begin with requirement identifiers in square brackets. Judge EACH cited requirement against its verbatim text in the requirement inventory (a nested requirement includes the text of the items that introduce it, and that text is part of the requirement), not only the criterion's wording, and add "requirements": {"S-012": true | false, ...} to that criterion with one entry per cited identifier. Such a criterion is met only if every cited requirement is met. Keep the evidence to about ${EVIDENCE_WORDS_PER_REQUIREMENT} words per cited requirement (the test or file and what it showed); for an unmet criterion the evidence may simply name its finding. Report every blocking issue in at most ${MAX_REVIEW_FINDINGS} findings: group related defects into one finding whose "criteria" lists every criterion it affects. Keep each finding brief: a one-sentence summary, one-line expected and actual, and a single reproduction command. The whole verdict must fit the per-call output limit together with your reasoning.`;
 
 export function reviewPrompt(task: string, plan: Plan, diff: string, verification: string, priorReviews: PriorReview[] = []): string {
@@ -413,9 +414,16 @@ export function parseReview(text: string, criteria: readonly string[] = [], roun
   criteria.forEach((criterion, index) => {
     const result = results.find((r) => r.id === index + 1);
     // A grouped criterion is met only if every cited requirement is individually marked met (see REQUIREMENT_REVIEW_NOTE).
+    /*
+    FNXC:AutonomousRunReview 2026-12-23-05:31:
+    Claude-2 coverage gap (traced approval without a per-requirement map): a single-citation criterion marked met while its own "requirements" entry was false (or not true) was approved, so the verdict contradicted itself and still authorized.
+    Any explicit non-true entry for a cited identifier now makes the criterion unmet, and on an approval the verdict malformed (one restate, then operator escalation).
+    A missing map stays acceptable only for a single citation, because "met" on that criterion is the judgement of its one requirement; a grouped criterion still needs a true entry for every cited identifier.
+    */
     const cited = citedRequirements(criterion);
-    if (result?.met && cited.length > 1) {
-      const unconfirmed = cited.filter((id) => result.requirements?.[id] !== true);
+    if (result?.met && cited.length) {
+      const entries = result.requirements;
+      const unconfirmed = cited.filter((id) => cited.length > 1 ? entries?.[id] !== true : entries !== undefined && id in entries && entries[id] !== true);
       if (unconfirmed.length) {
         result.met = false;
         result.evidence = `${result.evidence ? result.evidence + " " : ""}[controller: requirement(s) ${unconfirmed.join(", ")} not individually marked met]`;

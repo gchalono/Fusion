@@ -34,42 +34,40 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.pushed).not.toBe(true);
   });
 
-  // FNXC:AutonomousRunPlanning 2026-12-23-03:56: M1 run 51236857612 remediation through the real controller: inventory, one targeted correction, per-requirement review, explicit capacity refusal.
-  it("corrects an uncited plan once by naming its uncovered requirements, then delivers with per-requirement review", () => {
-    const r = runScenario("trace-plan-corrects");
-    expect(r.state.outcome).toBe("success");
+  // FNXC:AutonomousRunPlanning 2026-12-23-03:56: M1 run 51236857612 remediation through the real controller: inventory, per-requirement review, explicit capacity refusal.
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: an uncited plan is completed by the controller instead of corrected (M1 run 51257291642 remediation), so a single planner turn reaches delivery.
+  it("completes an uncited plan with a verbatim controller obligation, then delivers with per-requirement review", () => {
+    const r = runScenario("trace-plan-completes");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
     expect(r.state.plan?.requirementInventory?.map((x: { id: string }) => x.id)).toEqual(["S-001", "S-002", "S-003", "S-004"]);
-    expect(r.state.requirements?.[1]).toMatchObject({ id: "REQ-001", covers: ["S-001", "S-002", "S-003", "S-004"] });
-    const correction = r.events.find((e: string) => e.startsWith("plan-correction:")) ?? "";
-    expect(correction).toMatch(/cites no requirement identifier/);
-    expect(correction).toMatch(/4 requirement\(s\) are not cited by any acceptanceCriteria entry: S-001/);
-    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(2);
+    expect(r.state.requirements?.[2]).toMatchObject({ id: "REQ-002", source: "planner", covers: ["S-001", "S-002", "S-003", "S-004"] });
+    expect(r.state.requirements?.[2]?.criterion).toMatch(/controller-added: requirements the plan did not cite, quoted verbatim/);
+    expect(r.events.some((e: string) => e.startsWith("plan-normalized:") && /4 uncited requirement\(s\): S-001, S-002, S-003, S-004/.test(e))).toBe(true);
+    expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(false);
+    expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(1);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
-  // FNXC:AutonomousRunPlanning 2026-12-23-04:49: the recorded M1 planner outputs (33, then 32 uncited criteria) through the real controller: the correction names the field, the count and the inventory, and the refusal reports the corrected plan's own count.
-  it("replays the recorded M1 planner outputs: a targeted correction, then an explicit refusal before any coder request", () => {
-    const r = runScenario("trace-recorded-m1");
-    expect(r.state.outcome).toBe("failed");
-    expect(r.state.failureReason).toMatch(/^planner did not provide a usable plan after one correction: acceptanceCriteria has 32 entries but at most 24 are allowed \(the limit applies only to acceptanceCriteria; steps are not limited/);
-    expect(r.state.failureReason).toMatch(/65 requirement\(s\) are not cited by any acceptanceCriteria entry/);
-    const correction = r.events.find((e: string) => e.startsWith("plan-correction:")) ?? "";
-    expect(correction).toMatch(/acceptanceCriteria has 33 entries but at most 24/);
-    expect(r.plannerLastPrompts).toHaveLength(2);
-    expect(r.plannerLastPrompts[0]).toContain("<requirements>");
-    expect(r.plannerLastPrompts[1]).toMatch(/^The previous plan cannot be used/);
-    expect(r.plannerLastPrompts[1]).toContain("acceptanceCriteria has 33 entries but at most 24 are allowed");
-    expect(r.plannerLastPrompts[1]).toContain("S-070");
-    expect(r.plannerLastPrompts[1]).not.toMatch(/review obligation/i);
-    expect(r.roleSequence).toEqual(["planner", "planner"]);
-    expect(r.leftover).toMatchObject({ planner: 0 });
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: both failed M1 live runs' first planner answers, replayed through the real controller with the real M1 allowlist, are accepted without a correction and reach the coder with every required requirement traced.
+  it.each([["trace-recorded-m1", 33], ["trace-recorded-m1-2", 20]] as const)("%s: the recorded first M1 plan is accepted and handed to the coder with full traceability", (scenarioName, plannerEntries) => {
+    const r = runScenario(scenarioName);
+    expect(r.roleSequence.slice(0, 2), r.state.failureReason).toEqual(["planner", "coder"]);
+    expect(r.state.outcome).toBe("blocked");
+    expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(false);
+    const planner = (r.state.requirements ?? []).filter((x: { source: string }) => x.source === "planner");
+    expect(planner.length).toBeGreaterThanOrEqual(plannerEntries);
+    const covered = new Set(planner.flatMap((x: { covers?: string[] }) => x.covers ?? []));
+    expect(covered.size).toBeGreaterThanOrEqual(50);
+    for (const id of ["S-001", "S-005", "S-055"]) expect(covered.has(id)).toBe(true);
+    expect(r.plannerLastPrompts[0]).toContain("S-070 (enforced by the controller's file-scope check; no citation needed)");
+    expect(r.coderFirstPrompt).toContain("Stable requirement identifiers (do not omit any)");
     expect(r.state.commit).toBeUndefined();
   });
 
-  it("refuses an assignment beyond planning capacity before any planner request", () => {
+  it("refuses an assignment beyond review capacity before any planner request", () => {
     const r = runScenario("trace-over-capacity");
     expect(r.state.outcome).not.toBe("success");
-    expect(r.state.failureReason).toMatch(/exceeds supported planning capacity: 98 requirements need at least 25 acceptance criteria/);
+    expect(r.state.failureReason).toMatch(/^specification exceeds supported review capacity: judging its 401 requirements/);
     expect(r.roleSequence).toEqual([]);
     expect(r.state.commit).toBeUndefined();
   });

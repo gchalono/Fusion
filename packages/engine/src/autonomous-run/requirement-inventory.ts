@@ -18,7 +18,8 @@
  * A code fence that never closes is refused before planning (inventoryStructureProblems) instead of swallowing every following line; its opening line is kept as ordinary text so the inventory itself never loses the lines after it.
  * A fence closes only on a line holding nothing but the same fence character repeated at least as often as the opener (CommonMark), so an inner "```json" line cannot end a block early.
  */
-import { MAX_REQUIREMENTS_PER_OBLIGATION, MAX_REVIEW_OBLIGATIONS, planDiagnostics, type PlanShape } from "./plan-quality.js";
+import { duplicateKey, planDiagnostics, type PlanShape } from "./plan-quality.js";
+import { reviewVerdictTokens } from "./review-capacity.js";
 
 export interface InventoryItem {
   /** Stable identifier, S-001 onwards in source order. */
@@ -35,6 +36,8 @@ export interface InventoryItem {
   parent?: string;
   /** Whether nested items follow this item (it introduces them and is implied by citing them). */
   introducer: boolean;
+  /** Set when a controller check enforces the item mechanically, so no planner obligation needs to cite it (see markEnforced). */
+  enforced?: "source-scope";
 }
 
 // Bullets: -, *, +, numbered (1. / 1)) and lettered (a. / a)) items.
@@ -154,8 +157,31 @@ function parseInventory(task: string): { items: InventoryItem[]; problems: strin
   };
 }
 
-/** Deterministic inventory of an assignment. An empty or whitespace-only assignment yields no requirements. */
-export const buildRequirementInventory = (task: string): InventoryItem[] => parseInventory(task).items;
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+ * Operator directive after M1 live run 51257291642: separate mechanically enforced constraints from semantic engineering obligations, and stop requiring planner citations for permitted file paths while preserving controller enforcement.
+ * The M1 payload ends with a generated section listing the operator-authorized paths ("this list is generated from and exactly matches the enforced source-scope allowlist"); checkSourceTree (source-scope.ts) refuses any change outside them before review, approval and delivery, so a reviewer judgement adds nothing, and these 15 items took 4 of the corrected plan's 26 criteria.
+ * A section is enforced only when its list is exactly the scope's permitted paths (same set, nothing more or less), optionally preceded by one lead-in item; every item in it is then marked enforced and stays in the inventory, visible to every role, but is not required to be cited.
+ * Without a scope, or when a section differs from the allowlist in any path, nothing is exempted.
+ */
+function markEnforced(items: InventoryItem[], permittedPaths: readonly string[]): InventoryItem[] {
+  const permitted = new Set(permittedPaths);
+  if (!permitted.size) return items;
+  const bare = (text: string) => text.replace(/^`(.*)`$/, "$1").trim();
+  const enforcedSections = new Set<string>();
+  for (const section of new Set(items.map(item => item.section))) {
+    const members = items.filter(item => item.section === section);
+    const firstPath = members.findIndex(item => permitted.has(bare(item.text)));
+    if (firstPath < 0 || firstPath > 1) continue;
+    const paths = members.slice(firstPath);
+    if (paths.length !== permitted.size || !paths.every(item => permitted.has(bare(item.text))) || new Set(paths.map(item => bare(item.text))).size !== permitted.size) continue;
+    enforcedSections.add(section);
+  }
+  return items.map(item => enforcedSections.has(item.section) ? { ...item, enforced: "source-scope" as const } : item);
+}
+
+/** Deterministic inventory of an assignment. An empty or whitespace-only assignment yields no requirements. `permittedPaths` (the source scope's allowlist) marks the section that only restates it as enforced. */
+export const buildRequirementInventory = (task: string, permittedPaths: readonly string[] = []): InventoryItem[] => markEnforced(parseInventory(task).items, permittedPaths);
 
 /** Structural problems that would make the inventory lose requirements (an unclosed code fence); the pipeline refuses the assignment before planning when any exist. */
 export const inventoryStructureProblems = (task: string): string[] => parseInventory(task).problems;
@@ -177,21 +203,16 @@ export function requirementText(inventory: readonly InventoryItem[], item: Inven
   return chain.join(" ");
 }
 
-/** Requirements an obligation must cite: every requirement except an introducer, which is implied by its nested requirements. */
-export const requiredRequirements = (inventory: readonly InventoryItem[]) => inventory.filter(item => !item.introducer);
+/** Requirements an obligation must cite: every requirement except an introducer (implied by its nested requirements) and an item a controller check enforces mechanically. */
+export const requiredRequirements = (inventory: readonly InventoryItem[]) => inventory.filter(item => !item.introducer && !item.enforced);
 
 /** Traceability applies when an assignment has more than one requirement; with a single requirement every obligation traces to it. */
 export const isTraced = (inventory: readonly InventoryItem[]) => inventory.length > 1;
 
-/** Planning capacity: the fewest obligations that can cite every required requirement, and the supported maximum. */
-export function planningCapacity(inventory: readonly InventoryItem[]) {
-  const required = requiredRequirements(inventory).length;
-  const limit = MAX_REVIEW_OBLIGATIONS * MAX_REQUIREMENTS_PER_OBLIGATION;
-  return { required, limit, minimumObligations: Math.ceil(required / MAX_REQUIREMENTS_PER_OBLIGATION), exceeded: required > limit };
-}
-
 /** Identifiers cited by a criterion, unique, in order of first citation. */
 export const citedRequirements = (criterion: string): string[] => [...new Set(criterion.match(REQUIREMENT_ID) ?? [])];
+
+const ENFORCED_NOTE = "(enforced by the controller's file-scope check; no citation needed)";
 
 /**
  * Outline of the inventory for prompts: one line per requirement, nested items indented under their introducer.
@@ -202,49 +223,118 @@ export function formatInventory(inventory: readonly InventoryItem[]): string {
   const out: string[] = [];
   for (const item of inventory) {
     if (item.section !== section) { section = item.section; if (section) out.push(`[${section}]`); }
-    out.push(`${"  ".repeat(item.depth)}${item.id}${item.introducer ? " (introduces the items below it; each of them repeats this text)" : ""}: ${requirementText(inventory, item).replace(/\n/g, "\n" + "  ".repeat(item.depth + 1))}`);
+    const note = item.enforced ? ` ${ENFORCED_NOTE}` : item.introducer ? " (introduces the items below it; each of them repeats this text)" : "";
+    out.push(`${"  ".repeat(item.depth)}${item.id}${note}: ${requirementText(inventory, item).replace(/\n/g, "\n" + "  ".repeat(item.depth + 1))}`);
   }
   return out.join("\n");
 }
 
-/** Planner instruction that accompanies the inventory in the planning and correction prompts. */
-/** FNXC:AutonomousRunPlanning 2026-12-23-04:08: the recorded plans restated about 10 of the 3 operator checks' behaviors; the planner is told they are judged separately so it does not spend entries on them, while every identifier must still be cited. */
+/**
+ * Planner instruction that accompanies the inventory in the planning and correction prompts.
+ * FNXC:AutonomousRunPlanning 2026-12-23-04:08: the recorded plans restated about 10 of the 3 operator checks' behaviors; the planner is told they are judged separately so it does not spend entries on them.
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54: citation is now guidance, not a refusal ground: the controller appends a verbatim obligation for every requirement the plan does not cite (normalizeObligations), so the planner is asked to cite what each entry covers and to cite each identifier once, and is told what the controller does with the rest.
+ */
 export function inventoryPlanningSection(inventory: readonly InventoryItem[], operatorChecks: readonly string[] = []): string {
-  return `\n\nRequirement inventory (generated by the controller from the assignment above; each line is a requirement quoted verbatim with a stable identifier):\n<requirements>\n${formatInventory(inventory)}\n</requirements>\nEach acceptanceCriteria entry MUST begin with the identifiers of the requirements it covers in square brackets, for example "[S-012, S-013] POST /api/register: ...". Every identifier above must be cited by at least one acceptanceCriteria entry (an item that introduces nested items is covered by citing those items). Cite only identifiers listed above, and at most ${MAX_REQUIREMENTS_PER_OBLIGATION} per entry; group only closely related requirements. The reviewer judges every cited requirement against its text above, not against your wording, so citing an identifier never replaces stating it fully.${operatorChecks.length ? `\nThe controller already judges these operator checks separately and lists them before your acceptanceCriteria: ${operatorChecks.map((c, i) => `OP-${String(i + 1).padStart(3, "0")} ${c}`).join("; ")}. Do not add entries that only restate them; still cite every identifier above, grouping the requirements those checks touch with related requirements.` : ""}`;
+  return `\n\nRequirement inventory (generated by the controller from the assignment above; each line is a requirement quoted verbatim with a stable identifier):\n<requirements>\n${formatInventory(inventory)}\n</requirements>\nBegin each acceptanceCriteria entry with the identifiers of the requirements it covers in square brackets, for example "[S-012, S-013] POST /api/register: ...", and cite each identifier in only one entry. Group requirements of the same route or feature into one entry; an entry may cite as many identifiers as it covers. Any requirement you do not cite is added by the controller as its own obligation quoting the inventory text, so never drop a requirement to save entries; items marked ${ENFORCED_NOTE} need no entry. The reviewer judges every cited requirement against its text above, not against your wording.${operatorChecks.length ? `\nThe controller already judges these operator checks separately and lists them before your acceptanceCriteria: ${operatorChecks.map((c, i) => `OP-${String(i + 1).padStart(3, "0")} ${c}`).join("; ")}. Do not add entries that only restate them.` : ""}`;
 }
 
-/** Deterministic traceability diagnostics for planner obligations, phrased as targeted corrections. Empty when the plan is traceable. */
-export function traceDiagnostics(inventory: readonly InventoryItem[], obligations: readonly string[]): string[] {
-  if (!isTraced(inventory)) return [];
-  const known = new Map(inventory.map(item => [item.id, item]));
-  const issues: string[] = [];
-  const cited = new Set<string>();
-  obligations.forEach((obligation, index) => {
-    const ids = citedRequirements(obligation);
-    const unknown = ids.filter(id => !known.has(id));
-    ids.forEach(id => cited.add(id));
-    if (!ids.length) issues.push(`acceptanceCriteria entry ${index + 1} cites no requirement identifier; begin it with the identifiers it covers, e.g. "[S-001] ..."`);
-    if (unknown.length) issues.push(`acceptanceCriteria entry ${index + 1} cites unknown requirement identifier(s) ${unknown.join(", ")}; cite only identifiers from the requirement inventory`);
-    const valid = ids.filter(id => known.has(id));
-    if (valid.length > MAX_REQUIREMENTS_PER_OBLIGATION) issues.push(`acceptanceCriteria entry ${index + 1} groups ${valid.length} requirements (${valid.join(", ")}); one entry may cite at most ${MAX_REQUIREMENTS_PER_OBLIGATION}, so split it`);
+export interface NormalizedObligations {
+  /** Planner obligations after deterministic bookkeeping, followed by the controller-added obligations for uncited requirements. */
+  obligations: string[];
+  /** One line per bookkeeping action, for the run's event log. */
+  notes: string[];
+}
+
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+ * Operator directive: do not delegate deterministic bookkeeping to an LLM. Both M1 planning failures were bookkeeping, not engineering: run 51236857612 cited no identifiers, and run 51257291642 left 3 uncited, over-grouped 3 entries and cited 6 identifiers more than once.
+ * The controller now performs exactly the bookkeeping it can perform without judgement, and never refuses a plan for it (an untraced, single-requirement assignment gets only the merge of repeated entries):
+ * an unknown identifier is removed from the entry that cites it; an entry that duplicates an earlier one (duplicateKey) is dropped; every required requirement no entry cites gets a controller-added obligation per section that cites it and quotes its full requirementText verbatim, so the reviewer judges it against the assignment's own words.
+ * An identifier cited by several entries is kept (each citing entry is judged); it only costs reviewer capacity, which the plan gate accounts for.
+ * Coverage is therefore complete by construction: every required identifier is cited by at least one obligation, and createRequirements verifies it again.
+ */
+export function normalizeObligations(inventory: readonly InventoryItem[], obligations: readonly string[]): NormalizedObligations {
+  const traced = isTraced(inventory);
+  const known = new Set(inventory.map(item => item.id));
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  obligations.forEach((original, index) => {
+    const unknown = traced ? citedRequirements(original).filter(id => !known.has(id)) : [];
+    let obligation = original;
+    if (unknown.length) {
+      obligation = original.replace(REQUIREMENT_ID, id => known.has(id) ? id : "").replace(/\[\s*(?:,\s*)*/g, "[").replace(/(?:\s*,)+\s*\]/g, "]").replace(/,(?:\s*,)+/g, ",").replace(/^\s*\[\s*\]\s*/, "").trim();
+      notes.push(`acceptanceCriteria entry ${index + 1}: removed unknown requirement identifier(s) ${unknown.join(", ")}`);
+    }
+    const key = duplicateKey(obligation);
+    if (!key) return;
+    if (seen.has(key)) { notes.push(`acceptanceCriteria entry ${index + 1} repeats an earlier entry and was merged into it`); return; }
+    seen.add(key);
+    kept.push(obligation);
   });
-  const missing = requiredRequirements(inventory).filter(item => !cited.has(item.id));
-  if (missing.length) {
-    issues.push(`${missing.length} requirement(s) are not cited by any acceptanceCriteria entry: ${missing.map(item => `${item.id} (line ${item.line}: ${item.text.length > 80 ? item.text.slice(0, 77) + "..." : item.text})`).join("; ")}; cover each one, do not drop or soften it`);
+  if (!traced) return { obligations: kept, notes };
+  const cited = new Set(kept.flatMap(citedRequirements));
+  const uncited = requiredRequirements(inventory).filter(item => !cited.has(item.id));
+  const sections = [...new Set(uncited.map(item => item.section))];
+  for (const section of sections) {
+    const group = uncited.filter(item => item.section === section);
+    kept.push(`[${group.map(item => item.id).join(", ")}] ${section || "Assignment"} (controller-added: requirements the plan did not cite, quoted verbatim): ${group.map(item => requirementText(inventory, item)).join(" | ")}`);
   }
-  return issues;
+  if (uncited.length) notes.push(`added ${sections.length} controller obligation(s) for ${uncited.length} uncited requirement(s): ${uncited.map(item => item.id).join(", ")}`);
+  return { obligations: kept, notes };
 }
 
-/** The complete plan gate the pipeline applies to the first and the corrected plan: structural plan checks, then requirement traceability. */
-export function planGate(plan: PlanShape, jsonPresent: boolean, standardCriteriaCount: number, inventory: readonly InventoryItem[]): string[] {
-  const obligations = Array.isArray(plan.acceptanceCriteria) ? plan.acceptanceCriteria.slice(0, -standardCriteriaCount || undefined).filter((x): x is string => typeof x === "string") : [];
-  return [...planDiagnostics(plan, jsonPresent, standardCriteriaCount), ...traceDiagnostics(inventory, obligations)];
+export interface ReviewCapacity {
+  /** Operator behavioral checks the controller places before the planner's obligations. */
+  operatorChecks: readonly string[];
+  /** Controller criteria placed after them (STANDARD_CRITERIA). */
+  standardCriteria: readonly string[];
+  /** Tokens the reviewer's structured verdict may use (reviewVerdictBudget of the run's per-call output cap). */
+  budgetTokens: number;
 }
 
-/** Explicit capacity refusal text, raised before any planner request when an assignment cannot be represented. */
-export function capacityFailure(inventory: readonly InventoryItem[]): string | undefined {
-  const c = planningCapacity(inventory);
-  return c.exceeded
-    ? `specification exceeds supported planning capacity: ${c.required} requirements need at least ${c.minimumObligations} acceptance criteria, but the bounded review contract supports ${MAX_REVIEW_OBLIGATIONS} criteria of at most ${MAX_REQUIREMENTS_PER_OBLIGATION} requirements (${c.limit}); split the assignment`
+/** The criteria the reviewer will judge for these obligations, in the pipeline's order. */
+const reviewCriteria = (capacity: ReviewCapacity, obligations: readonly string[]) => [...capacity.operatorChecks, ...obligations, ...capacity.standardCriteria];
+
+/** Identifiers cited by more than one obligation, with their citation counts. */
+function repeatedCitations(obligations: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const id of obligations.flatMap(citedRequirements)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return [...counts].filter(([, n]) => n > 1).map(([id, n]) => `${id} (${n}×)`);
+}
+
+/**
+ * The complete plan gate the pipeline applies to every plan: structural plan checks, then the reviewer's capacity for the normalized obligations.
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54: operator directive "make correction feedback aware of all applicable constraints simultaneously": a capacity problem is reported as one item that states the estimate, the budget, the entry and citation counts, every repeated citation and every uncited entry, and what reduces each, so no fix can be applied in isolation that breaks another constraint.
+ */
+export function planGate(plan: PlanShape, jsonPresent: boolean, standardCriteriaCount: number, inventory: readonly InventoryItem[], capacity?: ReviewCapacity): string[] {
+  const structural = planDiagnostics(plan, jsonPresent, standardCriteriaCount);
+  if (structural.length || !capacity) return structural;
+  const planned = plan.acceptanceCriteria.slice(0, -standardCriteriaCount || undefined);
+  const { obligations } = normalizeObligations(inventory, planned);
+  const tokens = reviewVerdictTokens(reviewCriteria(capacity, obligations));
+  if (tokens <= capacity.budgetTokens) return [];
+  const minimum = reviewVerdictTokens(reviewCriteria(capacity, normalizeObligations(inventory, []).obligations));
+  const repeated = repeatedCitations(planned);
+  const uncitedEntries = isTraced(inventory) ? planned.filter(o => !citedRequirements(o).length).length : planned.length;
+  return [[
+    `the reviewer could not return its verdict for this plan within its output limit: ${obligations.length} obligation(s) citing ${obligations.flatMap(citedRequirements).length} requirement(s) need an estimated ${tokens} verdict tokens, but ${capacity.budgetTokens} are available (the plan's requirements alone, cited once each, need about ${minimum})`,
+    `reduce it in one revision: merge entries of the same route or feature into one entry that cites all of their identifiers`,
+    repeated.length ? `cite each identifier once (cited more than once: ${repeated.join(", ")})` : "",
+    uncitedEntries ? `${uncitedEntries} entr${uncitedEntries === 1 ? "y cites" : "ies cite"} no identifier and add judgements of their own; fold them into the entries for the requirements they restate` : "",
+    `do not drop requirements: any requirement you do not cite is added back by the controller`,
+  ].filter(Boolean).join("; ")];
+}
+
+/**
+ * Explicit capacity refusal text, raised before any planner request when even the most compact plan (each required requirement cited once, grouped by section) would exceed the reviewer's verdict budget.
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54: derived from the same verdict estimate as the plan gate instead of a fixed 24 × 4 product, so a specification is refused only when it genuinely cannot be reviewed in one verdict.
+ */
+export function capacityFailure(inventory: readonly InventoryItem[], capacity: ReviewCapacity): string | undefined {
+  if (!isTraced(inventory)) return undefined;
+  const required = requiredRequirements(inventory).length;
+  const tokens = reviewVerdictTokens(reviewCriteria(capacity, normalizeObligations(inventory, []).obligations));
+  return tokens > capacity.budgetTokens
+    ? `specification exceeds supported review capacity: judging its ${required} requirements needs an estimated ${tokens} verdict tokens even with each cited once, but the reviewer's verdict budget is ${capacity.budgetTokens} (half the per-call output cap); split the assignment or raise --max-output-tokens`
     : undefined;
 }

@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { planDiagnostics } from "../plan-quality.js";
-import { buildRequirementInventory, requiredRequirements } from "../requirement-inventory.js";
+import { buildRequirementInventory, normalizeObligations, requiredRequirements } from "../requirement-inventory.js";
 import { formatPlan, reviewPrompt, type Plan } from "../prompts.js";
 
 const M1 = readFileSync(join(__dirname, "fixtures", "ledgerline-execution-task.md"), "utf8");
@@ -36,8 +36,10 @@ describe("review of 429dae824: duplicate detection", () => {
     expect(gate(["[S-034] amountCents < 0 returns 400", "[S-034] amountCents > 0 returns 400"])).toEqual([]);
     expect(gate(["[S-044] from <= date", "[S-044] from >= date"])).toEqual([]);
   });
-  it("case, whitespace and trailing punctuation duplicates are still refused", () => {
-    expect(gate(["W001 returns 200", " w001 RETURNS 200. "]).join(" ")).toMatch(/must be distinct, not duplicates/);
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: duplicates are merged by the controller instead of refused (a refusal was terminal after one correction); the comparison-operator distinction above still decides what counts as a duplicate.
+  it("case, whitespace and trailing punctuation duplicates are merged into one entry", () => {
+    expect(normalizeObligations(buildRequirementInventory("one requirement"), ["W001 returns 200", " w001 RETURNS 200. "]).obligations).toEqual(["W001 returns 200"]);
+    expect(normalizeObligations(buildRequirementInventory("one requirement"), ["[S-034] amountCents < 0 returns 400", "[S-034] amountCents > 0 returns 400"]).obligations).toHaveLength(2);
   });
 });
 

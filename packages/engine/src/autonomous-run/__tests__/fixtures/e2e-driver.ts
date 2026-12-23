@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
+import { M1_PERMITTED_PATHS } from "./m1-scope.js";
 import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
@@ -78,8 +79,16 @@ FNXC:AutonomousRunPlanning 2026-12-23-04:49:
 Operator directive: the failed planner outputs of M1 live run 51236857612 are a regression fixture. trace-recorded-m1 replays both recorded contents verbatim through the real controller on the exact M1 execution payload (browser review off, as in the authorized M1 command), so the successor's correction and refusal are observed end to end.
 */
 const M1_PAYLOAD = readFileSync(fileURLToPath(new URL("./ledgerline-execution-task.md", import.meta.url)), "utf8");
-const M1_RECORDED = (JSON.parse(readFileSync(fileURLToPath(new URL("./m1-recorded-plans.json", import.meta.url)), "utf8")) as { responses: { content: string }[] }).responses.map((r) => say(r.content));
-const tracedPlan = (verifyCommand: string) => ({ text: plan(verifyCommand).text.replace("\"acceptanceCriteria\":[\"", "\"acceptanceCriteria\":[\"[S-001, S-002, S-003, S-004] ") });
+const recordedPlans = (file: string) => (JSON.parse(readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8")) as { responses: { content: string }[] }).responses.map((r) => say(r.content));
+const M1_RECORDED = recordedPlans("./m1-recorded-plans.json");
+const M1_RECORDED_2 = recordedPlans("./m1-recorded-plans-2.json");
+/*
+FNXC:AutonomousRunPlanning 2026-12-23-05:54:
+Operator directive after M1 live run 51257291642: exercise the actual production planning path on both failed M1 exchanges and the transition into coding.
+The M1 replays use the real M1 allowlist as the scope's permitted paths (fixtures/m1-scope.ts), so the inventory exempts the same 15 items the live run will; the coder stops with BLOCKED, since an offline fixture cannot implement Ledgerline, which ends the run at the planning-to-coding boundary.
+*/
+const m1Scope = (baseCommit: string, baseFiles: string[], task: string) => ({ ...calcScope(baseCommit, baseFiles, task), changes: Object.fromEntries(M1_PERMITTED_PATHS.map((p) => [p, baseFiles.includes(p) ? "M" as const : "A" as const])) });
+const M1_STOP = say("STATUS: BLOCKED: offline replay ends at the planning-to-coding boundary");
 
 interface Scenario {
   seed: Record<string, string> | null;
@@ -169,24 +178,33 @@ const scenarios: Record<string, Scenario> = {
   Requirement traceability through the real controller (M1 run 51236857612 remediation): a multi-requirement assignment gets an inventory, an uncited first plan is corrected once with the missing identifiers named, and the reviewer must mark each cited requirement.
   An assignment beyond planning capacity fails before any planner request.
   */
-  "trace-plan-corrects": {
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-23-05:54: an uncited plan is no longer corrected; the controller adds a verbatim obligation for the four uncited requirements (criterion 3), and the reviewer must mark each of them.
+  */
+  "trace-plan-completes": {
     seed: SEED, task: TRACE_TASK,
     scripts: {
-      planner: [plan("python3 -m unittest discover -v"), tracedPlan("python3 -m unittest discover -v")],
+      planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\\n\\nsubtract(5,3) returns 2\\n"), say("STATUS: DONE")],
-      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
+      reviewer: [{ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements every cited requirement with tests.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" }],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
   },
   "trace-recorded-m1": {
     seed: SEED, task: M1_PAYLOAD,
-    scripts: { planner: M1_RECORDED, coder: [], reviewer: [] },
-    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    scripts: { planner: M1_RECORDED.slice(0, 1), coder: [M1_STOP], reviewer: [] },
+    scopeFor: m1Scope,
+    options: { push: true, browserReview: false },
+  },
+  "trace-recorded-m1-2": {
+    seed: SEED, task: M1_PAYLOAD,
+    scripts: { planner: M1_RECORDED_2.slice(0, 1), coder: [M1_STOP], reviewer: [] },
+    scopeFor: m1Scope,
     options: { push: true, browserReview: false },
   },
   "trace-over-capacity": {
-    seed: SEED, task: `Calculator changes:\n${Array.from({ length: 97 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
+    seed: SEED, task: `Calculator changes:\n${Array.from({ length: 400 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
     scripts: { planner: [], coder: [], reviewer: [] },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true, reviewMode: "static" },
@@ -862,9 +880,10 @@ const result = {
   coderSawCompactionAnchor: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes("## Progress")),
   coderKeptAssignment: server.requests.filter((r) => roleOf(r) === "coder").map((r) => JSON.stringify(r.messages).includes(selected.task)),
   roleSequence: seen,
+  coderFirstPrompt: scenario.startsWith("trace-recorded-m1") ? JSON.stringify(server.requests.find((r) => roleOf(r) === "coder")?.messages ?? []) : "",
   requestCount: server.requests.length,
   // The last message of each planner request (the planning prompt, then the correction), for the recorded-plan replay only.
-  plannerLastPrompts: scenario === "trace-recorded-m1" ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],
+  plannerLastPrompts: scenario.startsWith("trace-recorded-m1") ? server.requests.filter((r) => roleOf(r) === "planner").map((r) => { const last = r.messages[r.messages.length - 1]; return typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? ""); }) : [],
   // Per reviewer request: did it carry the earlier round's finding (review-convergence contract)?
   pythonEnv: state.pythonEnv ?? null,
   verifyLog: existsSync(join(state.runDir, "verify-1.log")) ? readFileSync(join(state.runDir, "verify-1.log"), "utf8") : "",

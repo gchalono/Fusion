@@ -7,10 +7,12 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MAX_REQUIREMENTS_PER_OBLIGATION, MAX_REVIEW_OBLIGATIONS, planCorrectionPrompt } from "../plan-quality.js";
+import { planCorrectionPrompt } from "../plan-quality.js";
 import {
-  buildRequirementInventory, capacityFailure, citedRequirements, formatInventory, inventoryPlanningSection, planGate, planningCapacity, requiredRequirements,
+  buildRequirementInventory, capacityFailure, citedRequirements, formatInventory, inventoryPlanningSection, normalizeObligations, planGate, requiredRequirements,
 } from "../requirement-inventory.js";
+import { reviewVerdictBudget } from "../review-capacity.js";
+import { M1_OPERATOR_CHECKS, M1_PERMITTED_PATHS } from "./fixtures/m1-scope.js";
 import { createRequirements } from "../requirement-trace.js";
 import { STANDARD_CRITERIA, formatPlan, parseReview, planningPrompt, reviewPrompt, type Plan } from "../prompts.js";
 
@@ -19,7 +21,9 @@ const inventory = buildRequirementInventory(PAYLOAD);
 const required = requiredRequirements(inventory);
 const S = STANDARD_CRITERIA.length;
 const plan = (obligations: string[]): Plan => ({ title: "Ledgerline", summary: "", steps: ["implement"], files: ["server.js"], acceptanceCriteria: [...obligations, ...STANDARD_CRITERIA], raw: "" });
-const gate = (obligations: string[]) => planGate(plan(obligations), true, S, inventory);
+const CAPACITY = { operatorChecks: M1_OPERATOR_CHECKS, standardCriteria: STANDARD_CRITERIA, budgetTokens: reviewVerdictBudget(12000) };
+const scoped = buildRequirementInventory(PAYLOAD, M1_PERMITTED_PATHS);
+const gate = (obligations: string[]) => planGate(plan(obligations), true, S, scoped, CAPACITY);
 const chunk = <T,>(xs: readonly T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 /** A plan that cites every required requirement in groups of `n`, stating each requirement's text. */
 const groupedPlan = (n: number) => chunk(required, n).map((group) => `[${group.map((r) => r.id).join(", ")}] ${group.map((r) => r.text).join(" | ")}`);
@@ -61,64 +65,50 @@ describe("M1 requirement inventory", () => {
     expect(inventory.find((r) => r.text.startsWith("You may create only these repository paths"))).toBeDefined();
   });
 
-  it("fits the bounded review contract with room to spare (provisional 4 requirements per obligation)", () => {
-    expect(MAX_REQUIREMENTS_PER_OBLIGATION).toBe(4);
-    expect(planningCapacity(inventory)).toEqual({ required: 65, limit: 96, minimumObligations: 17, exceeded: false });
-    expect(capacityFailure(inventory)).toBeUndefined();
-    // At 3 per obligation the payload would need 22 of the 24 obligations.
-    expect(Math.ceil(required.length / 3)).toBe(22);
+  // FNXC:AutonomousRunPlanning 2026-12-23-05:54: the fixed 24 x 4 contract is replaced by the reviewer's verdict estimate; with the M1 scope the payload's 50 required requirements fit with room for the planner's own entries.
+  it("fits the derived review capacity with the M1 scope", () => {
+    expect(requiredRequirements(scoped)).toHaveLength(50);
+    expect(capacityFailure(scoped, CAPACITY)).toBeUndefined();
+    expect(capacityFailure(inventory, CAPACITY)).toBeUndefined();
   });
 });
 
-describe("M1 planning gate (reproduces run 51236857612's failure mode on the payload)", () => {
-  it("refuses the ungrouped one-criterion-per-requirement plan the old prompt asked for, reporting its size", () => {
-    const perRequirement = required.map((r) => `[${r.id}] ${r.text}`);
-    const issues = gate(perRequirement).join(" ");
-    expect(issues).toMatch(/acceptanceCriteria has 65 entries but at most 24 are allowed \(the limit applies only to acceptanceCriteria; steps are not limited and do not count\)/);
+describe("M1 planning gate on the payload (runs 51236857612 and 51257291642; recorded plans in recorded-m1-plans.test.ts)", () => {
+  it("accepts the one-criterion-per-requirement plan the old prompt asked for, which the fixed cap refused", () => {
+    expect(gate(requiredRequirements(scoped).map((r) => `[${r.id}] ${r.text}`))).toEqual([]);
   });
 
-  it("accepts a grouped plan that cites every requirement within the bound, and records the traceability", () => {
-    const obligations = groupedPlan(MAX_REQUIREMENTS_PER_OBLIGATION);
-    expect(obligations).toHaveLength(17);
-    expect(gate(obligations)).toEqual([]);
-    const records = createRequirements(["OP-1", "OP-2", "OP-3"], obligations, inventory);
-    expect(records.filter((r) => r.source === "planner").flatMap((r) => r.covers ?? []).sort()).toEqual(required.map((r) => r.id).sort());
-  });
-
-  it("refuses missing, unknown and over-grouped identifiers with targeted, deterministic feedback", () => {
-    const obligations = groupedPlan(MAX_REQUIREMENTS_PER_OBLIGATION);
-    const dropped = obligations.slice(0, -1);
-    const missingIds = required.slice(16 * 4).map((r) => r.id);
-    expect(gate(dropped).join(" ")).toContain(`${missingIds.length} requirement(s) are not cited by any acceptanceCriteria entry: ${missingIds[0]} (line `);
-    expect(gate([...obligations, "[S-099, S-000] invented requirement"]).join(" ")).toMatch(/acceptanceCriteria entry 18 cites unknown requirement identifier\(s\) S-099, S-000/);
-    expect(gate(["All requirements of the specification are met", ...obligations]).join(" ")).toMatch(/acceptanceCriteria entry 1 cites no requirement identifier/);
-    const overGrouped = groupedPlan(5);
-    expect(gate(overGrouped).join(" ")).toMatch(/acceptanceCriteria entry 1 groups 5 requirements \(S-001, S-002, S-003, S-004, S-005\); one entry may cite at most 4/);
-    expect(gate(dropped)).toEqual(gate(dropped));
+  it("completes a plan that omits requirements, cites unknown ones or cites none, and records the traceability", () => {
+    const obligations = groupedPlan(4);
+    for (const variant of [obligations.slice(0, -1), [...obligations, "[S-099, S-000] invented requirement"], ["All requirements of the specification are met", ...obligations], groupedPlan(9)]) {
+      expect(gate(variant)).toEqual([]);
+      const records = createRequirements(M1_OPERATOR_CHECKS, normalizeObligations(scoped, variant).obligations, scoped);
+      const covered = new Set(records.flatMap((r) => r.covers ?? []));
+      for (const r of requiredRequirements(scoped)) expect(covered.has(r.id)).toBe(true);
+    }
   });
 
   it("needs no citation for an introducer: its nested requirements cover it", () => {
-    const obligations = groupedPlan(MAX_REQUIREMENTS_PER_OBLIGATION);
+    const obligations = groupedPlan(4);
     expect(obligations.join(" ")).not.toMatch(/\bS-015\b/);
-    expect(gate(obligations)).toEqual([]);
+    expect(normalizeObligations(inventory, obligations).obligations).toEqual(obligations);
   });
 
   it("shows the inventory to the planner before the first plan and again in the correction", () => {
-    const first = planningPrompt(PAYLOAD, inspection, undefined, inventory);
-    const correction = planCorrectionPrompt(gate(groupedPlan(4).slice(0, -1)), PAYLOAD, undefined, inventoryPlanningSection(inventory));
+    const first = planningPrompt(PAYLOAD, inspection, undefined, scoped);
+    const correction = planCorrectionPrompt(["any problem"], PAYLOAD, undefined, inventoryPlanningSection(scoped));
     for (const prompt of [first, correction]) {
-      expect(prompt).toContain(formatInventory(inventory));
-      expect(prompt).toMatch(/acceptanceCriteria entry MUST begin with the identifiers of the requirements it covers/);
-      expect(prompt).toContain(`at most ${MAX_REQUIREMENTS_PER_OBLIGATION} per entry`);
+      expect(prompt).toContain(formatInventory(scoped));
+      expect(prompt).toMatch(/Begin each acceptanceCriteria entry with the identifiers of the requirements it covers/);
+      expect(prompt).toMatch(/Any requirement you do not cite is added by the controller/);
     }
-    expect(correction).toMatch(/requirement\(s\) are not cited by any acceptanceCriteria entry/);
   });
 
   it("leaves a single-requirement assignment untraced: no inventory section, uncited obligations accepted", () => {
     const one = buildRequirementInventory("Add a subtract(a, b) function to the calculator with unit tests, and document usage in README.md.");
     expect(one).toHaveLength(1);
     expect(planningPrompt("Add subtract", inspection, undefined, one)).not.toContain("<requirements>");
-    expect(planGate(plan(["subtract works"]), true, S, one)).toEqual([]);
+    expect(planGate(plan(["subtract works"]), true, S, one, CAPACITY)).toEqual([]);
   });
 });
 
@@ -171,11 +161,20 @@ describe("reviewers evaluate every requirement within a grouped obligation", () 
     const v = parseReview(verdict([ok(1), ok(2, { requirements: { "S-016": true, "S-017": true, "S-018": true } }), ok(3), ok(4)]), criteria);
     expect(v.criteria.find((c) => c.id === 3)!.met).toBe(true);
     expect(v.criteria.find((c) => c.id === 4)!.met).toBe(true);
+    // The single citation's explicit confirmation is accepted as well.
+    expect(parseReview(verdict([ok(1), ok(2, { requirements: { "S-016": true, "S-017": true, "S-018": true } }), ok(3, { requirements: { "S-013": true } }), ok(4)]), criteria).verdict).toBe("approve");
   });
-});
 
-describe("bounded review contract", () => {
-  it("keeps the 24-obligation bound", () => {
-    expect(MAX_REVIEW_OBLIGATIONS).toBe(24);
+  it("refuses an approval whose single-citation criterion is met while its own map marks the requirement unmet", () => {
+    for (const single of [{ "S-013": false }, { "S-013": "yes" }]) {
+      const v = parseReview(verdict([ok(1), ok(2, { requirements: { "S-016": true, "S-017": true, "S-018": true } }), ok(3, { requirements: single }), ok(4)]), criteria);
+      expect(v.verdict).toBe("revise");
+      expect(v.criteria.find((c) => c.id === 3)!.met).toBe(false);
+      expect(v.malformed?.join(" ")).toMatch(/criterion 3 cites requirements S-013 but "requirements" does not mark S-013 met/);
+    }
+    // In a revision the same contradiction keeps the criterion unmet for the coder, without making the verdict malformed.
+    const revision = parseReview(verdict([ok(1), ok(2, { requirements: { "S-016": true, "S-017": true, "S-018": true } }), ok(3, { requirements: { "S-013": false } }), ok(4)], "revise"), criteria);
+    expect(revision.malformed).toBeUndefined();
+    expect(revision.criteria.find((c) => c.id === 3)).toMatchObject({ met: false });
   });
 });

@@ -4,8 +4,7 @@
  * sole authority for behavior approval. Reviewer claims are assessments, NOT
  * controller-observed proof.
  */
-import { MAX_REVIEW_OBLIGATIONS } from "./plan-quality.js";
-import { citedRequirements, isTraced, traceDiagnostics, type InventoryItem } from "./requirement-inventory.js";
+import { citedRequirements, isTraced, requiredRequirements, type InventoryItem } from "./requirement-inventory.js";
 
 export interface RequirementRecord {
   id: string;
@@ -20,13 +19,20 @@ export interface RequirementRecord {
 export type RequirementAssessment = { id: number; met: boolean; evidence: string };
 const id = (prefix: string, number: number) => `${prefix}-${String(number).padStart(3, "0")}`;
 
-/** FNXC:AutonomousRunPlanning 2026-12-23-03:56: with an inventory, an untraceable obligation set is refused here too, so no caller can record obligations that skip the plan gate. */
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-03:56: with an inventory, an untraceable obligation set is refused here too, so no caller can record obligations that skip the plan gate.
+ * FNXC:AutonomousRunPlanning 2026-12-23-05:54: the fixed 24-obligation bound is gone (the plan gate sizes the reviewer's verdict instead); the obligations reaching here are normalized (normalizeObligations), so a required identifier left uncited or an unknown identifier cited is a controller defect and still refused.
+ */
 export function createRequirements(operator: readonly string[], planner: readonly string[], inventory: readonly InventoryItem[] = []): RequirementRecord[] {
   if (!operator.length || operator.some(x => !x.trim())) throw new Error("operator behavioral criteria missing");
   if (!planner.length || planner.some(x => !x.trim())) throw new Error("planner review obligations missing");
-  if (planner.length > MAX_REVIEW_OBLIGATIONS) throw new Error(`planner review obligations exceed the ${MAX_REVIEW_OBLIGATIONS}-item bounded review contract`);
-  const untraceable = traceDiagnostics(inventory, planner);
-  if (untraceable.length) throw new Error(`planner review obligations do not trace to the requirement inventory: ${untraceable.join("; ")}`);
+  if (isTraced(inventory)) {
+    const known = new Set(inventory.map(item => item.id));
+    const cited = new Set(planner.flatMap(citedRequirements));
+    const unknown = [...cited].filter(x => !known.has(x));
+    const missing = requiredRequirements(inventory).filter(item => !cited.has(item.id)).map(item => item.id);
+    if (unknown.length || missing.length) throw new Error(`planner review obligations do not trace to the requirement inventory: ${[unknown.length ? `unknown ${unknown.join(", ")}` : "", missing.length ? `uncited ${missing.join(", ")}` : ""].filter(Boolean).join("; ")}`);
+  }
   const traced = isTraced(inventory);
   return [
     ...operator.map((criterion, i) => ({ id: id("OP", i + 1), source: "operator" as const, criterion, reviewIndex: i + 1 })),
