@@ -935,6 +935,9 @@ class AutonomousRun {
     total.toolCalls += now.toolCalls - before.toolCalls;
     if (now.toolExecutionMs !== undefined)
       total.toolExecutionMs = (total.toolExecutionMs ?? 0) + now.toolExecutionMs - (before.toolExecutionMs ?? 0);
+    // FNXC:AutonomousRunProviderRecovery 2026-12-23-09:47: recovery requests are counted per role so run state, report and metrics show how often a run survived a provider failure.
+    if (now.providerRetries !== undefined)
+      total.providerRetries = (total.providerRetries ?? 0) + now.providerRetries - (before.providerRetries ?? 0);
     total.outputTokens += now.outputTokens - before.outputTokens;
     total.costUsd += now.costUsd - before.costUsd;
     if (now.runtimeReportedCostUsd !== undefined)
