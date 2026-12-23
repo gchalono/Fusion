@@ -74,7 +74,7 @@ export const MAX_CODER_SESSION_RECOVERIES = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
 import { replaceCheckpoint } from "./checkpoint-store.js";
-import { persistCandidateSnapshot, type CandidateDisposition } from "./candidate-store.js";
+import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
@@ -181,6 +181,12 @@ export interface AutonomousRunOptions {
    * Integrity gates still apply: source scope, protected-blob and filename checks, credentials isolation, and the browser-authorization boundary (an unapproved browser-reviewed tree is never committed).
    */
   deliverUnverified?: boolean;
+  /**
+   * FNXC:AutonomousRunPersistence 2026-12-23-22:55:
+   * Operator or CI cancellation (SIGINT/SIGTERM from Ctrl-C or a cancelled GitHub Actions job) must not lose the candidate.
+   * When `signal` aborts, the run writes a final candidate snapshot (disposition "interrupted") and state checkpoint, then reports through `onCheckpoint` so the caller can exit. The run stays resumable; no outcome is recorded.
+   */
+  cancellation?: { signal: AbortSignal; onCheckpoint?: (result: { persisted: boolean; error?: string }) => void };
   /** Operator-provided differential spec (parsed JSON); authoritative over the planner's. */
   differentialSpec?: unknown;
   /** false disables planner-authored differential specs (baseline for controlled comparisons). Default true. */
@@ -565,6 +571,13 @@ export function resumeDisposition(state: Pick<RunState, "outcome" | "phase" | "f
   }
 }
 
+/** Signal name for an AbortSignal reason ("SIGTERM", "SIGINT", or "abort" when the caller gave none). */
+function abortReasonName(reason: unknown): string {
+  if (typeof reason === "string" && reason) return reason.slice(0, 40);
+  if (reason instanceof Error && reason.message) return reason.message.slice(0, 40);
+  return "abort";
+}
+
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
@@ -869,6 +882,10 @@ class AutonomousRun {
   private readonly budget?: BudgetGuard;
   private readonly deadline?: number;
   private candidateSnapshotWrite: Promise<void> = Promise.resolve();
+  private interrupted?: { signal: string; at: string };
+  private interruptCheckpoint?: Promise<void>;
+  /** Bounded publication failure text, kept for the candidate manifest even when the run's failure reason is overwritten later. */
+  private deliveryError?: string;
 
   constructor(private readonly options: AutonomousRunOptions, private readonly state: RunState, private readonly resumed: boolean, private readonly lease: RunLease) {
     this.factory = options.agentFactory ?? createRoleAgent;
@@ -962,14 +979,46 @@ class AutonomousRun {
           ...(this.state.delivery ? { delivery: this.state.delivery } : {}),
         },
         workspace,
-        disposition: this.state.outcome ?? "in_progress" as CandidateDisposition,
+        disposition: (this.state.outcome ?? (this.interrupted ? "interrupted" : "in_progress")) as CandidateDisposition,
         ...(this.state.commit ? { commit: this.state.commit } : {}),
         verification: this.state.verifications.map(({ command, exitCode, timedOut, passed }) => ({ command, exitCode, timedOut, passed })),
         reviews: this.state.reviews.map(({ round, verdict, summary, escalation }) => ({ round, verdict, summary, ...(escalation ? { escalation } : {}) })),
+        ...(this.state.approval ? { approval: { diffSha256: this.state.approval.diffSha256, round: this.state.approval.round, at: this.state.approval.at, ...(this.state.approval.tree ? { tree: this.state.approval.tree } : {}) } } : {}),
+        delivery: this.candidateDelivery(workspace),
+        ...(this.interrupted ? { interrupted: this.interrupted } : {}),
       });
     });
     this.candidateSnapshotWrite = persist.catch(() => {});
     await persist;
+  }
+
+  /**
+   * FNXC:AutonomousRunDelivery 2026-12-23-22:55:
+   * Publication state for the candidate manifest. A rejected push or refused PR is "failed" with its bounded reason, so an approved candidate can be identified and re-delivered from its preserved patch.
+   */
+  private candidateDelivery(ws: Workspace): CandidateDelivery {
+    const requested = this.state.delivery ?? { push: this.options.push === true, pr: this.options.pr === true, draftPr: this.options.draftPr === true };
+    const base = { requested, branch: ws.branch, baseBranch: ws.baseBranch, ...(this.state.deliveredAs ? { deliveredAs: this.state.deliveredAs } : {}), ...(this.state.prUrl ? { prUrl: this.state.prUrl } : {}) };
+    if (!requested.push && !requested.pr) return { status: "not_requested", ...base };
+    if (this.state.prUrl) return { status: "pr_opened", ...base };
+    if (this.deliveryError) return { status: "failed", ...base, error: this.deliveryError };
+    if (this.state.pushed) return { status: requested.pr && this.state.outcome ? "failed" : "pushed", ...base };
+    return { status: this.state.outcome ? "skipped" : "pending", ...base };
+  }
+
+  /** Final candidate snapshot and state checkpoint after an interrupt signal; runs once and never throws. */
+  private checkpointInterrupt(signal: string): Promise<void> {
+    this.interruptCheckpoint ??= (async () => {
+      this.interrupted = { signal, at: new Date().toISOString() };
+      try {
+        await this.emit("cancel-checkpoint", `received ${signal}; preserving the candidate and state for --resume`).catch(() => {});
+        await this.save();
+        this.options.cancellation?.onCheckpoint?.({ persisted: true });
+      } catch (error) {
+        this.options.cancellation?.onCheckpoint?.({ persisted: false, error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+      }
+    })();
+    return this.interruptCheckpoint;
   }
 
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
@@ -1165,6 +1214,10 @@ class AutonomousRun {
 
   private async executeInRunScope(): Promise<AutonomousRunResult> {
     let candidateTimer: NodeJS.Timeout | undefined;
+    const interruptSignal = this.options.cancellation?.signal;
+    const onInterrupt = () => { void this.checkpointInterrupt(abortReasonName(interruptSignal?.reason)); };
+    if (interruptSignal?.aborted) onInterrupt();
+    else interruptSignal?.addEventListener("abort", onInterrupt, { once: true });
     try {
       if (this.resumed) {
         const last = this.state.resumes?.at(-1);
@@ -1220,6 +1273,9 @@ class AutonomousRun {
       }
     } finally {
       if (candidateTimer) clearInterval(candidateTimer);
+      interruptSignal?.removeEventListener("abort", onInterrupt);
+      // An interrupt checkpoint in flight must settle before the final save so the two writes cannot interleave.
+      await this.interruptCheckpoint;
       // On failure also attempt cleanup before disposing other resources. Retain the original failure.
       try {
         await this.releaseWorkers();
@@ -3033,6 +3089,16 @@ class AutonomousRun {
    * The pushed and reported commit is always the delivery clone's HEAD, re-validated against the tree checks first.
    */
   private async pushAndOpenPr(ws: Workspace, kind: "verified" | "unverified"): Promise<void> {
+    try {
+      await this.publish(ws, kind);
+      this.deliveryError = undefined;
+    } catch (error) {
+      this.deliveryError = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      throw error;
+    }
+  }
+
+  private async publish(ws: Workspace, kind: "verified" | "unverified"): Promise<void> {
     const delivery: Workspace = { ...ws, dir: join(this.runDir, "delivery") };
     const draft = kind === "unverified" ? true : Boolean(this.options.draftPr);
     if (kind === "unverified") {

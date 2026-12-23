@@ -93,12 +93,15 @@ jobs:
           umask 077
           RUNS="$RUNNER_TEMP/runs"; LEDGER="$RUNNER_TEMP/ledger/ledger.json"; EV="$RUNNER_TEMP/ev"
           mkdir -p "$RUNS" "$(dirname "$LEDGER")" "$EV"
+          # FNXC:AutonomousRunPersistence 2026-12-23-22:55: export the runs root BEFORE fn starts. A step timeout or a cancelled job kills this script before RUN_DIR is written, and the always() upload below must still find the candidate.
+          echo "RUNS_ROOT=$RUNS" >> "$GITHUB_ENV"
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
           git config --global --replace-all credential.https://github.com.helper ''
           git config --global --add credential.https://github.com.helper '!gh auth git-credential'
           FN="$GITHUB_WORKSPACE/packages/cli/bin.mjs"
-          args=(run --repo "$TEST_APP" --base main --task-file .github/smoke/task.md --source-scope "$RUNNER_TEMP/in/scope.json"
+          # FNXC:AutonomousRunDelivery 2026-12-23-22:55: the run starts from the exact pinned base, not whatever main points at when the job runs; a moved main can no longer change the candidate's base.
+          args=(run --repo "$TEST_APP" --base main --base-commit "$TEST_APP_BASE" --task-file .github/smoke/task.md --source-scope "$RUNNER_TEMP/in/scope.json"
                 --model "$MODEL" --thinking "$THINKING"
                 --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS"
@@ -144,21 +147,22 @@ jobs:
           # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
           echo "::group::candidate patch (base..HEAD)"; git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" 2>&1 || true; echo "::endgroup::"
           python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+      # FNXC:AutonomousRunPersistence 2026-12-23-22:55: the upload keys on RUNS_ROOT (exported before fn starts) so a timed-out or cancelled run, which never writes RUN_DIR, still uploads every candidate snapshot. fn's SIGINT/SIGTERM handler writes a final "interrupted" snapshot before exiting.
       - name: Preserve candidate and diagnostics independently of delivery
-        if: ${{ always() && env.RUN_DIR != '' }}
+        if: ${{ always() && env.RUNS_ROOT != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fusion-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ env.RUN_DIR }}/candidate.json
-            ${{ env.RUN_DIR }}/candidate.patch
-            ${{ env.RUN_DIR }}/candidate-*.patch
-            ${{ env.RUN_DIR }}/state.json
-            ${{ env.RUN_DIR }}/events.jsonl
-            ${{ env.RUN_DIR }}/report.md
-            ${{ env.RUN_DIR }}/provenance.json
-            ${{ env.RUN_DIR }}/verify-*.log
-            ${{ env.RUN_DIR }}/clean-verify.log
+            ${{ env.RUNS_ROOT }}/*/candidate.json
+            ${{ env.RUNS_ROOT }}/*/candidate.patch
+            ${{ env.RUNS_ROOT }}/*/candidate-*.patch
+            ${{ env.RUNS_ROOT }}/*/state.json
+            ${{ env.RUNS_ROOT }}/*/events.jsonl
+            ${{ env.RUNS_ROOT }}/*/report.md
+            ${{ env.RUNS_ROOT }}/*/provenance.json
+            ${{ env.RUNS_ROOT }}/*/verify-*.log
+            ${{ env.RUNS_ROOT }}/*/clean-verify.log
             ${{ runner.temp }}/ev/run.json
             ${{ runner.temp }}/ev/run.stderr
             ${{ runner.temp }}/ev/fn-exit-code

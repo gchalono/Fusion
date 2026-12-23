@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runProcess, type CommandResult } from "./process.js";
+import { runProcess, runProcessBytes, type ByteCommandResult, type CommandResult } from "./process.js";
 import { validateRepositorySpec } from "./operational-preflight.js";
 
 export interface Workspace {
@@ -175,6 +175,8 @@ export function objectsDirOf(ws: Pick<Workspace, "dir">): string {
 export interface PrivateGit {
   run(args: string[], maxOutputChars?: number, input?: string): Promise<CommandResult>;
   ok(args: string[], options?: { input?: string }): Promise<string>;
+  /** Byte-exact stdout (never UTF-8 decoded, never mixed with stderr). */
+  runBytes(args: string[], maxStdoutBytes: number): Promise<ByteCommandResult>;
 }
 
 /** `indexFile` overrides the private index (used only to rewrite the workspace index without reading it). */
@@ -198,6 +200,7 @@ export async function withPrivateGit<T>(objectsDir: string, workTree: string, at
     const run = (args: string[], maxOutputChars = 20_000, input?: string) => runProcess("git", [...options, ...args], { cwd: workTree, env, inheritEnv: false, timeoutMs: 300_000, maxOutputChars, input }, ["git", ...args].join(" "));
     return await fn({
       run,
+      runBytes: (args, maxStdoutBytes) => runProcessBytes("git", [...options, ...args], { cwd: workTree, env, inheritEnv: false, timeoutMs: 300_000, maxStdoutBytes }, ["git", ...args].join(" ")),
       ok: async (args, options) => {
         const result = await run(args, undefined, options?.input);
         if (result.exitCode !== 0) throw new GitError(`git ${args.join(" ")} failed`, result);
@@ -382,11 +385,21 @@ export async function stagedCandidate(ws: Workspace): Promise<{ tree: string; fi
   });
 }
 
-/** Atomic candidate snapshot with a binary, full-index patch and its exact staged tree object ID. */
-export async function stagedCandidateArtifact(ws: Workspace): Promise<{ tree: string; patch: string; fingerprint: string }> {
+/**
+ * Atomic candidate snapshot with a binary, full-index patch and its exact staged tree object ID.
+ *
+ * FNXC:AutonomousRunPersistence 2026-12-23-22:55:
+ * The patch is the raw stdout bytes of `git diff --cached --binary --full-index`, so `git apply` on the pinned base reproduces `tree` exactly, including non-UTF-8 text, CRLF, mode, symlink and deletion changes.
+ * The fingerprint is the SHA-256 of those exact bytes, which is also the content address of the stored patch file.
+ */
+export async function stagedCandidateArtifact(ws: Workspace): Promise<{ tree: string; patch: Buffer; fingerprint: string }> {
   return withPrivateGit(objectsDirOf(ws), ws.dir, ws.baseCommit, async (g) => {
     await stageWorkTree(g, ws.baseCommit);
-    const patch = await stagedDiff(g, ws.baseCommit, ["--binary", "--full-index"]);
+    const result = await g.runBytes(["diff", "--cached", ...PINNED_DIFF, "--binary", "--full-index", ws.baseCommit], MAX_DIFF_CHARS);
+    if (result.exitCode !== 0 || result.overflowed) {
+      throw new GitError(`git diff failed or exceeded ${MAX_DIFF_CHARS} bytes`, { command: result.command, exitCode: result.exitCode, timedOut: result.timedOut, output: result.stderr, durationMs: result.durationMs });
+    }
+    const patch = result.stdout;
     return { tree: await g.ok(["write-tree"]), patch, fingerprint: createHash("sha256").update(patch).digest("hex") };
   });
 }

@@ -280,12 +280,15 @@ describe("delivery checks what actually happened", () => {
       patchSha256: string | null;
       disposition: string;
       accepted: boolean;
+      delivery?: { status: string; error?: string; branch?: string };
     };
     expect(snapshot).toMatchObject({
       baseCommit: r.state.workspace!.baseCommit,
       disposition: "failed",
       accepted: false,
+      delivery: { status: "failed", branch: r.state.workspace!.branch },
     });
+    expect(snapshot.delivery?.error).toContain("workflow permission denied");
     expect(snapshot.patchPath).toContain(`candidate-${snapshot.patchSha256}.patch`);
     expect(readFileSync(snapshot.patchPath!, "utf8")).toContain("+42");
     expect(readFileSync(join(r.state.runDir, "candidate.patch"), "utf8")).toContain("+42");
