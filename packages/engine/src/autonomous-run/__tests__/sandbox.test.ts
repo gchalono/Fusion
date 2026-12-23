@@ -360,13 +360,14 @@ describe.skipIf(host.kind === "none")(`runSandboxed cancellation and Git metadat
     return hits;
   };
 
+  // Escape attempts: a new session (setsid), a double-forked orphan reparented to the namespace init, and a signal-ignoring background subshell.
   it("cancellation: a timed-out command's detached, signal-ignoring descendants are gone when runSandboxed returns and write nothing afterwards", async () => {
     const { dir } = repo();
     const marker = `fusion-sbx-stale-${process.pid}-${Date.now()}`;
     const started = Date.now();
     const result = await runSandboxed(host, [
       `setsid sh -c 'trap "" TERM HUP INT; while :; do printf x >> late; sleep 0.2; done' ${marker}-setsid </dev/null >/dev/null 2>&1 &`,
-      `nohup sh -c 'trap "" TERM HUP INT; while :; do sleep 1; done' ${marker}-nohup </dev/null >/dev/null 2>&1 &`,
+      `( (trap "" TERM HUP INT; exec sh -c 'while :; do sleep 1; done' ${marker}-orphan) & ) </dev/null >/dev/null 2>&1`,
       `(trap "" TERM HUP INT; sh -c 'while :; do sleep 1; done' ${marker}-subshell) </dev/null >/dev/null 2>&1 &`,
       "printf ready > ready; sleep 600",
     ].join("\n"), { cwd: dir, writable: [dir] }, { timeoutMs: 3_000, env: sandboxEnv({}, dir) });
