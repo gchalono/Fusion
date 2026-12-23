@@ -1,0 +1,123 @@
+# FNXC:IndependentQualification 2026-12-23-17:53:
+# Independent qualification of the proposed #127 successor 0af5e3f6 (#130, test-only on e91a3610). Vehicle only, never merged; free runner, no secrets, no paid inference.
+# Identity: HEAD~3 is the candidate, HEAD~2 the verbatim frozen M1-B regression overlay, HEAD~1 the independent evidence controls (additions only), HEAD only this file.
+# Engine sources (non-test) must be byte-identical to e91a3610, so the frozen-control verdict of run 51313789488 is reused rather than re-run; everything test-dependent runs here.
+# Each suite runs to completion and records its own outcome; the verdict step fails if any did. Skipped browser cases are not qualification.
+# FNXC:IndependentQualification 2026-12-23-18:30:
+# Browser-only rerun. Run 51399957431 passed the other suites and they are reused. Its browser cases never started Chrome: AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/google-chrome is a symlink chain via /etc/alternatives, and the launcher execs that unresolved path while only the resolved directory is mounted.
+# Here the executable is the resolved real binary; nothing else changes.
+name: PR130 independent qualification
+on:
+  push:
+    branches: ["claude/qual-run-130-*"]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CANDIDATE_SHA: 0af5e3f6ff
+  ENGINE_REFERENCE_SHA: e91a3610a48411d5562d6eefdb39987e0dd49e01
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate identity (fail closed)
+        run: |
+          case "$(git rev-parse HEAD~3)" in "$CANDIDATE_SHA"*) ;; *) echo "HEAD~3 is not the candidate"; exit 1;; esac
+          test "$(git diff --name-only HEAD~1 HEAD)" = ".github/workflows/pr130-independent-qualification.yml"
+          test "$(git diff --numstat HEAD~3 HEAD~1 | awk '{d+=$2} END {print d+0}')" = 0
+          test "$(git diff --name-only HEAD~3 HEAD~1 | grep -vc '/__tests__/' || true)" = 0
+          git diff --quiet "$ENGINE_REFERENCE_SHA" HEAD~3 -- packages/engine/src ':(exclude)packages/engine/src/**/__tests__/**'
+          test -z "$(git status --porcelain)"
+          echo "candidate=$(git rev-parse HEAD~3) tree=$(git rev-parse HEAD~3^{tree}) engine_non_test_identical_to=$ENGINE_REFERENCE_SHA head=$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Setup pinned package manager
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          test -f "$profile"
+          sudo install -m 0644 "$profile" /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build
+        run: pnpm build
+      - name: Typecheck
+        run: pnpm --filter @fusion/engine typecheck
+      - name: Probe sandbox (fail closed)
+        run: |
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          pnpm --filter @fusion/engine exec tsx -e '
+            import { commandSandbox } from "./src/autonomous-run/sandbox.ts";
+            (async () => {
+              const c = await commandSandbox();
+              const qualified = c.kind === "bwrap" && !!c.limits;
+              console.log("commandSandbox() " + JSON.stringify({ kind: c.kind, limits: c.limits ? { version: c.limits.version } : null, reason: c.reason ?? null, qualified }));
+              if (!qualified) process.exitCode = 1;
+            })().catch(e => { console.error(e); process.exitCode = 1; });
+          '
+      - name: Suites (each runs; outcomes recorded)
+        id: suites
+        shell: bash --noprofile --norc -uo pipefail {0}
+        run: |
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          chrome="$(readlink -f "$(command -v google-chrome || command -v chromium)")"; [ "$(basename "$chrome")" = google-chrome ] && [ -x "$(dirname "$chrome")/chrome" ] && chrome="$(dirname "$chrome")/chrome"
+          file "$chrome" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "chromium=${chrome:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          out="$RUNNER_TEMP/qualification"; mkdir -p "$out"
+          cd packages/engine
+          run() { # name project file [pattern]
+            local name="$1" project="$2" file="$3" pat="${4:-}"
+            local args=(run --project="$project" "$file" --reporter=default --reporter=json --outputFile.json="$out/$name.json")
+            [ -n "$pat" ] && args+=(-t "$pat")
+            echo "::group::$name"; npx vitest "${args[@]}"; local s=$?; echo "::endgroup::"
+            echo "$name exit=$s" | tee -a "$out/exits.txt"
+          }
+          AGENT_BROWSER_EXECUTABLE_PATH="$chrome" run browser engine-slow src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts
+          python3 -I - "$out" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          out = sys.argv[1]
+          minimum = {"browser": 7}
+          bad = []
+          print("| suite | executed | passed | failed | skipped | verdict |\n|---|---|---|---|---|---|")
+          for name, need in minimum.items():
+              try:
+                  rep = json.load(open(os.path.join(out, name + ".json")))
+              except Exception as e:
+                  print(f"| {name} | - | - | - | - | FAIL (no report: {e}) |"); bad.append(name); continue
+              cases = [a for f in rep.get("testResults", []) for a in f.get("assertionResults", [])]
+              p = sum(a["status"] == "passed" for a in cases); f_ = sum(a["status"] == "failed" for a in cases)
+              s = len(cases) - p - f_
+              # Partial selections (regression, evidence) report the filtered-out cases as skipped; whole-file suites must skip nothing.
+              whole = name not in ("regression", "evidence")
+              ok = f_ == 0 and p >= need and (s == 0 or not whole)
+              print(f"| {name} | {p+f_} | {p} | {f_} | {s} | {'PASS' if ok else 'FAIL'} |")
+              for a in cases:
+                  if a["status"] == "failed": print(f"|  ↳ failed: {a.get('fullName')} | | | | | |")
+              if not ok: bad.append(name)
+          print("\nOVERALL " + ("PASS" if not bad else "FAIL: " + ", ".join(bad)))
+          sys.exit(1 if bad else 0)
+          PY
+      - name: Upload qualification evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr130-browser-${{ github.sha }}
+          path: ${{ runner.temp }}/qualification/
+          retention-days: 14
+          if-no-files-found: error
