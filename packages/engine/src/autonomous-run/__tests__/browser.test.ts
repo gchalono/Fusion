@@ -9,7 +9,7 @@
  * (only it writes the log; refused session/allowlist flags; screenshot paths confined), smoke failing closed, URL must carry {port}.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -212,6 +212,22 @@ describe("offline Chromium launcher", () => {
     return writeChromiumLauncher(dir, real);
   };
   const argv = async (path: string, args: string[]) => (await runProcess(path, args, { cwd: tmpdir(), timeoutMs: 10_000 })).output.trim().split("\n");
+
+  // FNXC:AutonomousRunBrowser 2026-12-23-18:36: Claude-3 P3: a symlinked distro Chrome is exec'd by its resolved path, the only one visible inside the sandbox mount.
+  it.skipIf(process.platform === "win32")("execs the resolved Chromium when it is reached through a symlink chain", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fn-chromium-link-"));
+    launcherDirs.push(dir);
+    mkdirSync(join(dir, "opt")); mkdirSync(join(dir, "alternatives")); mkdirSync(join(dir, "bin"));
+    const real = join(dir, "opt", "chrome");
+    writeFileSync(real, "#!/bin/sh\nprintf 'ran\\n'\n", { mode: 0o755 });
+    symlinkSync(real, join(dir, "alternatives", "google-chrome"));
+    symlinkSync(join(dir, "alternatives", "google-chrome"), join(dir, "bin", "google-chrome"));
+    const path = await writeChromiumLauncher(dir, join(dir, "bin", "google-chrome"));
+    const source = readFileSync(path, "utf8");
+    expect(source).toContain(`exec '${realpathSync(real)}'`);
+    expect(source).not.toContain(join(dir, "bin", "google-chrome"));
+    expect(await argv(path, [])).toEqual(["ran"]);
+  });
 
   it.skipIf(process.platform === "win32")("merges every --disable-features into one switch with the offline features and keeps the other arguments in order", async () => {
     const path = await launcher();
