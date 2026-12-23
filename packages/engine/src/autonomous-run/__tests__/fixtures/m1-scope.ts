@@ -24,3 +24,9 @@ export const M1_OPERATOR_CHECKS: readonly string[] = [
   "A request to an unknown route returns 404 with the exact JSON error shape {\"error\": {\"code\": string, \"message\": string}}",
   "Registration validates email and password length, never returns the password, rejects duplicates; login issues a token that authenticates /api/expenses while missing or forged tokens are rejected"
 ];
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-06:44:
+ * The per-call output cap of the authorized M1 command (`MAX_OUTPUT_TOKENS: "12000"` in m1-live-run.yml, passed as `--max-output-tokens`).
+ * The reviewer verdict budget is derived from this cap, so an M1 replay must run at it: build-only run 51262666542 showed that the offline driver's generic 4,000-token cap (budget 2,000) correctly refuses M1's 50 requirements (estimate 4,555), which is a different configuration from the one being replayed.
+ */
+export const M1_MAX_OUTPUT_TOKENS = 12_000;

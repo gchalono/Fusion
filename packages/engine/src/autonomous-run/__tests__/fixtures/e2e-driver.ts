@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
 import { STANDARD_CRITERIA } from "../../prompts.js";
-import { M1_PERMITTED_PATHS } from "./m1-scope.js";
+import { M1_MAX_OUTPUT_TOKENS, M1_PERMITTED_PATHS } from "./m1-scope.js";
 import { CALC_BUGGY, CALC_FIXED, CALC_SEED, CALC_TASK, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
 const [scenario, scratch] = process.argv.slice(2) as [string, string];
@@ -87,6 +87,11 @@ FNXC:AutonomousRunPlanning 2026-12-23-05:54:
 Operator directive after M1 live run 51257291642: exercise the actual production planning path on both failed M1 exchanges and the transition into coding.
 The M1 replays use the real M1 allowlist as the scope's permitted paths (fixtures/m1-scope.ts), so the inventory exempts the same 15 items the live run will; the coder stops with BLOCKED, since an offline fixture cannot implement Ledgerline, which ends the run at the planning-to-coding boundary.
 */
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-06:44:
+ * M1 replays run at the authorized M1 per-call output cap, because the reviewer verdict budget (and so plan acceptance) is derived from it; the driver's generic 4,000-token cap is a different configuration that correctly refuses M1 (run 51262666542).
+ */
+const M1_BUDGET = { maxCostUsd: 1, pricing: OFFLINE_PRICING, maxOutputTokensPerCall: M1_MAX_OUTPUT_TOKENS };
 const m1Scope = (baseCommit: string, baseFiles: string[], task: string) => ({ ...calcScope(baseCommit, baseFiles, task), changes: Object.fromEntries(M1_PERMITTED_PATHS.map((p) => [p, baseFiles.includes(p) ? "M" as const : "A" as const])) });
 const M1_STOP = say("STATUS: BLOCKED: offline replay ends at the planning-to-coding boundary");
 
@@ -195,13 +200,13 @@ const scenarios: Record<string, Scenario> = {
     seed: SEED, task: M1_PAYLOAD,
     scripts: { planner: M1_RECORDED.slice(0, 1), coder: [M1_STOP], reviewer: [] },
     scopeFor: m1Scope,
-    options: { push: true, browserReview: false },
+    options: { push: true, browserReview: false, budget: M1_BUDGET },
   },
   "trace-recorded-m1-2": {
     seed: SEED, task: M1_PAYLOAD,
     scripts: { planner: M1_RECORDED_2.slice(0, 1), coder: [M1_STOP], reviewer: [] },
     scopeFor: m1Scope,
-    options: { push: true, browserReview: false },
+    options: { push: true, browserReview: false, budget: M1_BUDGET },
   },
   "trace-over-capacity": {
     seed: SEED, task: `Calculator changes:\n${Array.from({ length: 400 }, (_, i) => `- subtract case ${i + 1} returns the difference`).join("\n")}`,
