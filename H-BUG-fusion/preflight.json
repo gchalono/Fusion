@@ -1,0 +1,1 @@
+{"verdict": "fail", "prepared": false, "phase_at_exit": "preparing", "completed_phases": ["preparing"], "reached_provider": false, "outcome": "failed", "failure_reason": "missing or ambiguous behavioral criteria", "failure_class": null, "model_calls": 0, "cost_usd": 0}
