@@ -1,11 +1,11 @@
 {
-  "mode": "build-only",
+  "mode": "live",
   "candidate_sha": "6d27f92677432c79224dcb8b1da991e29eb9e906",
   "candidate_tree": "0bd7bf6e511d0681675cf15aca6857cfe00290d4",
   "source_scope_sha256": "66c05bd555ea337a2f785ebba6dcadaf79113cae07ead8a2e7655e147e14d567",
   "confirm": "SPEND-AT-MOST-40-USD-ONCE",
-  "supersede_run_id": "",
+  "supersede_run_id": "51277139284",
   "interrupt_after_minutes": 0,
-  "note": "M1-A integrated non-billable qualification retry after candidate 6d27f926 was made reachable from claude/m1-planner-obligations for the workflow identity gate. Includes worker recovery, corrected budget and scope expectations, review escalation local commit behavior, and exact M1-B failure replay. Strict M1-A scope. Build-only; no paid inference.",
-  "qualified_run_id": ""
+  "note": "M1-A live dispatch prepared for 6d27f926: strict scope, shared worker-recovery candidate; release only after operator authorization.",
+  "qualified_run_id": "51294478661"
 }
