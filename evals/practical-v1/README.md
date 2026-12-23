@@ -60,3 +60,30 @@ harness/score.py --task F-FULL --checkout <delivered checkout> --sealed <sealed 
 harness/metrics.py out/F-FULL-fusion score.json
 harness/selftest.sh <dir with clones of humanize, tablib, slugify, flask> <sealed dir> out/selftest [extra PYTHONPATH]
 ```
+
+## Comparability, asymmetries and contamination
+
+**Same in both arms:**
+- model `openai/gpt-5.4-mini-2026-03-17`;
+- thinking `off`;
+- task text, byte-identical;
+- starting commit;
+- tool set: read, bash, edit, write;
+- file allowance;
+- per-run spending ceiling;
+- wall-clock limit;
+- runner image (`ubuntu-24.04`, free GitHub-hosted).
+
+**Known asymmetries:**
+
+| Aspect | Fusion arm | Direct arm | Effect |
+|---|---|---|---|
+| Operator source scope | Mandatory (`--source-scope`). It is generated mechanically, and violations are enforced as repairs and at delivery. | The same allowance as prompt text, not enforced. | Fusion may spend turns on scope repairs. The direct agent may touch files Fusion would refuse. |
+| Command sandbox | bwrap, no network, cgroup limits. Dependencies only through Fusion's install path. | Unsandboxed shell on the ephemeral runner, with network (`pip`/`npm` available). | The direct agent can install anything at any time. Fusion's dependency handling is part of what is measured (T-RECOV in particular). |
+| Verification and review | Controller-run verification, independent reviewer, delivery gate | None beyond what the agent chooses to do | This is the orchestration being evaluated. |
+| Browser | `--no-browser-review` (no Playwright Chromium on the runner) | none | Neutral |
+| Output cap | `--max-output-tokens 32000` (M1 setting) | Pi default | Minor |
+| Delivery | `--push` to the local start repo, behind Fusion's gates | The harness commits whatever is in the tree | Fusion "delivery" is a gated claim. Direct delivery is unconditional, so its *reported success* is taken from its final message. |
+| Spend guard | Fusion's ledger (reserve, then settle) | Harness guard over streamed usage, which kills at the ceiling | The direct guard stops a run after the ceiling is crossed, not before, so the last call can overshoot it. |
+
+**Contamination:** H-BUG, H-PAR, S-FEAT, T-DISC and T-RECOV reproduce real upstream fixes (2025-09 to 2026-11). The model may have seen the fixes or their issues. S-FEAT (2025-09) carries the highest risk. F-FULL, F-DEP and F-INT are novel tasks with independently authored acceptance. Results are reported per task, so contaminated and novel tasks can be read separately.
