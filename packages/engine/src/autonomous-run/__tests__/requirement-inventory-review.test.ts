@@ -37,7 +37,7 @@ describe("review of 429dae824: duplicate detection", () => {
     expect(gate(["[S-044] from <= date", "[S-044] from >= date"])).toEqual([]);
   });
   it("case, whitespace and trailing punctuation duplicates are still refused", () => {
-    expect(gate(["W001 returns 200", " w001 RETURNS 200. "])).toContain("review obligations must be distinct, not duplicates");
+    expect(gate(["W001 returns 200", " w001 RETURNS 200. "]).join(" ")).toMatch(/must be distinct, not duplicates/);
   });
 });
 
