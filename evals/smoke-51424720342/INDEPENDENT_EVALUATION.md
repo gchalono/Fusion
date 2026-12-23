@@ -17,6 +17,10 @@ Date: 2026-12-23
 
 The candidate's own command also passes: `python3 -m unittest discover -v` => **12 tests, all passed**.
 
+### Versioned numeric-boundary follow-up
+
+The historical V1 result above remains **16/16**. A separately versioned evaluator V2 is based on the same public task and original checker (V1 blob `81923ce7cd7f661fd00870685559ddecefba3cb6`) and adds four numeric parse-boundary probes: scientific notation, signed/decimal forms, mixed integer/float with whitespace missing, and a nonnumeric value in an otherwise numeric column. V2 scores **19/20** on this unchanged candidate; its only failure is the exponent-form numeric case. V2 is persisted separately in DealSpec branch `claude/csvstats-evaluator-v2`, commit `6444f43fda575e3bcced73ccac4ee09cfada3237`, file blob `8341a1c25da7211252513a4a575b10ac3bd48b79`. The V1 score and checker were not overwritten.
+
 The existing evaluator does not test exponent-form numeric values. An additional task-spec probe of `1e2` plus `1` returns text stats (`distinct: 2`) instead of numeric stats. The task says a column is numeric when every non-missing value parses as an int or float; `1e2` parses as a float. Therefore this is a real uncovered implementation defect, despite the evaluator score of 16/16. The implementation's own tests explicitly expect exponent notation to stay text, contrary to that task rule. This finding is not a new requirement: it follows directly from the stated parse-as-int-or-float condition.
 
 ## Reviewer findings

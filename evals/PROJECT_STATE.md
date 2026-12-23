@@ -94,3 +94,47 @@ PARTIALLY_READY: requested offline validation passed, live execution disabled.
 See controlled-coding/PHASE_2N_FINAL_READINESS.md and
 controlled-coding/blocker-resolution-observations.json. Phase 2M history was not
 recreated. No production behavior changed and no paid/provider traffic occurred.
+
+## Smoke evaluator and direct-baseline continuation — 2026-12-23
+
+Smoke run 51424720342 was independently reconstructed and scored. Existing
+Claude-3 black-box checker result: **16/16**; candidate's own suite: **12/12**.
+The checker is in `/private/tmp/fusion-smoke-eval-51424720342/`, not the coding
+workspace. One extra spec-derived probe found an uncovered numeric classification
+defect (`1e2` is text despite parsing as float). Review evidence incorrectly
+attributed multiline output to README, gave a header-only finding contradicted by
+its probe, and left test-quality/maintainability unassessed. See
+`evals/smoke-51424720342/INDEPENDENT_EVALUATION.md`.
+
+An independently expanded evaluator V2 adds four public-task numeric parse-boundary
+probes. It is stored separately at DealSpec branch `claude/csvstats-evaluator-v2`,
+commit `6444f43fda575e3bcced73ccac4ee09cfada3237`, file blob
+`8341a1c25da7211252513a4a575b10ac3bd48b79`. The unchanged candidate scores 19/20
+under V2; only exponent notation fails. V1's 16/16 result remains unchanged.
+
+The corrected direct-agent baseline dispatch already exists as workflow 51424430265:
+gate succeeded and the live job is in progress after its `m1-live` approval. No new
+dispatch was initiated. Existing keyless preflight 51423582347 reached the intended
+placeholder-key 401; its published old verdict misclassified the one reservation
+settlement ($0.1660565625) as an error. The updated verifier was run locally against
+the sanitized run state and returned `pass` while marking the amount as rejected
+request settlement. Do not claim the original workflow artifact changed. Continue
+from the waiting live job and score tasks only after records are available.
+
+## Independent review-recovery assessment — candidate 9c5592ebb2510e2f0ab1bae602023e31dc963d80
+
+Current candidate includes implementation changes through `262ce5d80` and is PR
+#131. Independent helper results: `review-assessment.test.ts` **5/5**; pure
+`assessFindings` tests **3/3**. They cover missing rows, criterion relevance,
+base-reference exclusion, numeric evidence gaps versus demonstrated failures, and
+unsupported/unsubstantiated grounds.
+
+End-to-end recovery is not accepted yet. The combined findings/probes run passed
+56/64 tests locally; eight failed because this macOS environment has no configured
+Linux sandbox and the pipeline's lease tests require Linux `flock`. Reproduction
+classification was therefore unverified locally. This does not establish a Linux
+candidate regression. PR #131 had zero associated pull-request workflow runs at
+the last check. Static control flow routes unresolved omissions/unsupported
+judgments to operator escalation, and supported candidate-bound failures to coder
+repair, but the real review loop has not been independently exercised. No engine
+code was changed by this evaluation.

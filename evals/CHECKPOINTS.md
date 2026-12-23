@@ -87,3 +87,30 @@ Implementation: `f7a5698477e26771966cc09da58346e335bde6e0`; branch `eval/phase2n
 Tests: controlled-coding, collector and persistence unittest suites passed; frozen inputs and manifest verified.
 Environment: Python 3.12.14; Git git version 2.52.0.
 Manifest: `evals/artifact-manifest.json`. Remote: pending independent verification; remote tip is authoritative.
+
+## Independent smoke evaluation checkpoint — 2026-12-23
+
+This is an evaluation checkpoint, not a Phase 2N implementation checkpoint.
+
+- Fusion smoke run `51424720342`, candidate `1a535a7077d822ded1e910647322163b26af81d1`.
+- Candidate reconstructed from exact test-app base `a8257eec7f306e452f62bc7308f5143e72ab4f46`. Seven of seven patch blob prefixes match. The workflow's generated candidate commit `33a35ded4d1a8bcd144bcbdcd58292833c88e2d8` was unpushed; commit-object identity is not independently verified.
+- Existing Claude 3 evaluator `check_csvstats.py`, DealSpec blob `81923ce7cd7f661fd00870685559ddecefba3cb6`, scored **16/16**. Candidate self-tests pass **12/12**.
+- The evaluator omits exponent-form values. A direct spec test shows `1e2` classified as text although it parses as float; this is one independently established uncovered task defect. Review evidence otherwise misattributed the README probe and left criteria 10/11 unsupported.
+- Full account: `evals/smoke-51424720342/INDEPENDENT_EVALUATION.md`. Evaluator source and raw results remain in `/private/tmp/fusion-smoke-eval-51424720342/`, outside the implementation workspace.
+- Practical baseline status: direct-live run `51424430265` has a successful gate and the existing run job is now in progress after `m1-live` approval. No extra run was dispatched. Preflight run `51423582347` reached the placeholder-key 401 with one call and recorded reservation settlement `$0.1660565625`; original published verdict is `error`, while the current corrected `preflight-verdict.py` classifies the sanitized state as `pass` because this was an auth rejection settlement only. This corrected check was local and non-billable.
+- Sealed next-candidate review cases: `/private/tmp/fusion-review-acceptance-20261223.md`.
+
+### Numeric evaluator V2
+
+- Original Claude-3 evaluator remains V1 at DealSpec blob `81923ce7cd7f661fd00870685559ddecefba3cb6`; original candidate score remains **16/16**.
+- V2 extends that evaluator by four task-derived numeric parse-boundary probes and is stored separately in DealSpec branch `claude/csvstats-evaluator-v2` at commit `6444f43fda575e3bcced73ccac4ee09cfada3237`, blob `8341a1c25da7211252513a4a575b10ac3bd48b79`.
+- Same unchanged candidate: V2 **19/20**, failure exponent-form numeric classification. No V1 test or historical result was overwritten.
+- V2 source and raw results remain in `/private/tmp/fusion-smoke-eval-51424720342/`, not the shared implementation workspace.
+
+### Review-recovery candidate checkpoint
+
+- Candidate `9c5592ebb2510e2f0ab1bae602023e31dc963d80` (PR #131; implementation changes through `262ce5d80`).
+- Independent focused checks: review-assessment helpers **5/5**; pure finding assessment **3/3**.
+- The broader three-file run was **56 passed / 8 failed** on macOS. All eight were isolation or Linux-runtime-limited: candidate-bound reproduction calls returned unverified with no OS sandbox, and two pipeline tests require Linux `flock`. This run does not validate the live review loop.
+- Static control-flow review: missing assessments and irrelevant probes are sent through bounded reviewer completion, not directly to coding; unsupported judgments/no finding escalate; confirmed candidate reproductions flow to code remediation. This remains **not end-to-end verified** pending Linux/hosted evidence. PR #131 had no workflow runs at the last check.
+- Sealed acceptance oracle remains in `/private/tmp/fusion-review-acceptance-20261223.md`; no expected results were copied into Fusion or sent to implementation.
