@@ -45,6 +45,7 @@ Options:
   --no-browser-review       Do not give the reviewer a browser for planner-declared frontends (baseline comparison)
   --no-repo-map             Do not give planner and coder the ranked repository map (baseline comparison)
   --repo-map-tokens <n>     Token budget for the repository map (default 1024)
+  --strategy <name>         direct (default: one plan, one coder turn), staged (task graph, one verified task per turn, one evidence-driven replan) or parallel (experimental: staged plus concurrent coder turns for independent tasks, 2 at a time); explicit flags below override the preset
   --task-graph <mode>       off (default), advisory or required: plan as dependency-ordered tasks with deliverables and behavioral acceptance
   --staged-tasks            With a task graph, implement and verify one task per coder turn in dependency order; verified tasks survive failures and resumes
   --parallel-tasks <n>      With --staged-tasks, run the coder turns of independent tasks (one wave, disjoint files) concurrently, at most n at a time (1-4, 1 = sequential); one verification per wave
@@ -87,8 +88,28 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--json", "--quiet", "--help", "-h"]);
+
+/**
+ * FNXC:AutonomousRunPlanning 2026-12-23-18:05: `--strategy` is a preset over the existing flags so an operator picks one word instead of four.
+ * The strategy scales with the task: direct is the default because most tasks need no graph, staged adds dependency-ordered verified tasks with one replan, and parallel stays experimental (shared workspace, sequential fallback when a wave strays outside its files).
+ * Explicit flags win over the preset; contradictions (direct with staged flags, a staged strategy with --task-graph off) are refused rather than guessed.
+ */
+export function applyStrategy(values: Map<string, string>, flags: Set<string>): void {
+  const strategy = values.get("--strategy");
+  if (strategy === undefined) return;
+  if (strategy === "direct") {
+    if (flags.has("--staged-tasks") || values.has("--parallel-tasks") || values.has("--max-replans")) throw new Error("--strategy direct cannot be combined with --staged-tasks, --parallel-tasks or --max-replans");
+    return;
+  }
+  if (strategy !== "staged" && strategy !== "parallel") throw new Error(`--strategy must be direct, staged or parallel (got ${JSON.stringify(strategy)})`);
+  if (values.get("--task-graph") === "off") throw new Error(`--strategy ${strategy} needs a task graph (omit --task-graph off)`);
+  if (!values.has("--task-graph")) values.set("--task-graph", "advisory");
+  flags.add("--staged-tasks");
+  if (!values.has("--max-replans")) values.set("--max-replans", "1");
+  if (strategy === "parallel" && !values.has("--parallel-tasks")) values.set("--parallel-tasks", "2");
+}
 
 /** FNXC:AutonomousRunPlanning 2026-12-23-10:33: `--inherit-from-parent` names no parent by itself; it is refused without `--parent-run-id` instead of being ignored. */
 function inheritFromParent(requested: boolean, parent: string | undefined): true | undefined {
@@ -156,6 +177,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
     return n;
   };
   try {
+    applyStrategy(values, flags);
     const num = (name: string): number | undefined => {
       const raw = values.get(name);
       if (raw === undefined) return undefined;

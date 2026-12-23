@@ -157,6 +157,30 @@ describe("versioned fn run config", () => {
   });
 });
 
+describe("parseRunArgs --strategy", () => {
+  const base = ["--repo", "o/r", "--task", "t"];
+  it("direct is the plain path and the default", () => {
+    for (const argv of [base, [...base, "--strategy", "direct"]]) {
+      const o = parseRunArgs(argv).options!;
+      expect([o.taskGraph, o.taskExecution, o.maxReplans, o.parallelTasks]).toEqual([undefined, undefined, undefined, undefined]);
+    }
+  });
+  it("staged enables an advisory graph, staged execution and one replan", () => {
+    const o = parseRunArgs([...base, "--strategy", "staged"]).options!;
+    expect([o.taskGraph, o.taskExecution, o.maxReplans, o.parallelTasks]).toEqual(["advisory", "staged", 1, undefined]);
+  });
+  it("parallel adds two concurrent coder turns; explicit flags override the preset", () => {
+    expect(parseRunArgs([...base, "--strategy", "parallel"]).options!.parallelTasks).toBe(2);
+    const o = parseRunArgs([...base, "--strategy", "parallel", "--parallel-tasks", "3", "--max-replans", "0", "--task-graph", "required"]).options!;
+    expect([o.taskGraph, o.taskExecution, o.maxReplans, o.parallelTasks]).toEqual(["required", "staged", 0, 3]);
+  });
+  it("refuses unknown and contradictory strategies", () => {
+    expect(parseRunArgs([...base, "--strategy", "graph"]).error).toMatch(/direct, staged or parallel/);
+    expect(parseRunArgs([...base, "--strategy", "direct", "--staged-tasks"]).error).toMatch(/cannot be combined/);
+    expect(parseRunArgs([...base, "--strategy", "staged", "--task-graph", "off"]).error).toMatch(/needs a task graph/);
+  });
+});
+
 describe("parseRunArgs", () => {
   it("requires --repo and --task unless resuming", () => {
     expect(parseRunArgs([]).error).toMatch(/--repo and --task/);
