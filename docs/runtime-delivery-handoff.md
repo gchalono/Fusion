@@ -3,6 +3,37 @@
 Date: 2026-12-23
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
+## Current owner and head (2026-12-23 23:00 UTC)
+
+- Owner: Claude (runtime lane), session-continuous. Ledger: `gchalono/DealSpec` issue #23 (comments 8011968836, 8012206790 onward).
+- Integration branch: `claude/runtime-integration-20261223`; worktree `kb-worktrees/runtime`. Its parent is `1df369c4` (codex candidate-preservation head). Runtime delta vs the shared base: `50fd0a06..HEAD`.
+- Checkpoint `a06b2e1be388c8e29c82e013647505b1b05acdad` (tree `664fbafb04fdc7008cb26b7fe3e20139c4324b77`) contains:
+  - byte-exact candidate patches (`runProcessBytes`; the previous UTF-8 decoding corrupted non-UTF-8 text bytes);
+  - the SIGINT/SIGTERM cancellation checkpoint (`AutonomousRunOptions.cancellation`, CLI `installRunCancellation`, exit 130/143);
+  - `candidate.json` `approved`/`approval`/`delivery` fields;
+  - smoke workflow `--base-commit` pin and the `RUNS_ROOT` artifact upload, which survives timeout or cancel.
+- Review-independent gate: `.github/workflows/runtime-candidate-validation.yml` (runtime tests only; no sandbox or reviewer). The full delivery/e2e suites wait for the review lane's stable SHA (`claude/fusion-review-remediation-20261223`).
+- Open joint decision: `reviewView`/`commitFingerprint` hash UTF-8-decoded diffs, so their approval fingerprints can collide on trees that differ only in non-UTF-8 bytes. This is not changed unilaterally.
+
+### Candidate manifest (`candidate.json`, schema 2; fields are additive)
+
+| Field | Meaning |
+|---|---|
+| `disposition` | run outcome, or `in_progress` / `interrupted` (both resumable, `runExitCode: null`) |
+| `accepted` | true only for a fully successful run |
+| `approved`, `approval` | the reviewer approved a fingerprinted tree; this holds even when delivery failed |
+| `delivery.status` | `not_requested`, `pending`, `skipped`, `pushed`, `pr_opened` or `failed` (with a bounded `error`) |
+| `patchPath`, `patchSha256`, `patchSizeBytes` | content-addressed raw bytes of `git diff --binary --full-index <baseCommit>` |
+| `baseCommit`, `baseTreeSha`, `candidateTreeSha` | `git apply --binary` of the patch on `baseCommit`, then `git add -A && git write-tree`, must equal `candidateTreeSha` |
+
+To re-deliver an approved candidate after a publication failure:
+1. Clone the repository and run `git checkout --detach <baseCommit>`.
+2. Run `git apply --binary <patchPath>`, then `git add -A`.
+3. Check that the tree equals `candidateTreeSha`.
+4. Commit and push to `delivery.branch`.
+
+`candidate-publication-rejection.test.ts` exercises exactly this path.
+
 ## Ownership and coordination
 
 This lane owns runtime/dependency preflight, repository acquisition, exact-base pinning, workspace lifecycle, execution recovery, candidate persistence, CI delivery validation, and durable run artifacts. The implementation lane owns planning/coding/review convergence and review evidence. The evaluation lane owns independent acceptance, benchmark harness implementation, sealed expectations, and scoring.
