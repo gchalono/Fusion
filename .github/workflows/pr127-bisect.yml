@@ -1,0 +1,100 @@
+# FNXC:IndependentQualification 2026-12-23-11:08:
+# Second bisection wave for the 12 baseline failures reported on #127 (ledger DealSpec#23 7989629085). Wave 1 (run 51313789488) showed the 5 autonomous-run e2e failures already at 2ef84cdc,
+# and its provider-errors leg never ran because the default shell is `bash -e`. This wave adds f914c077 ("e2e suite green, 24/24") through 4007c8ab and runs both suites at every point with errexit off.
+# Vehicle only: HEAD~1 is candidate e91a3610 and HEAD adds this file only; each matrix leg checks out its own pinned commit. Free runners, no secrets, no paid inference.
+name: PR127 baseline-failure bisection
+on:
+  push:
+    branches: ["claude/qual-run-127-bisect2"]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+jobs:
+  # Where each of the 12 reported baseline failures first appears: every first-parent commit of the shared candidate line plus #127, each with its own tests.
+  bisect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - f914c07748e7d125de10cc3ba9deb3c82ddff035
+          - 93c2d2656c44331c587e34f3bae0cb3624c6d9b7
+          - 53c648c9107b7075163ec9f437dc73ce2ba31c23
+          - 779d2bb9300588169e9ee706396639b045f3a61e
+          - ebe25a2534dc30d7a0def7cdd3bb852c93688b4a
+          - 57d3e266c216341e62c25d6ccd47e01ca0126f03
+          - 62b45b1ed0e838bc679effec660cac47f95d806b
+          - 55dcef6bb80ddb6bd903442dc73efd5c48aa1263
+          - 1adc19a37c1c1ae63796ed694e4267905b4fa8e1
+          - 4007c8abdb7b952a43b024a781144bfcd2691e55
+          - 2ef84cdceab32c8c7e3253090631ccaa05cb1c02
+          - b85892eaf5d29c995ee3150a7810e667b96f117a
+          - 3f68fb2274db19cc10f7cf5ab27ac12afcd77804
+          - 66fae21096a5e92e85bc18e82cae9def565d3725
+          - 84b4dbb1d1954f0d16549197ab4c4bc6fd93c4f6
+          - 5f59d96b308e14c0cd06ae27b564a1d556766b59
+          - 78e19ad84455adadd95ad3de903fc1f28fbbe192
+          - ecfeb5a80344e44117b846a9054ba1f700f1b33e
+          - 462b7a621e3653175efba10f56fbd0ef89fc63d2
+          - 6d27f92677432c79224dcb8b1da991e29eb9e906
+          - e91a3610a48411d5562d6eefdb39987e0dd49e01
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - name: Identity
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.commit }}" && echo "commit=$(git rev-parse HEAD) tree=$(git rev-parse 'HEAD^{tree}')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Provision verified OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Build core
+        run: pnpm --filter @fusion/core build
+      - name: Run the two suites with the 12 reported failures
+        shell: bash --noprofile --norc -uo pipefail {0}
+        run: |
+          sudo sh -c 'printf "%s\\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup || exit 1
+          out="$RUNNER_TEMP/bisect"; mkdir -p "$out"
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/e2e.json"
+          echo "e2e_exit=$?" >> "$out/exits.txt"
+          npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts \
+            --reporter=dot --reporter=json --outputFile.json="$out/provider.json"
+          echo "provider_exit=$?" >> "$out/exits.txt"
+          python3 -I - "$out" "${{ matrix.commit }}" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          d, commit = pathlib.Path(sys.argv[1]), sys.argv[2]
+          summary = {"commit": commit}
+          for k in ("e2e", "provider"):
+              try:
+                  rep = json.loads((d / f"{k}.json").read_text())
+                  cs = [a for f in rep.get("testResults", []) for a in f.get("assertionResults", [])]
+                  summary[k] = {"total": len(cs), "passed": sum(a["status"] == "passed" for a in cs),
+                                "failed": sorted(a["fullName"] for a in cs if a["status"] == "failed"),
+                                "suiteErrors": [f.get("message", "")[:300] for f in rep.get("testResults", []) if f.get("status") == "failed" and not f.get("assertionResults")]}
+              except Exception as e:
+                  summary[k] = {"error": str(e)}
+          (d / "summary.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          PY
+      - name: Upload bisection result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr127-bisect-${{ matrix.commit }}
+          path: ${{ runner.temp }}/bisect/summary.json
+          retention-days: 14
