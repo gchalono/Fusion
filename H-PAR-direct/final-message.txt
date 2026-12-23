@@ -1,0 +1,8 @@
+Implemented the three fixes and added regression tests:
+- `intcomma()` now formats arbitrarily large ints exactly without float conversion.
+- `natural_list()` now accepts any iterable and returns `""` for empty iterables.
+- `intword()` now carries correctly on rounding up through decillion, including `"%.0f"` cases, while preserving behavior beyond decillion and for googol.
+
+I also verified the code compiles cleanly, but I could not run the pytest suite here because `pytest` is not installed in this environment.
+
+REPORT: COMPLETE
