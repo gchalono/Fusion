@@ -447,6 +447,23 @@ describe("fn run offline end-to-end (scripted model, real runtime)", () => {
     expect(r.repoMapFile).toBeUndefined();
   });
 
+  it("defers an unchanged-repair stall to the one due reasoning escalation, then completes", () => {
+    const r = runScenario("reasoning-noop-repair");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.some((e: string) => e.startsWith("stall-deferred:"))).toBe(true);
+    expect(r.state.reasoning.escalations.map((e: any) => [e.trigger, e.to])).toEqual([["persistent-regression", "high"]]);
+    expect(r.efforts.filter((e: string) => e.startsWith("coder:")).slice(-2)).toEqual(["coder:high", "coder:high"]);
+  });
+
+  it("stalls an unchanged failing repair at a fixed reasoning level without spending further repairs", () => {
+    const r = runScenario("repair-noop-fixed");
+    expect(r.state.outcome).toBe("stalled");
+    expect(r.state.reasoning.escalations).toEqual([]);
+    expect(r.state.verifications).toHaveLength(2);
+    expect(r.state.pushed).toBeUndefined();
+    expect(r.leftover.coder).toBe(0);
+  });
+
   it("fails without pushing when repairs are exhausted, preserving the candidate patch", () => {
     const r = runScenario("repair-exhausted");
     expect(r.state.outcome).toBe("failed");

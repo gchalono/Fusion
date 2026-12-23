@@ -1809,7 +1809,17 @@ class AutonomousRun {
         ? detectUnchangedFailingRepair(attempts, this.state.verifications, Boolean(this.conflictClaim))
         : undefined;
       const stall = redundant ?? ((!this.conflictClaim || failingTests) ? detectRepairStagnation(attempts) : undefined);
-      if (stall) await this.stall(stall);
+      /*
+      FNXC:AutonomousRunStagnation 2026-12-23-17:55:
+      Claude-3 review of #130: an unchanged failing repair stalled the run before persistent-regression escalation could act, so a low-effort coder that answered a failing test with no change never got a stronger attempt.
+      Operator priority: correct completion and recovery from recoverable failures outrank inference savings. Like the review-stall rule, stagnation never preempts an intervention that is still due: when this failure streak is due its one escalation and a higher rung exists, the stall is deferred and the repair runs escalated.
+      Bounded: persistent-regression fires once per streak, so an escalated repair that changes nothing again stalls on the next verification. Fixed-level runs (no higher rung) stall immediately as before.
+      */
+      const reasoning = this.state.reasoning;
+      const escalationDue = Boolean(stall) && iteration < maxRepairs && reasoning !== undefined && persistentRegression(outcomes)
+        && nextRung(reasoning) !== undefined && !pendingEscalation(reasoning, this.state.reviews.length);
+      if (stall && escalationDue) await this.emit("stall-deferred", `${stall.kind}: ${stall.message}; one escalated repair is still due before the loop is declared stalled`, "coder");
+      else if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
         throw new RunFailure(record && !record.passed
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`

@@ -928,6 +928,30 @@ const scenarios: Record<string, Scenario> = {
     options: { push: true, reviewMode: "static" },
     resume: { decision: { choice: "reject", note: "neither is acceptable" }, scripts: { planner: [], coder: [], reviewer: [] }, options: { push: true } },
   },
+  /*
+  FNXC:AutonomousRunStagnation 2026-12-23-17:55:
+  Unchanged failing repairs (Claude-3 review of #130): with a higher reasoning rung available, the stall yields to the one persistent-regression escalation and the escalated repair can still complete; at a fixed level the same no-op repair stalls at once, spending no further turns.
+  */
+  "reasoning-noop-repair": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("Looks fine.\nSTATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("Fixed.\nSTATUS: DONE")],
+      reviewer: [verdict("approve")],
+    },
+    options: { reviewMode: "static", thinkingLadder: ["low", "high"] },
+  },
+  "repair-noop-fixed": {
+    seed: SEED,
+    task: TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), say("STATUS: DONE"), say("I think it is fine.\nSTATUS: DONE")],
+      reviewer: [],
+    },
+    options: { maxRepairIterations: 3, push: true },
+  },
   "repair-exhausted": {
     seed: SEED,
     task: TASK,
