@@ -28,6 +28,16 @@ const finding = (over: Record<string, unknown> = {}) => ({
 });
 const verdict = (v: "approve" | "revise", findings: unknown[] | undefined, unmet: number[] = v === "revise" ? [1] : [], issues: string[] = []) =>
   json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: allMet(unmet), issues, ...(findings ? { findings } : {}) });
+/*
+FNXC:AutonomousRunReview 2026-12-23-23:26:
+An approval that flips criteria the same round, or an earlier round on the identical diff, judged unmet must justify each flip (ReversalGuard, 78e19ad8/ecfeb5a8); the re-check prompt asks for exactly this field.
+These scripts predate the guard, so their withdrawing approvals carried no reversal and were refused as malformed (hosted run 51459485906); the scripted reviewer now states the evidence a compliant reviewer gives.
+*/
+const REVERSAL = "Re-ran `grep -qx 42 value.txt` on the reviewed tree: exit 0, so value.txt holds exactly 42.";
+const justifiedApprove = (reversed: number[] = [1]) =>
+  json({ verdict: "approve", summary: "Correct.", criteria: allMet(), issues: [], findings: [], reversals: reversed.map((criterion) => ({ criterion, evidence: REVERSAL })) });
+/** The full plan matrix for a scripted plan with `planCriteria` criteria: operator checks, the planner's matching obligations, then the standard criteria. */
+const planMatrix = (planCriteria: number, unmet: number[]) => Array.from({ length: 2 * planCriteria + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
 
 /** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
 async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string }) {
@@ -71,6 +81,16 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
   });
   return { state: result.state as RunState, coderPrompts, reviewerPrompts, workspaceDuringCoding, events };
 }
+
+/*
+FNXC:AutonomousRunReview 2026-12-23-23:26:
+Conflict ids index the full numbered plan matrix the coder sees (operator checks, then the planner's obligations, then standard criteria), so a claim names every criterion its alternatives violate, including the obligation that restates a conflicting operator check.
+The former claim named only operator ids 1 and 2 from the pre-0f42b1b0 layout, which left the restating obligation unexplained.
+*/
+const conflictClaim = (planCriteria: number) => {
+  const pair = (id: number) => [id, id + planCriteria];
+  return json({ conflict: { conflictingCriteria: [...pair(1), ...pair(2)], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: pair(1), violates: pair(2) }, { id: "B", description: "keep 1", satisfies: pair(2), violates: pair(1) }], recommendation: { alternative: "A", rationale: "task asks for 42" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+};
 
 describe("evidence-backed reviewer findings", () => {
   it("keeps a complete initial assessment without an unnecessary completion turn", async () => {
@@ -131,7 +151,7 @@ describe("evidence-backed reviewer findings", () => {
   });
 
   it("does not act on a finding that does not reproduce: one re-check, the reviewer withdraws it, the false positive is recorded", async () => {
-    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
+    const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [finding()]), justifiedApprove()] });
     expect(state.outcome).toBe("success");
     expect(coderPrompts).toHaveLength(1);
     expect(reviewerPrompts).toHaveLength(2);
@@ -165,7 +185,7 @@ describe("evidence-backed reviewer findings", () => {
 
   it("forwards a non-escalated judgment finding to the coder without executing anything", async () => {
     const judgment = finding({ kind: "judgment", reproduction: undefined, evidence: "The value is hard-coded twice." });
-    const { state, coderPrompts } = await run({ values: ["42", "42"], reviews: [verdict("revise", [judgment]), verdict("approve", [])] });
+    const { state, coderPrompts } = await run({ values: ["42", "42"], reviews: [verdict("revise", [judgment]), justifiedApprove()] });
     expect(state.outcome).toBe("success");
     expect(coderPrompts[1]).toContain("Reviewer judgment (not executable): The value is hard-coded twice.");
   });
@@ -174,7 +194,7 @@ describe("evidence-backed reviewer findings", () => {
   it("never approves with a blocking finding: the contradiction is restated, then the confirmed finding drives a revision; the reviewer's command never touches the workspace", async () => {
     // A genuine (non-trivial) failing probe that also overwrites the file in its copy.
     const tamper = finding({ reproduction: "echo 0 > value.txt; grep -qx 0 value.txt && exit 1" });
-    const { state, coderPrompts, reviewerPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("revise", [tamper]), verdict("approve", [])] });
+    const { state, coderPrompts, reviewerPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("revise", [tamper]), justifiedApprove()] });
     expect(reviewerPrompts[1]).toContain("reports 1 blocking finding(s)");
     expect(state.outcome).toBe("success");
     expect(state.reviews[0]!.verdict).toBe("revise");
@@ -200,9 +220,9 @@ describe("evidence-backed reviewer findings", () => {
 
   it("escalates a judgment finding beside a confirmed conflict claim that does not explain every unmet criterion, instead of looping", async () => {
     const plan = json({ title: "Fast and compatible", summary: "s", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42", "value.txt stays 1", "value.txt ends with a newline"], verifyCommand: null, installCommand: null, differential: null });
-    const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task asks for 42" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+    const claim = conflictClaim(3);
     const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, criteria: [3], summary: "POLICY-CONCERN", evidence: "Policy question.", escalate: true });
-    const review = json({ verdict: "revise", summary: "Conflict is real; policy question remains.", criteria: Array.from({ length: 3 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: ![2, 3].includes(i + 1), evidence: "checked" })), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
+    const review = json({ verdict: "revise", summary: "Conflict is real; policy question remains.", criteria: planMatrix(3, [2, 3, 5, 6]), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
     const { state, coderPrompts } = await run({ values: ["42"], reviews: [review, review, review], plan, coderText: claim });
     expect(state.outcome).toBe("review_escalated");
     expect(coderPrompts).toHaveLength(1);
@@ -211,9 +231,9 @@ describe("evidence-backed reviewer findings", () => {
 
   it("lets a confirmed conflict that explains every unmet criterion pause for the trade-off decision even with a judgment escalation", async () => {
     const plan = json({ title: "Fast and compatible", summary: "s", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42", "value.txt stays 1"], verifyCommand: null, installCommand: null, differential: null });
-    const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task asks for 42" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
+    const claim = conflictClaim(2);
     const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, criteria: [2], summary: "POLICY-CONCERN", evidence: "Which value wins is a product decision.", escalate: true });
-    const review = json({ verdict: "revise", summary: "Conflict is real.", criteria: Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: i + 1 !== 2, evidence: "checked" })), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
+    const review = json({ verdict: "revise", summary: "Conflict is real.", criteria: planMatrix(2, [2, 4]), issues: [], findings: [judgment], conflictGenuine: true, conflictAssessment: "Genuine." });
     const { state, coderPrompts } = await run({ values: ["42"], reviews: [review, review], plan, coderText: claim });
     expect(state.outcome).toBe("tradeoff_required");
     expect(coderPrompts).toHaveLength(1);
@@ -240,7 +260,7 @@ describe("evidence-backed reviewer findings", () => {
 
   it("does not count a command that cannot run (exit 127) as a confirmed defect", async () => {
     const broken = finding({ reproduction: "no-such-tool-xyz --check value.txt" });
-    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [broken]), verdict("approve", [])] });
+    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [broken]), justifiedApprove()] });
     expect(reviewerPrompts).toHaveLength(2);
     expect(reviewerPrompts[1]).toContain("could not run");
     expect(state.outcome).toBe("success");

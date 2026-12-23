@@ -42,7 +42,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.state.plan?.requirementInventory?.map((x: { id: string }) => x.id)).toEqual(["S-001", "S-002", "S-003", "S-004"]);
     expect(r.state.requirements?.[2]).toMatchObject({ id: "REQ-002", source: "planner", covers: ["S-002", "S-003", "S-004"] });
     expect(r.state.requirements?.[2]?.criterion).toMatch(/controller-added: requirements the plan did not cite, quoted verbatim/);
-    expect(r.events.some((e: string) => e.startsWith("plan-normalized:") && /4 uncited requirement\(s\): S-001, S-002, S-003, S-004/.test(e))).toBe(true);
+    // FNXC:AutonomousRunPlanning 2026-12-23-23:34: S-001 is the bare "Calculator changes:" label introducing the list (78c23513), so it is citation-exempt; the controller completes the three real requirements, matching covers above.
+    expect(r.events.some((e: string) => e.startsWith("plan-normalized:") && /3 uncited requirement\(s\): S-002, S-003, S-004$/.test(e))).toBe(true);
     expect(r.events.some((e: string) => e.startsWith("plan-correction:"))).toBe(false);
     expect(r.roleSequence.filter((x: string) => x === "planner").length).toBe(1);
     // FNXC:AutonomousRunScope 2026-12-23-07:45: an authorized implementation passes the post-turn scope check without a repair turn.
