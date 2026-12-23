@@ -27,7 +27,8 @@ m1_live_command() {
 # Delivery pushes use the global git config; the helper reads GH_TOKEN from the controller environment, so no token is written to disk.
 m1_controller_setup() {
   mkdir -p "$RUNS" "$(dirname "$LEDGER")" "$EV" || return 1
-  git config --global credential.https://github.com.helper '' || return 1
+  # FNXC:M1LiveRun 2026-12-23-03:21: idempotent (CI run 51235040241: a second call in one job failed on the multi-valued key); the result is the same reset-then-gh helper list every time.
+  git config --global --replace-all credential.https://github.com.helper '' || return 1
   git config --global --add credential.https://github.com.helper '!gh auth git-credential' || return 1
   # Values are captured before the unset loop: PREFIX and RUNS are themselves unset by it.
   M1_CTL_PATH="/opt/fusion-node/bin:$PREFIX/bin:/usr/bin:/bin"

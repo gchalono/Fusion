@@ -524,6 +524,15 @@ class SharedLiveCommand(unittest.TestCase):
         for flag in ("--pr", "--draft", "--no-browser-review", "--record-exchanges", "--source-scope", "--max-duration-minutes", "--max-output-tokens"):
             self.assertIn(flag, argv)
 
+    def test_controller_setup_is_idempotent(self):
+        # CI run 51235040241: the second m1_controller_setup call in one job (dispatch-boundary check after the exact-command preflight) failed on the multi-valued helper key.
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": "/usr/bin:/bin", "HOME": home, "RUNS": home + "/r", "LEDGER": home + "/l/ledger.json", "EV": home + "/e", "PREFIX": home + "/p"}
+            for _ in range(3):
+                subprocess.run(["bash", "-c", f'source "{LEDGERLINE}/live-command.sh" && m1_controller_setup'], env=env, check=True, capture_output=True)
+            helpers = subprocess.run(["git", "config", "--global", "--get-all", "credential.https://github.com.helper"], env=env, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(helpers, "\n!gh auth git-credential\n")
+
     def test_missing_layout_variable_refuses(self):
         script = f'source "{LEDGERLINE}/live-command.sh" && m1_live_command 4'
         out = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
