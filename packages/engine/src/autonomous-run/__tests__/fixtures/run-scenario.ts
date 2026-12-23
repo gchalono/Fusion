@@ -17,7 +17,8 @@ const here = dirname(fileURLToPath(import.meta.url));
  * `PI_OFFLINE=1` stops the per-session remote model-catalog fetch, which cost ~0.8 s per session where the catalog host is unreachable and pushed the browser-review scenario past its 30 s timeout.
  */
 function offlineEnv(scratch: string): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1", PI_OFFLINE: "1" };
+  // FNXC:AutonomousRunProviderRecovery 2026-12-23-18:11: scenario fake servers answer instantly; a millisecond retry base keeps an exhausted script from sleeping through real backoff (AGENTS: no slow tests). A test may still override it.
+  return { FUSION_PROVIDER_RETRY_BASE_MS: "1", ...process.env, HOME: join(scratch, "home"), FUSION_QUIET: "1", PI_OFFLINE: "1" };
 }
 const engineRoot = resolve(here, "../../../..");
 
