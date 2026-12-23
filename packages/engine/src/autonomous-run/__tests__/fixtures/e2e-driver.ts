@@ -391,6 +391,38 @@ const scenarios: Record<string, Scenario> = {
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },
   },
+  // FNXC:IndependentQualification 2026-12-23-10:52: independent controls (Claude-3) for #127 reviewer evidence validity. The reviewer approves uncited, is asked once for evidence, runs one probe and approves citing P1.
+  // Positive control: a relevant probe that succeeds. Negatives: the cited probe exited non-zero, or only listed files. Validity, not presence, decides whether a citation substantiates a met criterion.
+  "qual-evidence-valid-probe": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  "qual-evidence-failed-probe": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import sys; sys.exit(3)'"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  "qual-evidence-listing-probe": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("ls -la"), PROBED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
   "review-evidence-missing": {
     seed: SEED, task: TRACE_TASK,
     scripts: {
