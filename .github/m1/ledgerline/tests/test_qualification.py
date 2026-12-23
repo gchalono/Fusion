@@ -249,7 +249,9 @@ class Wiring(unittest.TestCase):
         self.assertIn("!cancelled()", cond)
         self.assertIn("needs.preflight.result == 'success' && needs.build.result == 'success'", cond)
         # Fresh build: only a successful identity gate admits the run, so a skipped, failed or cancelled gate blocks.
-        self.assertIn("(needs.preflight.outputs.qualified_run_id == '' && needs.planning-gate.result == 'success')", cond)
+        # Both legs must be green too: a failed traceability e2e step fails the candidate leg but not the identity gate.
+        self.assertIn("(needs.preflight.outputs.qualified_run_id == '' && needs.planning-regression.result == 'success' && needs.planning-gate.result == 'success')", cond)
+        self.assertNotIn("continue-on-error", self.step(self.job("planning-regression", "planning-gate"), "Traceability e2e scenarios"))
         self.assertIn("(needs.preflight.outputs.qualified_run_id != '' && needs.build.result == 'success')", cond)
         self.assertNotIn("planning-gate.result != 'failure'", cond)
         self.assertNotIn("always()", cond)

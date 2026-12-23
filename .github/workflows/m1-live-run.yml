@@ -596,12 +596,13 @@ jobs:
     # build-only never references the protected environment, so GitHub cannot auto-create it unprotected before the operator configures it.
     # FNXC:M1Qualification 2026-12-23-06:17:
     # Integration owner's condition for #116 (operator-approved): a paid run never starts before qualification passes, on a fresh or a reused build, independent of the m1-live environment approval.
-    # Fresh build: the planning identity gate must have succeeded; a skipped, failed or cancelled gate blocks. Reuse: preflight's verify-run and the build job's verify-binding must have succeeded (both fail their job on refusal).
+    # Fresh build: the planning identity gate must have succeeded; a skipped, failed or cancelled gate blocks.
+    # FNXC:M1Qualification 2026-12-23-06:31: Claude-1 review of 8cefd175d: the candidate leg's traceability e2e step is not allowed to fail softly, but a red leg does not stop the identity gate, so the fresh path also requires planning-regression success (both legs; their suite steps may fail softly, so a base leg with failing tests stays green). The reuse path's verify-run already requires that step. Reuse: preflight's verify-run and the build job's verify-binding must have succeeded (both fail their job on refusal).
     # !cancelled() is needed only so a skipped planning job on the reuse path does not skip this job implicitly; every result is then checked explicitly.
     if: >-
       ${{ !cancelled() && (needs.preflight.outputs.mode == 'validate' || needs.preflight.outputs.mode == 'live')
       && needs.preflight.result == 'success' && needs.build.result == 'success'
-      && ((needs.preflight.outputs.qualified_run_id == '' && needs.planning-gate.result == 'success')
+      && ((needs.preflight.outputs.qualified_run_id == '' && needs.planning-regression.result == 'success' && needs.planning-gate.result == 'success')
       || (needs.preflight.outputs.qualified_run_id != '' && needs.build.result == 'success')) }}
     # Secrets exist only here. The environment must require the operator's approval and allow only the ci/m1-live-run branch.
     environment: m1-live
