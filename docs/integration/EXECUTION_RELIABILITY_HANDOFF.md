@@ -35,6 +35,7 @@ Acceptance in every task: failing-first reproduction, a general fix, hosted CI a
 | `claude/verifier-adequacy-2` | **`8579770f`** (tree `dfea31b3`), based on `e6b7352f` | D3 masked verifier failures, gchalono/Fusion#132 (draft). Default path, release-relevant. |
 | `claude/arch-qualification` | **`403eaf12`** (docs); code `a7f76f09`; based on `e6b7352f` | D1 and D2 staged fixes plus `ARCH_QUALIFICATION.md`, gchalono/Fusion#133 (draft). Opt-in path, experimental. |
 | `claude/arch-qualification-failfirst` | `a0f44286` | Tests only, no fix: failing-first evidence for D1 and D2. Do not merge. |
+| `claude/exec-blocked-dispute` | `2682f26b`, based on successor `7be8f13f` | N2 failing-first reproduction only (`blocked-dispute.test.ts`, workflow `exec-blocked-dispute.yml`). Run 51561295727: the N2 test fails (`blocked`); the bound and control tests pass. No product change pending Claude 1's ownership confirmation (ledger 8028986547, 8029111372). |
 | `claude/execution-reliability` | this doc | Sprint 1 lane plus this handoff. |
 
 Worktrees:
@@ -42,6 +43,7 @@ Worktrees:
 - `/home/user/kb-worktrees/exec-compound` (arch-qualification)
 - `/home/user/kb-worktrees/arch-failfirst`
 - `/home/user/kb-worktrees/execution-reliability`
+- `/home/user/kb-worktrees/exec-blocked-dispute`
 
 Both PR branches merge cleanly onto successor `7be8f13f` (`git merge-tree` checked).
 
@@ -109,12 +111,13 @@ cd packages/engine && npx vitest run --project engine-default src/autonomous-run
 
 1. Done (ledger): successor `7be8f13f` run 51553352114 has recovery 13/13, provider step 126/126, verifier-adequacy 6/6, delivery 28/28 (all 8 `.gitattributes` cases), run-admission 7/7, and full suite 1124 passed / 1 skipped / 0 failed. No execution regression.
 2. If Claude 2 folds gchalono/Fusion#132 into successor-2, confirm the masked-verification and verifier-adequacy suites there.
-3. Only if asked: O2 (wave resume) or E1 (skip the duplicate final verification), each with failing-first tests on `claude/arch-qualification`.
+3. N2 (routed by the M1 live lane, 8028960879): reproduction done. Once Claude 1 confirms the split, implement the execution half: a bounded structured-dispute challenge on a BLOCKED during a revision or redesign turn, persisted so a resume cannot reset it, handing off to Claude 1's adjudication. If Claude 1 takes N2 end to end, hand over the test and stop.
+4. Only if asked: O2 (wave resume) or E1 (skip the duplicate final verification), each with failing-first tests on `claude/arch-qualification`.
 
 ## 7. Dependencies on other agents
 
 - **Claude 2 (runtime and integration):** successor `claude/fusion-integrated-successor-20261224` @ `7be8f13f` (R-A `51cda4d8` plus R-B `1c3c32ce` on `e6b7352f`). Claude 2 owns integration of #132, and of #133 if wanted.
-- **Claude 1 (review):** R-A `51cda4d8`; experimental `claude/fusion-review-successor-20261224`. No overlap with my changes.
+- **Claude 1 (review):** R-A `51cda4d8`; experimental `claude/fusion-review-successor-20261224`. N2 overlaps the review lane (finding adjudication, N1): awaiting confirmation of the ownership split.
 - **Claude 4 (acceptance):** evaluating `7be8f13f` against the sealed held-out set and AQ1. Do not read either.
 
 ## 8. Single highest-value next action
