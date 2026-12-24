@@ -48,6 +48,20 @@ export interface CriterionResult {
   observed?: Array<{ command: string; text: string }>;
 }
 
+/**
+ * FNXC:AutonomousRunReview 2026-12-24-01:40:
+ * Operator directive after live run 51481197233: an incomplete assessment blocks approval but never blocks correction of independently validated defects, and unresolved criteria are preserved explicitly.
+ * The controller's gap decision is recorded per criterion so an evaluator can reconstruct it without the model transcript (acceptance finding 3, DealSpec#23 comment 8016262232).
+ */
+export interface IncompleteAssessment {
+  /** Criteria still lacking a usable, criterion-specific assessment after the targeted completion turns, with the controller's reason for each. */
+  gaps: Array<{ criterion: number; reason: string }>;
+  /** True when every criterion was assessed across turns but no single reviewer answer was a complete final verdict. */
+  noFinalVerdict: boolean;
+  /** Controller-confirmed findings routed to the coder despite the incomplete assessment (empty when the round escalated). */
+  routedFindings: string[];
+}
+
 export interface ReviewVerdict {
   verdict: "approve" | "revise" | "tradeoff";
   /** Present when verdict is "tradeoff": a validated requirement-conflict claim. */
@@ -77,6 +91,8 @@ export interface ReviewVerdict {
   recheck?: boolean;
   /** Justifications for criteria approved on the same diff an earlier round judged unmet (see ReversalGuard). */
   reversals?: Array<{ criterion: number; evidence: string }>;
+  /** Set by the controller when targeted completion did not yield a complete, evidence-backed assessment (see AutonomousRun.completeReviewAssessments). */
+  incompleteAssessment?: IncompleteAssessment;
   raw: string;
 }
 

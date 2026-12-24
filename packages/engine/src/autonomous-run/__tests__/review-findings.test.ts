@@ -128,6 +128,69 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.reviews[0]!.escalation).toContain(`criterion-specific final assessment for ${CRITERIA}`);
   });
 
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-01:40:
+  Scripted replay of live run 51481197233 (DealSpec#23 comment 8016220330): the reviewer reported a correct, reproducible defect while one unrelated criterion stayed without a usable assessment through both completion turns, and the run escalated with the defect unrepaired.
+  Incomplete assessment blocks approval but not correction of an independently validated defect: the controller-confirmed finding reaches the coder, the unresolved criterion is kept unmet with the controller's reason, and approval comes only from a fresh review of the repaired candidate.
+  */
+  const incompleteWithFinding = (findings: unknown[]) => json({ verdict: "revise", summary: "Wrong value.", criteria: allMet([1]).slice(0, CRITERIA - 1), issues: [], findings });
+
+  it("routes a controller-confirmed finding to the coder although an unrelated criterion stays unassessed, then approves only after a fresh review", async () => {
+    const incomplete = incompleteWithFinding([finding()]);
+    const { state, coderPrompts, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [incomplete, incomplete, incomplete, verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(4);
+    expect(reviewerPrompts[1]).toContain("Complete these missing or unsupported assessments");
+    expect(coderPrompts).toHaveLength(2);
+    // The repair names the defect once (completion restatements are the same finding) with the controller's own observation.
+    expect(coderPrompts[1]).toContain("[R1-F1 major, criteria 1] value.txt:1 value.txt does not contain 42");
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(coderPrompts[1].match(/value\.txt does not contain 42/g)).toHaveLength(1);
+    const first = state.reviews[0]!;
+    expect(first.verdict).toBe("revise");
+    expect(first.escalation).toBeUndefined();
+    expect(first.incompleteAssessment).toEqual({ gaps: [{ criterion: CRITERIA, reason: "the criterion was not assessed" }], noFinalVerdict: false, routedFindings: ["R1-F1"] });
+    expect(first.criteria!.find((c) => c.id === CRITERIA)?.met).toBe(false);
+    expect(events.filter((e) => e.startsWith("review-incomplete-repair:"))).toHaveLength(1);
+    expect(events.some((e) => e.startsWith("review-assessment-escalated:") && e.includes(`${CRITERIA}: the criterion was not assessed`))).toBe(true);
+    // Fresh verification and review of the repaired candidate precede the approval, which is bound to that candidate.
+    expect(state.reviews.map((r) => r.verdict)).toEqual(["revise", "approve"]);
+    expect(state.reviews[1]!.diffSha256).not.toBe(first.diffSha256);
+    expect(state.approval?.round).toBe(2);
+    expect(state.approval?.diffSha256).toBe(state.reviews[1]!.diffSha256);
+  });
+
+  it("never repairs from an unvalidated finding of an incomplete round: refuted, unverified and judgment findings escalate", async () => {
+    const judgment = finding({ kind: "judgment", reproduction: undefined, evidence: "The value is hard-coded twice." });
+    const cases: Array<{ values: string[]; findings: unknown[]; reviewMode?: "static" }> = [
+      { values: ["42"], findings: [finding()] }, // the reproduction exits 0: refuted
+      { values: ["40"], findings: [finding()], reviewMode: "static" }, // static review never executes it: unverified
+      { values: ["40"], findings: [judgment] },
+      { values: ["40"], findings: [finding({ reproduction: "exit 1" })] }, // meaningless probe
+    ];
+    for (const c of cases) {
+      const incomplete = incompleteWithFinding(c.findings);
+      const { state, coderPrompts, events } = await run({ values: c.values, reviews: [incomplete, incomplete, incomplete], ...(c.reviewMode ? { reviewMode: c.reviewMode } : {}) });
+      expect(state.outcome).toBe("review_escalated");
+      expect(state.approval).toBeUndefined();
+      expect(coderPrompts).toHaveLength(1);
+      expect(state.reviews[0]!.incompleteAssessment?.routedFindings).toEqual([]);
+      expect(state.reviews[0]!.findings![0]!.validation?.status).not.toBe("confirmed");
+      expect(events.some((e) => e.startsWith("review-incomplete-repair:"))).toBe(false);
+    }
+  });
+
+  it("bounds repair cycles when every review stays incomplete and the defect is never fixed", async () => {
+    const incomplete = incompleteWithFinding([finding()]);
+    const { state, coderPrompts } = await run({ values: ["40", "41", "43", "44", "45"], reviews: Array.from({ length: 30 }, () => incomplete) });
+    expect(state.approval).toBeUndefined();
+    expect(["unapproved", "stalled", "review_escalated"]).toContain(state.outcome);
+    expect(state.reviews.length).toBeLessThanOrEqual(3);
+    expect(coderPrompts.length).toBeLessThanOrEqual(state.reviews.length + 1);
+    // Every round kept the unresolved criterion explicitly unmet.
+    for (const r of state.reviews) expect(r.criteria!.find((c) => c.id === CRITERIA)?.met).toBe(false);
+  });
+
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
     const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
     const reversed = json({ verdict: "revise", summary: "Changed my mind.", criteria: allMet([1]), issues: [], findings: [] });
