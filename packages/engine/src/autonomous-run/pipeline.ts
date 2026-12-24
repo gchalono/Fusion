@@ -265,8 +265,39 @@ export interface ReviewRecord {
   reversals?: Array<{ criterion: number; evidence: string }>;
 }
 
+/** One controller-recorded reviewer probe as persisted for evidence audit (see RunState.reviewProbes). */
+export interface ReviewProbeRecord {
+  id: string;
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  /** Execution binding recorded by the controller; the probe copy's temporary root is omitted. */
+  workspace?: { kind: "candidate" | "base_reference" | "unknown"; tree: string };
+}
+
+/** The probes one review() call's reviewer ran, and how that call ended. */
+export interface ReviewProbeLogEntry {
+  /** The review round this call produced, or would have produced (state.reviews index + 1 at the time). */
+  round: number;
+  /** fp2 approval fingerprint of the exact candidate the reviewer was shown; equals approval.diffSha256 when this round approved. */
+  candidateFingerprint?: string;
+  status: "completed" | "failed" | "interrupted";
+  at: string;
+  probes: ReviewProbeRecord[];
+}
+
+/** Upper bound on a persisted probe command, so a pathological command cannot bloat state.json. */
+export const REVIEW_PROBE_COMMAND_CAP = 2000;
+
 export interface RunState {
   version: 1;
+  /**
+   * FNXC:AutonomousRunEvidence 2026-12-24-01:37:
+   * Acceptance finding 3 and addendum (DealSpec#23 comments 8016220330, 8016262232): live run 51481197233 ended review_escalated and its reviewer probes (P1-P5) were persisted nowhere, so the escalation cause stayed inferred.
+   * Every review call's controller-recorded probes (id, command, exit code, timed-out flag, workspace binding) are kept here with the reviewed candidate's fp2 fingerprint, so an independent evaluator can resolve every cited probe id from state.json alone.
+   * Captured when the reviewer finishes or throws, and live by the cancellation checkpoint, so the record survives escalation, failure, cancellation and skipped delivery.
+   */
+  reviewProbes?: ReviewProbeLogEntry[];
   /** Why the run ended as stalled. */
   stagnation?: StagnationDiagnostic;
   runId: string;
@@ -941,6 +972,8 @@ class AutonomousRun {
   private candidateSnapshotWrite: Promise<void> = Promise.resolve();
   private candidateSnapshotQueued = false;
   private interrupted?: { signal: string; at: string };
+  /** The reviewer of the review() call in progress, so its probes can be captured on completion, failure or interrupt (see RunState.reviewProbes). */
+  private activeReview?: { reviewer: Pick<RoleAgent, "executedCommands">; entry: ReviewProbeLogEntry };
   private interruptCheckpoint?: Promise<void>;
   /** Bounded publication failure text, kept for the candidate manifest even when the run's failure reason is overwritten later. */
   private deliveryError?: string;
@@ -1088,12 +1121,30 @@ class AutonomousRun {
     return { status: this.state.outcome ? "skipped" : "pending", ...base };
   }
 
+  /** Record the active reviewer's probes in state.reviewProbes with the given status; a later capture of the same call replaces its entry. Never throws. */
+  private captureReviewProbes(status: ReviewProbeLogEntry["status"]): void {
+    const active = this.activeReview;
+    if (!active) return;
+    try {
+      const probes = (active.reviewer.executedCommands?.() ?? []).map((p) => ({
+        id: p.id, command: p.command.slice(0, REVIEW_PROBE_COMMAND_CAP), exitCode: p.exitCode, timedOut: p.timedOut,
+        ...(p.workspace ? { workspace: { kind: p.workspace.kind, tree: p.workspace.tree } } : {}),
+      }));
+      Object.assign(active.entry, { status, at: new Date().toISOString(), probes });
+      const log = (this.state.reviewProbes ??= []);
+      if (!log.includes(active.entry)) log.push(active.entry);
+    } catch {
+      // Evidence capture must never change the run's outcome.
+    }
+  }
+
   /** Final candidate snapshot and state checkpoint after an interrupt signal; runs once and never throws. */
   private checkpointInterrupt(signal: string): Promise<void> {
     this.interruptCheckpoint ??= (async () => {
       this.interrupted = { signal, at: new Date().toISOString() };
       try {
         await this.emit("cancel-checkpoint", `received ${signal}; preserving the candidate and state for --resume`).catch(() => {});
+        this.captureReviewProbes("interrupted");
         // save() writes state.json first and only queues the snapshot (checkpoint-first ordering); the cancel path must await the candidate bytes before the process exits.
         await this.save();
         await this.persistCandidate();
@@ -2808,6 +2859,7 @@ class AutonomousRun {
         ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), ...(this.runtime ? { runtime: this.runtime } : {}), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])], probeDir ? { candidateRoot: probeDir, candidateTree: view.fingerprint, referenceRoots: probeBase ? [probeBase] : [] } : undefined);
+      this.activeReview = { reviewer, entry: { round: this.state.reviews.length + 1, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), status: "failed", at: new Date().toISOString(), probes: [] } };
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";
@@ -2868,6 +2920,8 @@ class AutonomousRun {
       Always dispose the reviewer and stop both sandboxes, even if one cleanup
       rejects. A failed browser cleanup cannot leave an approving round.
       */
+      this.captureReviewProbes(this.interrupted ? "interrupted" : outcome ? "completed" : "failed");
+      this.activeReview = undefined;
       const cleanups = await Promise.allSettled([reviewer?.dispose(), browser?.stop()]);
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
       const cleanup = cleanups.filter((r): r is PromiseRejectedResult => r.status === "rejected")
