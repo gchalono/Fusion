@@ -38,7 +38,7 @@ const ruling = (decision: string, basis: string | undefined = CRITERION, finding
   json({ rulings: [{ finding, decision, ...(basis ? { basis } : {}), rationale: "decided against the task text" }] });
 const DONE = "Done.\nSTATUS: DONE";
 
-type Script = { coder: string[]; values?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; runId?: string; runsRoot?: string; adjudicatorError?: string };
+type Script = { coder: string[]; values?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; runId?: string; runsRoot?: string; adjudicatorError?: string; reviewerErrorAt?: number };
 
 async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], bare: false })) {
   const coderPrompts: string[] = [];
@@ -67,6 +67,7 @@ async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], ba
           return { text: script.rulings?.[turn] ?? ruling("unresolved", undefined), stopReason: "stop", toolCalls: 0, continuations: 0 };
         }
         const turn = reviewerPrompts.push(text) - 1;
+        if (turn === script.reviewerErrorAt) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: "503 Service Unavailable: upstream overloaded" };
         return { text: script.reviews?.[turn] ?? approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
       },
       usage: () => emptyUsage(),
@@ -106,8 +107,9 @@ describe("a valid objection to a reviewer finding (N2)", () => {
     expect(adjudications).toHaveLength(1);
   });
 
-  it("a reviewer re-raising the dismissed finding under a new label is retired, never reaches the coder and is never adjudicated again", async () => {
-    const relabelled = { ...WRONG, id: "F9", summary: "value must be forty-three", reproduction: "test \"$(cat value.txt)\" = 43" };
+  it("a reviewer re-raising the dismissed finding under a new label and new wording is retired, never reaches the coder and is never adjudicated again", async () => {
+    // Same check as the dismissed finding; only the reviewer's label, summary and phrasing of the expectation changed.
+    const relabelled = { ...WRONG, id: "F9", summary: "value must be forty-three", expected: "forty-three" };
     const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG), revise(relabelled), approveAfterDismissal], rulings: [ruling("dismiss")] });
     expect(adjudications).toHaveLength(1);
     expect(events.some((e) => e.type === "finding-retired")).toBe(true);
@@ -117,9 +119,10 @@ describe("a valid objection to a reviewer finding (N2)", () => {
   });
 
   it("a dismissed claim re-raised with a different check and wording reaches the coder's second dispute, whose adjudicator is given the earlier binding ruling to apply", async () => {
-    // Settlement keys cannot match a different command body and expected text; the second adjudication carries the first as binding precedent instead of deciding from scratch.
+    // Settlement keys cannot match a different command body; the second adjudication carries the first as binding precedent instead of deciding from scratch.
+    // The adjudicator answers with the reviewer's label (F9); the controller's id for the restated finding is R2-F1.
     const restated = { ...WRONG, id: "F9", summary: "value must be forty-three", expected: "forty-three", reproduction: "test \"$(cat value.txt)\" = 43" };
-    const { state, adjudications } = await run({ coder: [DONE, dispute(), dispute(CRITERION, ["F9"])], reviews: [revise(WRONG), revise(restated), approve], rulings: [ruling("dismiss"), ruling("dismiss", CRITERION, "R2-F9")] });
+    const { state, adjudications } = await run({ coder: [DONE, dispute(), dispute(CRITERION, ["F9"])], reviews: [revise(WRONG), revise(restated), approve], rulings: [ruling("dismiss"), ruling("dismiss", CRITERION, "F9")] });
     expect(adjudications).toHaveLength(2);
     expect(adjudications[0]).not.toContain("Binding rulings already made");
     for (const part of ["Binding rulings already made in this run", "D1/R1-F1", "value.txt must contain 43", "DISMISS", "give it that ruling unchanged"]) expect(adjudications[1]).toContain(part);
@@ -177,6 +180,65 @@ describe("execution after a dismissal", () => {
   });
 });
 
+/**
+ * FNXC:AutonomousRunDispute 2026-12-24-20:21:
+ * Round 6 audit: a repeated dispute must be distinguishable from a genuinely new defect. A dismissal settles one claim; it never immunizes later incorrect code, never approves a criterion that has independent grounds, and never approves the candidate.
+ * Reconsideration stays bounded: once MAX_DISPUTES are used, a further valid objection is an unresolved dispute and escalates to the operator (no delivery), rather than a premature terminal BLOCKED.
+ */
+describe("repeated dispute versus new defect (round 6)", () => {
+  const generic = { severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, expected: "exit status 0", actual: "exit status 1" };
+  const NEWLINE = { ...generic, id: "F1", summary: "value.txt must not end with a newline", reproduction: "test $(wc -c < value.txt) -eq 2", acceptance: "value.txt has no trailing newline" };
+  const TRAILING = { ...generic, id: "F1", summary: "value.txt has text after 42", reproduction: STRICT, acceptance: CRITERION };
+
+  it("a genuine new defect stating the same generic expectation as a dismissed finding reaches the coder: the dismissal does not immunize later incorrect code", async () => {
+    // The dispute turn regresses value.txt to "42 extra"; the next review reports it with the same file and the same generic expectation as the dismissed newline claim.
+    const { state, coderPrompts, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42", "42 extra", "42"], coder: [DONE, dispute(), DONE], reviews: [revise(NEWLINE), revise(TRAILING), approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(events.some((e) => e.type === "finding-retired")).toBe(false);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("value.txt has text after 42");
+    expect(state.approval?.round).toBe(3);
+    expect(state.outcome).toBe("success");
+  });
+
+  it("once the dispute budget is spent, a further valid objection escalates to the operator instead of ending the run BLOCKED, and nothing is delivered", async () => {
+    // The reviewer restates the dismissed demand with two different checks; each restatement is a new dispute, bounded by MAX_DISPUTES (two adjudications).
+    const restatedA = { ...WRONG, id: "F9", summary: "value must be forty-three", expected: "forty-three", reproduction: "test \"$(cat value.txt)\" = 43" };
+    const restatedB = { ...WRONG, id: "F8", summary: "the file should read 43", expected: "43 exactly", reproduction: "[ \"$(cat value.txt)\" = \"43\" ]" };
+    const { state, adjudications } = await run({ coder: [DONE, dispute(), dispute(CRITERION, ["F9"]), dispute(CRITERION, ["F8"])], reviews: [revise(WRONG), revise(restatedA), revise(restatedB)], rulings: [ruling("dismiss"), ruling("dismiss", CRITERION, "F9")] });
+    expect(adjudications).toHaveLength(2);
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.failureReason).toContain("disputes");
+    expect(state.approval).toBeUndefined();
+    expect(state.pushed).toBeFalsy();
+  });
+
+  it("negative control: a criterion that also has an undisputed failing finding is not approved because another finding on it was dismissed", async () => {
+    // F1 (contradicts the task) is dismissed; F2 (genuine, same criterion) is never disputed or fixed. Plain approvals of the unchanged diff must not deliver.
+    const real2 = { ...REAL, id: "F2" };
+    const { state, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra"], coder: [DONE, dispute(), DONE], reviews: [revise(WRONG, real2), approve, approve, approve, approve, approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(events.some((e) => e.type === "reversal-settled-by-adjudication")).toBe(false);
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+    expect(state.pushed).toBeFalsy();
+  });
+
+  it("a restart after the dismissal preserves the settled ruling: no second adjudication, no coder replay, and the dismissed finding stays settled", async () => {
+    const first = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG)], rulings: [ruling("dismiss")], reviewerErrorAt: 1 });
+    expect(first.state.outcome).toBe("failed");
+    expect(first.state.failureRecoverable).toBe(true);
+    expect(first.saved.disputes).toEqual([expect.objectContaining({ id: "D1", status: "settled" })]);
+    const relabelled = { ...WRONG, id: "F5", summary: "still expects 43" };
+    const second = await run({ coder: [DONE], reviews: [revise(relabelled), approveAfterDismissal], runId: first.state.runId, runsRoot: first.runsRoot }, first.fx);
+    expect(second.adjudications).toHaveLength(0);
+    expect(second.coderPrompts).toHaveLength(0);
+    expect(second.events.some((e) => e.type === "finding-retired")).toBe(true);
+    expect(second.state.disputes).toEqual([expect.objectContaining({ id: "D1", status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] })]);
+    expect(second.state.outcome).toBe("success");
+  });
+});
+
 describe("the live N2 path: findings routed by the incomplete-assessment repair", () => {
   // A round whose final verdict leaves the last criterion unassessed, answered three times (first verdict and two targeted completions): its confirmed finding is routed to the coder anyway.
   const incomplete = (finding: unknown) => json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1]).slice(0, CRITERIA - 1), issues: [], findings: [finding] });
@@ -192,7 +254,7 @@ describe("the live N2 path: findings routed by the incomplete-assessment repair"
   });
 
   it("the dismissed finding re-raised in a later incomplete round is retired there too and never reaches the coder again", async () => {
-    const relabelled = { ...WRONG, id: "F4", summary: "forty-three expected", reproduction: "test \"$(cat value.txt)\" = 43" };
+    const relabelled = { ...WRONG, id: "F4", summary: "forty-three expected", expected: "forty-three" };
     const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [incomplete(WRONG), incomplete(WRONG), incomplete(WRONG), incomplete(relabelled), incomplete(relabelled), incomplete(relabelled)], rulings: [ruling("dismiss")] });
     expect(adjudications).toHaveLength(1);
     expect(events.some((e) => e.type === "finding-retired")).toBe(true);

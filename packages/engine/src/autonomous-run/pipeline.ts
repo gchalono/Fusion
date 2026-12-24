@@ -2248,7 +2248,6 @@ class AutonomousRun {
       const settled = findings.map((f) => settledRuling(disputes, f)!);
       return blocked(`finding(s) ${findings.map((f) => f.id).join(", ")} were settled by binding adjudication ${[...new Set(settled.map((s) => s.dispute.id))].join(", ")} (${[...new Set(settled.map((s) => s.ruling.decision))].join(", ")}); they cannot be disputed again`);
     }
-    if (disputes.length >= MAX_DISPUTES) return blocked(`the run already used its ${MAX_DISPUTES} disputes`);
     const spec = this.specification();
     let claim = parseDisputeClaim(text);
     let check = claim && checkClaim(claim, findings, spec, disputes);
@@ -2264,6 +2263,15 @@ class AutonomousRun {
     }
     if (!claim || !check) return blocked("no structured dispute of the review findings was given");
     if (!check.ok) return blocked(`the dispute was not accepted: ${check.reason}`);
+    /*
+     * FNXC:AutonomousRunDispute 2026-12-24-20:23:
+     * Round 6 audit: a valid objection to findings no adjudication has settled, raised after the run spent its MAX_DISPUTES, used to end the run BLOCKED (terminal, as if the coder had hit an external blocker).
+     * It is an unresolved dispute: the operator decides and nothing is delivered (review_escalated). The budget still bounds adjudications per run; only the outcome is corrected.
+     * An invalid or absent claim, and a dispute of an already settled finding, stay BLOCKED as before.
+     */
+    if (disputes.length >= MAX_DISPUTES) {
+      throw new RunFailure(`${reason}; the coder raised a valid objection to ${check.findings.map((f) => f.id).join(", ")}, but the run already used its ${MAX_DISPUTES} disputes, so the objection is unresolved and escalated to the operator; nothing is delivered`, "review_escalated");
+    }
     const record: DisputeRecord = {
       id: `D${disputes.length + 1}`, round: this.state.reviews.at(-1)!.round, findings: check.findings.map(freezeFinding),
       objection: claim.objection.slice(0, 2000), specQuote: claim.specQuote.slice(0, 500), evidence: claim.evidence.map((e) => e.slice(0, 500)), status: "pending", at: new Date().toISOString(),

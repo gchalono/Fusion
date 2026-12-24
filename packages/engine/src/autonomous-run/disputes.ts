@@ -104,7 +104,13 @@ export function quotesSpecification(quote: string | undefined, specification: re
  * FNXC:AutonomousRunDispute 2026-12-24-11:38:
  * Settlement identity must survive reviewer sessions (M1 lane R-A1, live run 51557681503): each session's reproductions run under a fresh random probe directory (`fusion-review-XXXXXX`), and the controller re-runs each one in a fresh copy (`fusion-finding-XXXXXX/work`) whose path can appear in the output.
  * Those engine-chosen paths are replaced by one placeholder (and a leading `cd <scratch> &&` dropped) before keying, so the same claim re-raised in a later session still matches its binding ruling.
- * A reproduction whose command body differs is a different check and is not matched here; the expected-value key and the settled-findings note in the review prompt cover restatements.
+ * A reproduction whose command body differs is a different check and is not matched here; the settled-findings note in the review prompt and the precedent given to a later adjudication (adjudicationRequest) cover restatements.
+ *
+ * FNXC:AutonomousRunDispute 2026-12-24-20:21:
+ * Round 6 audit: a dismissal must never immunize later incorrect code against review. The former `expect:<file>:<expected>` key matched any finding on the same file with the same expected text, so a dismissed "exit status 0" claim retired an unrelated, genuine crash on that file that also expected "exit status 0".
+ * Mechanical identity is now the same check only: the same canonical reproduction on the same file, and, when the controller confirmed it, the same failure signature (so the same check failing differently after a behavior change is reviewed again). Labels, summary wording and scratch paths do not matter.
+ * An unconfirmed reproducible finding (static review) is keyed by its canonical command and file; a judgment finding by file and summary.
+ * Anything else is not provably the same claim: it reaches the coder like any finding and, if disputed, the single adjudication decides with the earlier rulings as precedent and may answer unresolved (escalation). Equivalence is never forced, and reconsideration stays bounded by MAX_DISPUTES.
  */
 const SCRATCH = /(?:\/[\w.-]+)*\/fusion-(?:review|finding)-[A-Za-z0-9]{6}(?:\/work)?/g;
 const canonicalScratch = (text: string | undefined) => text?.replace(SCRATCH, "<scratch>").replace(/^\s*cd\s+["']?<scratch>["']?\s*&&\s*/, "");
@@ -115,7 +121,7 @@ export function settlementKeys(finding: Pick<ReviewFinding, "kind" | "reproducti
   const key = findingKey({ ...finding, reproduction: canonicalScratch(finding.reproduction),
     validation: v ? { ...v, command: canonicalScratch(v.command), outputTail: canonicalScratch(v.outputTail) } : v });
   if (key) keys.push(key);
-  if (finding.expected) keys.push(`expect:${norm(finding.file ?? "")}:${norm(finding.expected)}`);
+  else if (finding.reproduction) keys.push(`cmd:${norm(canonicalScratch(finding.reproduction)!)}:${norm(finding.file ?? "")}`);
   return keys;
 }
 
