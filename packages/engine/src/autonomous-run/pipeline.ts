@@ -2202,7 +2202,9 @@ class AutonomousRun {
   private answeredFindings(): ReviewFinding[] {
     const cursor = this.state.cursor;
     if (cursor?.step !== "code" || (cursor.kind !== "revision" && cursor.kind !== "redesign")) return [];
-    return (this.state.reviews.at(-1)?.findings ?? []).filter((f) => f.severity !== "minor" && f.validation?.status !== "not_reproduced");
+    // A redesign replays every round of the session, so its findings are disputable too; latest round first, so a reviewer label resolves to the newest finding.
+    const rounds = cursor.kind === "redesign" ? this.state.reviews.slice(this.state.reviewBase ?? 0).reverse() : this.state.reviews.slice(-1);
+    return rounds.flatMap((r) => r.findings ?? []).filter((f) => f.severity !== "minor" && f.validation?.status !== "not_reproduced");
   }
 
   private pendingDispute(): DisputeRecord | undefined {
@@ -3331,10 +3333,22 @@ class AutonomousRun {
    * With no confirmed finding the round escalates as before.
    * The repair re-enters the ordinary loop: controller verification and a new reviewer session on the repaired tree (probe evidence is bound to that session and tree), within the existing round limit, grace rule and stagnation detection, so incomplete rounds cannot cycle without bound.
    */
+  /**
+   * FNXC:AutonomousRunDispute 2026-12-24-11:25:
+   * A finding an adjudication dismissed is retired, whatever label or reproduction it is re-raised with; it is never a ground again.
+   * Applied on every path that turns reviewer findings into coder work: ordinary substantiation and the incomplete-assessment repair (the live N2 run reached the coder through the latter).
+   */
+  private async retireDismissed(findings: ReviewFinding[]): Promise<ReviewFinding[]> {
+    const retired = findings.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
+    if (retired.length) await this.emit("finding-retired", `${retired.map((f) => f.id).join(", ")} repeat finding(s) an adjudication dismissed; retired`, "reviewer");
+    return retired.length ? findings.filter((f) => !retired.includes(f)) : findings;
+  }
+
   private async repairDespiteIncompleteAssessment(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     if (!verdict.findings?.length) return verdict;
-    const findings = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
+    const validated = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
+    const findings = await this.retireDismissed(validated);
     const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
@@ -3370,10 +3384,7 @@ class AutonomousRun {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
       const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
         sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
-      // FNXC:AutonomousRunDispute 2026-12-24-10:40: a finding an adjudication dismissed is retired, whatever label or reproduction it is re-raised with; it is never a ground again.
-      const retired = findings.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
-      if (retired.length) await this.emit("finding-retired", `${retired.map((f) => f.id).join(", ")} repeat finding(s) an adjudication dismissed; retired`, "reviewer");
-      const kept = findings.filter((f) => !retired.includes(f));
+      const kept = await this.retireDismissed(findings);
       return { verdict: { ...v, findings: kept }, assessment: assessFindings(kept, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
