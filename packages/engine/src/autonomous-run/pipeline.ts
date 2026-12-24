@@ -3407,6 +3407,15 @@ class AutonomousRun {
     if (!failing.length) return { ...verdict, priorFindingChecks: record };
     const affected = [...new Set(failing.flatMap((f) => f.criteria))].sort((a, b) => a - b);
     const grounds = failing.map((f) => `Still unresolved after the repair (earlier confirmed finding, reproduction re-run by the controller on this candidate):\n${formatFindingIssue(f)}`);
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-11:29:
+    Operator directive: neither the original reviewer nor the coder may reopen a binding adjudication. A finding the adjudicator upheld cannot be withdrawn by a reviewer reversal while its controller re-run still fails; only the re-run passing resolves it.
+    */
+    const binding = failing.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "uphold");
+    if (verdict.verdict === "approve" && binding.length) {
+      await this.emit("prior-findings-binding", `the approval contradicts ${binding.map((f) => f.id).join(", ")}, upheld by binding adjudication and still failing on this candidate; the round is a revision`, "reviewer");
+      return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
+    }
     if (verdict.verdict === "approve" && affected.every((id) => verdict.reversals?.some((r) => r.criterion === id))) {
       // The approval already withdraws every affected criterion with a justified reversal (parseReview enforced the evidence length): no re-check turn is needed.
       await this.emit("prior-findings-withdrawn", `the approval withdraws ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");

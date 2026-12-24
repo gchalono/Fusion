@@ -254,4 +254,21 @@ describe("interrupted adjudication", () => {
     expect(second.state.disputes).toEqual([expect.objectContaining({ id: "D1", status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] })]);
     expect(second.state.outcome).toBe("success");
   });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-11:29:
+  Operator directive: neither the original reviewer nor the coder may reopen a binding adjudication. D2's prior-finding check accepted a reviewer reversal as a withdrawal of a still-failing earlier finding; for a finding the adjudicator upheld, that reversal would let the original reviewer overturn the ruling.
+  An upheld finding whose controller re-run still fails therefore keeps the round a revision; only the re-run passing resolves it.
+  */
+  it("does not let the original reviewer withdraw an upheld finding by a reversal while its reproduction still fails", async () => {
+    const reversal = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [],
+      reversals: [{ criterion: 1, evidence: "On reflection the trailing text is acceptable; value.txt starts with 42, which satisfies criterion 1." }] });
+    const { state, adjudications, events } = await run({ verify: "test -f value.txt", values: ["42 extra"], coder: [DONE, dispute(), DONE], reviews: [revise(REAL), reversal, reversal, reversal, reversal, reversal], rulings: [ruling("uphold")] });
+    expect(adjudications).toHaveLength(1);
+    expect(state.disputes?.[0]?.rulings?.[0]?.decision).toBe("uphold");
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+    expect(events.some((e) => e.type === "prior-findings-binding")).toBe(true);
+    expect(events.some((e) => e.type === "prior-findings-withdrawn")).toBe(false);
+  });
 });
