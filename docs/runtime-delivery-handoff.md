@@ -3,54 +3,42 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: integrated successor and runtime audit, updated 2026-12-24 09:30 UTC
+## Rolling status: successor-3 and runtime audit, updated 2026-12-24 10:30 UTC
 
 This section is current. The sections after it are history.
 
 1. **Assignment** (operator sprint brief, 2026-12-24):
-   - complete R-B, meeting acceptance criterion A6 (DealSpec#23 8016486489 and 8016894041);
-   - integrate R-A with R-B into a successor of the accepted baseline `e6b7352f`;
-   - add the acceptance CI overlay;
-   - audit runtime durability;
-   - assess the CI-infrastructure PRs;
-   - prepare an operator pre-dispatch package.
+   - R-B evidence (A6);
+   - R-A + R-B integration into a successor of `e6b7352f`, with the acceptance CI overlay;
+   - runtime durability audit;
+   - CI-infrastructure assessment;
+   - operator pre-dispatch package (preparation only).
 
    Constraints: no paid runs, no production merges, no changes to sealed evaluators.
-2. **Repository state:**
-   - Successor under qualification: `claude/fusion-integrated-successor-20261224` @ `7be8f13fc75f6921d644c782c93727a7278b993c`, tree `c7bb30fa`, worktree `kb-worktrees/successor`. Chain:
-     - `e6b7352f`, the accepted baseline (D1–D6 PASS);
-     - `c6f9327b`, the merge of R-A `51cda4d8`;
-     - `7be8f13f`, the merge of R-B `1c3c32ce`.
-   - Runs on `7be8f13f`: runtime gate 51553352170 succeeded; comprehensive run 51553352114 was in progress when this was written.
-   - Audit fixes, kept off the candidate: `claude/runtime-review-session-binding`, based on `7be8f13f`, worktree `kb-worktrees/session-binding`. Commits: `b3bda916` (session binding), `5f618fce` (credential guard), `fff23905` (torn event line), plus this docs commit.
-   - Intended successor-2: fast-forward the successor branch to the session-binding head once both are green, then run one comprehensive validation.
-3. **Completed:**
-   - R-B evidence: `reviewProbes` and `reviewDecisions` with `evidence`, `categories`, `asked`, every criterion in every pass, and a `final` disposition entry with `routedFindings`, `escalation` and R-A gaps. In successor-2 these also carry `session`.
-   - Smoke workflow: prints the evidence and uploads `exchanges.json` separately.
-   - R-A × R-B semantic merge: see the merge commit message.
-   - Acceptance CI overlay: the `eval/heldout-*` trigger and the held-out step. The full autonomous-run suite is now blocking.
-   - PR #131 reviewed: nothing missing from the successor.
-4. **Audit findings, verified by tests on the session-binding branch:**
-   - Probe ids collided across sessions within one round. Fixed with `session`, open-time registration and per-checkpoint probe refresh.
-   - `exchanges.json` refused only the provider key. Fixed: every credential-named env value is refused, in raw and JSON-escaped form.
-   - A torn `events.jsonl` line swallowed the next process's first event. Fixed: the torn tail is closed before appending.
-
-   Sound: atomic `state.json` replacement; corrupt checkpoints fail closed; `candidate.json` switches only after its patch exists.
-5. **Reproduction:** hosted only.
-   - The runtime gate is `runtime-candidate-validation.yml`; it now also runs `exchange-recorder.test.ts` and `checkpoint-store.test.ts`.
-   - The comprehensive run is `recovery-resilience-validation.yml`. It cancels in progress on a new push, so never push during a run.
-6. **Remaining steps, in priority order:**
-   1. Get `7be8f13f` comprehensive green.
-   2. Get the session-binding runtime gate green.
-   3. Fast-forward the successor and run the comprehensive validation.
-   4. Hand the SHA to Claude 4.
-   5. Assemble the pre-dispatch package after acceptance.
-   6. CI infrastructure: merge #117 then #121 into main via operator review, then #120 without the `.pyc` files. Do not merge #118 or #123 (measurement only).
-7. **Dependencies:**
-   - Claude 1: R-A `51cda4d8` (green in run 51486843622; no explicit readiness post).
-   - Claude 4: acceptance; the overlay request is satisfied.
-   - Claude 3: paused; handoff on `claude/execution-reliability` @ `d8580cb2`.
-8. **Single highest-value next action:** qualify successor-2 and hand its SHA to Claude 4.
+2. **Candidates:**
+   - **successor-2** `05531640` (tree `6ea440da`) passed every gate: comprehensive 51557850514 (full suite 1128/0/1) and runtime 51557850334. Claude 4 (8029188348): gates pass, but acceptance is incomplete without D2, D3 and an N1 adjudication path.
+   - **successor-3 under qualification:** `claude/fusion-integrated-successor3-20261224` @ `bae7317741d4bf7d0fdb44183a25f4a6a763523b`, tree `3a6a5246`, worktree `kb-worktrees/successor3`. Chain:
+     - `05531640`;
+     - `2421edd6`, the merge of #132 `8579770f` (D3 masked verifier, Claude 3);
+     - `bae73177`, the merge of Claude 1's review successor `4e0c3f79` (D1, D2, final-verdict completion, E1, O1; hosted-green 51559315008), plus the R-B `completion-3` pass.
+   - Runs on successor-3: runtime gate 51562482802 succeeded; comprehensive run 51562482762 was in progress when this was written. Do not push to the successor-3 branch.
+   - Claude 1's independent aid `11d98daa` (05531640 + 4e0c3f79) has the same resolutions.
+3. **Audit fixes, off the candidate:** `claude/runtime-candidate-patch-repair`, based on `bae73177`, worktree `kb-worktrees/patch-repair`.
+   - `80c35b52`: a corrupted content-addressed `candidate-<sha>.patch` used to throw on every later snapshot, including the cancellation checkpoint. It is now restored from the staged bytes. Fault-injection test in `candidate-store.test.ts`; runtime gate 51562743526 succeeded.
+4. **Audit findings to date:**
+   - Fixed, on successor-2: cross-session probe-id collision; recorder refused only the provider key; torn `events.jsonl` line; recorder poisoned by a refused write.
+   - Sound: atomic `state.json`; corrupt checkpoints fail closed; patch-before-manifest ordering; PR adoption by head SHA on resume (duplicate publication).
+   - Statically checked on `7be8f13f`, for live run 51557681503's exchanges artifact: `untrustedChildEnv` blanks every credential-named variable, sandboxes hide the run directory and the delivery clone, and token URLs are refused. Exposure of the delivery token is unlikely. The artifact itself was not read (blob host blocked), so an operator scan or deletion is still advised.
+5. **Open, owned elsewhere:**
+   - N1, a wrong finding passing as confirmed, and N3, the reviewer sub-probe label collision: Claude 1.
+   - N2, a terminal coder BLOCKED with no adjudication: Claude 3 (`claude/exec-blocked-dispute`), with Claude 1.
+6. **Reproduction:** hosted only. `runtime-candidate-validation.yml` is the runtime gate. `recovery-resilience-validation.yml` is the comprehensive run; it cancels in progress, so never push during a run.
+7. **Remaining steps:**
+   1. Get successor-3 comprehensive green and hand the SHA to Claude 4.
+   2. Fold in the N1 and N2 fixes when their lanes declare them stable (successor-4).
+   3. Update the pre-dispatch package after acceptance.
+   4. CI infrastructure: merge #117, then #121, then #120 without the `.pyc` files. Do not merge #118 or #123.
+8. **Single highest-value next action:** qualify successor-3 for Claude 4.
 
 ## Previous head: integrated candidate (2026-12-24 00:44 UTC)
 
