@@ -128,11 +128,37 @@ export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProg
     return { turns: 1, command };
   };
 
+  /** Deliverables lost by each task invalidated in record(), for the bounded failure message. */
+  const lost = new Map<string, string[]>();
+
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-24-09:20:
+  Architecture qualification (execution reliability sprint, DealSpec#23): verified upstream work must not be lost silently to a later task.
+  An earlier verified task whose deliverable is no longer changed from the base (deleted, or restored to base content by a later turn) is not re-recorded with the lost content's fingerprint: it is invalidated, named in a task-invalidated event, and redone by the bounded redo pass below.
+  A legitimate downstream edit that keeps the deliverable changed still refreshes the fingerprint, as before.
+  */
   const record = async (task: PlanTask, turns: number, command: string | undefined, via = "") => {
     progress[task.id] = { status: "verified", fingerprints: await fx.fingerprint(task.deliverables), turns };
     // Earlier verified tasks were covered by this verification too: refresh their fingerprints so a legitimate downstream edit does not invalidate them on resume.
-    for (const [other, rec] of Object.entries(progress)) if (other !== task.id) rec.fingerprints = await fx.fingerprint(Object.keys(rec.fingerprints));
+    for (const [other, rec] of Object.entries(progress)) {
+      if (other === task.id) continue;
+      const otherTask = byId.get(other);
+      const missing = otherTask ? await missingOf(otherTask, fx) : [];
+      if (missing.length) {
+        delete progress[other];
+        lost.set(other, missing);
+        await fx.emit("task-invalidated", `${other} was verified earlier but ${missing.join(", ")} is no longer changed after ${task.id}${via}; it is redone`);
+        continue;
+      }
+      rec.fingerprints = await fx.fingerprint(Object.keys(rec.fingerprints));
+    }
     await fx.emit("task-verified", `${task.id} verified${command ? ` by ${command}` : ""} after ${turns} coder turn(s)${via}`);
+  };
+
+  /** Fingerprints of the files changed now plus every file in `before`, so a file restored to its base content still counts as changed relative to `before`. */
+  const touchedSince = async (before: Record<string, string | null>) => {
+    const now = await fx.fingerprint([...new Set([...Object.keys(before), ...await fx.changedFiles()])]);
+    return Object.keys(now).filter(p => now[p] !== before[p]);
   };
 
   const sequential = async (task: PlanTask) => {
@@ -143,13 +169,18 @@ export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProg
     await fx.coderTurn(taskPrompt(tasks, id, progress, opts.verifyCommand, lead()), id, resumed.has(id));
     const delivered = await deliver(task, await fx.verify(id));
     // Ownership is advisory here (the operator file scope is enforced by the delivery gate): report files this task changed outside its own deliverables.
-    const after = await fx.fingerprint(await fx.changedFiles());
-    const outside = Object.keys(after).filter(p => after[p] !== touchedBefore[p] && !task.deliverables.includes(p));
+    const outside = (await touchedSince(touchedBefore)).filter(p => !task.deliverables.includes(p));
     if (outside.length) await fx.emit("task-ownership", `${id} also changed ${outside.join(", ")}, outside its deliverables`);
     await record(task, 1 + delivered.turns, delivered.command);
     await fx.save(progress, undefined);
   };
 
+  /*
+  FNXC:AutonomousRunPlanning 2026-12-24-09:20:
+  Bounded redo pass: after the last wave, a task invalidated by a later task's turn (its deliverable lost) is redone once; tasks whose files are unchanged are kept by the fingerprint check, so no other verified work is repeated.
+  A deliverable lost again after that pass fails the staged phase with StagedTaskFailure (evidence for replanning), never a "verified" record of missing work.
+  */
+  for (let pass = 1; ; pass++) {
   for (const waveIds of executionWaves(tasks)) {
     const pending: PlanTask[] = [];
     for (const id of waveIds) if (!(await preserved(id))) pending.push(byId.get(id)!);
@@ -179,9 +210,9 @@ export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProg
       for (const task of pending) await sequential(task);
       continue;
     }
-    const after = await fx.fingerprint(await fx.changedFiles());
     const owned = new Set(pending.flatMap(t => t.deliverables));
-    const outside = Object.keys(after).filter(p => after[p] !== before[p] && !owned.has(p));
+    // FNXC:AutonomousRunPlanning 2026-12-24-09:20: compared over the files changed before the wave too, so a concurrent turn that restored another task's file to its base content is outside the wave's deliverables, not invisible.
+    const outside = (await touchedSince(before)).filter(p => !owned.has(p));
     if (outside.length) {
       await fx.emit("wave-ownership", `${waveId} changed ${outside.join(", ")}, outside the wave's deliverables; the wave is redone task by task`);
       for (const task of pending) await sequential(task);
@@ -196,8 +227,21 @@ export async function runStagedTasks(tasks: readonly PlanTask[], start: TaskProg
     }
     await fx.save(progress, undefined);
   }
-  return progress;
+  const unverified = tasks.filter(t => !progress[t.id]);
+  if (!unverified.length) return progress;
+  const head = unverified[0]!;
+  const missing = lost.get(head.id) ?? await missingOf(head, fx);
+  if (pass >= MAX_STAGED_PASSES) {
+    // The lost task is the one in progress, so replanning receives it with the evidence and a resume redoes it.
+    await fx.save(progress, head.id);
+    throw new StagedTaskFailure(`task ${head.id} was verified, then lost ${missing.join(", ")} to a later task again after it was redone`, head.id, missing);
+  }
+  await fx.emit("task-redo-pass", `${unverified.map(t => t.id).join(", ")} lost verified deliverables to later tasks; redoing ${unverified.length === 1 ? "it" : "them"} once`);
+  }
 }
+
+/** Passes over the task graph: the first plus one redo of tasks a later task invalidated. */
+export const MAX_STAGED_PASSES = 2;
 
 async function missingOf(task: PlanTask, fx: StagedEffects): Promise<string[]> {
   const changed = new Set(await fx.changedFiles());

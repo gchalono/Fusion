@@ -82,24 +82,27 @@ describe("verified upstream work is not lost to a later task", () => {
     expect(m.turns).toEqual(["seq:T1", "seq:T2", "seq:T1"]);
   });
 
-  it("is bounded: an upstream deliverable that is lost again after its redo fails the staged phase with the verified tasks kept", async () => {
+  it("is bounded: an upstream deliverable lost again during the redo pass fails the staged phase with evidence", async () => {
     const TASKS: PlanTask[] = [
       { id: "T1", title: "lib", dependsOn: [], deliverables: ["lib.js"], acceptance: ["lib() returns 1"] },
       { id: "T2", title: "app", dependsOn: ["T1"], deliverables: ["app.js"], acceptance: ["app() returns lib() + 1"] },
       { id: "T3", title: "cli", dependsOn: ["T2"], deliverables: ["cli.js"], acceptance: ["cli prints app()"] },
     ];
-    const drop: Turn = (files) => { files.delete("lib.js"); };
     const m = memory({}, {
       T1: [write("lib.js", "v1\n")],
-      T2: [all(write("app.js", "app\n"), drop)],
-      // T3 drops lib.js on every turn, so the redone T1 is lost again.
-      T3: [all(write("cli.js", "cli\n"), drop)],
+      // T2's redo drops lib.js again; T3's first turn deleted both upstream deliverables, invalidating T1 and T2.
+      T2: [write("app.js", "app\n"), all(write("app.js", "app\n"), (files) => { files.delete("lib.js"); })],
+      T3: [all(write("cli.js", "cli\n"), (files) => { files.delete("lib.js"); files.delete("app.js"); })],
     });
     const failure = await runStagedTasks(TASKS, {}, m.fx).then(() => undefined, (e: unknown) => e);
     expect(failure).toBeInstanceOf(StagedTaskFailure);
+    expect((failure as StagedTaskFailure).taskId).toBe("T1");
     expect((failure as StagedTaskFailure).missing).toEqual(["lib.js"]);
-    expect(m.turns.filter(t => t === "seq:T1").length).toBeLessThanOrEqual(3);
-    expect(m.saved.progress?.T2).toBeDefined();
+    expect(m.turns).toEqual(["seq:T1", "seq:T2", "seq:T3", "seq:T1", "seq:T2"]);
+    expect(m.events.some(e => e.startsWith("task-redo-pass:"))).toBe(true);
+    // Verified work that was not lost is kept for resume or replanning.
+    expect(m.saved.progress?.T3).toBeDefined();
+    expect(m.saved.progress?.T1).toBeUndefined();
   });
 
   it("keeps the existing rule: a later task that legitimately edits an upstream file does not invalidate it", async () => {
