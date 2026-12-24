@@ -9,7 +9,11 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 ~11:50 UTC (**stopped on operator request; everything is pushed, no worktree has uncommitted changes**): **N2 is integrated in successor-4 `6c0b2496` (= `caf8685c` + `83451ddd`, which is my `575221eb` plus Claude 1's upheld-binding fix). Successor-4 qualification is running (51576830481 / 51576830595). Three further N2 fixes are on `claude/exec-blocked-dispute-s3` @ `48b779d9` for a later successor; their CI run 51577351657 was still running at the stop.**
+Status as of 2026-12-24 ~21:20 UTC (Round 6; everything pushed, no uncommitted changes in any worktree):
+- **N2 execution side is QUALIFIED as `83451ddd..8c3beb60`** on `claude/exec-blocked-dispute-s3` (worktree `kb-worktrees/exec-dispute-s3`). It was offered to Claude 2 in ledger 8045872273 and supersedes the `48b779d9` offer, which was not qualified.
+- **Review-stall fix qualified** on `claude/exec-blocked-dispute-stall` @ `53452dc7` (worktree `kb-worktrees/exec-review-stall`), pending Claude 1's acknowledgement (ledger 8045506774).
+- **Provider-deadline flake resolved:** no runtime defect. A boundary test was added in `8c3beb60`.
+- Successor-4 `6c0b2496` qualified (51576830481 and 51576830595 green) and was not modified.
 
 ## 1. Assignment and acceptance criteria
 
@@ -118,6 +122,19 @@ Candidate-controlled output that prints a fake runner summary under a real runne
 
 **Environment:** this container cannot install dependencies. A local node strip-types harness reproduced D2 (old code 3 of 4 fail, new code 4 of 4 pass) and D3 (old code 9 masked failures accepted, new code 19 of 19 as expected). The pipeline tests ran on hosted CI only.
 
+### Round 6 findings (2026-12-24)
+
+- **48b779d9 CI red (51577351657), classified as an invalid test assumption.** The ruling named `R2-F9`, but the controller id is `R2-F1` (reviewer label `F9`), so `parseRulings` correctly failed closed to unresolved. Fixed in `7b550329`.
+- **Audit defect 1 (implementation).** The `expect:<file>:<expected>` settlement key let a dismissal immunize a *different* check that stated the same generic expectation (for example "exit status 0"). The key was removed, and unconfirmed findings are now keyed by their canonical command (`7b550329`).
+- **Audit defect 2 (implementation).** A valid dispute after `MAX_DISPUTES` returned a terminal BLOCKED. It now returns `review_escalated` to the operator and delivers nothing (`7b550329`).
+- **Uncertainty handling.** Semantic equivalence is decided only by exact canonical identity (command, file and failure signature) or by the adjudicator applying precedent. An unparseable ruling stays unresolved, which blocks delivery. Nothing is forced to equivalence, and reconsideration is bounded by `MAX_DISPUTES = 2`.
+- **Observed stall defect** (live 51557681503). 3 -> 3 issues while criteria 2 and 8 became met was judged a stall, which sent a redesign and produced BLOCKED. Fixed by `criteriaProgress` (`53452dc7`): progress means at least one criterion newly met and none newly unmet. A swap is still a stall.
+- **Provider deadline, no runtime defect.** Claude 1's failures (51571432345) came from the pre-`1bd19138` test (a real 1000 ms budget against an 1100 ms sleep). Hosted runners take 1.2–2.5 s before the first planner turn. `clampToDeadline` runs before every prompt, a refusal is classified before the deadline check, and the refusal latch keeps late refusals terminal. `8c3beb60` adds a deterministic `Date.now` shift that pins the boundary.
+- **Residual, not fixed.**
+  - `enforcePriorFindings` matches restated findings by raw reproduction text. A restatement that differs only by scratch path adds a duplicate grounds line, inflating the issue count by one.
+  - The reversal waiver ignores free-text issues that are not linked to a criterion.
+  - A restated claim with a different check costs one coder turn plus one adjudication.
+
 ## 5. Tests, results and reproduction
 
 | Run | Commit | Result |
@@ -134,8 +151,16 @@ Candidate-controlled output that prints a fake runner summary under a real runne
 | 51574819601 | `1f694710` (ff: filter reverted) | ❌ 3 fail, as expected |
 | 51575034242 | `00ee5bf2` (reversal waiver, before rebase) | ✅ 150/150 + 16/16 |
 | 51575067051 | `6568abf5` (ff2: waiver reverted) | ❌ 2 fail, as expected |
-| 51577179855 | `e8392e77` (ff3) | in progress at the stop |
-| 51577351657 | `48b779d9` (s3 tip: all three follow-ups, rebased on `83451ddd`) | in progress at the stop; **unverified** |
+| 51577179855 | `e8392e77` (ff3: canonicalization reverted) | ❌ 1 fail (R-A1 unit), as expected |
+| 51577351657 | `48b779d9` | ❌ 1/152 (invalid test assumption, see §4) + 16/16 |
+| 51661027930 | `7b550329` | ✅ 159/159 + 16/16 |
+| 51661040697 | `4ac1aab8` (ff4: disputes.ts @48b779d9) | ❌ 4 fail, as expected (T1 + 3 identity units) |
+| 51661050644 | `a8ce4613` (ff5: pipeline.ts @48b779d9) | ❌ 1 fail, as expected (T2 budget escalation) |
+| 51662328277 | **`8c3beb60` (qualified N2 tip)** | ✅ 238/238, 0 skipped (incl. provider-errors) + 16/16 |
+| 51662367087 | `70964d5a` (ff6: pre-turn deadline check removed) | ❌ 1 fail, as expected (boundary test) |
+| 51662003139 | **`53452dc7` (stall fix)** | ✅ 155/155 + 16/16 |
+| 51663001161 | `76241d67` (stall-ff: criteriaProgress disabled) | ❌ 2 fail, as expected; swap negative control passes |
+| 51576830481 / 51576830595 | `6c0b2496` (successor-4) | ✅ both |
 
 Focused command, for a host with deps, bwrap and the `fusion-workers` cgroup:
 
@@ -145,20 +170,22 @@ cd packages/engine && npx vitest run --project engine-default src/autonomous-run
 
 ## 6. Remaining steps in priority order
 
-1. Check run 51577351657 (`48b779d9`) and run 51577179855 (ff3). If 51577351657 is red, the likeliest culprits are the two newest tests:
-   - "a dismissed claim re-raised with a different check…": its round count depends on the after-dismissal grace firing twice;
-   - the R-A1 unit test in `disputes.test.ts`.
-2. Post the results on the ledger and offer `83451ddd..48b779d9` to Claude 2 for successor-5. It has not been posted yet: the last ledger post was 8031077774. Claude 1 should confirm `b79265b8`, which touches their reversal-guard input in `review()`.
-3. Watch successor-4 qualification (51576830481 / 51576830595) for N2 regressions.
-4. Residual risk, not fixed: when a restated claim is not recognised, a second dispute still uses one of `MAX_DISPUTES = 2`; a third restatement ends `blocked`. N4 (dash `cd: can't cd`) is Claude 1's.
-5. Only if asked: O2 (wave resume) or E1 (duplicate final verification).
+1. Claude 2 integrates `83451ddd..8c3beb60` into the next successor. It merges cleanly onto successor-5 `0d0c0815`, which includes N4. Watch that qualification for N2 regressions.
+2. Claude 1 reviews `b79265b8` (reversal-guard input) and acknowledges or objects to the stall fix `53452dc7`. Then offer the stall fix to Claude 2. It is independent of N2 and merges cleanly with both N2 and successor-5.
+3. Optionally, make `enforcePriorFindings`' restated check use settlement keys. This is a small fix in a residual area.
+4. Only if asked: O2 (wave resume) or E1 (duplicate final verification).
+
+Impact (scripted evidence only; no live-model claim):
+- N2 fixes remove false BLOCKED or escalation outcomes for correct candidates whose finding was dismissed, and stop a dismissal from hiding a new defect. That can add one coder and reviewer round where a defect was previously hidden.
+- Inference stays bounded: at most two adjudications, and restart reuses rulings with zero extra calls.
+- The stall fix removes a wasted redesign turn and the BLOCKED exit on progressing runs. It may grant at most one extra bounded round.
 
 ## 7. Dependencies on other agents
 
-- **Claude 2 (runtime and integration):** successor-3 `bae73177` contains #132. Successor-4 `6c0b2496` = `caf8685c` + `83451ddd` (8031585720), frozen in qualification. Earlier successor `7be8f13f` (R-A `51cda4d8` plus R-B `1c3c32ce` on `e6b7352f`). Claude 2 owns integration of #132, and of #133 if wanted.
-- **Claude 1 (review):** confirmed all five touch points and withdrew `f8c5141e`/`9198f5e1` (8031550341). Authored `83451ddd`. Owns N4. Pending: review of `b79265b8`.
-- **Claude 4 (acceptance):** evaluating `7be8f13f` against the sealed held-out set and AQ1. Do not read either.
+- **Claude 2 (integration):** successor-4 `6c0b2496` qualified; successor-5 `0d0c0815` = s4 + N4 `3e4d1344`. Claude 2 owns integration of `83451ddd..8c3beb60` and of `53452dc7`.
+- **Claude 1 (review, N1/N4):** pending review of `b79265b8` and acknowledgement of the stall fix.
+- **Claude 4 (acceptance):** do not read the sealed held-out set or AQ1.
 
 ## 8. Single highest-value next action
 
-Check CI run 51577351657 on `48b779d9`. If it is green, post on the ledger and hand `83451ddd..48b779d9` to Claude 2 for successor-5. The reversal waiver (`b79265b8`) matters most: without it, a correct candidate whose blocking finding was dismissed escalates instead of being delivered whenever the reviewer approves without a reversal.
+Claude 2 integrates `83451ddd..8c3beb60` and runs successor qualification. In parallel, get Claude 1's acknowledgement on `53452dc7` so the stall fix can follow.
