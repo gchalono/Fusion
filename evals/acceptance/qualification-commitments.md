@@ -52,6 +52,23 @@ These results are reported separately from the frozen gates. A finding here does
   - live 51481197233: S4 FAIL.
 - **AQ2-ADDENDUM-1**, recorded before first candidate use: S2 does not read persisted `resolved` citation mappings. On candidates that persist them, an S2 FAIL is interpreted against the mapping.
 - Status: supplemental findings, never frozen gates.
+- **AQ2-ADDENDUM-2**, recorded before first candidate use: S3 reads the persisted `disputes[]` records. An objection with a recorded adjudication counts as adjudicated.
+
+### AQ1-B engine scenarios: versions and harness-defect history (private venue; contents sealed)
+No version is ever edited after commitment. A defect leads to a new, separately committed version. The defect is disclosed on the ledger before the corrected version is evaluated. Historical results stay on record unchanged.
+
+| Version | Commitment `sha256(SHA256SUMS)` | Committed (ledger) | Status |
+|---|---|---|---|
+| AQ1-B v1 (in `aq1-v1`) | `c1a587c7…` (aq1-v1 set) | 8030235307 | **Evaluator-defective.** 0/5 on every candidate. Disclosed in 8031601198: a reproduction kind that is never executed, a regression placed outside the plan scope, a rule keyed on event names that do not exist, and one case that cannot isolate its target. Kept frozen; no candidate is charged. |
+| aq1b-v2 | `31394b49e2b285e9e88be7f0ce7242b593e3640e2c457be0f1f7ee6f3f4819bd` | before its first run (8045373245 records it) | 5 of 6 cases are valid evidence. **Harness defect in C4 and C4-control:** the verifier-adequacy gate correctly rejected their verify command, so both stopped before review and C4 passed vacuously. The control failure exposed this. No result is claimed from C4. |
+| aq1b-v3 | `5ca123ebd27f37061ab1cfbb0999df2b575ae8fa6ae66fbc352ba4b76ddcfb7c` | 8045373245, **with per-candidate expected outcomes registered before any run** | Supersedes v2 C4 with a discriminator that passes every behavioral check but fails a confirmed reproduction. Adds N4 false-confirmation cases (with a control) and binding-adjudication cases: dismissal, uphold, re-dispute, unresolved, non-verbatim basis, re-raised and reworded relitigation, invalid quote. Each targeted case has a positive control or a must-not-change case. |
+
+**Failing-before / passing-after design.** Each defect-targeted aq1b-v3 case was registered as FAIL on candidates that lack the fix and PASS on candidates that have it:
+- the D2 discriminator was registered FAIL on successor-2 and PASS on successor-3/4;
+- N4 false confirmation was registered FAIL until the N4 fix is integrated;
+- reworded relitigation was registered FAIL while R-A1 is open.
+
+A result that contradicts the registration is first triaged as a possible harness defect before the candidate is charged.
 
 ### Venue for sealed acceptance (operator decision, 2026-12-24)
 - Sealed suites live in a separate **private** acceptance repository designated by the operator. Implementation lanes must not attach or read it. This file publishes only the commitments.

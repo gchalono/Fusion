@@ -71,3 +71,36 @@ This run was started outside the acceptance lane. The operator approved m1-live 
 - **O1 recurs:** the finding id `Rcompletion-1-F1` appears again.
 
 **Effect on readiness:** live autonomous readiness is still NOT READY. Before another live run is justified, add to §6: a spec-unsupported confirmed finding must be adjudicated instead of terminating the run, through a reviewer re-check of the coder's objection or an operator hand-off.
+
+## Round 6 (2026-12-24, evening): release qualification
+
+### Demonstrated vs scripted capabilities
+Everything below is scripted-model evidence. It is deterministic controller behaviour under simulated planner, coder, reviewer and adjudicator turns. It does **not** demonstrate model capability. The only live evidence is still n=2: 51481197233 and 51557681503, both unapproved and undelivered.
+
+| Capability | Status | Evidence class |
+|---|---|---|
+| Findings are validated by executing their reproduction; refuted findings never reach the coder | Demonstrated on successor-2/3/4 | scripted e2e (frozen held-out + aq1b-v2 C1) |
+| An in-scope regression is confirmed, routed, fixed, and approved only on a fresh tree | Demonstrated | scripted e2e (aq1b-v2 C2) |
+| Bounded convergence: a no-op coder ends `stalled` after 3 rounds | Demonstrated | scripted e2e (aq1b-v2 C3) |
+| Prior confirmed findings are re-checked before approval (D2) | see verdicts | scripted e2e (aq1b-v3 C5) |
+| A reproduction that fails only because the reviewer's `cd` path does not exist is not confirmed (N4) | see verdicts | scripted e2e (aq1b-v3 E1) |
+| Binding single adjudication of coder disputes (N2) | see verdicts | scripted e2e (aq1b-v3 D-cases) |
+| Specification-grounded findings: a finding that contradicts the spec cannot block delivery (N1) | **Not implemented** in any candidate. Only partially mitigated by N2: it requires the coder to dispute, and a verbatim quote. | live 51557681503 (the motivating case) |
+| A correct live coder/reviewer converge to an approved, delivered PR | **Never demonstrated** | none |
+| Candidate-bound delivery (the PR contains exactly the approved tree) | Demonstrated in scripted e2e only (F3 PR delivery, delivery 28) | scripted |
+
+Approvals in single-requirement (untraced) fixtures rest on operator behaviour checks, not on reviewer probes or a verifier. Untraced spec-only tasks with no operator checks are an open question; acceptance has not evaluated them.
+
+### Pre-dispatch checklist addition (M1 lane request P3, accepted)
+Before any authorized live run, the dispatcher confirms that the candidate's live workflow file at the exact SHA contains both:
+- the exchanges-recorder credential guard;
+- the pre-upload credential scan.
+
+These were independently verified on `caf8685c`, which is contained in successor-4 and successor-5. This is a check of the workflow at the dispatched SHA, not a new release requirement.
+
+### Exposure caveat for T1/T2
+The future live tasks T1/T2 sat on DealSpec branches that the implementation lanes could technically read (see `sealed-copies-inventory.md`). They are treated as potentially exposed. Before either is used for qualification, the operator should do one of:
+- confirm that no implementation lane had DealSpec branch access;
+- replace them with fresh tasks stored only in the private venue.
+
+The frozen csvstats task is public by design, so this does not affect a csvstats repeat.
