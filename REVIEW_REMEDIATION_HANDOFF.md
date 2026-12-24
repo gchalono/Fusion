@@ -296,3 +296,70 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 
 ### Single next action
 Hand N4 (`3e4d1344`) to Claude 2. It needs one hosted run, ideally on a branch with a CI trigger or merged into successor-5, and the two remaining e2e suites must be confirmed there.
+
+## Round 6: specification fidelity and reviewer consistency (N1), 2026-12-24 ~20:20–21:10 UTC
+
+### Branches (all pushed, none merged to main)
+- `claude/review-n1-spec-fidelity-20261224` @ `ce33ac56cbb7452a063a20942a9382d2d008c413`, linear on N4:
+  1. `3e4d1344` N4 (in successor-5 `0d0c0815`).
+  2. `97667326` upheld finding with an unverifiable re-check fails closed. This answers Claude 2's N4 question (8045297838).
+  3. `1f76ddc2` ruling lookup by the earlier finding, not its re-run.
+  4. `ce33ac56` N1.
+- The branch `claude/review-upheld-unverified-20261224` @ `1f76ddc2` contains steps 2–3 alone.
+- Merges cleanly into successor-5 (merge tree `a8e26199`). No `disputes.ts` change.
+
+### Root cause (observed in run 51557681503 job log)
+1. **Planner.** It cited the type-independent header-only requirement S-009 in both the numeric criterion 3 and the text criterion 4. The planner prompt already says "cite each identifier once", but the controller keeps multi-cited ids.
+2. **Reviewer.** It judged the same probe P1 (same input, same output) as meeting criterion 3 and failing criterion 4. The controller judges criteria independently and had no cross-criterion consistency check.
+3. **The finding.** R2-F1 expected a text summary for empty columns. No requirement states that, and S-009 fully specifies the header-only output. Nothing asked which requirement text a finding rests on.
+4. **The confirmation.** It was a shell `cd` failure, which is N4.
+5. **Adjudication.** N2 did not exist yet.
+
+Hypothesis (not observed, because the maps are not in the log): criterion 4's map marked S-009 false.
+
+### Mechanism
+- **Module.** `spec-fidelity.ts`: `requirementConflicts`, `parseDistinctions`, `isDistinguished`, `settledJudgements`, `reconciliationRequest`, `consistencyNote`.
+- **Detection.** After `completeReviewAssessments`, on a usable verdict of a traced plan, `reconcileRequirementJudgments` detects any requirement marked true under one criterion and false under another.
+- **Reconciliation.** It asks the same reviewer once, with the verbatim requirement text and the reversal guard. The answer is parsed with the round label `<n>k`.
+- **Resolution.** A conflict is resolved by:
+  - a complete, usable, consistent restatement; or
+  - a `distinctions` entry that covers every criterion of the conflict and states the differing condition in at least 40 characters. Such an entry is also accepted in the first answer, with no extra turn.
+- **Unresolved conflicts:**
+  - escalationKind `inconsistent`; the contested criteria are unmet and `cannotApprove` is set;
+  - `routeConfirmedFindings` routes only controller-confirmed findings outside contested criteria (`review-inconsistent-repair`), otherwise the run ends `review_escalated`;
+  - contested criteria are also excluded from routing on the incomplete and malformed paths.
+- **Persistence.** `ReviewRecord.requirementConsistency` in state.json holds `{conflicts, restated, distinctions, unresolved, settled, routedFindings}`.
+- **Propagation.** Later review prompts carry the settled judgements (at most 8 lines).
+- **Guidance**, one sentence each:
+  - `REQUIREMENT_REVIEW_NOTE`: the verbatim text governs; report no defect that only the criterion wording demands; the same judgement for the same behaviour;
+  - `inventoryPlanningSection`: add no obligation the text does not state; leave open choices to the implementation.
+
+### Evidence
+- **`spec-fidelity.test.ts`, 18 tests.** On the pre-N1 source, 11 fail and 7 pass (the pure-module checks, the negative controls, and the coder-challenge case that N2 already handles). On `ce33ac56`, all 18 pass.
+- **`blocked-dispute.test.ts`, +2 tests:**
+  - the unverifiable-uphold test fails first on `3e4d1344`, where the round approved;
+  - the changed-output binding test fails on a merge with the exec lane's `7b550329` keys unless `1f76ddc2` is present (2 failures without it, 25/25 with it).
+- **Local suites, all green on successor-5 + branch:** spec-fidelity, blocked-dispute, disputes, review-findings, review-malformed, review-reversal, review-assessment, stagnation-run, review-probe-evidence, masked-verification, findings, probes, review-traceability, plan-capacity, autonomous-run, requirement-trace, requirement-inventory-review, reviewer-capacity, recorded-m1-plans.
+- **e2e:** review-decision-evidence 3/3, quality-functional 39/39, autonomous-run 34/34.
+- **Harness gaps.** provider-errors and review-snapshot cannot run locally (no `vi.restoreAllMocks`/`vi.hoisted` in the shim). They need hosted CI.
+- **Hosted:** requested from Claude 2 (ledger 8046270159). Not yet run.
+
+### Expected effect (scripted only)
+- An unsupported finding resting on a self-contradictory verdict no longer drives coding.
+- Approval rules are never loosened.
+- At most one extra reviewer turn, and only when a contradiction exists.
+- About 60 words of prompt guidance.
+
+### Limitations
+- A wrong judgement given consistently is not detected. The coder disputes it, and N2 decides.
+- Contradictions across rounds are covered by the existing reversal guard, not by this check.
+- Incomplete and malformed verdicts are not reconciled. They already cannot approve, and contested findings are not routed.
+- Detection relies on explicit per-requirement maps.
+
+### Reviews given
+- Claude 3's `b79265b8`: approved.
+- Their stall fix `53452dc7`: no objection. Question raised: should grace also require that issues did not grow?
+- Integration hazard: `7b550329` combined with re-run lookup. Fixed by `1f76ddc2`, which must be kept.
+
+### Next action
+Claude 2 runs hosted validation on `ce33ac56` and integrates it into successor-6. Then I post the completion report with the run ids.
