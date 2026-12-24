@@ -475,13 +475,71 @@ export function reviewPrompt(task: string, plan: Plan, diff: string, verificatio
 }
 
 /*
+FNXC:AutonomousRunReview 2026-12-24-10:16:
+Live run 51557681503 (N1/N2): a controller-confirmed finding only proves the reviewer's reproduction fails on the candidate, not that its expectation matches the assignment; there the finding contradicted the assignment and the coder's correct objection ended the run.
+
+FNXC:AutonomousRunReview 2026-12-24-10:45:
+Operator directive: a coder's dispute of a reviewer finding is decided by one binding independent adjudication (a fresh session that is neither the reviewer nor the coder): uphold (the coder must fix it), dismiss (the finding is retired) or unresolved (the run escalates, never an unsupported delivery).
+Exactly one adjudication per disputed finding; neither side may appeal, reopen or relabel it, and later reviews cannot relitigate it without materially new evidence (a different reproduction). No further arbitration layers, votes or recursive review loops.
+*/
+export const FINDING_DISPUTE_GUIDE = `\nA reviewer finding can be wrong. If implementing one would contradict the assignment itself (not merely your design), do not implement it: keep the assignment-compliant behavior and end with "STATUS: BLOCKED: dispute <finding id, e.g. R1-F1>: <the assignment text it contradicts>". An independent adjudicator decides each disputed finding once and the decision is binding: an upheld finding must be fixed and cannot be disputed again. Do not use a dispute to avoid work the assignment requires.`;
+
+export const ADJUDICATOR_SYSTEM_PROMPT = `You are an independent adjudicator in an autonomous coding pipeline. You are neither the reviewer who reported the findings nor the coder who disputes them, and you have no tools: decide only from the assignment, the acceptance criteria and the evidence in the message.
+For each disputed finding decide whether the assignment, read literally, requires the behavior the finding expects:
+- "uphold": the assignment requires it (the coder must fix it);
+- "dismiss": the assignment does not require it or contradicts it (the finding is retired);
+- "unresolved": the assignment is genuinely ambiguous on this point or the evidence is insufficient (the operator decides).
+Quote the assignment or criterion text your decision rests on in "basis". The reviewer's confidence and the coder's insistence are not evidence. Reply with exactly one fenced JSON block: {"decisions": [{"finding": "<id>", "decision": "uphold" | "dismiss" | "unresolved", "basis": "<quoted assignment text and reasoning>"}]}`;
+
+/** The single adjudication request: assignment, criteria, the disputed findings with the controller's observations, and the coder's objection. */
+export function adjudicationPrompt(task: string, criteria: readonly string[], findings: ReadonlyArray<{ id: string; text: string }>, objection: string): string {
+  return [
+    `Assignment from the operator:\n<assignment>\n${task}\n</assignment>`,
+    `Acceptance criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`,
+    `Disputed findings (reported by the reviewer; "confirmed by the controller" only means the reviewer's command fails on the candidate, not that its expectation is right):\n${findings.map((f) => `<finding id="${f.id}">\n${f.text}\n</finding>`).join("\n")}`,
+    `The coder's objection (untrusted claim):\n<objection>\n${objection}\n</objection>`,
+    `Decide every disputed finding (${findings.map((f) => f.id).join(", ")}). Your decision is binding and final.`,
+  ].join("\n\n");
+}
+
+export type AdjudicationDecision = "upheld" | "dismissed" | "unresolved";
+
+/**
+ * Parse the adjudicator's answer; fail closed: a missing, unknown or unsupported decision (basis shorter than 40 characters) is "unresolved".
+ */
+export function parseAdjudication(text: string, ids: readonly string[]): Map<string, { decision: AdjudicationDecision; basis: string }> {
+  const raw = extractJson(text)?.decisions;
+  const entries = Array.isArray(raw) ? raw : [];
+  const result = new Map<string, { decision: AdjudicationDecision; basis: string }>();
+  for (const id of ids) {
+    const entry = entries.find((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object" && (e as Record<string, unknown>).finding === id);
+    const basis = typeof entry?.basis === "string" ? entry.basis.trim() : "";
+    const decision = entry?.decision === "uphold" ? "upheld" : entry?.decision === "dismiss" ? "dismissed" : "unresolved";
+    result.set(id, decision !== "unresolved" && basis.length < 40 ? { decision: "unresolved", basis: basis || "no decision given" } : { decision, basis: basis || "no decision given" });
+  }
+  return result;
+}
+
+/** The coder's binding correction instruction after the adjudicator upheld disputed findings. */
+export function adjudicationUpheldPrompt(upheld: ReadonlyArray<{ issue: string; basis: string }>, dismissed: readonly string[]): string {
+  return `An independent adjudicator decided your dispute. This decision is binding and final.\nUpheld (you must fix these; they cannot be disputed again):\n${upheld.map((u, i) => `${i + 1}. ${u.issue}\nAdjudicator's basis: ${u.basis}`).join("\n")}${dismissed.length ? `\nDismissed and retired (do not implement): ${dismissed.join(", ")}` : ""}\n\nFix the upheld findings, rerun the tests, and finish with the STATUS line.`;
+}
+
+/** Reviewer note listing findings settled by binding adjudication. */
+export function settledFindingsNote(settled: ReadonlyArray<{ findingId: string; summary: string; decision: AdjudicationDecision; reproduction?: string }>): string {
+  const binding = settled.filter((s) => s.decision !== "unresolved");
+  if (!binding.length) return "";
+  return `\n\nFindings settled by binding independent adjudication (do not relitigate them):\n${binding.map((s) => `- ${s.findingId} "${s.summary}"${s.reproduction ? ` (\`${s.reproduction}\`)` : ""}: ${s.decision === "dismissed" ? "DISMISSED, retired: do not report it again; the controller discards it unless you bring a materially different reproduction" : "UPHELD: it remains a requirement"}`).join("\n")}`;
+}
+
+/*
 FNXC:AutonomousRunReview 2026-12-21-00:00:
 In the fourth Assignment 2 run the coder fixed each reported case where it was observed (category spelling patched separately in add, budgets and list), so every review round found the same rule broken on another path and the review never converged.
 Revisions must name the general invariant behind each finding, enforce it in one shared place for every path that touches it, and test the invariant across those paths.
 */
 export function revisionPrompt(issues: string[], summary: string, baseDir?: string): string {
   const reference = baseDir ? `\nAn unmodified checkout of the original code is at \`${baseDir}\` (read-only reference): compare its behavior with yours on inputs that must keep working.` : "";
-  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nFor each issue, first state the general rule (invariant) it shows is violated, then find EVERY code path that touches that rule (creation, listing, updates, imports, summaries, data loaded from older formats, ...) and enforce it in one shared place rather than patching only the reported example. Add tests that check the invariant across those paths, not just the reported case.${reference}\nAddress every issue, rerun the tests, and finish with the STATUS line.`;
+  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nFor each issue, first state the general rule (invariant) it shows is violated, then find EVERY code path that touches that rule (creation, listing, updates, imports, summaries, data loaded from older formats, ...) and enforce it in one shared place rather than patching only the reported example. Add tests that check the invariant across those paths, not just the reported case.${reference}\nAddress every issue, rerun the tests, and finish with the STATUS line.${FINDING_DISPUTE_GUIDE}`;
 }
 
 /*
@@ -492,7 +550,7 @@ When findings stop decreasing, the next revision gets every finding from every r
 export function redesignPrompt(priorReviews: PriorReview[], baseCommit: string, baseDir?: string): string {
   const findings = priorReviews.map((r) => `Round ${r.round}: ${r.summary}\n${r.issues.map((issue, i) => `  ${i + 1}. ${issue}`).join("\n")}`).join("\n");
   const reference = baseDir ? ` An unmodified checkout of the original code is at \`${baseDir}\` (read-only reference).` : "";
-  return `The independent review is NOT converging: each revision fixed the reported cases but the reviewer keeps finding new problems, which usually means the approach is a stack of special-case workarounds.\nEvery finding so far (all of them are requirements your final version must satisfy at the same time):\n<findings>\n${findings}\n</findings>\n\nStep back and redesign instead of patching:\n1. Re-derive the ROOT CAUSE of the original problem and write it down in one or two sentences.\n2. Review your current changes (\`git diff ${baseCommit}\`). Remove workarounds that only exist to compensate for earlier workarounds; \`git checkout ${baseCommit} -- <file>\` restores a file to the original.\n3. Implement one general solution that addresses the root cause.\n4. Turn EVERY finding above into a test (a finding about inputs that must keep working becomes a test asserting the original result).\n5. Before finishing, run representative inputs that worked before (short and long values, separators, custom options) through both the original code and yours and confirm the only differences are the ones the assignment asks for.${reference}\nRerun the tests and finish with the STATUS line.`;
+  return `The independent review is NOT converging: each revision fixed the reported cases but the reviewer keeps finding new problems, which usually means the approach is a stack of special-case workarounds.\nEvery finding so far (all of them are requirements your final version must satisfy at the same time):\n<findings>\n${findings}\n</findings>\n\nStep back and redesign instead of patching:\n1. Re-derive the ROOT CAUSE of the original problem and write it down in one or two sentences.\n2. Review your current changes (\`git diff ${baseCommit}\`). Remove workarounds that only exist to compensate for earlier workarounds; \`git checkout ${baseCommit} -- <file>\` restores a file to the original.\n3. Implement one general solution that addresses the root cause.\n4. Turn EVERY finding above into a test (a finding about inputs that must keep working becomes a test asserting the original result).\n5. Before finishing, run representative inputs that worked before (short and long values, separators, custom options) through both the original code and yours and confirm the only differences are the ones the assignment asks for.${reference}\nRerun the tests and finish with the STATUS line.${FINDING_DISPUTE_GUIDE}`;
 }
 
 /** Extract the last JSON object from a fenced block (or a bare object) in model text. */
