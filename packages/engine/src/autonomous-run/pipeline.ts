@@ -2287,7 +2287,7 @@ class AutonomousRun {
     let text: string;
     try {
       // turn() throws on any provider error, leaving the dispute pending for the retry or restart.
-      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute))).text;
+      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute, this.state.disputes ?? []))).text;
     } finally {
       await adjudicator.dispose().catch(() => {});
     }

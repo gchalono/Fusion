@@ -115,6 +115,16 @@ describe("a valid objection to a reviewer finding (N2)", () => {
     expect(state.approval).toBeDefined();
     expect(state.outcome).toBe("success");
   });
+
+  it("a dismissed claim re-raised with a different check and wording reaches the coder's second dispute, whose adjudicator is given the earlier binding ruling to apply", async () => {
+    // Settlement keys cannot match a different command body and expected text; the second adjudication carries the first as binding precedent instead of deciding from scratch.
+    const restated = { ...WRONG, id: "F9", summary: "value must be forty-three", expected: "forty-three", reproduction: "test \"$(cat value.txt)\" = 43" };
+    const { state, adjudications } = await run({ coder: [DONE, dispute(), dispute(CRITERION, ["F9"])], reviews: [revise(WRONG), revise(restated), approve], rulings: [ruling("dismiss"), ruling("dismiss", CRITERION, "R2-F9")] });
+    expect(adjudications).toHaveLength(2);
+    expect(adjudications[0]).not.toContain("Binding rulings already made");
+    for (const part of ["Binding rulings already made in this run", "D1/R1-F1", "value.txt must contain 43", "DISMISS", "give it that ruling unchanged"]) expect(adjudications[1]).toContain(part);
+    expect(state.outcome).toBe("success");
+  });
 });
 
 describe("execution after a dismissal", () => {

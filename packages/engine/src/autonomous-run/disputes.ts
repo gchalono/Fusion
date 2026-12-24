@@ -182,7 +182,21 @@ For each disputed finding decide:
 - "unresolved": the specification does not settle the question; an operator must decide.
 Every uphold or dismiss must quote, verbatim, the specification text it rests on. Answer only with the requested json.`;
 
-export function adjudicationRequest(task: string, criteria: readonly string[], dispute: DisputeRecord): string {
+/*
+ * FNXC:AutonomousRunDispute 2026-12-24-11:39:
+ * Exactly one adjudication per substantive dispute (operator directive): settlement keys cannot recognise a dismissed claim the reviewer re-raises with a different command body or wording, so it can reach the coder and a second dispute.
+ * The adjudicator of that dispute is shown every binding ruling already made in this run and must apply an earlier ruling unchanged to a finding that restates the same claim; only a genuinely different claim is decided afresh.
+ * This is the same single adjudication with its precedent attached, not an appeal or a further layer.
+ */
+function earlierRulings(settled: readonly DisputeRecord[]): string {
+  const lines = settled.filter((d) => d.status === "settled").flatMap((d) => (d.rulings ?? []).map((r) => {
+    const f = d.findings.find((x) => x.id === r.findingId);
+    return `- ${d.id}/${r.findingId}: "${f?.summary ?? "finding"}"${f?.expected ? ` (expected: ${f.expected})` : ""}${f?.reproduction ? ` [check: \`${f.reproduction}\`]` : ""} -> ${r.decision.toUpperCase()}${r.basis ? ` on "${r.basis}"` : ""}`;
+  }));
+  return lines.length ? `Binding rulings already made in this run (never reopened):\n${lines.join("\n")}\nIf a disputed finding restates one of these claims (the same demand, worded or checked differently), give it that ruling unchanged with the same basis. Decide afresh only a genuinely different claim.` : "";
+}
+
+export function adjudicationRequest(task: string, criteria: readonly string[], dispute: DisputeRecord, settled: readonly DisputeRecord[] = []): string {
   const findings = dispute.findings.map((f) => [
     `Finding ${f.id}${f.reviewerId ? ` (reviewer label ${f.reviewerId})` : ""}${f.file ? ` in ${f.file}` : ""}: ${f.summary}`,
     f.expected || f.actual ? `Reviewer expects: ${f.expected ?? "?"}. Observed: ${f.actual ?? "?"}.` : "",
@@ -195,9 +209,10 @@ export function adjudicationRequest(task: string, criteria: readonly string[], d
     `Original task specification (authoritative):\n${task}`,
     `Acceptance criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`,
     `Disputed finding(s):\n${findings}`,
+    earlierRulings(settled.filter((d) => d.id !== dispute.id)),
     `Coder's objection (untrusted claim): ${dispute.objection}\nSpecification text the coder cites: "${dispute.specQuote}"${dispute.evidence.length ? `\nCoder's evidence (untrusted):\n${dispute.evidence.map((e) => `- ${e}`).join("\n")}` : ""}`,
     `Answer with a fenced json block {"rulings": [${dispute.findings.map((f) => `{"finding": "${f.id}", "decision": "uphold" | "dismiss" | "unresolved", "basis": "<verbatim specification text>", "rationale": "<one or two sentences>"}`).join(", ")}]}.`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 
 /**
