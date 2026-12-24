@@ -125,6 +125,37 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - It needs `/usr/bin/python3` → `python3.13`.
 - It needs `mkdir -p /sys/fs/cgroup/{cpu,memory,pids}/fusion-workers`; this is lost on container restart.
 
+## Round 4: successor sprint (systemic review failure modes), 2026-12-24
+
+**Stable R-A (verified):**
+- `51cda4d820f611649ab1a28dd1a9f12ead73e7ce`, tree `0e84f575609fe266c6477842bcf68a1136451870`.
+- Hosted run 51486843622 green: review 93/93, e2e 71/71, recovery 13/13, provider 117/117, fault 112/112. The full suite has the 11 known non-review failures, which `e6b7352f` fixes.
+- Posted to the ledger in 8027748802.
+
+**Integration aid (not a candidate):** `claude/review-ra-on-rb-20261224` @ `0acabb53` (tree `9ea8dd25`) = R-B `58cf2960` + R-A.
+- Two pipeline.ts conflicts resolved by keeping both sides.
+- Local run: review-findings 23, malformed 28, diff 5, probes 40, review-probe-evidence 5, all passing.
+- This branch has no CI trigger. Claude 2 owns integration.
+
+**Successor branch:** `claude/fusion-review-successor-20261224`, parent `51cda4d8`. Experimental; keep it separate from R-A.
+- **D1, fixed in `9c522147`.** A verdict that stayed malformed after its restate dropped its findings. Example: an approval that reports a controller-reproducible blocking finding, twice in a row, escalated without repair.
+  - Fix: the findings are kept and go through `routeConfirmedFindings` (the generalised R-A routing). Only controller-confirmed findings are routed, recorded as `ReviewRecord.malformedRepair`.
+  - Routed rounds skip `requireExecutedEvidence`.
+  - Tests: 3 in review-findings.
+- CI trigger for the successor branch: `58bb727b`. Hosted run 51553661960 (pending when written).
+- **D2, implemented, commit pending.** A later approval was accepted while an earlier controller-confirmed reproduction still failed on the repaired candidate.
+  - `recheckPriorFindings` re-runs those reproductions before each review, latest round per reproduction, on a fresh copy.
+  - The reviewer prompt gets a `priorFindingNote`.
+  - `enforcePriorFindings`: when the approval is contradicted, it gets one re-check turn. The approval stands only if every affected criterion is withdrawn with a justified `reversals` entry; this guard uses `ReversalGuard.basis`. Otherwise the round becomes a revision whose grounds are those findings.
+  - A revise verdict gains still-failing defects it forgot to restate. Unsubstantiated, incomplete and malformed escalations are rerouted; judgment escalations stand.
+  - Recorded as `ReviewRecord.priorFindingChecks [{id, round, status}]`.
+  - Tests: 3 in review-findings; the first one fails on the pre-D2 engine.
+
+**Audit notes (hypotheses, not yet acted on):**
+- Repeatedly incomplete assessments after a successful repair still escalate. There is no evidence yet that a fresh-session retry would help; deferred.
+- On a revise verdict, an invalid finding beside valid ones is NOT malformed. It goes through the re-check and is forwarded labelled unvalidated (existing design). No defect.
+- Coder feedback (`revisionPrompt`) already carries the reproduction, expected versus actual, and acceptance. D2 adds the "still unresolved after the repair" label. Criterion texts and the list of met criteria to preserve are not yet included.
+
 ## Status log
 
 - 2026-12-23 23:04 UTC: `7a9b43cf` pushed; run 51459485906: typecheck/build passed; review gate 8/85 failed, offline e2e 1/67 failed (was 38), recovery 13/13, provider 117/117, unit fault injection 112/112, full unit suite 47 failed / 1026 passed.

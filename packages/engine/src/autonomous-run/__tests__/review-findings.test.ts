@@ -234,6 +234,42 @@ describe("evidence-backed reviewer findings", () => {
     expect(noJson.coderPrompts).toHaveLength(1);
   });
 
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-02:35:
+  Successor audit D2: an approval in a later round was accepted while the reproduction of an earlier controller-confirmed defect still failed on the repaired candidate (no operator oracle in spec-only runs would catch it).
+  The controller re-runs earlier confirmed reproductions on every later candidate; an approval they contradict gets one re-check turn and stands only if the reviewer explicitly withdraws the finding with a justified reversal.
+  */
+  it("does not approve a repaired candidate while an earlier controller-confirmed reproduction still fails", async () => {
+    const { state, reviewerPrompts, events } = await run({ values: ["40", "41"], reviews: [verdict("revise", [finding()]), verdict("approve", []), verdict("revise", [finding()])] });
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+    expect(reviewerPrompts.length).toBeGreaterThanOrEqual(3);
+    expect(reviewerPrompts[1]).toContain("R1-F1");
+    expect(reviewerPrompts[1]).toMatch(/still fails/);
+    expect(reviewerPrompts[2]).toMatch(/contradicts|still fails/);
+    expect(state.reviews[1]!.verdict).toBe("revise");
+    expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "still_failing" }]);
+    expect(events.some((e) => e.startsWith("prior-findings-recheck:"))).toBe(true);
+  });
+
+  it("approves without an extra turn when every earlier confirmed reproduction now passes", async () => {
+    const { state, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toMatch(/now passes/);
+    expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "resolved" }]);
+  });
+
+  it("accepts the approval when the reviewer explicitly withdraws a wrong earlier finding with a justified reversal", async () => {
+    // The earlier finding expected 43 (wrong); the repaired candidate is correct (42), so its reproduction still fails and the reviewer withdraws it.
+    const wrong = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
+    const { state, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [wrong]), verdict("approve", []), justifiedApprove()] });
+    expect(events.some((e) => e.startsWith("prior-findings-withdrawn:"))).toBe(true);
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(state.reviews[1]!.reversals?.map((r) => r.criterion)).toEqual([1]);
+  });
+
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
     const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
     const reversed = json({ verdict: "revise", summary: "Changed my mind.", criteria: allMet([1]), issues: [], findings: [] });
