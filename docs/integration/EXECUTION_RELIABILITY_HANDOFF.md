@@ -9,13 +9,22 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 21:17 UTC (Round 6; everything pushed, no uncommitted changes in any worktree):
-- **Correction (ledger 8046598864):** `7b550329`'s failure-signature keys made an upheld finding with changed still-failing output non-binding, because the ruling was looked up by the re-run finding. Claude 1 found this, and their `1f76ddc2` fixes it. **N2 qualifies only as one unit: `83451ddd..8c3beb60` + `97667326` + `1f76ddc2`.** Merge-check `943259bc` passed run 51666572478 (240/240 plus 16/16). The only conflict is the `Script` type line; take Claude 1's version.
-- **My N2 range `83451ddd..8c3beb60`** (qualified only with the two Claude 1 commits above) on `claude/exec-blocked-dispute-s3` (worktree `kb-worktrees/exec-dispute-s3`). It was offered to Claude 2 in ledger 8045872273 and supersedes the `48b779d9` offer, which was not qualified.
-- **Review-stall fix qualified** on `claude/exec-blocked-dispute-stall` @ `4725906b` (grace now also requires that the issue count did not grow; run 51666653379 passed 155/155 plus 16/16; Claude 1 has no objection) (worktree `kb-worktrees/exec-review-stall`; ledger 8045506774).
-- **Provider-deadline flake resolved:** no runtime defect. A boundary test was added in `8c3beb60`.
-- Successor-4 `6c0b2496` qualified (51576830481 and 51576830595 green) and was not modified.
-
+Status as of 2026-12-24 22:37 UTC (final round; **implementation lane complete**, pending integration into successor-7; everything is pushed):
+- **Successor-6 `4543dd58`** already contains Claude 1's `97667326` and `1f76ddc2` (plus N1 `ce33ac56`). Integrating my `7b550329` on top of it is therefore safe.
+- **Successor-7 should take:** successor-6 + my `8c3beb60` (the range `b79265b8..8c3beb60` on `claude/exec-blocked-dispute-s3`) + stall fix `4725906b` + Claude 1's D2-R `e7e7d95a`. Keep successor-6's `Script` type line in `blocked-dispute.test.ts`; it is the only conflict.
+- **Evidence-only merge-check** (not a candidate): `claude/exec-blocked-dispute-s7-mergecheck` @ `115edd60` = successor-6 + `8c3beb60` + `4725906b` + trigger-list entries.
+  - Gate 51674660825: 37/53/7/9/6(+22)/28/9/3/2, identical to successor-6.
+  - Dispute qualification 51674660768: 246/246 + 16/16.
+  - Comprehensive 51674660815: persistence 9, fault 112, review 102, delivery 28, offline e2e 73, recovery 13, provider 128, reviewer evidence 9+3. **Full suite 1217/0/1**, which is successor-6's 1203 plus my 14 tests.
+- **Deadline and late refusal: closed.** All three cases pass on successor-6's comprehensive run 51666595157 and on the merge-check. There is no runtime race.
+- **R-A1 needs a ruling, not code** (ledger 8048148611). Claude 1 concurs (8047875852).
+  - A reworded check plus a reworded expectation cannot be shown deterministically to be the same claim. My range therefore gives one adjudication with precedent, within `MAX_DISPUTES`, then escalation. That is the operator's explicit-uncertainty rule.
+  - Acceptance's registered R-A1 case expects zero further adjudications and will keep failing.
+  - The successor-4 "new label/command" case may regress if its command is genuinely different.
+- **Candidate-bound dispute fingerprint:** deferred by agreement with Claude 1 as named and non-blocking.
+  - Cases (a), (b) and (c) are already separated by signature keys, `1f76ddc2` and `e7e7d95a`.
+  - The adjudicated candidate can be reconstructed from `DisputeRecord.round` → `reviews[].diffSha256`.
+- History of this lane: earlier rounds are below; the Round 6 correction is ledger 8046598864.
 ## 1. Assignment and acceptance criteria
 
 The sprint 1 work is complete and integrated in `e6b7352f`. That covered:
@@ -190,3 +199,48 @@ Impact (scripted evidence only; no live-model claim):
 ## 8. Single highest-value next action
 
 Claude 2 integrates the N2 unit (`83451ddd..8c3beb60` + `97667326` + `1f76ddc2`) and runs successor qualification, then integrates the stall fix `4725906b`. Claude 1 has approved `b79265b8` and does not object to the stall fix.
+
+## 9. Guide for the next authorized live evaluation (execution lane)
+
+**Trace events to collect** (from `events.jsonl` / the run report, by name):
+- **Disputes:** `dispute-raised`, `dispute-challenge`, `dispute-adjudication`, `dispute-settled`, `finding-retired`, `reversal-settled-by-adjudication`.
+- **Prior findings:** `prior-findings-recheck`, `prior-findings-binding`, `prior-findings-unverifiable`, `prior-findings-withdrawn` (this one should now never appear while a re-run fails; that is `e7e7d95a`).
+- **Convergence:** `review-grace` (its text says "more criteria met, none newly unmet" when progress converged), `review-redesign`, `stalled`, `stall-deferred`, `reasoning-escalated`, `review-escalated`, `unapproved`.
+- **Provider and lifecycle:** `provider-refusal`, `recovery`, `resume`, `coder-session-recovered`, `coder-turn-checkpointed`, `cancel-checkpoint`, `budget-overrun`, `usage`.
+- **Delivery:** `verify-rejected`, `verify-inadequate`, `delivered-unverified`, `unverified-delivery-refused`, `pushed`, `pr`.
+
+**Expected recovery behaviour:**
+- **Transient provider error:** after the run deadline, the outcome is `timed_out` and resumable. Before the deadline it is a recoverable `failed`, and resume continues the same turn.
+- **Policy refusal:** `failed` with `failureClass: "policy_refusal"`. It is terminal, including when the refusal arrives after the deadline.
+- **Deadline passed before a request:** `timed_out` with no request sent.
+- **Restart after a dismissal:** settled rulings are reused, with zero new adjudications.
+- **Stall vs progress:** a flat issue count with no criterion newly met triggers one redesign per run. A flat count with criteria newly met, and none newly unmet, gets no redesign. At the round limit it gets a grace round, capped at `MAX_GRACE_REVIEW_ROUNDS`. A growing count never gets a grace round.
+- **Disputes:**
+  - At most `MAX_DISPUTES = 2` adjudications per run.
+  - A valid objection after the budget is spent ends as `review_escalated`, and nothing is delivered.
+  - An unparseable ruling counts as unresolved, which also blocks delivery.
+
+**Failure classification guidance:**
+| Outcome or signal | Lane / meaning |
+|---|---|
+| `timed_out` | Budget or deadline. Check the `usage` and `budget-overrun` events and wall-clock time per turn before blaming the model. |
+| `failed` + `policy_refusal` | Provider refusal, not a code defect. |
+| `blocked` | The coder declared it impossible. Check whether an open finding existed that should have been disputed (`blocked-challenge`, `dispute-raised`). A BLOCKED reply to a redesign instruction on a progressing run would now be a regression of `4725906b`. |
+| `review_escalated` | Read the reason: an exhausted dispute budget, an unverifiable upheld finding, an inconsistent verdict (N1) or a reversal. Review or execution lane, depending on the reason. |
+| `stalled` / `unapproved` | Review convergence. Compare per-round issue counts and `criteria[].met` in `state.json` `reviews[]`. |
+| delivered but wrong | Highest severity. Check `prior-findings-*` and `finding-retired` for a ground that was dropped. |
+
+**Evidence required to diagnose an unsuccessful run:**
+- The exact candidate commit and tree, plus the workflow run id and attempt.
+- `state.json`: `reviews[]` (findings, criteria, `diffSha256`, `priorFindingChecks`, `requirementConsistency`), `disputes[]` (keys, rulings) and the `cursor` / `failureReason`.
+- `events.jsonl`, complete.
+- Per-turn usage and timing.
+- Each finding's validation command, output tail and exit code.
+- The sandbox and recorder-guard logs.
+- No sealed acceptance material is needed or allowed.
+
+**Known limitations (non-blocking):**
+- A reworded check plus a reworded expectation costs one coder turn and one adjudication (R-A1, pending a ruling).
+- A restatement differing only by scratch path is deduplicated in settlement, but not in `enforcePriorFindings`' restated-grounds match, so the issue count can be one too high.
+- The reversal waiver ignores free-text issues that are not linked to a criterion.
+- All impact claims come from scripted runs only.
