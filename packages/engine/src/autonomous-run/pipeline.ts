@@ -2575,7 +2575,9 @@ class AutonomousRun {
       // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
       // FNXC:AutonomousRunReview 2026-12-24-02:20: a round whose confirmed findings were routed out of an incomplete or malformed verdict cannot approve, and the fresh review of the repaired candidate applies the executed-evidence rule; asking for probe evidence here only spent a reviewer turn.
       const routedOnly = Boolean(verdict.malformedRepair || verdict.incompleteAssessment?.routedFindings.length);
-      if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed" && !routedOnly) verdict = await this.requireExecutedEvidence(reviewer, verdict);
+      // FNXC:AutonomousRunReview 2026-12-24-03:10: successor E1. An incomplete assessment that still escalates cannot approve either; live run 51481197233 spent a probe-evidence turn after its assessment had already escalated.
+      const cannotApprove = routedOnly || verdict.escalationKind === "malformed" || verdict.escalationKind === "incomplete_assessment";
+      if (probe && this.state.plan?.requirementInventory?.length && !cannotApprove) verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (priorChecks.checks.length) verdict = await this.enforcePriorFindings(reviewer, verdict, priorChecks);
       if (!browser) {
         /*

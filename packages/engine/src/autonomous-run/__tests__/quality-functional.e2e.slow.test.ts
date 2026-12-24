@@ -429,6 +429,16 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  it("does not spend a probe-evidence turn on a round whose assessment escalated", () => {
+    const r = runScenario("review-incomplete-escalated");
+    expect(r.state.outcome, r.state.failureReason).toBe("review_escalated");
+    expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(2);
+    expect(r.events.some((e: string) => e.startsWith("probe-evidence-requested:"))).toBe(false);
+    expect(r.state.reviews[0].incompleteAssessment.gaps.map((g: { criterion: number }) => g.criterion)).toEqual([5]);
+    expect(r.state.approval).toBeUndefined();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("asks the reviewer for its final verdict once the matrix is complete, then repairs the confirmed defect on the ordinary path", () => {
     const r = runScenario("review-final-verdict");
     expect(r.state.outcome, r.state.failureReason).toBe("success");

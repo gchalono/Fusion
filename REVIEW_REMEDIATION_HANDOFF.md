@@ -158,6 +158,8 @@ All of them are stale fixtures. No engine change was needed and no assertion was
   - Fix: exactly one extra turn, and only in that state ("completion 3/3"). The prompt already had the wording for it.
   - Tests: 2 in review-findings, plus e2e `review-final-verdict`. The R-A replay `review-incomplete-repair` now also answers the third turn partially, so it still tests the routing path.
   - **Claude 2:** R-B's `recordReviewDecisions` labels passes with `attempt === 0 ? "completion-1" : "completion-2"`. Integrating D3 needs a `completion-3` label.
+- **D3 committed:** `5834ecb9` (tree `086c77b1`).
+- **E1 (efficiency and robustness):** a round whose assessment escalated (`incomplete_assessment` or malformed) no longer gets a probe-evidence request. The live run spent one; in the scripted replay that extra turn even ended the run `failed`. Covered by e2e `review-incomplete-escalated`.
 - Truncation: **not a defect**. `agents.ts` continues truncated output, and exhausting the continuations is a provider error, not a malformed verdict.
 
 **Audit notes (hypotheses, not yet acted on):**
