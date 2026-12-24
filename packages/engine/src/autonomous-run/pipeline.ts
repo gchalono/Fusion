@@ -248,6 +248,8 @@ export interface ReviewRecord {
   reversals?: Array<{ criterion: number; evidence: string }>;
   /** The controller's record of an assessment that stayed incomplete this round: unresolved criteria with reasons, and the confirmed findings routed to the coder despite it. */
   incompleteAssessment?: IncompleteAssessment;
+  /** A verdict that stayed malformed after its restate, whose controller-confirmed findings were routed to the coder instead of escalating. */
+  malformedRepair?: { problems: string[]; routedFindings: string[] };
 }
 
 export interface RunState {
@@ -2358,6 +2360,7 @@ class AutonomousRun {
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
         ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
         ...(verdict.incompleteAssessment ? { incompleteAssessment: verdict.incompleteAssessment } : {}),
+        ...(verdict.malformedRepair ? { malformedRepair: verdict.malformedRepair } : {}),
       });
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
@@ -2563,10 +2566,12 @@ class AutonomousRun {
       const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));
       const first = onlyMissingAssessments ? { ...parsedFirst, malformed: undefined } : await this.repairMalformedReview(reviewer, parsedFirst);
       let verdict = first.escalationKind === "malformed" ? first : await this.completeReviewAssessments(reviewer, first, verificationText);
-      if (verdict.escalationKind === "incomplete_assessment") verdict = await this.repairDespiteIncompleteAssessment(ws, verdict);
-      else if (verdict.escalationKind !== "malformed") verdict = await this.substantiateFindings(ws, reviewer, verdict);
+      if (verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed") verdict = await this.routeConfirmedFindings(ws, verdict);
+      else verdict = await this.substantiateFindings(ws, reviewer, verdict);
       // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
-      if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
+      // FNXC:AutonomousRunReview 2026-12-24-02:20: a round whose confirmed findings were routed out of an incomplete or malformed verdict cannot approve, and the fresh review of the repaired candidate applies the executed-evidence rule; asking for probe evidence here only spent a reviewer turn.
+      const routedOnly = Boolean(verdict.malformedRepair || verdict.incompleteAssessment?.routedFindings.length);
+      if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed" && !routedOnly) verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
@@ -2647,8 +2652,17 @@ class AutonomousRun {
    */
   private async repairMalformedReview(reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.malformed?.length) return first;
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-02:20:
+    The findings of an unusable answer are kept (both answers, deduplicated), not acted on: review() hands them to routeConfirmedFindings, which routes only the ones the controller reproduces itself.
+    Dropping them let a controller-reproducible defect inside a self-contradicting approval escalate unrepaired (successor audit, same failure class as live run 51481197233).
+    */
+    const kept = (v: ReviewVerdict) => {
+      const all = [...(first.findings ?? []), ...(v === first ? [] : v.findings ?? [])];
+      return all.filter((f, i) => all.findIndex((g) => g.summary === f.summary && (g.reproduction ?? "") === (f.reproduction ?? "")) === i);
+    };
     const escalate = (v: ReviewVerdict, repaired: boolean): ReviewVerdict => ({
-      ...v, verdict: "revise", issues: [], findings: undefined, escalationKind: "malformed",
+      ...v, verdict: "revise", issues: [], findings: kept(v).length ? kept(v) : undefined, escalationKind: "malformed",
       escalation: `the reviewer's answer is not a usable verdict${repaired ? " after one format repair request" : " and contains no JSON, so it was not re-requested"}: ${v.malformed!.join("; ")}`,
     });
     if (first.noVerdictJson) {
@@ -2719,7 +2733,7 @@ class AutonomousRun {
       const gaps = reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
       /*
       FNXC:AutonomousRunReview 2026-12-24-01:40:
-      The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (repairDespiteIncompleteAssessment).
+      The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (routeConfirmedFindings).
       The event names each unresolved criterion with the controller's reason (acceptance finding 3: reconstruct the gap decision without the transcript).
       */
       await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")})` : "no complete final reviewer verdict was obtained"} after two targeted completion turns; approval is blocked`, "reviewer");
@@ -2748,24 +2762,31 @@ class AutonomousRun {
    * Only blocking reproducible findings the controller itself confirmed (reproduction exits non-zero on a fresh candidate copy, no field problems, not operator-escalated) are routed to the coder; unverified, refuted, malformed and judgment findings never drive a repair from an incomplete round.
    * The unresolved criteria stay explicitly unmet (completeReviewAssessments) and are recorded with the controller's reason, so this round cannot approve and the next round must assess them afresh.
    * With no confirmed finding the round escalates as before.
+   *
+   * FNXC:AutonomousRunReview 2026-12-24-02:20:
+   * The same rule covers a verdict that stayed malformed after its one restate (for example an approval reporting a blocking finding, twice): a controller-confirmed defect is routed (recorded as malformedRepair), anything else escalates; an answer with no JSON at all carries no findings and escalates unchanged.
    * The repair re-enters the ordinary loop: controller verification and a new reviewer session on the repaired tree (probe evidence is bound to that session and tree), within the existing round limit, grace rule and stagnation detection, so incomplete rounds cannot cycle without bound.
    */
-  private async repairDespiteIncompleteAssessment(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
+  private async routeConfirmedFindings(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     if (!verdict.findings?.length) return verdict;
     const findings = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
     const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
-    const incomplete = verdict.incompleteAssessment ?? { gaps: [], noFinalVerdict: true, routedFindings: [] };
     if (!confirmed.length) return { ...verdict, findings };
+    const routed = confirmed.map((f) => f.id);
+    const affected = new Set(confirmed.flatMap((f) => f.criteria));
+    const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
+    if (verdict.escalationKind === "malformed") {
+      // The unusable answer's criterion judgements are not trusted beyond what the confirmed findings show: their criteria are unmet, and nothing in this round can approve.
+      await this.emit("review-malformed-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} from an unusable reviewer answer to the coder; approval waits for a fresh review of the repaired candidate`, "reviewer");
+      return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), malformedRepair: { problems: verdict.malformed ?? [], routedFindings: routed } };
+    }
+    const incomplete = verdict.incompleteAssessment ?? { gaps: [], noFinalVerdict: true, routedFindings: [] };
     const unresolved = new Set(incomplete.gaps.map((g) => g.criterion));
-    await this.emit("review-incomplete-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${confirmed.map((f) => f.id).join(", ")} to the coder; ${unresolved.size ? `criteria ${[...unresolved].join(", ")} stay unresolved (treated as unmet)` : "no complete final verdict was given"}, so approval waits for a fresh review of the repaired candidate`, "reviewer");
-    return {
-      ...verdict, findings, verdict: "revise", escalation: undefined, escalationKind: undefined,
-      issues: confirmed.map(formatFindingIssue),
-      incompleteAssessment: { ...incomplete, routedFindings: confirmed.map((f) => f.id) },
-    };
+    await this.emit("review-incomplete-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} to the coder; ${unresolved.size ? `criteria ${[...unresolved].join(", ")} stay unresolved (treated as unmet)` : "no complete final verdict was given"}, so approval waits for a fresh review of the repaired candidate`, "reviewer");
+    return { ...base, incompleteAssessment: { ...incomplete, routedFindings: routed } };
   }
 
   /**

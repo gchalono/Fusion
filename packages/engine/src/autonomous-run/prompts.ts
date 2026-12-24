@@ -93,6 +93,8 @@ export interface ReviewVerdict {
   reversals?: Array<{ criterion: number; evidence: string }>;
   /** Set by the controller when targeted completion did not yield a complete, evidence-backed assessment (see AutonomousRun.completeReviewAssessments). */
   incompleteAssessment?: IncompleteAssessment;
+  /** Set by the controller when a verdict that stayed malformed still carried controller-confirmed findings, which were routed to the coder (see AutonomousRun.routeConfirmedFindings). */
+  malformedRepair?: { problems: string[]; routedFindings: string[] };
   raw: string;
 }
 

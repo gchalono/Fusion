@@ -191,6 +191,49 @@ describe("evidence-backed reviewer findings", () => {
     for (const r of state.reviews) expect(r.criteria!.find((c) => c.id === CRITERIA)?.met).toBe(false);
   });
 
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-02:20:
+  Successor audit (DealSpec#23): a malformed verdict escalates after one restate and discards its findings, so a controller-reproducible defect reported beside one invalid finding, or inside a self-contradicting approval, never reached the coder (the live-run failure class of 51481197233 on another path).
+  A malformed answer still never approves; only findings the controller itself confirms are routed, and the round is reviewed afresh after the repair.
+  */
+  it("routes a controller-confirmed finding that arrived beside an invalid finding in an approval that stayed malformed", async () => {
+    // On a revision an invalid finding is not malformed (it goes to the findings re-check); on an approval it is.
+    const invalid = { id: "F2", severity: "major", kind: "reproducible", criteria: [1], summary: "something else is wrong" };
+    const malformed = verdict("approve", [finding(), invalid]);
+    const { state, coderPrompts, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [malformed, malformed, verdict("approve", [])] });
+    expect(events.filter((e) => e.startsWith("review-malformed:"))).toHaveLength(2);
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(coderPrompts[1]).not.toContain("something else is wrong");
+    expect(state.reviews[0]!.escalation).toBeUndefined();
+    expect(state.reviews[0]!.malformedRepair?.routedFindings).toHaveLength(1);
+    expect(state.reviews.map((r) => r.verdict)).toEqual(["revise", "approve"]);
+  });
+
+  it("routes a confirmed blocking finding from an approval that kept contradicting itself, and never approves that round", async () => {
+    const contradiction = verdict("approve", [finding()]);
+    const { state, coderPrompts } = await run({ values: ["40", "42"], reviews: [contradiction, contradiction, verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(state.reviews[0]!.verdict).toBe("revise");
+    expect(state.approval?.round).toBe(2);
+  });
+
+  it("still escalates a malformed verdict whose findings the controller does not confirm, and an answer without JSON", async () => {
+    const contradiction = verdict("approve", [finding()]);
+    const refuted = await run({ values: ["42"], reviews: [contradiction, contradiction] });
+    expect(refuted.state.outcome).toBe("review_escalated");
+    expect(refuted.coderPrompts).toHaveLength(1);
+    const noJson = await run({ values: ["40"], reviews: ["I cannot review this."] });
+    expect(noJson.state.outcome).toBe("review_escalated");
+    expect(noJson.reviewerPrompts).toHaveLength(1);
+    expect(noJson.coderPrompts).toHaveLength(1);
+  });
+
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
     const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
     const reversed = json({ verdict: "revise", summary: "Changed my mind.", criteria: allMet([1]), issues: [], findings: [] });
