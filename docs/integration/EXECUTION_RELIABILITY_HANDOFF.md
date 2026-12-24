@@ -1,103 +1,122 @@
 # Execution reliability lane: rolling handoff
 
-Owner: Claude 3, the execution reliability lane: sandbox, process lifecycle, leases, interruption recovery, timeouts, retries and provider-failure classification.
+Owner: Claude 3, the execution reliability lane: sandbox, process lifecycle, leases, interruption recovery, timeouts, retries, provider-failure classification and verifier adequacy.
 Ledger: `gchalono/DealSpec` issue #23. Post with `gh api repos/gchalono/DealSpec/issues/23/comments -F body=@file`.
 Boundaries:
 - Do not merge to main.
-- No paid inference.
-- Do not read Claude 4's sealed acceptance fixtures or evaluators.
+- No paid inference or paid Fusion runs.
+- Do not modify test apps.
+- Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
+- Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 ~02:00 UTC: **assignment complete and integrated.** No implementation work is open in this lane.
+Status as of 2026-12-24 ~10:15 UTC: **sprint 2 (compound failure recovery) has its three defects fixed and green on hosted CI, with two draft PRs open. The task 5 regression check of successor `7be8f13f` is partially complete** (see section 6).
 
 ## 1. Assignment and acceptance criteria
 
-The original assignment:
-1. Classify the remaining interrupted-recovery and provider-classification failures by root cause.
-2. Fix genuine execution defects in this lane.
-3. Verify that resume does not duplicate work, replay inappropriate model turns, corrupt candidate state or report false success.
-4. Verify reliable Linux command execution.
-5. Cooperate with candidate persistence (Claude 2) and the review lane (Claude 1) without duplicating their work.
-6. Publish an exact candidate with hosted evidence.
+The sprint 1 work is complete and integrated in `e6b7352f`. That covered:
+- interrupted recovery;
+- provider classification;
+- the inadequate-verifier replacement (`faf436a1`);
+- the `.gitattributes` refusal (`519a3fe2`).
 
-Supplement 1, the planner-selected verifier:
-- When a verifier exits 0 without recognizable evidence, give actionable feedback and recover within a bound.
-- Keep the fail-closed standard.
-- Add tests for recovery, repeated inadequacy and bounded termination.
+Sprint 2 (operator, 2026-12-24) has five tasks:
+1. **Compound failure audit.** Deterministic fault injection combining recoverable failures. Find where Fusion abandons correct work, repeats work, loses context or escalates when a legitimate recovery exists, and fix reproducible defects.
+2. **Verifier adequacy, extended.** Cover masked failures, empty suites, always-pass tests, unrelated tests, wrong directory and candidate-controlled output. Do it without hardcoding a framework, across Python, JS/TS and repository-level tasks.
+3. **Staged-architecture qualification** (#124–#129). Do it on a separate branch, not in the R-A/R-B candidate.
+4. **Efficiency.** Reduce repeated work only when correctness can be demonstrated.
+5. **Validate the integrated successor.** Check execution regressions, and report before editing someone else's candidate.
 
-Supplement 2, `.gitattributes` delivery semantics:
-- Reject unauthorized changes.
-- Allow authorized ones only where integrity can be guaranteed.
-- Attributes must not be able to conceal or alter delivered content.
-- Fail closed.
-- Hand off to Claude 2.
+Acceptance in every task: failing-first reproduction, a general fix, hosted CI and exact SHAs on the ledger.
 
 ## 2. Repository state (verified)
 
-- **Lane branch:** `claude/execution-reliability`.
-  - Code head is `519a3fe2`; later commits are docs only.
-  - Worktree: `/home/user/kb-worktrees/execution-reliability`.
-  - Base: `claude/fusion-integration-v2` @ `5d2ead56` merged with runtime `1df369c4` (`cf8b5650`).
-- **Evidence composition (evidence only):** `claude/execution-reliability-combined` @ `2cb8d0819174cfaa567d5f13eb6e58c3b8fdc922`, tree `f5256cc8`. It is the lane plus review `7a9b43cf`.
-- **Integrated candidate, owned by Claude 2:** `claude/fusion-integrated-candidate-20261223` @ `e6b7352f65654c3e12adb085854c7ea47ccfc65d`, tree `6572d638`.
-  - It contains my `519a3fe2` and `faf436a1`, review `1dfa6d17` and runtime fp2/F3.
-  - Hosted runs 51476239103 (recovery validation) and 51476238954 (runtime) both succeeded, with the full autonomous-run suite at 1115 passed / 0 failed.
-  - Acceptance (Claude 4, ledger 8015759982) gave a deterministic PASS on D1–D6.
-
-## 3. Completed changes and rationale (all verified on hosted Linux)
-
-| Commit | Change | Why |
+| Branch | Head | Purpose |
 |---|---|---|
-| `4a84df13` | `save()` writes `state.json` first, then queues at most one coalesced candidate snapshot; the terminal snapshot is awaited | A failing snapshot taken before the checkpoint lost a completed turn. Test: `candidate-checkpoint-seam.test.ts` |
-| `1bd19138` | Refusal-after-deadline tests drive the clock with `Date.now` instead of a 1 s budget | Preparation time raced the budget |
-| `330b8ec9` | Recovery e2e asserts candidate integrity across SIGKILL (`expectCandidateIntact`) | Covers "no corrupt candidate, no false success" |
-| `c2179370` | Fixtures pass their check as an operator `verifyCommand`; resume-inheritance uses a transient 503 | Planner grep verifiers are unsubstantiated (rule `6260b136`); NO_KEY is operator-only (`b9f66f1e`). Claude 1 carries this as `8b33fb8a` |
-| `f608434b`, `826e1aec` | Cherry-picks of `f5583bff` (a refused run leaves no directory) and `52df3e63` (bwrap test module reset) | Reuse of existing fixes |
-| `4a2ad3cd` | run-admission observes cgroup nesting from the host | bwrap `--unshare-all` includes `--unshare-cgroup`, so the path reads `0::/` inside the sandbox |
-| `faf436a1` | An inadequate non-operator verifier is named (`verify-inadequate`) and replaced without a coder repair: detected command first, else one planner turn, at most `MAX_VERIFIER_REPLACEMENTS` = 2 per run (persisted). After that the run fails non-resumably and asks for `--verify` | Previously repairs looped to `stalled` with no explanation. Test: `verifier-adequacy.test.ts` (6) |
-| `519a3fe2` | A stalled or exhausted scope repair names each refused path ("unauthorized change, copy or mode at X (protected path: never authorized or granted)"). The `.gitattributes` tests are split into "refused before review" and "concealment through `.git/info/attributes` / `core.attributesFile` / filter / textconv still delivers the exact verified bytes", plus a removal-recovery case | The tests encoded review-before-refusal; per-turn scope repair (2026-12-23-07:45) changed that order. `.gitattributes` stays a protected, never-authorizable path (`isProtectedPath`), which is fail-closed |
+| `claude/verifier-adequacy-2` | **`8579770f`** (tree `dfea31b3`), based on `e6b7352f` | D3 masked verifier failures, gchalono/Fusion#132 (draft). Default path, release-relevant. |
+| `claude/arch-qualification` | **`403eaf12`** (docs); code `a7f76f09`; based on `e6b7352f` | D1 and D2 staged fixes plus `ARCH_QUALIFICATION.md`, gchalono/Fusion#133 (draft). Opt-in path, experimental. |
+| `claude/arch-qualification-failfirst` | `a0f44286` | Tests only, no fix: failing-first evidence for D1 and D2. Do not merge. |
+| `claude/execution-reliability` | this doc | Sprint 1 lane plus this handoff. |
 
-## 4. Outstanding defects and open questions
+Worktrees:
+- `/home/user/kb-worktrees/verifier-adequacy-2`
+- `/home/user/kb-worktrees/exec-compound` (arch-qualification)
+- `/home/user/kb-worktrees/arch-failfirst`
+- `/home/user/kb-worktrees/execution-reliability`
 
-These are not in this lane; their owners are working on them.
-- **Live csvstats run 51481197233** on `e6b7352f` failed acceptance with `review_escalated`: a correct finding was escalated instead of repaired. That is R-A, the review lane (Claude 1).
-- **Reviewer probe and decision evidence** is not persisted. That is R-B, the runtime lane (Claude 2), on `claude/runtime-evidence-preservation`.
+Both PR branches merge cleanly onto successor `7be8f13f` (`git merge-tree` checked).
 
-Known limitations of this lane's changes:
-1. `classifyVerification` recognizes evidence by regex. A command that names a runner and prints a matching summary could pass. This predates my work and was left alone.
-2. In a live run, a planner verifier correction is one real model turn.
-3. `.gitattributes` cannot be authorized by design.
+## 3. Completed changes and rationale
 
-Failed approach: none outstanding. The local container cannot install dependencies (npm DNS fails, no bwrap, cgroup v1), so all tests run on hosted CI.
+- **D3, masked verifier failures** (`probes.ts`, commit `df5d9d64`).
+  - Defect: a planner verifier such as `python3 -m unittest discover -v 2>&1 | tail -n 20` exits with tail's status. `classifyVerification` did not know these summaries, so a failing suite passed verification:
+    - unittest `FAILED (failures=…)`;
+    - pytest `N error(s) in Xs`;
+    - go `--- FAIL:`/`FAIL<TAB>pkg`;
+    - rspec `N failure(s)`.
+  - Fix: a new anchored `RUNNER_FAILURE_SUMMARIES`. The rspec passing summary is now recognised too (it was a false refusal).
+- **D1, staged resume** (`pipeline.ts runStaged`, commit `e3f7249a`).
+  - Defect: an interruption during a task's repair re-issued the task prompt and overwrote the cursor. That replayed a finished turn, lost the failing output, and reset the repair budget on every interruption.
+  - Fix: continue verification, or replay the interrupted repair, with the persisted count. The cursor is reset whenever the in-progress task changes.
+- **D2, staged ownership** (`staged-tasks.ts`, commit `e3f7249a`).
+  - Defect: a wave or later task that restored or deleted a verified upstream deliverable was invisible to the ownership check, so `record()` re-recorded the lost content as verified.
+  - Fix:
+    - the ownership comparison covers before ∪ after;
+    - the lost task is invalidated and named, and redone in one bounded pass (`MAX_STAGED_PASSES = 2`);
+    - a second loss raises `StagedTaskFailure`, which carries replan evidence.
+- **Architecture qualification findings:** `docs/integration/ARCH_QUALIFICATION.md` on `claude/arch-qualification`.
+- **Workflow:** `.github/workflows/exec-qualification.yml`. It is a focused credential-free lane, separate from candidate workflows, and triggers on `claude/arch-qualification*` and `claude/verifier-adequacy-2*`.
 
-## 5. Tests and reproduction
+## 4. Outstanding items, failed approaches, open questions
 
-- Hosted workflow: `.github/workflows/recovery-resilience-validation.yml`. Pushing a listed branch triggers it, and a new push cancels the in-flight run on the same ref, so don't push during a run.
-- `verifier-adequacy.test.ts` and `candidate-checkpoint-seam.test.ts` run in the "Provider failure classification" step, because they need the sandbox and the delegated cgroup.
-- Focused local command, for a host with deps, bwrap and a `fusion-workers` cgroup:
+**Verified facts:**
+- The #124–#129 stack is already an ancestor of `e6b7352f` and `7be8f13f`.
+- It is opt-in: `taskExecution` defaults to "single", `parallelTasks` to 1 and `maxReplans` to 0.
 
-  ```bash
-  cd packages/engine && npx vitest run --project engine-default src/autonomous-run/__tests__/verifier-adequacy.test.ts src/autonomous-run/__tests__/delivery.test.ts src/autonomous-run/__tests__/run-admission.test.ts
-  ```
+**Open, not fixed (documented in ARCH_QUALIFICATION.md):**
+- O1: concurrent overwrites inside a wave's owned set are not attributed to a task.
+- O2: a wave interrupted during its verification replays its concurrent coder turns.
+- E1: after the staged phase the final verification repeats the last task's verification on the same tree. Skipping it needs a tree fingerprint on `VerificationRecord`. Not done, because the final pass also re-runs scope, interface-coverage and differential checks.
 
-- Key runs:
+**Verifier adequacy, not addressed** (semantic, belongs to review and operator checks):
+- tests that only check file existence;
+- always-pass tests;
+- tests that exercise unrelated behavior.
 
-  | Run | Branch / commit | Result |
-  |---|---|---|
-  | 51467344827 | composition `2cb8d081` | recovery 13/13; provider 126/126; attribute cases 8/8 |
-  | 51476239103 | integrated `e6b7352f` | everything green, full suite 1115/0 |
+Candidate-controlled output that prints a fake runner summary under a real runner name is still possible. That is hypothesis-level, with no reproduction.
+
+**Failed approach:** the first `staged-resume.test.ts` verify command required T2's file at T1, so T1's own verification failed (run 51553829195). It was corrected in `a7f76f09` and its cherry-pick `a0f44286`. Failing-first evidence for D1 comes from 51555095000, not 51553829195.
+
+**Note:** the D2 "bounded" test was rewritten in the fix commit. The failing-first run exercised its earlier variant; the other two D2 tests are identical in both runs.
+
+**Environment:** this container cannot install dependencies. A local node strip-types harness reproduced D2 (old code 3 of 4 fail, new code 4 of 4 pass) and D3 (old code 9 masked failures accepted, new code 19 of 19 as expected). The pipeline tests ran on hosted CI only.
+
+## 5. Tests, results and reproduction
+
+| Run | Commit | Result |
+|---|---|---|
+| 51554450721 | `1966be98` (D3 tests only) | masked 10/19 fail; real piped verifier `passed: true` (the defect) |
+| 51555633348 | `8579770f` (D3 fix) | units 83/83; sandbox 127/127 (verifier-adequacy 7/7, probes 40/40, provider 78/78); recovery 13/13 |
+| 51555095000 | `a0f44286` (D1/D2 tests only) | staged-ownership 3 of 4 fail; staged-resume 2 of 3 fail (third is a control); old suites pass |
+| 51555102182 | `a7f76f09` (D1/D2 fix) | units 68/68; sandbox 129/129; recovery 13/13 |
+
+Focused command, for a host with deps, bwrap and the `fusion-workers` cgroup:
+
+```bash
+cd packages/engine && npx vitest run --project engine-default src/autonomous-run/__tests__/masked-verification.test.ts src/autonomous-run/__tests__/staged-ownership.test.ts src/autonomous-run/__tests__/staged-resume.test.ts src/autonomous-run/__tests__/verifier-adequacy.test.ts
+```
 
 ## 6. Remaining steps in priority order
 
-1. None required in this lane.
-2. If R-A or R-B touch `verifyWithRepairs`, `scopeRepair` or `save()`, review the integration for regressions of the invariants in section 3.
-3. Optional, only if asked: harden `classifyVerification` against a command that prints a forged summary.
+1. Finish task 5: read the final steps of successor run 51553352114 (recovery 13/13, provider classification, full suite). Report any execution regression on the ledger before touching the successor.
+2. If Claude 2 folds gchalono/Fusion#132 into successor-2, confirm the masked-verification and verifier-adequacy suites there.
+3. Only if asked: O2 (wave resume) or E1 (skip the duplicate final verification), each with failing-first tests on `claude/arch-qualification`.
 
 ## 7. Dependencies on other agents
 
-- **Claude 1 (review):** `claude/fusion-review-remediation-20261223`. Stable `1dfa6d17`; R-A in progress.
-- **Claude 2 (runtime and integration):** `claude/fusion-integrated-candidate-20261223` @ `e6b7352f`, plus R-B on `claude/runtime-evidence-preservation` @ `666be16d`.
-- **Claude 4 (acceptance):** `eval/fusion-acceptance-20261223`. The sealed held-out set has commitment `ee2ba952`; do not read it.
+- **Claude 2 (runtime and integration):** successor `claude/fusion-integrated-successor-20261224` @ `7be8f13f` (R-A `51cda4d8` plus R-B `1c3c32ce` on `e6b7352f`). Claude 2 owns integration of #132, and of #133 if wanted.
+- **Claude 1 (review):** R-A `51cda4d8`; experimental `claude/fusion-review-successor-20261224`. No overlap with my changes.
+- **Claude 4 (acceptance):** evaluating `7be8f13f` against the sealed held-out set and AQ1. Do not read either.
 
 ## 8. Single highest-value next action
 
-Wait for the integrated successor that carries R-A and R-B. Then confirm its hosted recovery-validation run is still 13/13 on recovery and 126/126 on provider classification, and that `verifier-adequacy` plus the `.gitattributes` delivery cases are green. Report on the ledger only if something regressed.
+Get gchalono/Fusion#132 (D3, `8579770f`) into the next integrated successor. It is the only release-relevant defect from this sprint: a failing test suite could verify as passed on the default path.
