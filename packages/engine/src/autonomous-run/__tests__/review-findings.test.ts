@@ -40,7 +40,7 @@ const justifiedApprove = (reversed: number[] = [1]) =>
 const planMatrix = (planCriteria: number, unmet: number[]) => Array.from({ length: 2 * planCriteria + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
 
 /** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
-async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string }) {
+async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string; coderTexts?: string[] }) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
   const workspaceDuringCoding: string[] = [];
@@ -67,7 +67,7 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
             const turn = coderPrompts.push(text) - 1;
             workspaceDuringCoding.push(readFileSync(join(options.cwd, "value.txt"), "utf8"));
             writeFileSync(join(options.cwd, "value.txt"), `${script.values[Math.min(turn, script.values.length - 1)]}\n`);
-            return { text: script.coderText ?? "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
+            return { text: script.coderTexts?.[turn] ?? script.coderText ?? "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
           }
           const turn = reviewerPrompts.push(text) - 1;
           return { text: script.reviews[turn] ?? verdict("approve", []), stopReason: "stop", toolCalls: 0, continuations: 0 };
@@ -270,6 +270,44 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.outcome).toBe("success");
     expect(reviewerPrompts).toHaveLength(3);
     expect(state.reviews[1]!.reversals?.map((r) => r.criterion)).toEqual([1]);
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-10:16:
+  Live run 51557681503 (N1/N2): a wrong reviewer finding passed as controller-confirmed (its own reproduction failed on the candidate, but its expectation contradicted the assignment), and the coder's correct objection, reported as STATUS: BLOCKED from the redesign turn, ended the run blocked without the reviewer ever re-judging the finding.
+  A BLOCKED reply to a review-driven instruction (revision or redesign) is adjudicated once per run: the unchanged candidate returns to the reviewer with the objection, and the finding stands unless the reviewer withdraws it with a justified reversal.
+  */
+  const WRONG = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
+  const DISPUTE = "The assignment asks for 42; finding 1 expects 43.\nSTATUS: BLOCKED: finding 1 contradicts the assignment, which requires exactly 42";
+
+  it("sends a coder's objection to a review finding back to the reviewer instead of ending the run blocked (live N1/N2)", async () => {
+    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["42", "42"], coderTexts: [undefined as unknown as string, DISPUTE], reviews: [verdict("revise", [WRONG]), justifiedApprove()] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toMatch(/contradicts the assignment/i);
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("finding 1 contradicts the assignment, which requires exactly 42");
+    expect(reviewerPrompts[1]).toMatch(/re-judge/i);
+    expect(state.reviews[1]!.findingDispute).toEqual({ reason: "finding 1 contradicts the assignment, which requires exactly 42", outcome: "withdrawn" });
+    expect(events.some((e) => e.startsWith("finding-dispute:"))).toBe(true);
+    expect(events.some((e) => e.startsWith("finding-dispute-withdrawn:"))).toBe(true);
+  });
+
+  it("ends blocked when the reviewer upholds the disputed finding and the coder objects again (one adjudication per run)", async () => {
+    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["42", "42", "42"], coderTexts: [undefined as unknown as string, DISPUTE, DISPUTE], reviews: [verdict("revise", [WRONG]), verdict("revise", [WRONG])] });
+    expect(state.outcome).toBe("blocked");
+    expect(state.approval).toBeUndefined();
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toMatch(/upheld/i);
+    expect(state.reviews[1]!.findingDispute?.outcome).toBe("upheld");
+    expect(events.some((e) => e.startsWith("finding-dispute-upheld:"))).toBe(true);
+  });
+
+  it("keeps BLOCKED terminal on a turn that is not answering a review", async () => {
+    const { state, reviewerPrompts } = await run({ values: ["42"], coderText: "STATUS: BLOCKED: the toolchain is missing", reviews: [] });
+    expect(state.outcome).toBe("blocked");
+    expect(reviewerPrompts).toHaveLength(0);
   });
 
   /*

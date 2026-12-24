@@ -33,7 +33,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, priorFindingContradictionPrompt, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
+  type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, priorFindingContradictionPrompt, findingDisputeNote, disputeUpheldPrompt, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -227,6 +227,8 @@ export interface VerificationRecord {
 
 export interface ReviewRecord {
   round: number;
+  /** This round adjudicated a coder objection to earlier findings: withdrawn when the round approved, upheld otherwise. */
+  findingDispute?: { reason: string; outcome: "withdrawn" | "upheld" };
   verdict: ReviewVerdict["verdict"];
   summary: string;
   issues: string[];
@@ -301,6 +303,10 @@ export interface RunState {
   baseSnapshot?: string;
   /** Redesign revisions already requested after a stalled review (at most one per run). */
   redesignRounds?: number;
+  /** Coder objections to review findings already adjudicated by the reviewer (at most MAX_FINDING_DISPUTES per run). */
+  findingDisputes?: number;
+  /** A coder objection to the last review's findings, awaiting the reviewer's adjudication in the next round. */
+  pendingFindingDispute?: { reason: string };
   /** Behavioral differential configuration (see differential/runner.ts). */
   differential?: { source: "operator" | "planner"; spec?: DifferentialSpec; disabledReason?: string; selfCheck?: DifferentialSummary };
   /** One entry per differential run against the candidate. */
@@ -612,6 +618,13 @@ export class DecisionError extends Error {}
 
 /** Once the reviewer has refuted this many coder conflict claims in a run, later CONFLICT statuses are treated as DONE. */
 export const MAX_CONFLICT_CLAIMS = 2;
+
+/*
+FNXC:AutonomousRunReview 2026-12-24-10:16:
+Live run 51557681503 (N1/N2): a wrong but controller-confirmed finding (its reproduction failed, its expectation contradicted the assignment) met the coder's correct objection, reported as STATUS: BLOCKED from the redesign turn, and the run ended blocked with no one re-judging the finding.
+A BLOCKED reply to a review-driven instruction (revision or redesign) is adjudicated once per run: the candidate goes back to the reviewer with the objection; the finding is withdrawn only by a justified reversal, and an upheld finding followed by a second BLOCKED ends the run as before.
+*/
+export const MAX_FINDING_DISPUTES = 1;
 
 const PHASES_AFTER_PLANNING: RunPhase[] = ["coding", "verifying", "reviewing", "committing", "delivering", "done"];
 
@@ -1682,7 +1695,14 @@ class AutonomousRun {
         await nudgeUntilStatus();
       }
     }
-    this.state.coderStatus = status;
+    const instructionKind = this.state.cursor?.step === "code" ? this.state.cursor.kind : undefined;
+    const disputed = status.status === "blocked" && (instructionKind === "revision" || instructionKind === "redesign") && (this.state.findingDisputes ?? 0) < MAX_FINDING_DISPUTES;
+    if (disputed) {
+      this.state.findingDisputes = (this.state.findingDisputes ?? 0) + 1;
+      this.state.pendingFindingDispute = { reason: status.reason ?? "unspecified" };
+      await this.emit("finding-dispute", `the coder objected to the review findings instead of implementing them (${(status.reason ?? "unspecified").slice(0, 300)}); the reviewer re-judges them against the assignment (${this.state.findingDisputes}/${MAX_FINDING_DISPUTES})`, "coder");
+    }
+    this.state.coderStatus = disputed ? { status: "disputed", reason: status.reason } : status;
     this.conflictClaim = undefined;
     if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
     // P-05: cursor progression and completed status are one durable checkpoint.
@@ -1693,7 +1713,7 @@ class AutonomousRun {
     }
     await this.save();
     await this.emit("coder-turn-checkpointed", `completed coder turn; next step ${this.state.cursor?.step ?? "unknown"}`, "coder");
-    if (status.status === "blocked") throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
+    if (status.status === "blocked" && !disputed) throw new RunFailure(`coder reported blocked: ${status.reason}`, "blocked");
   }
 
   /**
@@ -2347,6 +2367,8 @@ class AutonomousRun {
       this.conflictClaim = undefined;
       // Escalate once per claim, when it reaches the reviewer (repeating CONFLICT in repair turns does not escalate again).
       if (claim) await this.escalate("conflict-claim", `coder claims criteria ${claim.conflictingCriteria.join(" vs ")} conflict`, 2);
+      // A coder objection to the previous findings is adjudicated by this round (MAX_FINDING_DISPUTES).
+      const dispute = this.state.pendingFindingDispute;
       let verdict = await this.review(ws, verification, claim);
       // The controller's differential is authoritative: an approval while it still fails is a revision request.
       const differentialFailing = Boolean(this.state.differential?.spec) && this.state.differentials?.at(-1)?.passed === false;
@@ -2364,7 +2386,12 @@ class AutonomousRun {
         ...(verdict.incompleteAssessment ? { incompleteAssessment: verdict.incompleteAssessment } : {}),
         ...(verdict.malformedRepair ? { malformedRepair: verdict.malformedRepair } : {}),
         ...(verdict.priorFindingChecks ? { priorFindingChecks: verdict.priorFindingChecks } : {}),
+        ...(dispute ? { findingDispute: { reason: dispute.reason, outcome: verdict.verdict === "approve" ? "withdrawn" as const : "upheld" as const } } : {}),
       });
+      if (dispute) {
+        this.state.pendingFindingDispute = undefined;
+        await this.emit(verdict.verdict === "approve" ? "finding-dispute-withdrawn" : "finding-dispute-upheld", `round ${roundNumber}: ${verdict.verdict === "approve" ? "the reviewer withdrew the disputed findings" : "the reviewer upheld the disputed findings"} — ${verdict.summary.slice(0, 300)}`, "reviewer");
+      }
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
       }
@@ -2401,7 +2428,8 @@ class AutonomousRun {
       */
       const redesignDue = reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
       const trendChecks = (this.state.redesignRounds ?? 0) > 0 && !grantGraceRound(sessionReviews(), maxRounds);
-      const reviewStall = !claim && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
+      // Like a conflict claim, an adjudicated objection is new information for the coder, so its round is never a stall.
+      const reviewStall = !claim && !dispute && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
       if (reviewStall) {
         settle("stalled");
         this.state.stagnation = reviewStall;
@@ -2434,7 +2462,9 @@ class AutonomousRun {
       }
       settle(this.state.reviews.at(-1)!.verdict);
       const refuted = Boolean(claim) && !confirmed;
-      const lead = refuted
+      const lead = dispute
+        ? disputeUpheldPrompt(verdict.summary)
+        : refuted
         ? `${conflictRefutedPrompt(verdict.conflictAssessment ?? verdict.summary)}\n\n`
         : otherDefects ? "The requirement conflict was confirmed, but other acceptance criteria are still unmet. Fix those first (keep the alternative you implemented); if the conflict remains afterwards, report it again with the CONFLICT status.\n\n" : "";
       const reviews = sessionReviews();
@@ -2564,7 +2594,7 @@ class AutonomousRun {
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const priorChecks = await this.recheckPriorFindings(ws);
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}`);
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}${this.state.pendingFindingDispute ? findingDisputeNote(this.state.pendingFindingDispute.reason) : ""}`);
       const parsedFirst = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
       // Missing assessment rows in an otherwise structured approval are sent to criterion completion, not the generic malformed-review repair path.
       const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));

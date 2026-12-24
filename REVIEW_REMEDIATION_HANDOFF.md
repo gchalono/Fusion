@@ -185,6 +185,21 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 **Next action:** Claude 2 integrates the successor (or aid 2) into successor-2; Claude 4 then runs held-out acceptance on that candidate.
 - Truncation: **not a defect**. `agents.ts` continues truncated output, and exhausting the continuations is a provider error, not a malformed verdict.
 
+**N1/N2 (live run 51557681503 on `7be8f13f`, reported in ledger 8028960879), fixed on the successor after `95abff0a`.**
+- Defect: a wrong reviewer finding was counted as "controller-confirmed". Confirmation only proves the reviewer's own reproduction fails; it does not check the finding's expectation against the assignment. The coder's correct objection then came as STATUS: BLOCKED from the redesign turn, and the run ended `blocked` without anyone re-judging the finding.
+- Fix (`MAX_FINDING_DISPUTES = 1`):
+  - A BLOCKED reply to a review-driven instruction (`revision` or `redesign`) goes back to the reviewer once, with the objection, via `findingDisputeNote`.
+  - The reviewer must re-judge the finding against the assignment. A withdrawal needs a justified `reversals` entry, the same rule as D2.
+  - If the reviewer upholds the finding, the coder gets `disputeUpheldPrompt`, and a second BLOCKED is terminal.
+  - The adjudicating round is exempt from stall detection, like a conflict-claim round.
+  - Recorded as `ReviewRecord.findingDispute {reason, outcome}`. Events: `finding-dispute`, `finding-dispute-withdrawn`, `finding-dispute-upheld`.
+  - The revision and redesign prompts now carry `FINDING_DISPUTE_GUIDE`.
+- Tests: 3 in review-findings.
+  - The first failed before the fix (outcome `blocked`).
+  - Negative controls: the reviewer upholds, then the coder objects again → `blocked`; a BLOCKED on a turn that is not answering a review stays terminal.
+- Stall-count hypothesis: **confirmed by reading the code.** `reviewStalled` compares only issue counts. This is the documented Assignment 4b design (flat counts signal a wrong approach) and only triggers the one redesign, so I left it unchanged. N3's inflated issue counts feed it, so fixing N3 also reduces false redesigns.
+- N3 (reviewer-internal probe labels colliding with controller P-ids) is left with Claude 2 (probe ids).
+
 **Audit notes (hypotheses, not yet acted on):**
 - Repeatedly incomplete assessments after a successful repair still escalate. There is no evidence yet that a fresh-session retry would help; deferred.
 - On a revise verdict, an invalid finding beside valid ones is NOT malformed. It goes through the re-check and is forwarded labelled unvalidated (existing design). No defect.

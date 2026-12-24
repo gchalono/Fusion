@@ -466,13 +466,30 @@ export function reviewPrompt(task: string, plan: Plan, diff: string, verificatio
 }
 
 /*
+FNXC:AutonomousRunReview 2026-12-24-10:16:
+Live run 51557681503 (N1/N2): a controller-confirmed finding only proves the reviewer's reproduction fails on the candidate, not that its expectation matches the assignment; there the finding contradicted the assignment and the coder's correct objection ended the run.
+Review-driven coder instructions say how to object instead of implementing a finding that contradicts the assignment; the objection is re-judged by the reviewer once per run (pipeline.ts findingDisputes).
+*/
+export const FINDING_DISPUTE_GUIDE = `\nA reviewer finding can be wrong. If implementing one would contradict the assignment itself (not merely your design), do not implement it: keep the assignment-compliant behavior and end with "STATUS: BLOCKED: finding <number> contradicts the assignment: <the assignment text it contradicts>". The reviewer re-judges such an objection against the assignment once; do not use it to avoid work the assignment requires.`;
+
+/** Reviewer addendum for the round that adjudicates a coder's objection to earlier findings. */
+export function findingDisputeNote(reason: string): string {
+  return `\n\nThe coder declined to implement your earlier findings and objected instead (the coder's claim, not evidence):\n<objection>\n${reason}\n</objection>\nRe-judge each disputed finding against the assignment text above; the assignment is authoritative, not your earlier finding and not the coder's claim. If the finding's expectation is not required by the assignment, or contradicts it, withdraw it: judge its criteria on what the assignment requires and add a "reversals" entry for each criterion you now judge met, quoting the assignment text. If the assignment does require it, keep it and quote the assignment text that requires it in the finding or issue.`;
+}
+
+/** Lead for the coder's next instruction after the reviewer upheld a disputed finding. */
+export function disputeUpheldPrompt(summary: string): string {
+  return `The independent reviewer re-judged your objection against the assignment and upheld its findings: ${summary}\nImplement them. Report STATUS: BLOCKED again only if the obstacle remains, quoting the exact assignment text the finding contradicts; a second objection ends the run for the operator to decide.\n\n`;
+}
+
+/*
 FNXC:AutonomousRunReview 2026-12-21-00:00:
 In the fourth Assignment 2 run the coder fixed each reported case where it was observed (category spelling patched separately in add, budgets and list), so every review round found the same rule broken on another path and the review never converged.
 Revisions must name the general invariant behind each finding, enforce it in one shared place for every path that touches it, and test the invariant across those paths.
 */
 export function revisionPrompt(issues: string[], summary: string, baseDir?: string): string {
   const reference = baseDir ? `\nAn unmodified checkout of the original code is at \`${baseDir}\` (read-only reference): compare its behavior with yours on inputs that must keep working.` : "";
-  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nFor each issue, first state the general rule (invariant) it shows is violated, then find EVERY code path that touches that rule (creation, listing, updates, imports, summaries, data loaded from older formats, ...) and enforce it in one shared place rather than patching only the reported example. Add tests that check the invariant across those paths, not just the reported case.${reference}\nAddress every issue, rerun the tests, and finish with the STATUS line.`;
+  return `An independent reviewer requested changes.\nSummary: ${summary}\nIssues:\n${issues.map((issue, i) => `${i + 1}. ${issue}`).join("\n")}\n\nFor each issue, first state the general rule (invariant) it shows is violated, then find EVERY code path that touches that rule (creation, listing, updates, imports, summaries, data loaded from older formats, ...) and enforce it in one shared place rather than patching only the reported example. Add tests that check the invariant across those paths, not just the reported case.${reference}\nAddress every issue, rerun the tests, and finish with the STATUS line.${FINDING_DISPUTE_GUIDE}`;
 }
 
 /*
@@ -483,7 +500,7 @@ When findings stop decreasing, the next revision gets every finding from every r
 export function redesignPrompt(priorReviews: PriorReview[], baseCommit: string, baseDir?: string): string {
   const findings = priorReviews.map((r) => `Round ${r.round}: ${r.summary}\n${r.issues.map((issue, i) => `  ${i + 1}. ${issue}`).join("\n")}`).join("\n");
   const reference = baseDir ? ` An unmodified checkout of the original code is at \`${baseDir}\` (read-only reference).` : "";
-  return `The independent review is NOT converging: each revision fixed the reported cases but the reviewer keeps finding new problems, which usually means the approach is a stack of special-case workarounds.\nEvery finding so far (all of them are requirements your final version must satisfy at the same time):\n<findings>\n${findings}\n</findings>\n\nStep back and redesign instead of patching:\n1. Re-derive the ROOT CAUSE of the original problem and write it down in one or two sentences.\n2. Review your current changes (\`git diff ${baseCommit}\`). Remove workarounds that only exist to compensate for earlier workarounds; \`git checkout ${baseCommit} -- <file>\` restores a file to the original.\n3. Implement one general solution that addresses the root cause.\n4. Turn EVERY finding above into a test (a finding about inputs that must keep working becomes a test asserting the original result).\n5. Before finishing, run representative inputs that worked before (short and long values, separators, custom options) through both the original code and yours and confirm the only differences are the ones the assignment asks for.${reference}\nRerun the tests and finish with the STATUS line.`;
+  return `The independent review is NOT converging: each revision fixed the reported cases but the reviewer keeps finding new problems, which usually means the approach is a stack of special-case workarounds.\nEvery finding so far (all of them are requirements your final version must satisfy at the same time):\n<findings>\n${findings}\n</findings>\n\nStep back and redesign instead of patching:\n1. Re-derive the ROOT CAUSE of the original problem and write it down in one or two sentences.\n2. Review your current changes (\`git diff ${baseCommit}\`). Remove workarounds that only exist to compensate for earlier workarounds; \`git checkout ${baseCommit} -- <file>\` restores a file to the original.\n3. Implement one general solution that addresses the root cause.\n4. Turn EVERY finding above into a test (a finding about inputs that must keep working becomes a test asserting the original result).\n5. Before finishing, run representative inputs that worked before (short and long values, separators, custom options) through both the original code and yours and confirm the only differences are the ones the assignment asks for.${reference}\nRerun the tests and finish with the STATUS line.${FINDING_DISPUTE_GUIDE}`;
 }
 
 /** Extract the last JSON object from a fenced block (or a bare object) in model text. */
