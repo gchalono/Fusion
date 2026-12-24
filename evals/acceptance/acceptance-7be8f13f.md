@@ -63,3 +63,23 @@ D2 and D3 are false-approval paths. I will not recommend a live run on `7be8f13f
 1. The operator decides where the overlays run (see `release-readiness-20261224.md` §5).
 2. The held-out and AQ1-B overlays run on the exact candidate (`7be8f13f` or successor-2), reported as counts per case.
 3. `reconstruct.py` and `aq1_audit.py` run on the overlay's preserved artifacts: no INSUFFICIENT on A6, and no AQ1 FAIL.
+
+## Delta: successor-2 `055316408aed400069b5f1990a55107455897425` (tree `6ea440dad54089281b4405021f3077ee67dcd3ad`), 2026-12-24 ~10:15Z
+| Gate | Verdict |
+|---|---|
+| Identity: remote head matches; `7be8f13f` is an ancestor; the delta is 5 commits (session-bound review decisions and probes, credential guard, torn `events.jsonl` tail, recorder poisoning fix, docs) | **PASS** |
+| Test diff `7be8f13f..05531640`: no skip or quarantine; the removed lines are a helper refactor; review-probe-evidence 5→6 tests and 45→54 expects; checkpoint-store 4→6 tests; exchange-recorder 5→6 tests | **PASS** |
+| Comprehensive run [51557850514](https://github.com/gchalono/Fusion/actions/runs/51557850514), attempt 1, success: 8 / 112 / 93 / 28 / 71 / 13 / 126 / 6+2; **full suite 1128 passed, 0 failed, 1 skipped (pre-existing)** | **PASS** |
+| Runtime gate [51557850334](https://github.com/gchalono/Fusion/actions/runs/51557850334), attempt 1, success: 36 / 53 / 7 / 9 / 6 (+22 skipped, same as baseline) / 28 / 6 / 2 / 2 | **PASS** |
+| Frozen held-out and AQ1-B overlays | **NOT EXECUTED**: still waiting on the operator's decision about where they run |
+| **Overall R-A/R-B acceptance** | **INCOMPLETE** |
+
+Still open on `05531640`:
+- **D2 (`04e009a1`) is not included:** an approval can stand while a confirmed reproduction still fails.
+- **D3 (`8579770f`, #132) is not included:** a masked verification pipeline is recorded as passed.
+- **N1:** a confirmed-but-spec-unsupported finding ends the run unadjudicated (diagnostic live run 51557681503).
+- **N3:** reviewer probe labels collide with controller probe ids.
+
+The probe-id ambiguity across reviewer sessions is addressed in the lane by `reviewDecisions[].session`. Acceptance has not yet verified it independently; that needs the overlay.
+
+**Live-run recommendation: not justified on `05531640`.** D2 and D3 are false-approval paths, and N1 can terminate a correct run.
