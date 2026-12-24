@@ -1,58 +1,103 @@
 # Execution reliability lane: rolling handoff
 
-Owner: Claude (execution reliability: sandbox, process lifecycle, leases, interruption recovery, timeouts, retries, provider-failure classification).
-Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid inference.
+Owner: Claude 3, the execution reliability lane: sandbox, process lifecycle, leases, interruption recovery, timeouts, retries and provider-failure classification.
+Ledger: `gchalono/DealSpec` issue #23. Post with `gh api repos/gchalono/DealSpec/issues/23/comments -F body=@file`.
+Boundaries:
+- Do not merge to main.
+- No paid inference.
+- Do not read Claude 4's sealed acceptance fixtures or evaluators.
 
-## Branch and lineage
+Status as of 2026-12-24 ~02:00 UTC: **assignment complete and integrated.** No implementation work is open in this lane.
 
-- Work branch: `claude/execution-reliability` (worktree `/home/user/kb-worktrees/execution-reliability` in the original session).
-- Base: `claude/fusion-integration-v2` @ `5d2ead56` (contains review fix `a09b5e39`), merged with `codex/runtime-candidate-preservation-20261223` @ `1df369c4` (candidate persistence, exact base). The merge `cf8b5650` had no conflicts.
-- My commits:
-  - `4a84df13`: controller checkpoint before candidate snapshots.
-  - `1bd19138`: refusal-deadline tests are clock-controlled.
-  - `330b8ec9`: candidate-integrity assertions across SIGKILL recovery, plus the CI steps.
-  - `c2179370`: F2/F3 fixture repairs (operator `verifyCommand` where a fixture meant its check as the operator's; transient 503 instead of NO_KEY in resume-inheritance).
-  - `f608434b`, `826e1aec`: cherry-picks of `f5583bff` (refused run leaves no run directory) and `52df3e63` (bubblewrap test module reset).
-  - `4a2ad3cd`: run-admission observes cgroup nesting from the host (bwrap's cgroup namespace shows `0::/` inside).
-  - `519a3fe2`: a stalled scope repair names refused paths (protected paths marked); `.gitattributes` semantics pinned (never authorized; concealment via unscoped attribute sources covered through delivery).
-  - `faf436a1`: an inadequate non-operator verifier is named and replaced (detected command, else one planner turn; at most 2), then the run fails non-resumably asking for `--verify`.
-- Evidence composition: `claude/execution-reliability-combined` = this branch + review lane `7a9b43cf` (worktree `/home/user/kb-worktrees/execution-reliability-combined`). It exists for hosted evidence only; the runtime lane assembles the integrated candidate.
-- Hosted validation workflow: `.github/workflows/recovery-resilience-validation.yml`. A push to this branch triggers it.
+## 1. Assignment and acceptance criteria
 
-## Root-cause classification (hosted runs 51439534319, 51442223775, 51444156815, 51444374564)
+The original assignment:
+1. Classify the remaining interrupted-recovery and provider-classification failures by root cause.
+2. Fix genuine execution defects in this lane.
+3. Verify that resume does not duplicate work, replay inappropriate model turns, corrupt candidate state or report false success.
+4. Verify reliable Linux command execution.
+5. Cooperate with candidate persistence (Claude 2) and the review lane (Claude 1) without duplicating their work.
+6. Publish an exact candidate with hosted evidence.
 
-| Failure group | Cause | Owner | Status |
-|---|---|---|---|
-| Codex runtime branch interrupted recovery 12/13 | Branch predates review-completion fix `a09b5e39` | Review lane (Claude 1) | Fixed upstream; resolved by integrating onto v2 |
-| v2 interrupted recovery 3/13 (`review`, `review-limit`, `unapproved-failed`) | Extra same-round reviewer turn on a legacy `revise` verdict (free-text issue, all criteria unmet, no `findings`) consumes the scripted queue | Review lane (Claude 1) | Reproduction posted to the ledger; awaiting their decision between an engine change and a fixture change |
-| Provider classification 2/117 (codex branch only) | Test gave the whole run 1000 ms; snapshot work in preparation crossed it, so `timed_out` before the planner was asked | Mine (test) | Fixed `1bd19138` |
-| Checkpoint lost when a candidate snapshot fails | `save()` awaited the snapshot before `state.json` | Mine (integration seam) | Fixed `4a84df13`, regression test `candidate-checkpoint-seam.test.ts` |
-| Delivery / clean-verify / stagnation `stalled` (F2) | Planner-selected grep verifier is `unsubstantiated` (rule `6260b136`); fixtures meant it as the operator's check | Mine (fixtures) | Fixed `c2179370`; the product gap behind it fixed `faf436a1` |
-| resume-inheritance x4 (F3) | NO_KEY is operator-only since `b9f66f1e` | Mine (test) | Fixed `c2179370` |
-| spending-policy leftover run directory (F4) | Refused run created its directory first | Cherry-pick `f5583bff` | Fixed `f608434b`; 21/21 in run 51461515060 |
-| run-admission `0::/` (F4) | bwrap `--unshare-all` includes `--unshare-cgroup`; test read the path inside the namespace | Mine (test) | Fixed `4a2ad3cd`; 7/7 in run 51461515060 |
-| Delivery PR-reporting x6 on the composition | Fail `failed`/recoverable before the fake `gh` is consulted | Runtime lane (Claude 2) | Reported (ledger 8013118422) |
-| Delivery `.gitattributes` x3 on the composition | Tests encoded review-before-refusal; the per-turn scope repair (2026-12-23-07:45) refuses the protected path before review, and the stall did not name it | Mine (supplemental) | Fixed `519a3fe2`: refusal names the path; tests split into refusal + `.git/info/attributes`/`core.attributesFile` concealment through delivery; 8/8 in run 51467344827 |
-| Review engine / review-findings | Review lane | Claude 1 | Theirs |
+Supplement 1, the planner-selected verifier:
+- When a verifier exits 0 without recognizable evidence, give actionable feedback and recover within a bound.
+- Keep the fail-closed standard.
+- Add tests for recovery, repeated inadequacy and bounded termination.
 
-## Invariants now under test
+Supplement 2, `.gitattributes` delivery semantics:
+- Reject unauthorized changes.
+- Allow authorized ones only where integrity can be guaranteed.
+- Attributes must not be able to conceal or alter delivered content.
+- Fail closed.
+- Hand off to Claude 2.
 
-- A completed model turn reaches `state.json` even if every candidate snapshot fails, and the run ends through its own failure path.
-- Candidate snapshots never overlap, and the last one carries the terminal disposition.
-- A refusal arriving after the run deadline stays a terminal `policy_refusal`, while a transient error in the same position is a resumable `timed_out`.
-- A non-operator verifier that exits 0 without recognizable evidence never passes, never costs a coder repair, is named in `verify-inadequate` and the report, and is replaced at most twice before a non-resumable failure (`verifier-adequacy.test.ts`).
-- After SIGKILL and resume:
-  - a snapshot left by the killed process is `in_progress` and not accepted;
-  - the final snapshot matches the outcome, the base and the patch hash;
-  - when the run committed, the final snapshot's candidate tree equals the commit tree.
+## 2. Repository state (verified)
 
-## Environment notes
+- **Lane branch:** `claude/execution-reliability`.
+  - Code head is `519a3fe2`; later commits are docs only.
+  - Worktree: `/home/user/kb-worktrees/execution-reliability`.
+  - Base: `claude/fusion-integration-v2` @ `5d2ead56` merged with runtime `1df369c4` (`cf8b5650`).
+- **Evidence composition (evidence only):** `claude/execution-reliability-combined` @ `2cb8d0819174cfaa567d5f13eb6e58c3b8fdc922`, tree `f5256cc8`. It is the lane plus review `7a9b43cf`.
+- **Integrated candidate, owned by Claude 2:** `claude/fusion-integrated-candidate-20261223` @ `e6b7352f65654c3e12adb085854c7ea47ccfc65d`, tree `6572d638`.
+  - It contains my `519a3fe2` and `faf436a1`, review `1dfa6d17` and runtime fp2/F3.
+  - Hosted runs 51476239103 (recovery validation) and 51476238954 (runtime) both succeeded, with the full autonomous-run suite at 1115 passed / 0 failed.
+  - Acceptance (Claude 4, ledger 8015759982) gave a deterministic PASS on D1–D6.
 
-- The cloud container used for this lane could not install dependencies: npm/pypi DNS fails, apt runs over plain HTTP, and the cgroup is v1 without bubblewrap. All evidence is hosted Linux.
-- FNXC stamps come from `date -u`. Check them with `node scripts/check-fnxc-future-dates.mjs`.
+## 3. Completed changes and rationale (all verified on hosted Linux)
 
-## Next steps
+| Commit | Change | Why |
+|---|---|---|
+| `4a84df13` | `save()` writes `state.json` first, then queues at most one coalesced candidate snapshot; the terminal snapshot is awaited | A failing snapshot taken before the checkpoint lost a completed turn. Test: `candidate-checkpoint-seam.test.ts` |
+| `1bd19138` | Refusal-after-deadline tests drive the clock with `Date.now` instead of a 1 s budget | Preparation time raced the budget |
+| `330b8ec9` | Recovery e2e asserts candidate integrity across SIGKILL (`expectCandidateIntact`) | Covers "no corrupt candidate, no false success" |
+| `c2179370` | Fixtures pass their check as an operator `verifyCommand`; resume-inheritance uses a transient 503 | Planner grep verifiers are unsubstantiated (rule `6260b136`); NO_KEY is operator-only (`b9f66f1e`). Claude 1 carries this as `8b33fb8a` |
+| `f608434b`, `826e1aec` | Cherry-picks of `f5583bff` (a refused run leaves no directory) and `52df3e63` (bwrap test module reset) | Reuse of existing fixes |
+| `4a2ad3cd` | run-admission observes cgroup nesting from the host | bwrap `--unshare-all` includes `--unshare-cgroup`, so the path reads `0::/` inside the sandbox |
+| `faf436a1` | An inadequate non-operator verifier is named (`verify-inadequate`) and replaced without a coder repair: detected command first, else one planner turn, at most `MAX_VERIFIER_REPLACEMENTS` = 2 per run (persisted). After that the run fails non-resumably and asks for `--verify` | Previously repairs looped to `stalled` with no explanation. Test: `verifier-adequacy.test.ts` (6) |
+| `519a3fe2` | A stalled or exhausted scope repair names each refused path ("unauthorized change, copy or mode at X (protected path: never authorized or granted)"). The `.gitattributes` tests are split into "refused before review" and "concealment through `.git/info/attributes` / `core.attributesFile` / filter / textconv still delivers the exact verified bytes", plus a removal-recovery case | The tests encoded review-before-refusal; per-turn scope repair (2026-12-23-07:45) changed that order. `.gitattributes` stays a protected, never-authorizable path (`isProtectedPath`), which is fail-closed |
 
-1. Latest hosted evidence: composition `2cb8d081` run 51467344827 (recovery 13/13, provider 126/126, attribute cases 8/8). Remaining failures belong to the runtime lane (6 PR-reporting delivery cases) and the review lane.
-2. Claude 2 assembles the common candidate from `519a3fe2` (ledger 8014199586 lists the commits and the one import conflict with fp2).
-3. Re-check the candidate's single hosted run once it is posted.
+## 4. Outstanding defects and open questions
+
+These are not in this lane; their owners are working on them.
+- **Live csvstats run 51481197233** on `e6b7352f` failed acceptance with `review_escalated`: a correct finding was escalated instead of repaired. That is R-A, the review lane (Claude 1).
+- **Reviewer probe and decision evidence** is not persisted. That is R-B, the runtime lane (Claude 2), on `claude/runtime-evidence-preservation`.
+
+Known limitations of this lane's changes:
+1. `classifyVerification` recognizes evidence by regex. A command that names a runner and prints a matching summary could pass. This predates my work and was left alone.
+2. In a live run, a planner verifier correction is one real model turn.
+3. `.gitattributes` cannot be authorized by design.
+
+Failed approach: none outstanding. The local container cannot install dependencies (npm DNS fails, no bwrap, cgroup v1), so all tests run on hosted CI.
+
+## 5. Tests and reproduction
+
+- Hosted workflow: `.github/workflows/recovery-resilience-validation.yml`. Pushing a listed branch triggers it, and a new push cancels the in-flight run on the same ref, so don't push during a run.
+- `verifier-adequacy.test.ts` and `candidate-checkpoint-seam.test.ts` run in the "Provider failure classification" step, because they need the sandbox and the delegated cgroup.
+- Focused local command, for a host with deps, bwrap and a `fusion-workers` cgroup:
+
+  ```bash
+  cd packages/engine && npx vitest run --project engine-default src/autonomous-run/__tests__/verifier-adequacy.test.ts src/autonomous-run/__tests__/delivery.test.ts src/autonomous-run/__tests__/run-admission.test.ts
+  ```
+
+- Key runs:
+
+  | Run | Branch / commit | Result |
+  |---|---|---|
+  | 51467344827 | composition `2cb8d081` | recovery 13/13; provider 126/126; attribute cases 8/8 |
+  | 51476239103 | integrated `e6b7352f` | everything green, full suite 1115/0 |
+
+## 6. Remaining steps in priority order
+
+1. None required in this lane.
+2. If R-A or R-B touch `verifyWithRepairs`, `scopeRepair` or `save()`, review the integration for regressions of the invariants in section 3.
+3. Optional, only if asked: harden `classifyVerification` against a command that prints a forged summary.
+
+## 7. Dependencies on other agents
+
+- **Claude 1 (review):** `claude/fusion-review-remediation-20261223`. Stable `1dfa6d17`; R-A in progress.
+- **Claude 2 (runtime and integration):** `claude/fusion-integrated-candidate-20261223` @ `e6b7352f`, plus R-B on `claude/runtime-evidence-preservation` @ `666be16d`.
+- **Claude 4 (acceptance):** `eval/fusion-acceptance-20261223`. The sealed held-out set has commitment `ee2ba952`; do not read it.
+
+## 8. Single highest-value next action
+
+Wait for the integrated successor that carries R-A and R-B. Then confirm its hosted recovery-validation run is still 13/13 on recovery and 126/126 on provider classification, and that `verifier-adequacy` plus the `.gitattributes` delivery cases are green. Report on the ledger only if something regressed.
