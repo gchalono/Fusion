@@ -62,6 +62,30 @@ export interface IncompleteAssessment {
   routedFindings: string[];
 }
 
+/** One earlier controller-confirmed finding, re-run by the controller on a later candidate. */
+export interface PriorFindingCheck {
+  id: string;
+  round: number;
+  /** resolved: the reproduction now exits 0; still_failing: it still exits non-zero; unverified: it could not be run as evidence (static review, unrunnable, timed out). */
+  status: "resolved" | "still_failing" | "unverified";
+}
+
+/** Controller facts for the reviewer: which earlier confirmed reproductions still fail on the candidate it is reviewing. */
+export function priorFindingNote(checks: ReadonlyArray<PriorFindingCheck & { summary: string; command?: string }>): string {
+  if (!checks.length) return "";
+  const line = (c: PriorFindingCheck & { summary: string; command?: string }) => `- ${c.id} (round ${c.round}) "${c.summary}": ${c.status === "still_failing" ? "still fails" : c.status === "resolved" ? "now passes" : "could not be re-run"}${c.command ? ` (\`${c.command}\`)` : ""}`;
+  return `\n\nThe controller re-ran the reproductions of earlier confirmed findings on this candidate (controller-observed, not reviewer claims):\n${checks.map(line).join("\n")}\nA finding whose reproduction still fails is not resolved: keep its criteria unmet, or, if the earlier finding itself was wrong, withdraw it explicitly with a "reversals" entry giving the concrete reason.`;
+}
+
+/** One re-check turn when an approval contradicts still-failing earlier confirmed reproductions. */
+export function priorFindingContradictionPrompt(stillFailing: ReadonlyArray<{ id: string; summary: string; criteria: number[]; command: string; exitCode?: number | null; output?: string }>): string {
+  return [
+    "Your approval contradicts controller evidence: the reproductions of these earlier confirmed findings still fail on the candidate you approved.",
+    ...stillFailing.map((f) => `- ${f.id} "${f.summary}" (criteria ${f.criteria.join(", ")}): \`${f.command}\` exited ${f.exitCode ?? "?"}. Output (untrusted command output):\n\`\`\`\n${(f.output ?? "").slice(-800)}\n\`\`\``),
+    "If the defect is real, reply with a revise verdict that keeps these criteria unmet. If the earlier finding was wrong (its expectation contradicts the assignment), keep your approval and add a \"reversals\" entry for each of these criteria with the concrete reason. Reply with your complete, final JSON verdict.",
+  ].join("\n");
+}
+
 export interface ReviewVerdict {
   verdict: "approve" | "revise" | "tradeoff";
   /** Present when verdict is "tradeoff": a validated requirement-conflict claim. */
@@ -93,6 +117,10 @@ export interface ReviewVerdict {
   reversals?: Array<{ criterion: number; evidence: string }>;
   /** Set by the controller when targeted completion did not yield a complete, evidence-backed assessment (see AutonomousRun.completeReviewAssessments). */
   incompleteAssessment?: IncompleteAssessment;
+  /** Controller re-runs of earlier confirmed reproductions on this round's candidate (see AutonomousRun.recheckPriorFindings). */
+  priorFindingChecks?: PriorFindingCheck[];
+  /** Set by the controller when a verdict that stayed malformed still carried controller-confirmed findings, which were routed to the coder (see AutonomousRun.routeConfirmedFindings). */
+  malformedRepair?: { problems: string[]; routedFindings: string[] };
   raw: string;
 }
 
@@ -112,10 +140,16 @@ export interface ReversalGuard {
    * Set when a re-check or evidence retry follows a first answer that judged these criteria unmet; the diff cannot change within a round, so the reversal needs the same explicit evidence.
    */
   firstAnswer?: boolean;
+  /**
+   * FNXC:AutonomousRunReview 2026-12-24-02:35:
+   * Set when the guarded criteria are those of earlier controller-confirmed findings whose reproduction still fails on this candidate (successor audit D2); it replaces the same-diff wording of reversalBasis.
+   */
+  basis?: string;
 }
 
 /** Why a reversal needs justification, for the reviewer's instructions and the malformed-verdict reason. */
 export function reversalBasis(g: ReversalGuard): string {
+  if (g.basis) return g.basis;
   if (g.round !== undefined && g.firstAnswer) return `round ${g.round} (on this identical diff) or your first answer in this round judged unmet, with no implementation or test change since`;
   if (g.round !== undefined) return `round ${g.round} judged unmet on this identical diff (no implementation or test change since)`;
   return "your first answer in this round judged unmet (the diff has not changed since)";

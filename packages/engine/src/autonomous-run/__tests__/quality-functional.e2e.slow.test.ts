@@ -409,6 +409,8 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toEqual([
       "review-assessment-incomplete:criteria 5 lack an explicit criterion-specific assessment; asking for targeted completion 1/2",
       "review-assessment-incomplete:criteria 5 lack an explicit criterion-specific assessment; asking for targeted completion 2/2",
+      // Successor D3: the closed matrix earns one final-verdict request.
+      "review-assessment-incomplete:a complete final verdict is missing; asking for targeted completion 3/3",
     ]);
     expect(r.events.find((e: string) => e.startsWith("review-assessment-escalated:"))).toContain("no complete final reviewer verdict was obtained");
     expect(r.events.filter((e: string) => e.startsWith("review-incomplete-repair:"))).toHaveLength(1);
@@ -424,6 +426,31 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(second.diffSha256).not.toBe(first.diffSha256);
     expect(r.state.approval.diffSha256).toBe(second.diffSha256);
     expect(r.state.verifications.length).toBeGreaterThanOrEqual(2);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("does not spend a probe-evidence turn on a round whose assessment escalated", () => {
+    const r = runScenario("review-incomplete-escalated");
+    expect(r.state.outcome, r.state.failureReason).toBe("review_escalated");
+    expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(2);
+    expect(r.events.some((e: string) => e.startsWith("probe-evidence-requested:"))).toBe(false);
+    expect(r.state.reviews[0].incompleteAssessment.gaps.map((g: { criterion: number }) => g.criterion)).toEqual([5]);
+    expect(r.state.approval).toBeUndefined();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  it("asks the reviewer for its final verdict once the matrix is complete, then repairs the confirmed defect on the ordinary path", () => {
+    const r = runScenario("review-final-verdict");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(3);
+    expect(r.events.some((e: string) => e.startsWith("review-assessment-escalated:"))).toBe(false);
+    expect(r.events.some((e: string) => e.startsWith("review-incomplete-repair:"))).toBe(false);
+    const [first, second] = r.state.reviews;
+    expect(first.incompleteAssessment).toBeUndefined();
+    expect(first.findings[0]).toMatchObject({ id: "R1-F1", validation: { status: "confirmed" } });
+    expect(first.issues.some((i: string) => i.includes("subtract(7, 0) returns 0 instead of 7"))).toBe(true);
+    expect(r.state.approval.diffSha256).toBe(second.diffSha256);
+    expect(second.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "resolved" }]);
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
