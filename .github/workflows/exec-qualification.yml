@@ -1,0 +1,74 @@
+# FNXC:AutonomousRunRecoveryCI 2026-12-24-02:48:
+# Execution reliability sprint (DealSpec#23): focused, credential-free qualification of compound failure recovery and the staged-execution architecture.
+# Separate from the release-candidate workflow so experimental qualification never gates or cancels candidate runs. No secrets, no paid inference.
+name: Execution qualification (credential-free)
+on:
+  push:
+    branches: [claude/arch-qualification, claude/exec-compound-recovery, claude/verifier-adequacy-2]
+permissions:
+  contents: read
+concurrency:
+  group: exec-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Identity
+        run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Typecheck and build core
+        run: |
+          set -euo pipefail
+          pnpm --filter @fusion/core build
+          pnpm --filter @fusion/engine typecheck
+      - name: Verification classification and staged orchestration units (no sandbox)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/masked-verification.test.ts \
+            src/autonomous-run/__tests__/verification-evidence.test.ts \
+            src/autonomous-run/__tests__/staged-ownership.test.ts \
+            src/autonomous-run/__tests__/staged-tasks.test.ts \
+            src/autonomous-run/__tests__/parallel-waves.test.ts \
+            src/autonomous-run/__tests__/replan.test.ts \
+            src/autonomous-run/__tests__/task-graph.test.ts
+      - name: Provision the OS sandbox (same configuration as the M1 live workflow)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Compound recovery on real runs (sandbox)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/staged-resume.test.ts \
+            src/autonomous-run/__tests__/verifier-adequacy.test.ts \
+            src/autonomous-run/__tests__/probes.test.ts \
+            src/autonomous-run/__tests__/provider-errors.test.ts \
+            src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts
+      - name: Interrupted-run recovery scenarios (sandbox)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-recovery.e2e.slow.test.ts
