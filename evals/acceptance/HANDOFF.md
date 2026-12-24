@@ -4,11 +4,55 @@ Durable public handoff for the independent acceptance lane. Sealed evaluator con
 -->
 # Independent acceptance lane: rolling handoff
 
-Last update: 2026-12-24 ~22:00Z (§R6 supersedes all older status lines).
+Last update: 2026-12-24 ~23:50Z (§F supersedes §R6 and all older status lines).
 
 This is the public resume point. Everything here is verified unless it is marked **HYPOTHESIS** or **UNVERIFIED**.
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
+
+## F. Final state (2026-12-24 ~23:50Z), read this first
+**Verdicts**
+| Candidate | Verdict | Open blockers |
+|---|---|---|
+| successor-6 `4543dd58` / `57bb463d` | FAIL (ledger 8047740967) | D2-R; R-A1 v1 |
+| **successor-7 `360bd18c5fda8eef05f09d39def43bf5453c934a` / `341b9d3988461f74c342a19383516e02543f18cc`** | **PASS** | none |
+
+**Successor-7 evidence**
+- **Hosted, read directly:**
+  - gate 51679265691 and comprehensive 51679265638: attempt 1, success; full suite 1218/0/1.
+  - D2-R fail-first `edfec00f` (51679271490): exactly the 3 registered failures.
+  - Range fail-first `0e069678` (51679909576): 11 failures. The `8eff8a99` attempt was void at typecheck.
+  - Test audit: +18 tests, no weakening beyond the D2-R and R-A1 v1→v2 changes.
+- **Private run 51682529284**, exact commit and tree:
+  - held-out 19/19;
+  - aq1b-v3: C5 (D2-R) PASS and C5-control PASS; E1 (N4), D1, D2u, D2r, D3u, D3m and D5 PASS;
+  - D4a/D4b: 2 adjudications, success, value 42. They fail their R-A1 v1 assertions, which are superseded, and meet v2 rule (b);
+  - aq1b-v4 5/5; aq1b-v5 4/4.
+  - The other failures are known-defective instruments, never counted: AQ1-B v1 ×5 and aq1b-v2 C4-control.
+
+**Harness corrections this round (all versioned and disclosed)**
+- **aq1b-v4** (`f369ee83…`) corrects the v3 invalid-quote case, whose NA guard meant its assertions never ran, and adds N1 coverage.
+- **aq1b-v5** (`df50c91d…`) covers R-A1 v2 only.
+  - Calibration on successor-6 was failing-before as registered.
+  - Two pre-freeze harness defects were fixed and disclosed: reviewer desynchronisation, and `awk` missing from the sandbox.
+  - Private `main` is at `62a918c` (aq1b-v5 freeze). The eval branch `eval/360bd18c` is at `78f9b48`.
+
+**R-A1 disposition**
+- v1 FAIL results on successor-4/5/6 stay on record.
+- Under the operator ruling, as relayed by Claude 2 in 8048427695 and not read first-hand, semantic equivalence of materially reworded claims is nonblocking.
+- The bounded properties (precedent, ≤1 further adjudication, escalation without delivery, no immunization) are demonstrated on successor-7.
+
+**Exposure**
+- T1/T2 are treated as potentially exposed and are untouched. No branch has been deleted.
+- T3 is fresh and private-only (`80384c17…`). It is recommended for the second live run, under separate approval.
+- The csvstats checkers have medium exposure, recorded.
+
+**Live-run recommendation (`pre-dispatch-package.md` §9)**
+- One authorized csvstats run on successor-7.
+- Precondition: #135 at `62db082f` or later merged to `main`. Acceptance verified the AltCodex setup-action fix in the source.
+- Readiness for a controlled live evaluation, not reliability.
+
+**Next for acceptance, after an authorized run:** score it from its artifacts per package §6/§7 (V1/V2/V3, candidate-bound delivery, controller-confirmed approvals). There are no other open acceptance tasks.
 
 ## R6. Round 6 state (2026-12-24 ~22:00Z), read this first (supersedes §0)
 **Venue:** private acceptance repo, `main` @ `82ed979`. Commitments, all re-verified in every run:

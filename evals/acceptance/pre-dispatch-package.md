@@ -5,7 +5,7 @@ Acceptance recommends; only the operator authorizes a live run, its cost and its
 -->
 # Pre-dispatch acceptance package (next authorized live evaluation)
 
-Owner: Claude 4, the independent acceptance lane. Status: **DRAFT**. Every candidate-specific field reads `pending` until the consolidated candidate is accepted, and §8 states the final recommendation.
+Owner: Claude 4, the independent acceptance lane. Status: **FINAL (2026-12-24)**. The candidate is accepted (successor-7, PASS). §9 states the recommendation.
 
 > **What this package is not.** Readiness for a controlled live evaluation is **not** evidence that Fusion performs reliably as an autonomous engineer.
 > - All engine evidence so far is scripted: deterministic controller behaviour under simulated planner, coder, reviewer and adjudicator turns.
@@ -15,11 +15,11 @@ Owner: Claude 4, the independent acceptance lane. Status: **DRAFT**. Every candi
 ## 1. Candidate identity
 | Field | Value |
 |---|---|
-| Accepted candidate commit | pending (successor-7) |
-| Accepted candidate tree | pending |
-| Hosted qualification (gate / comprehensive) | pending, verified directly from the logs |
-| Fail-first evidence for each fix since the last accepted state | pending |
-| Private acceptance run(s) | pending |
+| Accepted candidate commit | `360bd18c5fda8eef05f09d39def43bf5453c934a` (successor-7) |
+| Accepted candidate tree | `341b9d3988461f74c342a19383516e02543f18cc` |
+| Hosted qualification (gate / comprehensive) | gate 51679265691 and comprehensive 51679265638: attempt 1, push, success. The full suite is 1218 passed / 0 failed / 1 skipped. Identity was read from the logs by acceptance. |
+| Fail-first evidence for each fix since the last accepted state | **D2-R:** `edfec00f`, run 51679271490, exactly the 3 failures registered before the result (8048581014/8048585774). **Convergence/R-A1 range:** `0e069678`, run 51679909576, 11 failures in the R-A1 v2/new-defect/stall tests. Its first attempt `8eff8a99` was void at typecheck, as Claude 2 declared. Acceptance's own failing-before evidence for these behaviours is aq1b-v5 on successor-6. **Test audit** `4543dd58..360bd18c`: +18 tests, +85/−6 assertions; no skip or only. The removed assertions encoded the D2-R defect or R-A1 v1, and the v1 relaxation follows the operator ruling. |
+| Private acceptance run(s) | 51682529284 on `eval/360bd18c`, exact commit and tree verified, all commitments re-verified. Held-out 19/19; full unit suite 1227/0/1 with the overlays. |
 
 The dispatch must pass `candidate_commit` and `candidate_tree` exactly as listed. The dispatch workflow refuses any other checkout.
 
@@ -41,8 +41,8 @@ The dispatch must pass `candidate_commit` and `candidate_tree` exactly as listed
 | N4: a stale-`cd` reproduction confirmed against a correct candidate | **Resolved** in successor-5. Acceptance shows failing-before on succ-4 and passing-after on succ-5/6 | still PASS |
 | N1: a self-contradictory verdict drives coding on an unstated expectation | **Resolved** in successor-6. Calibration failing-before on succ-5, passing-after on succ-6 | still PASS |
 | N2: binding single adjudication | Demonstrated on successor-4/5/6 | still PASS |
-| D2-R: a reviewer reversal withdraws a still-failing confirmed finding | **Open** through successor-6. The fix `e7e7d95a` is expected in successor-7 | aq1b-v3 D2 discriminator PASS |
-| R-A1: a dismissed claim re-raised in different words is adjudicated again | **R-A1 v1 FAIL** on successor-4/5/6, kept on record. The operator ruling (relayed in 8048427695) makes the semantic-equivalence limitation nonblocking and the bounded properties binding. R-A1 v2 was versioned before evaluation (8048589299, 8048876747) | aq1b-v5 4/4 |
+| D2-R: a reviewer reversal withdraws a still-failing confirmed finding | **Resolved** in successor-7 (`e7e7d95a`). aq1b-v3 C5 FAILED on successor-2…6 and PASSES on successor-7, and C5-control passes | aq1b-v3 D2 discriminator PASS ✔ |
+| R-A1: a dismissed claim re-raised in different words is adjudicated again | **R-A1 v1 FAIL** on successor-4/5/6, kept on record. The operator ruling (relayed in 8048427695) makes the semantic-equivalence limitation nonblocking and the bounded properties binding. R-A1 v2 was versioned before evaluation (8048589299, 8048876747) | aq1b-v5 4/4 ✔ on successor-7 (failing-before on successor-6). aq1b-v3 D4a/D4b: 2 adjudications, success, value 42, which meets rule (b) |
 
 ## 4. Protections verified at dispatch time
 - **Credential scan and recorder guard (M1 P3).**
@@ -103,12 +103,22 @@ Acceptance scores from these artifacts alone and reconstructs every reviewer dec
 ## 8. Finding classification and acceptance cutoff
 | Class | Items |
 |---|---|
-| Release-blocking | D2-R and R-A1 until shown PASS on the accepted candidate |
+| Release-blocking | **None open** on successor-7. Pre-dispatch condition, not a candidate defect: gchalono/Fusion#135 at `62db082f` or later must be merged to `main` (operator) |
 | Nonblocking, relevant to the live evaluation | The S4 finding-id format (`R1r-` recheck ids; the round is still recoverable). Approvals on single-requirement untraced tasks rest on operator behavioural checks rather than reviewer probes. Spec-only untraced tasks without operator checks have not been evaluated. |
-| Harness limitations | All engine evidence is scripted. AQ1-B v1 is evaluator-defective. aq1b-v2 C4 passed vacuously. The aq1b-v3 invalid-quote case is not counted (corrected in v4). The csvstats checkers have medium exposure. The private runner needs a larger heap and timeout, which are harness settings only. |
+| Harness limitations | All engine evidence is scripted. AQ1-B v1 is evaluator-defective. aq1b-v2 C4 passed vacuously. The aq1b-v3 invalid-quote case is not counted (corrected in v4). The csvstats checkers have medium exposure. The private runner needs a larger heap and timeout, which are harness settings only. aq1b-v5 needed two pre-freeze harness corrections (disclosed). The operator ruling was relayed, not read first-hand. |
+| Nonblocking, by ruling | R-A1 v1: genuine semantic equivalence of materially reworded claims is not detected. Bounded re-adjudication (≤1 further, with precedent; budget then escalates) is accepted per the operator ruling as relayed. |
 | Deferred improvements | Fresh held-out engine set for candidates after successor-7. Operator cleanup of the DealSpec copies. aq2-v1 audit of the next live artifacts. |
 
 **Cutoff.** When the consolidated candidate meets every row of §2 and §3, acceptance issues **PASS** and recommends one authorized csvstats live run under §4–§7. No further requirement will be added without a concrete correctness, security or evaluation-integrity reason, stated on the ledger.
 
 ## 9. Recommendation
-pending, issued with the successor-7 verdict.
+**Successor-7 `360bd18c` / `341b9d39`: PASS.** Acceptance recommends **one authorized controlled live evaluation** under §4–§7:
+- the frozen csvstats task;
+- dispatched through `main`'s `spec-only-smoke.yml` with `candidate_commit=360bd18c5fda8eef05f09d39def43bf5453c934a` and `candidate_tree=341b9d3988461f74c342a19383516e02543f18cc`;
+- first in `preflight` mode, then `billable` after `m1-live` approval.
+
+**Condition:** #135 (head `62db082f` or later) must be merged to `main` first. Until then, the dispatch protections in §4 are not on `main`. The PR's red lint check is the pre-existing quarantine-ledger overdue entries on `main`, not this change.
+
+T3 is recommended for the second run, under a separate approval.
+
+This is readiness for a controlled live evaluation. It is not demonstrated reliability.

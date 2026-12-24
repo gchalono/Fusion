@@ -112,9 +112,16 @@ The frozen csvstats task is public by design, so this does not affect a csvstats
 | `bae73177` successor-3 (tree `3a6a5246`) | PASS (19/19, 1166/0/1) | **FAIL** (D2-R, N4, no dispute contract); superseded | not ready |
 | `6c0b2496` successor-4 (tree `c2de180d`) | PASS (qualification verified, 19/19, 1190/0/1) | **FAIL** (N4, D2-R, R-A1; N1 unimplemented) | **NOT READY** |
 | `0d0c0815` successor-5 (tree `6fdad4bf`) | PASS (qualification verified, fail-first clean, 19/19, 1192/0/1) | **FAIL** (D2-R, R-A1; N1 unimplemented). N4 resolved | **NOT READY** under §6 item 3. It is the best candidate if the operator chooses a diagnostic run regardless, with residual risks D2-R, R-A1 and N1. That is an operator decision. |
+| `4543dd58` successor-6 (tree `57bb463d`) | PASS (qualification verified, fail-first clean, 19/19, 1212/0/1) | **FAIL** (D2-R, R-A1 v1). N1, N4 resolved | not ready |
+| **`360bd18c` successor-7 (tree `341b9d39`)** | **PASS** (gate 51679265691, comprehensive 51679265638, 1218/0/1; D2-R fail-first exactly as registered; private 51682529284: 19/19, 1227/0/1) | **PASS**: D2-R resolved (C5), N1/N4/N2 unchanged, aq1b-v4 5/5, aq1b-v5 (R-A1 v2) 4/4 | **READY for one controlled live evaluation**, conditional on #135 being on `main` (`pre-dispatch-package.md` §9) |
 
 **What makes the next live run justified:** a consolidated successor (N4 + D2-R + R-A1, plus N1 if ready) that meets all of the following:
 - hosted qualification, with fail-first evidence;
 - private acceptance: frozen held-out 19/19, the aq1b-v3 D2 and reworded-relitigation cases PASS, the N4 and adjudication cases unchanged;
 - the M1 P3 workflow check;
 - separate operator approval: one csvstats repeat, a cost cap, scored against V1/V2/V3.
+
+### Final (2026-12-24 ~23:50Z)
+- **Successor-7 is accepted.** Under the R-A1 v2 criterion versioned after the operator ruling, nothing release-blocking remains open.
+- **Recommendation:** one authorized csvstats live evaluation per `pre-dispatch-package.md`, after #135 (`62db082f` or later) is merged to `main`. That merge and the run itself are operator decisions.
+- This is readiness for a controlled live evaluation, not demonstrated reliability: all engine evidence is still scripted, and live evidence is n=2 with no delivery.
