@@ -51,3 +51,23 @@ Status markers: **DEMONSTRATED** = verified by acceptance from primary evidence.
 4. The operator approves the run separately: one run, a stated cost cap, the frozen task and base, scored against V1, V2 and V3. A live run whose task is T1 or T2 needs its own approval to stage the sealed base in the target repository.
 
 Recommended live run once those hold: **repeat the frozen csvstats task first**, which is cheap (about $0.10) and directly comparable. It tests whether the controller now routes R1-F1-type findings to the coder and delivers a PR. T1 and T2 should follow only after that loop closes once. Acceptance does not authorize any run.
+
+## Addendum (2026-12-24 ~10:05Z): diagnostic live run 51557681503 on `7be8f13f`
+This run was started outside the acceptance lane. The operator approved m1-live and the parallel M1 lane reported it; acceptance did not initiate or authorize it. Verified by acceptance from the job log I downloaded myself.
+
+**Outcome**
+- Outcome `blocked`. Nothing committed, pushed or delivered.
+- $0.1537 spent; 36 model calls (2 planner, 12 coder, 22 reviewer).
+- The printed patch section is empty because the run stopped before committing. **Independent V1/V2/V3 scoring is not possible without the uploaded artifact** `fusion-smoke-51557681503-1`, whose download host is blocked here.
+
+**What it showed**
+- **Positive:** in two rounds where the assessment stayed incomplete, the confirmed findings were routed to the coder and corrective coding ran. The live 51481197233 failure mode did not recur (n=1). AQ1's Q2 category improved on this run, judged from the log.
+- **New material defect, verified against the frozen task text:** controller confirmation of a finding does not mean the finding is correct.
+  - The round-2 finding demanded text summaries for empty or header-only columns ("header-only input is treated as numeric for every column, so text summaries are never produced for empty columns").
+  - The task makes a column numeric when every non-missing value parses, which is vacuously true for an empty column. It also specifies "counts of 0 and no min/max/mean" for header-only input.
+  - The finding's reproduction encoded the reviewer's wrong expectation, so it "confirmed".
+  - The coder's correct objection ended the run as `blocked`, with no adjudication. This is the AQ1 category *mixed valid and invalid findings*, and it is unresolved.
+- **Reviewer probe-label collision (lane-reported N3):** citations such as P9 are rejected as "not recorded by this reviewer". This matches the `review-assessment-escalated` messages in the log.
+- **O1 recurs:** the finding id `Rcompletion-1-F1` appears again.
+
+**Effect on readiness:** live autonomous readiness is still NOT READY. Before another live run is justified, add to §6: a spec-unsupported confirmed finding must be adjudicated instead of terminating the run, through a reviewer re-check of the coder's objection or an operator hand-off.
