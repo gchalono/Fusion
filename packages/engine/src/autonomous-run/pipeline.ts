@@ -2718,7 +2718,8 @@ class AutonomousRun {
       const raw = extractJson(response.text);
       const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];
       const commands = reviewer.executedCommands?.() ?? [];
-      const parsed = parseReview(response.text, criteria, `completion-${attempt + 1}`, this.reviewMustInspect);
+      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`); the former `Rcompletion-<turn>-F<n>` repeated in every round, so records and D2's prior-finding checks could not tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
+      const parsed = parseReview(response.text, criteria, `${this.state.reviews.length + 1}c${attempt + 1}`, this.reviewMustInspect);
       const parsedById = new Map(parsed.criteria.map((entry) => [entry.id, entry]));
       const preservedIntact = preserved.every((entry) => {
         const returned = parsedById.get(entry.id);

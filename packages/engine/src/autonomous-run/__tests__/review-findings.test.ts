@@ -146,6 +146,8 @@ describe("evidence-backed reviewer findings", () => {
     expect(coderPrompts[1]).toContain("[R1-F1 major, criteria 1] value.txt:1 value.txt does not contain 42");
     expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
     expect(coderPrompts[1].match(/value\.txt does not contain 42/g)).toHaveLength(1);
+    // Completion findings are round-numbered (acceptance O1): the restated finding of completion turn 1 in round 1 would be R1c1-F1, never a round-less id.
+    expect(JSON.stringify(state.reviews)).not.toMatch(/Rcompletion-/);
     const first = state.reviews[0]!;
     expect(first.verdict).toBe("revise");
     expect(first.escalation).toBeUndefined();
@@ -275,6 +277,16 @@ describe("evidence-backed reviewer findings", () => {
   Successor audit D3, the live mechanism of run 51481197233: the second completion turn closed the last gap, so every criterion was assessed, but the two-turn loop ended before the reviewer was asked for its final verdict ("no complete final reviewer verdict was obtained").
   One more turn is spent only in exactly that state, asking for the final verdict against the now complete matrix; it can approve only as a complete, evidence-backed verdict that preserves every recorded assessment.
   */
+  it("numbers completion-turn findings by round so ids stay unique across rounds (acceptance O1)", async () => {
+    const omitted = (findings: unknown[]) => json({ verdict: "revise", summary: "Wrong value.", criteria: allMet([1]).slice(0, CRITERIA - 1), issues: [], findings });
+    const other = finding({ id: "F9", summary: "value.txt has a trailing space", reproduction: "! grep -q ' $' value.txt", acceptance: "no trailing space" });
+    const { state } = await run({ values: ["40 ", "42"], reviews: [omitted([finding()]), omitted([finding(), other]), omitted([finding(), other]), verdict("approve", [])] });
+    const ids = state.reviews[0]!.findings!.map((f) => f.id);
+    expect(ids).toContain("R1-F1");
+    // Ids are numbered by position within each answer; the new finding of completion turn 1 is labelled with round 1.
+    expect(state.reviews[0]!.findings!.find((f) => f.summary === "value.txt has a trailing space")?.id).toMatch(/^R1c1-F\d+$/);
+  });
+
   it("asks once for the final verdict when the second completion closed the last gap, instead of escalating", async () => {
     const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
     const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
