@@ -996,11 +996,29 @@ FNXC:AutonomousRunReview 2026-12-20-23:55:
 The third Assignment 2 run converged (10 -> 6 -> 2 legitimate findings) but hit the 3-round limit one fix short and was discarded as unapproved.
 When the limit is reached, grant one extra revise-and-review round if the latest round has strictly fewer issues than the one before, up to MAX_GRACE_REVIEW_ROUNDS; a reviewer that keeps raising as many or more issues still stops at the limit.
 */
-export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>, maxRounds: number): boolean {
+/** A review round as the convergence rules read it: verdict, grounds, and (when recorded) the per-criterion assessment. */
+type RoundTrend = { verdict: string; issues: string[]; criteria?: ReadonlyArray<{ id: number; met: boolean }> };
+
+/*
+FNXC:AutonomousRunReview 2026-12-24-20:28:
+Round 6 (live run 51557681503, M1 lane 8028960879): between rounds 1 and 2 the coder made criteria 2 and 8 met, yet the issue count stayed 3 -> 3, so the count-only rule called it a stall and sent a redesign instruction, which the coder answered with BLOCKED (N2).
+A round that makes at least one previously unmet criterion met and leaves no previously met criterion unmet is progress: it is neither a stall (no redesign, no stall escalation) nor short of the grace rule (it converges like a shrinking issue count).
+A swap (one criterion fixed, another broken) is not progress. Rounds without a recorded assessment keep the count rule. The round limit, MAX_GRACE_REVIEW_ROUNDS and detectReviewStagnation still bound every loop.
+*/
+export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): boolean {
+  if (!previous.criteria?.length || !latest.criteria?.length) return false;
+  const metBefore = new Set(previous.criteria.filter((c) => c.met).map((c) => c.id));
+  const metNow = new Set(latest.criteria.filter((c) => c.met).map((c) => c.id));
+  const newlyMet = [...metNow].filter((id) => !metBefore.has(id));
+  const newlyUnmet = [...metBefore].filter((id) => !metNow.has(id));
+  return newlyMet.length > 0 && newlyUnmet.length === 0;
+}
+
+export function grantGraceRound(reviews: ReadonlyArray<RoundTrend>, maxRounds: number): boolean {
   if (maxRounds < 1 || reviews.length < 2) return false;
   if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
   const [previous, latest] = reviews.slice(-2);
-  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length < previous!.issues.length;
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && (latest!.issues.length < previous!.issues.length || criteriaProgress(previous!, latest!));
 }
 
 /*
@@ -1008,10 +1026,10 @@ FNXC:AutonomousRunReview 2026-12-21-00:29:
 Assignment 4b stalled at 4 -> 3 -> 3 findings and ended unapproved while each revision stacked another workaround; flat or growing findings are the signature of a wrong approach, not of a nearly finished one.
 A stalled review triggers one redesign revision (redesignPrompt) per run; when the stall happens at the round limit it may use one grace round, still within maxRounds + MAX_GRACE_REVIEW_ROUNDS.
 */
-export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>): boolean {
+export function reviewStalled(reviews: ReadonlyArray<RoundTrend>): boolean {
   if (reviews.length < 2) return false;
   const [previous, latest] = reviews.slice(-2);
-  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length && !criteriaProgress(previous!, latest!);
 }
 
 // FNXC:AutonomousRunDelivery 2026-12-21-22:02: Check saved delivery before resuming any paid work, and again at delivery.
@@ -3047,7 +3065,7 @@ class AutonomousRun {
       }
       if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
       await this.save();
-      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues${reviews.length >= 2 && criteriaProgress(reviews.at(-2)!, reviews.at(-1)!) ? "; more criteria met, none newly unmet" : ""}); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
     }
     this.state.cursor = undefined;
