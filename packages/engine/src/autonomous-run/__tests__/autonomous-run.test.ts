@@ -207,6 +207,8 @@ describe("stalled review redesign", () => {
     // Progress converges for the grace rule, within the same cap; a swap does not.
     expect(grantGraceRound([assessed(3, [1]), assessed(3, [1, 2])], 2)).toBe(true);
     expect(grantGraceRound([assessed(3, [1]), assessed(3, [2])], 2)).toBe(false);
+    // A growing count earns no grace round even with progress (it is still exempt from the redesign above).
+    expect(grantGraceRound([assessed(3, [1]), assessed(4, [1, 2])], 2)).toBe(false);
     expect(grantGraceRound([assessed(3, []), assessed(3, [1]), assessed(3, [1, 2]), assessed(3, [1, 2, 3])], 2)).toBe(false);
   });
 

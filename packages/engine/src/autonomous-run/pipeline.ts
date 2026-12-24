@@ -1004,6 +1004,9 @@ FNXC:AutonomousRunReview 2026-12-24-20:28:
 Round 6 (live run 51557681503, M1 lane 8028960879): between rounds 1 and 2 the coder made criteria 2 and 8 met, yet the issue count stayed 3 -> 3, so the count-only rule called it a stall and sent a redesign instruction, which the coder answered with BLOCKED (N2).
 A round that makes at least one previously unmet criterion met and leaves no previously met criterion unmet is progress: it is neither a stall (no redesign, no stall escalation) nor short of the grace rule (it converges like a shrinking issue count).
 A swap (one criterion fixed, another broken) is not progress. Rounds without a recorded assessment keep the count rule. The round limit, MAX_GRACE_REVIEW_ROUNDS and detectReviewStagnation still bound every loop.
+
+FNXC:AutonomousRunReview 2026-12-24-21:03:
+Claude 1 review (DealSpec#23 8046270159): an extra grace round costs inference, so criteria progress converges for grantGraceRound only when the issue count also did not grow; a growing count with progress is exempt from the redesign but gets no grace round.
 */
 export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): boolean {
   if (!previous.criteria?.length || !latest.criteria?.length) return false;
@@ -1018,7 +1021,7 @@ export function grantGraceRound(reviews: ReadonlyArray<RoundTrend>, maxRounds: n
   if (maxRounds < 1 || reviews.length < 2) return false;
   if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
   const [previous, latest] = reviews.slice(-2);
-  return latest!.verdict === "revise" && latest!.issues.length > 0 && (latest!.issues.length < previous!.issues.length || criteriaProgress(previous!, latest!));
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && (latest!.issues.length < previous!.issues.length || (latest!.issues.length === previous!.issues.length && criteriaProgress(previous!, latest!)));
 }
 
 /*
