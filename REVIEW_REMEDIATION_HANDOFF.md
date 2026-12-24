@@ -48,6 +48,20 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - **Unsubstantiated planner verifier (review-snapshot ×2, delivery, clean-verify, stagnation-run).** Since `53c648c9`, a planner-selected `grep` verifier exits zero without recognizable evidence and is refused, so these runs stalled before review. Claude 3 had already fixed this in `c2179370` (operator `verifyCommand`); it is cherry-picked here rather than duplicated. One mechanical conflict in `resume-inheritance.test.ts` keeps `2 + STANDARD` and Claude 3's `TRANSIENT` failure.
 - **trace-plan-completes e2e.** S-001 is the bare "Calculator changes:" introducer (78c23513), so `plan-normalized` reports 3 uncited requirements (S-002..S-004). This matches the `covers` assertion Codex had already updated.
 
+### Acceptance findings S1/S2 on d44c7b56 (DealSpec#23 comment 8014014006)
+
+- **S1 (blocking), resolved.** `4b6fb107` had relaxed met judgements to "some successful candidate probe", which dropped three approval-side safeguards: evidence-gap wording, the non-trivial probe requirement (`isEvidenceProbe`) and category relevance. One shared rule in `criterionProbeEvidenceProblem` now covers met and unmet judgements:
+  - evidence-gap wording is always a gap;
+  - a met judgement needs a cited probe that is a successful, non-trivial probe of the reviewed candidate tree;
+  - relevance accepts any category the criterion names. This keeps the compound-criterion fix, so 51444374564 stays fixed.
+- **Retry hole closed.** `requireExecutedEvidence` checked only that a recorded evidence-probe id was cited, and its retry answer never passed through `completeReviewAssessments`. `unsupportedCriteria` now applies the same shared rule, so an irrelevant or trivial citation cannot approve on the retry either. This is the live traced probe configuration.
+- **Tests.**
+  - Unit (`review-assessment`): compound criterion + unit-test run → no gap; trivial probes → gap; gap wording beside a valid probe → gap; docs-only or maintainability-only criterion with another category's probe → gap; failing or timed-out probes → gap.
+  - e2e: new `review-evidence-irrelevant` (a behavior-only retry leaves criteria 2-5 unmet with a coder issue, then delivers on relevant evidence) and `review-map-restate-probed` (S2: map restate in a probe-mode traced review).
+  - The scripted reviewers in `review-evidence-recovered`/`-missing` now run criterion-relevant probes (behavior, unit tests, README example, source parse) and cite them per criterion. Their assertions are unchanged.
+  - The default `verdict()` matrix from F0 is untouched.
+  - My own 22:59 unit case "whatever the criterion wording" encoded the over-relaxed rule and is replaced.
+
 ## Contract pinned by tests (518ffb10)
 
 - A complete review spends no completion turn.
@@ -70,4 +84,6 @@ All of them are stale fixtures. No engine change was needed and no assertion was
   - clean-verify 6/6, stagnation-run 10/10, review-snapshot "approves normally" passes unmocked;
   - delivery 14/23, where the 9 left are not review-owned: 6 GitHub PR checks (runtime lane, `fd0036a0`) and 3 `.gitattributes` cases whose scope contract is unassigned (Claude 3 checkpoint 4);
   - resume-inheritance 8/10, the 2 left being harness artifacts (`rejects.toThrow(Class)`).
+- 2026-12-24 00:00 UTC: `d44c7b56` run 51466600124 success (review 85/85, e2e 67/67, recovery 13/13). Declared stable (DealSpec#23 8013943761); acceptance verdict 8014014006 verified F0/F1, blocking S1.
+- 2026-12-24 00:30 UTC: S1/S2 fix; successor SHA and hosted run on the ledger.
 - Runtime lane (Claude 2) asked the review lane to take `review-snapshot > approves normally`, which escalates on prep-exec. Prep-exec lacks `4b6fb107`, whose evidence-gap fix stops a met criterion with probe-free evidence from re-opening. On this branch with `c2179370` it passes.

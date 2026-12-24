@@ -108,6 +108,23 @@ const SCOPE_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve"
 const SPEC_ONLY_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: true, evidence: "test_calc.py test_subtract; README.md", ...(i === 1 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" };
 // The same approval with every criterion citing the reviewer's first controller probe (P1).
 const PROBED_APPROVAL = { text: SCOPE_APPROVAL.text.replace(/"evidence":"/g, '"evidence":"P1 printed 2; ') };
+/*
+FNXC:AutonomousRunReviewEvidence 2026-12-24-00:15:
+Acceptance finding S1 (DealSpec#23 comment 8014014006): a met criterion needs a cited probe that is a successful, non-trivial candidate probe relevant to a category the criterion names, also on the probe-request retry.
+A compliant traced reviewer therefore exercises each criterion and cites the probe that assesses it: behavior (P1), the unit tests (P2), the README example (P3) and the changed sources (P4).
+PROBED_APPROVAL above, which cites only the behavior probe for every criterion, is now the adversarial irrelevant-evidence input.
+*/
+const CRITERION_PROBES: FakeTurn[] = [
+  worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"),
+  worker("python3 -m unittest -v test_calc.py"),
+  worker("grep -q 'subtract(5,3) returns 2' README.md"),
+  worker("python3 -B -c \"import ast; [ast.parse(open(f).read()) for f in ('calc.py', 'test_calc.py')]\""),
+];
+const CITED_EVIDENCE = ["P1 printed 2", "P2 ran test_subtract OK; P3 found the README usage example", "P2 ran test_subtract OK; P3 found the README usage example", "P2 ran the subtract and add tests OK", "P4 parsed calc.py and test_calc.py; subtract sits beside add in calc.py"];
+const citedApproval = (withMap: boolean) => ({ text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract with tests and documentation.", criteria: CITED_EVIDENCE.map((evidence, i) => ({ id: i + 1, met: true, evidence, ...(withMap && i === 2 ? { requirements: { "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [] }) + "\n```" });
+const CITED_APPROVAL = citedApproval(true);
+/** The same per-criterion evidence without the grouped criterion's per-requirement map (acceptance S2: map restate in a probe-mode review). */
+const CITED_APPROVAL_NO_MAP = citedApproval(false);
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
 const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
@@ -551,7 +568,29 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
-      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"), PROBED_APPROVAL],
+      reviewer: [SCOPE_APPROVAL, ...CRITERION_PROBES, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReviewEvidence 2026-12-24-00:15: acceptance S1 adversarial case. The probe-request retry cites only a behavior probe for tests, documentation and maintainability criteria; those stay unsupported, become unmet with a coder issue, and approval waits for criterion-relevant evidence.
+  "review-evidence-irrelevant": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("test_calc.py", `${TEST}\n# subtract is exercised through the module interface by test_subtract\n`), say("Documented how the tests exercise subtract.\nSTATUS: DONE")],
+      reviewer: [SCOPE_APPROVAL, worker("python3 -c 'import calc; print(calc.subtract(5, 3))'"), PROBED_APPROVAL, ...CRITERION_PROBES, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReviewEvidence 2026-12-24-00:15: acceptance S2. A traced probe-mode approval that cites recorded probes but omits the grouped criterion's per-requirement map goes through the map restate path once and is accepted with the map, without a probe-evidence request.
+  "review-map-restate-probed": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [...CRITERION_PROBES, CITED_APPROVAL_NO_MAP, CITED_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },
@@ -561,7 +600,7 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("test_calc.py", `${TEST}\n# subtract is exercised through the module interface by test_subtract\n`), say("Documented how the tests exercise subtract.\nSTATUS: DONE")],
-      reviewer: [SCOPE_APPROVAL, worker("echo looks fine"), SCOPE_APPROVAL, worker("python3 -m unittest -q"), PROBED_APPROVAL],
+      reviewer: [SCOPE_APPROVAL, worker("echo looks fine"), SCOPE_APPROVAL, ...CRITERION_PROBES, CITED_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },
