@@ -183,18 +183,6 @@ export function scrubbedEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   return untrustedChildEnv({ base: env });
 }
 
-/**
- * FNXC:AutonomousRunReviewFindings 2026-12-24-11:37:
- * N4 (DealSpec#23 8030217447, live run 51557681503): probe-mode reviewers work in a controller review copy (a fusion-review-<random>/work directory under the temp root, pipeline.ts) and wrote reproductions as `cd <that copy> && ...`.
- * The copy no longer exists when the controller validates (or re-checks) the finding on a fresh copy, so the shell's cd failure (exit 2) was recorded as a confirmed defect for every such finding.
- * References to any controller review copy are pointed at the validation copy before the command runs, so the candidate's behavior decides; the recorded command keeps the reviewer's text.
- */
-export function localizeReviewCopy(command: string, copy: string): string {
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const roots = [...new Set([tmpdir(), "/tmp", "/private/tmp"])].map(escape).join("|");
-  return command.replace(new RegExp(`(?:${roots})/fusion-review-[A-Za-z0-9]+/work(?=$|[/\\s'"\`;&|)])`, "g"), () => copy);
-}
-
 /** Run every blocking reproducible finding's command against a fresh copy of the candidate and record the observed result. */
 export async function validateFindings(findings: readonly ReviewFinding[], options: ValidateFindingsOptions): Promise<ReviewFinding[]> {
   const maxRuns = options.maxRuns ?? MAX_REPRODUCTIONS_PER_ROUND;
@@ -214,7 +202,7 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       continue;
     }
     // A probe that cannot exercise the repository is neither a confirmation nor a refutation (probes.ts); it is not run.
-    const scope = probeScopeProblem(localizeReviewCopy(finding.reproduction, "."), options.workspaceDir, [finding.file ?? ""]);
+    const scope = probeScopeProblem(finding.reproduction, options.workspaceDir, [finding.file ?? ""]);
     if (scope) {
       validated.push({ ...finding, validation: { status: "unverified", command: finding.reproduction, note: `not evidence: ${scope}`, meaningless: true } });
       continue;
@@ -234,11 +222,11 @@ export async function validateFindings(findings: readonly ReviewFinding[], optio
       const limits = { timeoutMs, maxOutputChars: options.maxOutputChars ?? 4000 };
       let result: CommandResult;
       if (options.run) {
-        result = await options.run(localizeReviewCopy(finding.reproduction, copy), { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
+        result = await options.run(finding.reproduction, { ...limits, cwd: copy, env: { ...scrubbedEnv(), PYTHONPYCACHEPREFIX: join(root, "pycache"), ...options.env } });
       } else if (sandbox) {
         const home = join(root, "home");
         await mkdir(home);
-        result = await runSandboxed(sandbox, localizeReviewCopy(finding.reproduction, copy), {
+        result = await runSandboxed(sandbox, finding.reproduction, {
           cwd: copy, writable: [copy, home], hide: options.hide, readOnly: options.readOnly, venv: options.env?.VIRTUAL_ENV,
           ...(options.runtime ? { runtime: options.runtime } : {}),
         }, { ...limits, env: sandboxEnv({}, home) });

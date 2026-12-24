@@ -7,7 +7,7 @@
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability, claude/fusion-review-remediation-20261223, claude/fusion-review-successor-20261224, claude/fusion-integrated-candidate-20261223, claude/fusion-integrated-successor-20261224, claude/fusion-integrated-successor3-20261224, claude/runtime-probe-label-resolution, claude/fusion-integrated-successor4-20261224, claude/fusion-integrated-successor5-20261224, 'eval/heldout-*']
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability, claude/fusion-review-remediation-20261223, claude/fusion-review-successor-20261224, claude/fusion-integrated-candidate-20261223, claude/fusion-integrated-successor-20261224, claude/fusion-integrated-successor3-20261224, claude/runtime-probe-label-resolution, claude/fusion-integrated-successor4-20261224, claude/fusion-integrated-successor5-20261224, claude/runtime-n4-failfirst, 'eval/heldout-*']
 permissions:
   contents: read
 concurrency:
