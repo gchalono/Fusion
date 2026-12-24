@@ -229,8 +229,17 @@ const STATIC_COMMAND = /\b(?:tsc|eslint|ruff|mypy|pyright|pylint|cargo\s+check|g
 const GO_TEST = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))/m;
 const NODE_TEST = /^# tests\s+[1-9]\d*\s*$/m;
 const PYTEST_SUMMARY = /\b[1-9]\d* passed\b/i;
-const OTHER_TEST_SUMMARY = /\bTests run:\s*[1-9]\d*\b|\bOK \([1-9]\d* tests?,|\b[1-9]\d* tests? completed,/i;
+// FNXC:AutonomousRunVerification 2026-12-24-09:47: rspec's passing summary ("3 examples, 0 failures") was not recognised, so a passing Ruby suite was refused as "no executed tests".
+const OTHER_TEST_SUMMARY = /\bTests run:\s*[1-9]\d*\b|\bOK \([1-9]\d* tests?,|\b[1-9]\d* tests? completed,|\b[1-9]\d* examples?, 0 failures\b/i;
 const EXPLICIT_TEST_FAILURES = /\b[1-9]\d*\s+(?:failed|failing)\b|\b(?:Failures|Errors):\s*[1-9]\d*\b|^\s*#\s*fail\s+[1-9]\d*\s*$/im;
+/*
+FNXC:AutonomousRunVerification 2026-12-24-09:44:
+Verifier adequacy, extended (execution reliability sprint, DealSpec#23): planners routinely shorten output with a pipe (`2>&1 | tail -n 20`), which makes the pipeline exit with tail's status, and `|| true` does the same deliberately.
+The runner's own failure summary then outranks the zero exit. EXPLICIT_TEST_FAILURES missed these real formats, so a failing suite verified as passed:
+unittest `FAILED (failures=N, errors=N, unexpected successes=N)`, pytest `N error(s) in Xs` (collection/fixture errors), go `--- FAIL:` / `FAIL<TAB>pkg`, rspec `N examples, N failure(s)`.
+Each pattern is anchored to the runner's summary shape so test names or application messages containing "error" or "FAIL" are not misread (negative controls in masked-verification.test.ts).
+*/
+const RUNNER_FAILURE_SUMMARIES = /^FAILED \((?:[^)\n]*\b)?(?:failures|errors|unexpected successes)=[1-9]\d*|^=*\s*(?:[^\n]*, )?[1-9]\d* errors? in \d+(?:\.\d+)?s\b|^--- FAIL: |^FAIL(?:\t|\s*$)|\b\d+ examples?, [1-9]\d* failures?\b/m;
 
 export function classifyVerification(
   command: string, output: string, exitCode: number | null, timedOut: boolean, operatorAuthorized = false,
@@ -240,7 +249,7 @@ export function classifyVerification(
   if (isTrivialCommand(command)) return { kind: "unsubstantiated", passed: false, testCountProven: false, reason: "the verifier only sets an exit status" };
   if (TEST_COMMAND.test(command)) {
     if (ranNoTests(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the test runner reports zero tests" };
-    if (EXPLICIT_TEST_FAILURES.test(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the runner reports failed tests even though its wrapper exited zero" };
+    if (EXPLICIT_TEST_FAILURES.test(output) || RUNNER_FAILURE_SUMMARIES.test(output)) return { kind: "tests", passed: false, testCountProven: false, reason: "the runner reports failed tests even though its wrapper exited zero" };
     const observed = SOME_TESTS.test(output) || GO_TEST.test(output) || NODE_TEST.test(output) || PYTEST_SUMMARY.test(output) || OTHER_TEST_SUMMARY.test(output);
     if (!observed) return { kind: "tests", passed: false, testCountProven: false, reason: "test runner exited zero but did not report executed tests" };
     return { kind: "tests", passed: true, testCountProven: true };
