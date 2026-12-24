@@ -101,6 +101,28 @@ describe("validateFindings", () => {
     }
   });
 
+  /*
+  FNXC:AutonomousRunReviewFindings 2026-12-24-11:37:
+  N4 (DealSpec#23 8030217447, live run 51557681503): reviewer reproductions began with `cd <the reviewer's own review copy>`, which does not exist in the fresh validation copy; dash printed "can't cd to" and exited 2, so every such finding was "confirmed" whatever the candidate did.
+  References to a controller review copy (a fusion-review-<random>/work directory under the temp root) now point at the validation copy, and a probe whose own `cd` fails is not evidence.
+  */
+  it("runs a reproduction written against the reviewer's review copy on the validation copy, so the candidate decides (N4)", async () => {
+    const dir = await workspace();
+    const reviewCopy = join(tmpdir(), "fusion-review-AbC123", "work");
+    const [passes, fails] = await validateFindings([...one({ reproduction: `cd ${reviewCopy} && grep -qx 41 value.txt` }), ...one({ reproduction: `cd '${reviewCopy}/' && grep -qx 42 ${reviewCopy}/value.txt` })], { workspaceDir: dir, ...CLASSIFY });
+    expect(passes!.validation).toMatchObject({ status: "not_reproduced", exitCode: 0 });
+    expect(fails!.validation).toMatchObject({ status: "confirmed", exitCode: 1 });
+    // The recorded command is the reviewer's own text.
+    expect(passes!.validation?.command).toContain(reviewCopy);
+  });
+
+  it("does not confirm a finding whose reproduction fails only because its own cd target does not exist (N4)", async () => {
+    const dir = await workspace();
+    const [finding] = await validateFindings(one({ reproduction: "cd /nonexistent-fusion-dir/work && grep -qx 42 value.txt" }), { workspaceDir: dir, ...CLASSIFY });
+    expect(finding!.validation).toMatchObject({ status: "unverified", meaningless: true });
+    expect(finding!.validation?.note).toMatch(/directory/);
+  });
+
   it("treats a command that cannot be found or executed as unverified, not confirmed", async () => {
     const dir = await workspace();
     const [finding] = await validateFindings(one({ reproduction: "no-such-tool-xyz value.txt" }), { workspaceDir: dir, ...CLASSIFY });
