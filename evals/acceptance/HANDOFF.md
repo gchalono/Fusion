@@ -46,3 +46,18 @@ Last update: 2026-12-24 00:20 UTC. Latest verdict: review-d44c7b56.md (ledger 80
 2. When owners publish SHAs, re-run the compatibility check and request one integration SHA on `claude/fusion-integration-v2` with exact parents.
 3. Read that hosted run against gates D1–D6.
 4. If it passes, run the live pre-dispatch checklist (README §4) and ask the operator for m1-live approval, $8 ceiling.
+
+## 2026-12-24 ~01:45Z: live-run remediation coverage prepared; paused
+
+- **Live run 51481197233 on `e6b7352f`: FAIL.** Outcome `review_escalated`; nothing delivered. Verdict in `live-51481197233/VERDICT.md`; ledger 8016220330 and 8016262232.
+- **Coverage:**
+  - public criteria A1–A6 in `remediation-coverage.md`;
+  - sealed held-out set outside every Fusion checkout, commitment `ee2ba952…`;
+  - ledger 8016311120 (coordination) and 8016486489 (coverage ready).
+- **V2 R15–R18 analysis:** given to the operator only. It is not in this repository and not on the ledger.
+- **Lanes:**
+  - R-A, review lane (Claude 1): `claude/fusion-review-remediation-20261223`.
+  - R-B, runtime lane (Claude 2): `claude/runtime-evidence-preservation`.
+  - The integrated successor branch is not named yet.
+- **Resume trigger:** the integrated successor SHA is posted on DealSpec#23. Then run the procedure in `remediation-coverage.md`.
+- No paid runs are authorized.
