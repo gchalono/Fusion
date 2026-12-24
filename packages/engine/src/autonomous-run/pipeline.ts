@@ -999,18 +999,8 @@ FNXC:AutonomousRunReview 2026-12-20-23:55:
 The third Assignment 2 run converged (10 -> 6 -> 2 legitimate findings) but hit the 3-round limit one fix short and was discarded as unapproved.
 When the limit is reached, grant one extra revise-and-review round if the latest round has strictly fewer issues than the one before, up to MAX_GRACE_REVIEW_ROUNDS; a reviewer that keeps raising as many or more issues still stops at the limit.
 */
-/** A review round as the convergence rules read it: verdict, grounds, and (when recorded) the per-criterion assessment. */
+/** Fail-first control: kept only so tests that import it still compile; nothing in this tree calls it. */
 type RoundTrend = { verdict: string; issues: string[]; criteria?: ReadonlyArray<{ id: number; met: boolean }> };
-
-/*
-FNXC:AutonomousRunReview 2026-12-24-20:28:
-Round 6 (live run 51557681503, M1 lane 8028960879): between rounds 1 and 2 the coder made criteria 2 and 8 met, yet the issue count stayed 3 -> 3, so the count-only rule called it a stall and sent a redesign instruction, which the coder answered with BLOCKED (N2).
-A round that makes at least one previously unmet criterion met and leaves no previously met criterion unmet is progress: it is neither a stall (no redesign, no stall escalation) nor short of the grace rule (it converges like a shrinking issue count).
-A swap (one criterion fixed, another broken) is not progress. Rounds without a recorded assessment keep the count rule. The round limit, MAX_GRACE_REVIEW_ROUNDS and detectReviewStagnation still bound every loop.
-
-FNXC:AutonomousRunReview 2026-12-24-21:03:
-Claude 1 review (DealSpec#23 8046270159): an extra grace round costs inference, so criteria progress converges for grantGraceRound only when the issue count also did not grow; a growing count with progress is exempt from the redesign but gets no grace round.
-*/
 export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): boolean {
   if (!previous.criteria?.length || !latest.criteria?.length) return false;
   const metBefore = new Set(previous.criteria.filter((c) => c.met).map((c) => c.id));
@@ -1020,11 +1010,11 @@ export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): bool
   return newlyMet.length > 0 && newlyUnmet.length === 0;
 }
 
-export function grantGraceRound(reviews: ReadonlyArray<RoundTrend>, maxRounds: number): boolean {
+export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>, maxRounds: number): boolean {
   if (maxRounds < 1 || reviews.length < 2) return false;
   if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
   const [previous, latest] = reviews.slice(-2);
-  return latest!.verdict === "revise" && latest!.issues.length > 0 && (latest!.issues.length < previous!.issues.length || (latest!.issues.length === previous!.issues.length && criteriaProgress(previous!, latest!)));
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length < previous!.issues.length;
 }
 
 /*
@@ -1032,10 +1022,10 @@ FNXC:AutonomousRunReview 2026-12-21-00:29:
 Assignment 4b stalled at 4 -> 3 -> 3 findings and ended unapproved while each revision stacked another workaround; flat or growing findings are the signature of a wrong approach, not of a nearly finished one.
 A stalled review triggers one redesign revision (redesignPrompt) per run; when the stall happens at the round limit it may use one grace round, still within maxRounds + MAX_GRACE_REVIEW_ROUNDS.
 */
-export function reviewStalled(reviews: ReadonlyArray<RoundTrend>): boolean {
+export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>): boolean {
   if (reviews.length < 2) return false;
   const [previous, latest] = reviews.slice(-2);
-  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length && !criteriaProgress(previous!, latest!);
+  return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
 }
 
 // FNXC:AutonomousRunDelivery 2026-12-21-22:02: Check saved delivery before resuming any paid work, and again at delivery.
@@ -2277,6 +2267,7 @@ class AutonomousRun {
       const settled = findings.map((f) => settledRuling(disputes, f)!);
       return blocked(`finding(s) ${findings.map((f) => f.id).join(", ")} were settled by binding adjudication ${[...new Set(settled.map((s) => s.dispute.id))].join(", ")} (${[...new Set(settled.map((s) => s.ruling.decision))].join(", ")}); they cannot be disputed again`);
     }
+    if (disputes.length >= MAX_DISPUTES) return blocked(`the run already used its ${MAX_DISPUTES} disputes`);
     const spec = this.specification();
     let claim = parseDisputeClaim(text);
     let check = claim && checkClaim(claim, findings, spec, disputes);
@@ -2292,15 +2283,6 @@ class AutonomousRun {
     }
     if (!claim || !check) return blocked("no structured dispute of the review findings was given");
     if (!check.ok) return blocked(`the dispute was not accepted: ${check.reason}`);
-    /*
-     * FNXC:AutonomousRunDispute 2026-12-24-20:23:
-     * Round 6 audit: a valid objection to findings no adjudication has settled, raised after the run spent its MAX_DISPUTES, used to end the run BLOCKED (terminal, as if the coder had hit an external blocker).
-     * It is an unresolved dispute: the operator decides and nothing is delivered (review_escalated). The budget still bounds adjudications per run; only the outcome is corrected.
-     * An invalid or absent claim, and a dispute of an already settled finding, stay BLOCKED as before.
-     */
-    if (disputes.length >= MAX_DISPUTES) {
-      throw new RunFailure(`${reason}; the coder raised a valid objection to ${check.findings.map((f) => f.id).join(", ")}, but the run already used its ${MAX_DISPUTES} disputes, so the objection is unresolved and escalated to the operator; nothing is delivered`, "review_escalated");
-    }
     const record: DisputeRecord = {
       id: `D${disputes.length + 1}`, round: this.state.reviews.at(-1)!.round, findings: check.findings.map(freezeFinding),
       objection: claim.objection.slice(0, 2000), specQuote: claim.specQuote.slice(0, 500), evidence: claim.evidence.map((e) => e.slice(0, 500)), status: "pending", at: new Date().toISOString(),
@@ -2324,7 +2306,7 @@ class AutonomousRun {
     let text: string;
     try {
       // turn() throws on any provider error, leaving the dispute pending for the retry or restart.
-      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute, this.state.disputes ?? []))).text;
+      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute))).text;
     } finally {
       await adjudicator.dispose().catch(() => {});
     }
@@ -3080,7 +3062,7 @@ class AutonomousRun {
       }
       if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
       await this.save();
-      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues${reviews.length >= 2 && criteriaProgress(reviews.at(-2)!, reviews.at(-1)!) ? "; more criteria met, none newly unmet" : ""}); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
     }
     this.state.cursor = undefined;
@@ -3143,20 +3125,7 @@ class AutonomousRun {
     // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
     const currentDiff = await diffFingerprint(ws);
     const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
-    const unmetBefore = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
-    /*
-     * FNXC:AutonomousRunDispute 2026-12-24-11:25:
-     * After a dismissal the coder deliberately leaves the diff unchanged, so the next review sees the same diff the dismissed finding rejected, and the reversal guard asked the reviewer to justify approving it again.
-     * A plain approval was malformed (one restate, then operator escalation), so a correct candidate could not be delivered after a binding ruling in its favour.
-     * The binding adjudication is that justification for a criterion whose earlier "unmet" rested only on findings it dismissed: at least one blocking finding of that round cites the criterion, and every such finding was dismissed.
-     * The reviewer must still mark the criterion met; a criterion unmet on any other grounds (an undisputed finding, or no finding at all) keeps the guard.
-     */
-    const settledByAdjudication = unmetBefore.filter((id) => {
-      const grounds = (sameDiff?.findings ?? []).filter((f) => isBlocking(f) && f.criteria.includes(id));
-      return grounds.length > 0 && grounds.every((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
-    });
-    if (settledByAdjudication.length) await this.emit("reversal-settled-by-adjudication", `criteria ${settledByAdjudication.join(", ")} were unmet on this diff only through finding(s) a binding adjudication dismissed; approving them needs no further reversal`, "reviewer");
-    const reversible = unmetBefore.filter((id) => !settledByAdjudication.includes(id));
+    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
     this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
     const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`
