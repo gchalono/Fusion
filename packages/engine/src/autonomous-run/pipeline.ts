@@ -2473,8 +2473,28 @@ class AutonomousRun {
     const lead = this.state.cursor?.step === "code" && this.state.cursor.kind === "initial" ? this.state.cursor.prompt : undefined;
     // A resumed run starts a fresh coder session: the existing recovery wrapping (coderTurn) prefixes its first staged turn with the assignment and criteria, exactly once.
     if (resumed) this.coderNeedsRecovery = true;
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-24-09:26:
+    Compound failure audit (execution reliability sprint, DealSpec#23): a staged run interrupted after its task's coder turn (during verification, or during a repair turn) resumes that step, exactly as the single-turn loop does.
+    It used to re-issue the task's whole implementation prompt and overwrite the cursor, which replayed a finished model turn, dropped the failing verification output the repair was answering, and reset the repair budget on every interruption.
+    The interrupted cursor applies only to the single task that was in progress and only to its first coder turn of this resume; a wave in progress, or a different task redone first (an invalidated upstream), replays from the task prompt as before.
+    The cursor is reset whenever the in-progress task changes, so a crash between tasks can never make the next task look already implemented.
+    */
+    let interrupted = resumed && this.state.stagedTask && !this.state.stagedTask.includes("+") ? { task: this.state.stagedTask, cursor: this.state.cursor } : undefined;
     const fx: StagedEffects = {
-      coderTurn: async (prompt) => {
+      coderTurn: async (prompt, taskId, replay) => {
+        const pending = interrupted;
+        interrupted = undefined;
+        if (replay && pending?.task === taskId && pending.cursor?.step === "verify") {
+          await this.emit("task-resume", `${taskId}: its coder turn completed before the interruption; verification continues with ${pending.cursor.repairs ?? 0} repair turn(s) already used`, "coder");
+          return;
+        }
+        if (replay && pending?.task === taskId && pending.cursor?.step === "code" && pending.cursor.kind === "repair" && pending.cursor.prompt) {
+          await this.emit("task-resume", `${taskId}: replaying the interrupted repair ${pending.cursor.repairs ?? 0} instead of the task's implementation prompt`, "coder");
+          // The cursor still holds the repair, its count and attempts; coderTurn wraps it in the recovery prompt and advances the cursor to verify with them.
+          await this.coderTurn(pending.cursor.prompt);
+          return;
+        }
         this.state.cursor = { step: "code", kind: "task", prompt };
         await this.save();
         await this.coderTurn(prompt);
@@ -2483,7 +2503,12 @@ class AutonomousRun {
       changedFiles: () => changedFiles(ws),
       fingerprint: async (paths) => Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await readFile(join(ws.dir, p)).then((b) => createHash("sha256").update(b).digest("hex"), () => null)] as const))),
       emit: (type, message) => this.emit(type, message, "coder"),
-      save: async (progress, inProgress) => { this.state.taskProgress = progress; this.state.stagedTask = inProgress; await this.save(); },
+      save: async (progress, inProgress) => {
+        if (inProgress !== undefined && inProgress !== this.state.stagedTask) this.state.cursor = { step: "code", kind: "task" };
+        this.state.taskProgress = progress;
+        this.state.stagedTask = inProgress;
+        await this.save();
+      },
       concurrentCoderTurn: (prompt, _taskId, replay) => this.concurrentCoderTurn(ws, prompt, replay),
     };
     const parallel = Math.max(1, Math.min(MAX_PARALLEL_TASKS, this.options.parallelTasks ?? 1));
