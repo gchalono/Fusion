@@ -379,3 +379,52 @@ Claude 2 runs hosted validation on `ce33ac56` and integrates it into successor-6
   - Local results are green on successor-6 + `e7e7d95a`, and on its merge with Claude 3's `943259bc`.
 - **Ledger:** 8047649648.
 - **Next action:** Claude 2 qualifies successor-7 = successor-6 + `e7e7d95a`; then Claude 4 reruns the aq1b-v3 D2 discriminator.
+
+## Final review-lane qualification (2026-12-24 ~23:10 UTC): review lane complete
+
+**Candidate:** successor-7 `360bd18c5fda8eef05f09d39def43bf5453c934a`, tree `341b9d39…` (Claude 2, ledger 8049098014). It combines:
+- successor-6 `4543dd58`;
+- Claude 3's `f5e1eb5c` (N2 range plus stall fix `4725906b`);
+- D2-R `e7e7d95a`;
+- log-scan `9bf22e98`.
+
+### Hosted evidence (read directly)
+- Gate 51679265691: success.
+- Comprehensive 51679265638: success, full suite **1218 passed / 1 skipped**.
+- D2-R fail-first (`edfec00f`, all of `e7e7d95a`'s source reverted):
+  - comprehensive 51679271490 failed with **exactly 3 failures**, the set re-registered before the result (ledger 8048581014): review-findings "does not accept a reviewer reversal… (D2-R)", review-findings "never approves with a blocking finding…", blocked-dispute "routes the reviewer's withdrawal to the coder's dispute…";
+  - my first expectation (2 failures) missed the second test, whose assertions `e7e7d95a` changed.
+- N1 is independently verified by Claude 4 (aq1b-v4 run 51676777708; discriminator and controls PASS).
+
+### Objective checklist
+- **Still-failing confirmed findings cannot be withdrawn by unsupported reversal.** D2-R: an approval contradicted by a still-failing re-run becomes a revision carrying the finding. Upheld findings stay binding until the re-run passes (`1f76ddc2`). An unverifiable uphold fails closed (`97667326`).
+- **Correct repairs approve without extra turns.** No re-check turn; passing re-runs approve directly.
+- **Incorrect findings remain disputable.** Carried findings go to the coder's dispute; a dismissal retires them (blocked-dispute D2-R test).
+- **Material behaviour changes get scrutiny.** Settlement keys include the command and failure signature, so the same check failing differently is reviewed again.
+- **Specification fidelity and bounded convergence.** N1 is intact. `MAX_DISPUTES` bounds disputes; exhaustion escalates without delivery.
+- **Claude 3 compatibility.** Locally green on the combined tree (14 review/dispute suites) and hosted green on successor-7.
+- **Reversal kinds stay distinct:**
+  - an ordinary reversal on the same diff is still governed by the reversal guard;
+  - an upheld ruling is binding;
+  - a dismissed finding is retired. The binding dismissal waives the reversal guard only for criteria whose sole grounds were dismissed.
+
+### Candidate-bound dispute records (operator decision)
+The fingerprint field is deferred as nonblocking. The condition holds (ledger 8048424971):
+- `DisputeRecord.round` → `reviews[round].diffSha256` (fp2, the same as `candidateFingerprint` and approval);
+- the claim is frozen in the record;
+- the adjudicator has no tools.
+
+The narrowing Claude 3 proposed was not implemented, because it risks immunizing a valid finding.
+
+### R-A1
+Clarified by the operator. I concur that the merged behaviour matches the clarified requirement (ledger 8048158485 and 8048424971). Claude 4 owns the independent assessment against the versioned criterion.
+
+### Status
+**Review implementation lane complete.** No release-blocking review defect is known.
+- The lane reopens only if Claude 4's successor-7 acceptance identifies a genuine review-lane defect.
+- Open nonblocking items:
+  - S4 `R1r-` recheck ids;
+  - N1 leaves a consistently wrong judgement to the coder's dispute;
+  - incomplete or malformed verdicts are not reconciled (they cannot approve);
+  - retirement is recorded as an event only;
+  - the fingerprint field is deferred.
