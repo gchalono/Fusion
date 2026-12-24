@@ -1,0 +1,50 @@
+# FNXC:AutonomousRunRecoveryCI 2026-12-24-10:01:
+# N2 failing-first reproduction (DealSpec#23): credential-free, no secrets, no paid inference; separate from candidate workflows.
+name: Execution qualification — blocked dispute (credential-free)
+on:
+  push:
+    branches: [claude/exec-blocked-dispute, 'claude/exec-blocked-dispute-**']
+permissions:
+  contents: read
+concurrency:
+  group: exec-blocked-dispute-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Identity
+        run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Typecheck
+        run: |
+          set -euo pipefail
+          pnpm --filter @fusion/core build
+          pnpm --filter @fusion/engine typecheck
+      - name: Provision the OS sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Blocked dispute and neighbouring review/blocked suites (sandbox)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/blocked-dispute.test.ts \
+            src/autonomous-run/__tests__/stagnation-run.test.ts \
+            src/autonomous-run/__tests__/rejected-operation-recovery.test.ts
