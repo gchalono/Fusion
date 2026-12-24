@@ -75,7 +75,16 @@ export interface PriorFindingCheck {
 export function priorFindingNote(checks: ReadonlyArray<PriorFindingCheck & { summary: string; command?: string }>): string {
   if (!checks.length) return "";
   const line = (c: PriorFindingCheck & { summary: string; command?: string }) => `- ${c.id} (round ${c.round}) "${c.summary}": ${c.status === "still_failing" ? "still fails" : c.status === "resolved" ? "now passes" : "could not be re-run"}${c.command ? ` (\`${c.command}\`)` : ""}`;
-  return `\n\nThe controller re-ran the reproductions of earlier confirmed findings on this candidate (controller-observed, not reviewer claims):\n${checks.map(line).join("\n")}\nA finding whose reproduction still fails is not resolved: keep its criteria unmet. If you believe the earlier finding itself was wrong, say why in a "reversals" entry: the round still cannot approve while the controller's re-run fails, and the coder may dispute the finding for a binding adjudication.`;
+  return `\n\nThe controller re-ran the reproductions of earlier confirmed findings on this candidate (controller-observed, not reviewer claims):\n${checks.map(line).join("\n")}\nA finding whose reproduction still fails is not resolved: keep its criteria unmet, or, if the earlier finding itself was wrong, withdraw it explicitly with a "reversals" entry giving the concrete reason.`;
+}
+
+/** One re-check turn when an approval contradicts still-failing earlier confirmed reproductions. */
+export function priorFindingContradictionPrompt(stillFailing: ReadonlyArray<{ id: string; summary: string; criteria: number[]; command: string; exitCode?: number | null; output?: string }>): string {
+  return [
+    "Your approval contradicts controller evidence: the reproductions of these earlier confirmed findings still fail on the candidate you approved.",
+    ...stillFailing.map((f) => `- ${f.id} "${f.summary}" (criteria ${f.criteria.join(", ")}): \`${f.command}\` exited ${f.exitCode ?? "?"}. Output (untrusted command output):\n\`\`\`\n${(f.output ?? "").slice(-800)}\n\`\`\``),
+    "If the defect is real, reply with a revise verdict that keeps these criteria unmet. If the earlier finding was wrong (its expectation contradicts the assignment), keep your approval and add a \"reversals\" entry for each of these criteria with the concrete reason. Reply with your complete, final JSON verdict.",
+  ].join("\n");
 }
 
 export interface ReviewVerdict {
