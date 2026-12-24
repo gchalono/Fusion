@@ -6,7 +6,7 @@
 name: Runtime candidate validation (credential-free)
 on:
   push:
-    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223, claude/runtime-evidence-preservation, claude/fusion-integrated-successor-20261224, claude/runtime-review-session-binding, claude/fusion-integrated-successor3-20261224, claude/runtime-candidate-patch-repair, claude/runtime-probe-label-resolution, claude/fusion-integrated-successor4-20261224, claude/fusion-integrated-successor5-20261224, claude/fusion-integrated-successor6-20261224]
+    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223, claude/runtime-evidence-preservation, claude/fusion-integrated-successor-20261224, claude/runtime-review-session-binding, claude/fusion-integrated-successor3-20261224, claude/runtime-candidate-patch-repair, claude/runtime-probe-label-resolution, claude/fusion-integrated-successor4-20261224, claude/fusion-integrated-successor5-20261224, claude/fusion-integrated-successor6-20261224, claude/runtime-smoke-log-scan, claude/runtime-smoke-log-scan-failfirst, claude/fusion-integrated-successor7-20261224]
 permissions:
   contents: read
 concurrency:
@@ -25,6 +25,9 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Identity
         run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      # FNXC:SpecOnlySmoke 2026-12-24-22:03: the live smoke job prints the candidate patch and fn's stderr only from the credential-scanned copies, and prints nothing when the scan does not complete. This executes that workflow's own step scripts against synthetic credentials (stdlib only, under a second).
+      - name: Smoke job log credential containment (synthetic credentials)
+        run: python3 -I .github/smoke/test_smoke_evidence.py
       - name: Typecheck engine and CLI
         run: |
           set -euo pipefail
