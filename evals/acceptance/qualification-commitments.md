@@ -64,6 +64,8 @@ No version is ever edited after commitment. A defect leads to a new, separately 
 | aq1b-v3 | `5ca123ebd27f37061ab1cfbb0999df2b575ae8fa6ae66fbc352ba4b76ddcfb7c` | 8045373245, **with per-candidate expected outcomes registered before any run** | Supersedes v2 C4 with a discriminator that passes every behavioral check but fails a confirmed reproduction. Adds N4 false-confirmation cases (with a control) and binding-adjudication cases: dismissal, uphold, re-dispute, unresolved, non-verbatim basis, re-raised and reworded relitigation, invalid quote. Each targeted case has a positive control or a must-not-change case. |
 
 | aq1b-v4 | `f369ee83912c0831c1fa72dcab76930f49d5e07c601727decb1acb6a83fce3f3` | 8047930985, **calibrated before freeze** on already-judged successor-5 (private run 51675831825, byte-identical draft) and **expectations registered before any evaluation** | Corrects the aq1b-v3 invalid-quote case. In v3 an NA guard keyed on recorded state, so its assertions never executed; it is not counted on any candidate. Adds a positive control that differs only in the quote. Adds independent N1 coverage: a discriminator (a self-contradictory verdict whose unstated finding must not reach the coder or approve) plus two must-not-over-block controls. Every case logs that its assertions were reached. |
+| aq1b-v5 | `df50c91dbcde95985a210c6d1fed52b1eb2fee290333227fc0d0da9240333653` | 8048876747, **calibrated before freeze** on already-judged successor-6 (final draft run 51681833549, byte-identical) and **successor-7 expectations registered before any evaluation** | R-A1 v2 only, versioned after the operator ruling relayed in 8048427695 (criterion published in 8048589299). Four cases: (a) same-check restatement retired; (b) a reworded claim gets at most one further adjudication, given the binding ruling as precedent; (d)/(e) budget exhaustion ends `review_escalated` with nothing delivered; (f) a genuinely different defect with the same expected text is not immunized. **Two harness defects found in calibration, both fixed before freeze and disclosed:** draft 1's scripted reviewer desynchronised on controller follow-up turns; draft 3 used `awk`, absent in the sandbox. R-A1 v1 (aq1b-v3) results stay unchanged. |
+| future T3 (live assignment) | `80384c17db41e8d44594b4388c7148f2bf6e1c595d8d0504ee6aa110b700b414` (base `f08e28fd…`) | 8048589299 | Fresh sealed live task replacing the potentially exposed T1/T2. Private-only. Reference PASS; 15/15 negative controls FAIL. |
 
 **Failing-before / passing-after design.** Each defect-targeted aq1b-v3 case was registered as FAIL on candidates that lack the fix and PASS on candidates that have it:
 - the D2 discriminator was registered FAIL on successor-2 and PASS on successor-3/4;
@@ -71,6 +73,8 @@ No version is ever edited after commitment. A defect leads to a new, separately 
 - reworded relitigation was registered FAIL while R-A1 is open.
 
 aq1b-v4's N1 discriminator failed on successor-5 during calibration (failing-before), with every assertion reached and both controls passing.
+
+aq1b-v5's (b), (e) and (f) failed on successor-6 during calibration (failing-before), with every assertion reached and (a) passing.
 
 A result that contradicts the registration is first triaged as a possible harness defect before the candidate is charged.
 

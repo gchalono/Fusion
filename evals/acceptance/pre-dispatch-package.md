@@ -30,8 +30,9 @@ The dispatch must pass `candidate_commit` and `candidate_tree` exactly as listed
 | Hosted qualification | runtime gate + comprehensive, attempt 1, uncancelled, success; full suite 0 failed |
 | Test audit | no deleted or weakened assertions since the last accepted candidate |
 | Frozen held-out suite (`ee2ba952…`) | 19/19 |
-| aq1b-v3 (`5ca123eb…`) | the D2 discriminator (D2-R) and reworded-relitigation (R-A1) cases PASS; N4 and the six adjudication cases PASS; controls behave as designed |
+| aq1b-v3 (`5ca123eb…`) | the D2 discriminator (D2-R) PASS; N4 and the six adjudication cases PASS; the reworded re-raise cases judged by R-A1 v2 rule (b) (≤2 adjudications, correct convergence); controls behave as designed |
 | aq1b-v4 (`f369ee83…`) | N1 discriminator and controls PASS; corrected invalid-quote case and its control PASS |
+| aq1b-v5 (`df50c91d…`) | R-A1 v2: same-check restatement retired; a reworded claim gets ≤1 further adjudication, given the binding ruling as precedent; budget exhaustion escalates without delivery; a genuinely different defect is not immunized (4/4) |
 | Known-defective instruments | AQ1-B v1 and aq1b-v2 C4/C4-control are recorded but never counted, either for or against a candidate |
 
 ## 3. Release-blocking adversarial findings: required disposition
@@ -41,12 +42,12 @@ The dispatch must pass `candidate_commit` and `candidate_tree` exactly as listed
 | N1: a self-contradictory verdict drives coding on an unstated expectation | **Resolved** in successor-6. Calibration failing-before on succ-5, passing-after on succ-6 | still PASS |
 | N2: binding single adjudication | Demonstrated on successor-4/5/6 | still PASS |
 | D2-R: a reviewer reversal withdraws a still-failing confirmed finding | **Open** through successor-6. The fix `e7e7d95a` is expected in successor-7 | aq1b-v3 D2 discriminator PASS |
-| R-A1: a dismissed claim re-raised in different words is adjudicated again | **Open** through successor-6. The fix is expected in successor-7 (Claude 3's N2 range with Claude 1's `97667326`/`1f76ddc2`) | aq1b-v3 reworded-relitigation PASS |
+| R-A1: a dismissed claim re-raised in different words is adjudicated again | **R-A1 v1 FAIL** on successor-4/5/6, kept on record. The operator ruling (relayed in 8048427695) makes the semantic-equivalence limitation nonblocking and the bounded properties binding. R-A1 v2 was versioned before evaluation (8048589299, 8048876747) | aq1b-v5 4/4 |
 
 ## 4. Protections verified at dispatch time
 - **Credential scan and recorder guard (M1 P3).**
   - After gchalono/Fusion#135, the dispatched behaviour is governed by `main`'s `spec-only-smoke.yml` and its `.smoke-control` files, not by the candidate's copy.
-  - On #135's head `d09f325b`, acceptance read:
+  - On #135's head `d09f325b`, acceptance read the items below. AltCodex's audit (review 6501791175) then found one blocking gap: the candidate's own `setup-node-pnpm` action ran before the secret-bearing steps. On the fixed head `62db082f`, acceptance read that the setup action is taken from the dispatching commit (`./.smoke-control/.github/actions/setup-node-pnpm`, in the sparse checkout), and that identity (commit, tree, `git diff --quiet HEAD`) is re-verified after setup and build and before any secret, in both jobs. The `task.md` blob is still `1ce1c985…`. **Pre-condition: #135 at `62db082f` or later must be on `main` before dispatch.** Merging it is the operator's decision. Until then the `main`-governed protections do not exist.
     - exact commit/tree inputs verified against the checkout;
     - task, scope generator and scanner taken from the dispatching commit;
     - billable job only on `main`, after preflight, in `m1-live` (operator approval);
@@ -70,7 +71,7 @@ The dispatch must pass `candidate_commit` and `candidate_tree` exactly as listed
 - It replaces T1/T2, which are treated as potentially exposed.
 - It was built only in the private venue, with an independent behavioural evaluator, a reference solution and negative controls.
 - Staging its base in a target repository needs its own operator approval.
-- It tests genuine multi-component software engineering on an unseen task. Its commitment is published once it is frozen (see §9).
+- It tests genuine multi-component software engineering on an unseen task. Frozen: `sha256(SHA256SUMS)=80384c17…` (8048589299). Its base `f08e28fd…` rebuilds byte-identically. The reference passes and 15/15 negative controls fail. Its own limitations (in-process checks of two requirements, strict lot order, keyword-only README check) are recorded privately.
 
 ## 6. Live-run success and failure criteria (csvstats; established, unchanged)
 **SUCCESS requires all of:**
