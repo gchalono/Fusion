@@ -1006,7 +1006,7 @@ A round that makes at least one previously unmet criterion met and leaves no pre
 A swap (one criterion fixed, another broken) is not progress. Rounds without a recorded assessment keep the count rule. The round limit, MAX_GRACE_REVIEW_ROUNDS and detectReviewStagnation still bound every loop.
 */
 export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): boolean {
-  if (previous || latest) return false; // fail-first control: progress signal disabled
+  if (process.env.FUSION_FAIL_FIRST_KEEP_PROGRESS !== "1") return false; // fail-first control: progress signal disabled
   if (!previous.criteria?.length || !latest.criteria?.length) return false;
   const metBefore = new Set(previous.criteria.filter((c) => c.met).map((c) => c.id));
   const metNow = new Set(latest.criteria.filter((c) => c.met).map((c) => c.id));
