@@ -83,6 +83,7 @@ import { appendEventLine, replaceCheckpoint } from "./checkpoint-store.js";
 import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
+import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, type DisputeRecord } from "./disputes.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { detectUnchangedFailingRepair } from "./redundant-repair.js";
 import { assessFindings, formatFindingIssue, isBlocking, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -423,6 +424,10 @@ export interface RunState {
   conflictClaims?: number;
   /** BLOCKED conclusions sent back for workspace verification because rejected commands were never executed (at most one per run). */
   blockedChallenges?: number;
+  /** FNXC:AutonomousRunDispute 2026-12-24-10:40: coder disputes of reviewer findings and their binding adjudications (disputes.ts). A `pending` record is adjudicated on restart; a settled one is never reopened. */
+  disputes?: DisputeRecord[];
+  /** BLOCKED answers to review findings sent back once for a structured dispute (at most one per run). */
+  disputeChallenges?: number;
   /** Fresh coder sessions started after session-level faults (see coderTurn); at most MAX_CODER_SESSION_RECOVERIES per run. */
   coderSessionRecoveries?: number;
   /** Specified HTTP endpoints and those with no exercising candidate test at the last passing verification (interface-coverage.ts); at most one coder correction per run. */
@@ -971,7 +976,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
       if (last) last.approvalInvalidated = { round: invalidatedRound, reason: "legacy_fingerprint_format" };
     }
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
-    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation ? "review_escalated" : "unapproved";
+    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation || state.disputes?.some((d) => d.rulings?.some((r) => r.decision === "unresolved")) ? "review_escalated" : "unapproved";
   }
   return await new AutonomousRun(options, state, existing, lease).execute();
   } finally {
@@ -2052,6 +2057,22 @@ class AutonomousRun {
         await nudgeUntilStatus();
       }
     }
+    if (status.status === "blocked" && this.answeredFindings().length) {
+      // FNXC:AutonomousRunDispute 2026-12-24-10:40: a BLOCKED answer to review findings may be a dispute; a valid one is recorded pending (cursor unchanged) and adjudicated by the review loop, never accepted as terminal on its own.
+      const raised = await this.raiseDispute(result.text, status.reason ?? "unspecified", async (prompt) => {
+        result = await this.turn(coder, this.anchored(prompt));
+        status = parseStatus(result.text);
+        await nudgeUntilStatus();
+        return { text: result.text, status };
+      });
+      status = raised.status;
+      if (raised.disputed) {
+        this.state.coderStatus = status;
+        this.conflictClaim = undefined;
+        await this.save();
+        return;
+      }
+    }
     this.state.coderStatus = status;
     this.conflictClaim = undefined;
     if (status.status === "conflict") await this.recordConflictClaim(result.text, status.reason);
@@ -2199,6 +2220,102 @@ class AutonomousRun {
   A coder CONFLICT status counts only with a well-formed claim (>= 2 conflicting criteria, >= 2 alternatives) and only until the reviewer has refuted MAX_CONFLICT_CLAIMS claims; otherwise it is treated as DONE and the ordinary verification and review gates decide, so a claim can never be used to skip work.
   The claim lives in memory until the next review; a crash in between loses it (the coder can claim again after resume).
   */
+  /** FNXC:AutonomousRunDispute 2026-12-24-10:40: the task specification disputes and rulings must quote: the operator's task and the plan's acceptance criteria. */
+  private specification(): string[] {
+    return [this.state.task, ...(this.state.plan?.acceptanceCriteria ?? [])];
+  }
+
+  /** Blocking, non-refuted findings of the latest review when the current coder turn answers them (a revision or redesign); otherwise none. */
+  private answeredFindings(): ReviewFinding[] {
+    const cursor = this.state.cursor;
+    if (cursor?.step !== "code" || (cursor.kind !== "revision" && cursor.kind !== "redesign")) return [];
+    // A redesign replays every round of the session, so its findings are disputable too; latest round first, so a reviewer label resolves to the newest finding.
+    const rounds = cursor.kind === "redesign" ? this.state.reviews.slice(this.state.reviewBase ?? 0).reverse() : this.state.reviews.slice(-1);
+    return rounds.flatMap((r) => r.findings ?? []).filter((f) => f.severity !== "minor" && f.validation?.status !== "not_reproduced");
+  }
+
+  private pendingDispute(): DisputeRecord | undefined {
+    return this.state.disputes?.find((d) => d.status === "pending");
+  }
+
+  /**
+   * FNXC:AutonomousRunDispute 2026-12-24-10:40:
+   * A BLOCKED answer to review findings: a valid structured dispute is recorded pending (durably, before adjudication); otherwise the coder is asked once for a structured dispute, a fix, or a restated external blocker.
+   * Findings already settled are never disputed again and never trigger the challenge: an upheld finding must be corrected, so BLOCKED on it stays terminal.
+   * MAX_DISPUTES bounds disputes per run; past it a BLOCKED is terminal as before.
+   */
+  private async raiseDispute(text: string, reason: string, ask: (prompt: string) => Promise<{ text: string; status: ReturnType<typeof parseStatus> }>): Promise<{ disputed: boolean; status: ReturnType<typeof parseStatus> }> {
+    const findings = this.answeredFindings();
+    const disputes = this.state.disputes ?? [];
+    const blocked = (why: string) => ({ disputed: false, status: { status: "blocked" as const, reason: `${reason}; ${why}` } });
+    const open = findings.filter((f) => !settledRuling(disputes, f));
+    if (!open.length) {
+      const settled = findings.map((f) => settledRuling(disputes, f)!);
+      return blocked(`finding(s) ${findings.map((f) => f.id).join(", ")} were settled by binding adjudication ${[...new Set(settled.map((s) => s.dispute.id))].join(", ")} (${[...new Set(settled.map((s) => s.ruling.decision))].join(", ")}); they cannot be disputed again`);
+    }
+    if (disputes.length >= MAX_DISPUTES) return blocked(`the run already used its ${MAX_DISPUTES} disputes`);
+    const spec = this.specification();
+    let claim = parseDisputeClaim(text);
+    let check = claim && checkClaim(claim, findings, spec, disputes);
+    if (!check?.ok && !(check && "settled" in check && check.settled) && (this.state.disputeChallenges ?? 0) < 1) {
+      this.state.disputeChallenges = (this.state.disputeChallenges ?? 0) + 1;
+      await this.save();
+      await this.emit("dispute-challenge", `coder reported blocked while answering findings ${open.map((f) => f.id).join(", ")}${check && !check.ok ? ` (${check.reason})` : ""}; asking once for a structured dispute, a fix, or the external blocker`, "coder");
+      const answer = await ask(disputeChallengePrompt(reason, open, check && !check.ok ? check.reason : undefined));
+      if (answer.status.status !== "blocked") return { disputed: false, status: answer.status };
+      reason = answer.status.reason ?? reason;
+      claim = parseDisputeClaim(answer.text);
+      check = claim && checkClaim(claim, findings, spec, disputes);
+    }
+    if (!claim || !check) return blocked("no structured dispute of the review findings was given");
+    if (!check.ok) return blocked(`the dispute was not accepted: ${check.reason}`);
+    const record: DisputeRecord = {
+      id: `D${disputes.length + 1}`, round: this.state.reviews.at(-1)!.round, findings: check.findings.map(freezeFinding),
+      objection: claim.objection.slice(0, 2000), specQuote: claim.specQuote.slice(0, 500), evidence: claim.evidence.map((e) => e.slice(0, 500)), status: "pending", at: new Date().toISOString(),
+    };
+    (this.state.disputes ??= []).push(record);
+    await this.save();
+    await this.emit("dispute-raised", `${record.id}: coder disputes ${record.findings.map((f) => f.id).join(", ")} citing "${record.specQuote.slice(0, 120)}"; routing to an independent adjudicator`, "coder");
+    return { disputed: true, status: { status: "blocked", reason: `disputed ${record.findings.map((f) => f.id).join(", ")} (${record.id})` } };
+  }
+
+  /**
+   * FNXC:AutonomousRunDispute 2026-12-24-10:40:
+   * The single binding adjudication: a fresh reviewer session (not the one that raised the finding, no tools) rules once per pending dispute.
+   * A provider failure leaves the record pending, so retries and restarts adjudicate the same dispute exactly once; a settled ruling is final.
+   * Upheld: a correction turn for the upheld findings. Dismissed only: the findings are retired and verification and the ordinary review resume (a dismissal never approves). Any unresolved: review_escalated, no delivery.
+   */
+  private async adjudicateDispute(ws: Workspace): Promise<"continue" | "escalated"> {
+    const dispute = this.pendingDispute()!;
+    await this.emit("dispute-adjudication", `${dispute.id}: independent adjudication of ${dispute.findings.map((f) => f.id).join(", ")}`, "reviewer");
+    const adjudicator = await this.agent("reviewer", ADJUDICATOR_SYSTEM_PROMPT, ws.dir);
+    let text: string;
+    try {
+      // turn() throws on any provider error, leaving the dispute pending for the retry or restart.
+      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute))).text;
+    } finally {
+      await adjudicator.dispose().catch(() => {});
+    }
+    dispute.rulings = parseRulings(text, dispute, this.specification());
+    dispute.status = "settled";
+    dispute.settledAt = new Date().toISOString();
+    const summary = dispute.rulings.map((r) => `${r.findingId} ${r.decision}`).join(", ");
+    if (dispute.rulings.some((r) => r.decision === "unresolved")) {
+      this.state.outcome = "review_escalated";
+      this.state.cursor = undefined;
+      if (!this.done("coding")) await this.complete("coding");
+      await this.save();
+      await this.emit("review-escalated", `${dispute.id} unresolved (${summary}); an operator must decide; changes are committed locally but not pushed`, "reviewer");
+      return "escalated";
+    }
+    this.state.cursor = dispute.rulings.some((r) => r.decision === "uphold")
+      ? { step: "code", kind: "revision", prompt: upheldCorrectionPrompt(dispute) }
+      : { step: "verify" };
+    await this.save();
+    await this.emit("dispute-settled", `${dispute.id}: ${summary}; ${this.state.cursor.step === "code" ? "the coder must correct the upheld finding(s)" : "dismissed finding(s) retired; verification and review resume"}`, "reviewer");
+    return "continue";
+  }
+
   private async recordConflictClaim(text: string, reason?: string): Promise<void> {
     const json = extractJson(text);
     const claim = parseTradeoffClaim(json?.conflict ?? json, this.state.plan?.acceptanceCriteria.length ?? 0);
@@ -2773,13 +2890,19 @@ class AutonomousRun {
     }
     for (;;) {
       const cursor = this.state.cursor!;
-      if (cursor.step === "code") {
+      if (cursor.step === "code" && !this.pendingDispute()) {
         await this.enter("coding");
         const instruction = cursor.prompt ?? "";
         await this.coderTurn(replay ? recoveryPrompt(this.state.task, this.state.plan!.acceptanceCriteria, instruction) : instruction);
         // Completion checkpoint and cursor advancement happen together in coderTurn.
       }
       replay = false;
+      if (this.pendingDispute()) {
+        // A pending dispute (just raised, or found on restart) is adjudicated once; its ruling decides the next step.
+        const next = await this.adjudicateDispute(ws);
+        if (next === "escalated") break;
+        continue;
+      }
       // A resumed review step verifies again first: the workspace may have changed while the run was down.
       if (this.state.cursor!.step === "review") this.state.cursor = { step: "verify" };
       const verification = await this.verifyWithRepairs(ws);
@@ -2855,9 +2978,15 @@ class AutonomousRun {
       FNXC:AutonomousRunStagnation 2026-12-21-10:03:
       Stagnation never preempts an existing intervention: while the one redesign round is still due (a flat review trend), nothing is declared stalled; the redesign is tried first.
       */
-      const redesignDue = reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
+      /*
+      FNXC:AutonomousRunDispute 2026-12-24-10:59:
+      The round after a dismissal reviews a deliberately unchanged patch: the binding ruling is new information, like a judged conflict claim, so it is neither a stall nor a redesign trigger.
+      Without this, a genuinely new defect found on that diff stalled the run (unchanged_patch), or a redesign replayed the dismissed finding to the coder, whose renewed objection then ended the run blocked.
+      */
+      const afterDismissal = (this.state.disputes ?? []).some((d) => d.status === "settled" && d.round === roundNumber - 1 && d.rulings?.some((r) => r.decision === "dismiss"));
+      const redesignDue = !afterDismissal && reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
       const trendChecks = (this.state.redesignRounds ?? 0) > 0 && !grantGraceRound(sessionReviews(), maxRounds);
-      const reviewStall = !claim && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
+      const reviewStall = !claim && !afterDismissal && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
       if (reviewStall) {
         settle("stalled");
         this.state.stagnation = reviewStall;
@@ -2896,11 +3025,12 @@ class AutonomousRun {
       const reviews = sessionReviews();
       const round = reviews.length;
       const trend = reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
-      const stalled = reviewStalled(reviews);
+      const stalled = !afterDismissal && reviewStalled(reviews);
       const redesign = stalled && (this.state.redesignRounds ?? 0) === 0;
       const converging = grantGraceRound(reviews, maxRounds);
       const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
-      if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
+      // FNXC:AutonomousRunDispute 2026-12-24-10:59: a round spent on a finding the adjudicator dismissed was the reviewer's error, so the next round may use the existing grace round (same cap) to let the coder fix a genuinely new defect.
+      if (round >= maxRounds && !converging && !(redesign && withinGraceCap) && !(afterDismissal && withinGraceCap)) {
         this.state.outcome = "unapproved";
         if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
@@ -2908,14 +3038,16 @@ class AutonomousRun {
       }
       if (redesign) {
         this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
-        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
-        this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}` };
+        // Dismissed findings are retired: the redesign constraint set never replays them.
+        const dismissed = (this.state.disputes ?? []).flatMap((d) => (d.rulings ?? []).filter((r) => r.decision === "dismiss").map((r) => r.findingId));
+        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues.filter((issue) => !dismissed.some((id) => issue.startsWith(`[${id} `))) }));
+        this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
       } else {
-        this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}` };
+        this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
       }
       if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
       await this.save();
-      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
     }
     this.state.cursor = undefined;
@@ -2939,6 +3071,9 @@ class AutonomousRun {
 
   /** Fingerprint the approved change (see RunState.approval); saved with the approving round. */
   private async recordApproval(ws: Workspace, round: number): Promise<void> {
+    // FNXC:AutonomousRunDispute 2026-12-24-10:40: an unadjudicated or unresolved dispute blocks approval; only a settled uphold/dismiss lets the ordinary gates decide.
+    const open = (this.state.disputes ?? []).find((d) => d.status === "pending" || d.rulings?.some((r) => r.decision === "unresolved"));
+    if (open) throw new RunFailure(`refusing to approve: dispute ${open.id} is ${open.status === "pending" ? "not yet adjudicated" : "unresolved"}`, "review_escalated");
     const { tree, fingerprint } = await stagedCandidate(ws);
     await checkSourceTree(ws, this.authorizedScope(), tree);
     // FNXC:AutonomousRunReview 2026-12-21-18:23: re-review of the audit fixes: approval fingerprinted the tree after the review, so a change made while the reviewer worked (by a process a command left running) was approved unseen. An approval must match the tree the reviewer was shown.
@@ -3027,7 +3162,7 @@ class AutonomousRun {
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const priorChecks = await this.recheckPriorFindings(ws);
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}`);
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}${settledFindingsNote(this.state.disputes)}`);
       const parsedFirst = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
       // Missing assessment rows in an otherwise structured approval are sent to criterion completion, not the generic malformed-review repair path.
       const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));
@@ -3248,9 +3383,13 @@ class AutonomousRun {
    * Successor audit D2 (DealSpec#23): a later round's approval was accepted while the reproduction of an earlier controller-confirmed defect still failed on the repaired candidate; in a spec-only run no operator oracle catches that before delivery.
    * Before each review after the first, the controller re-runs every earlier confirmed reproduction of this review session (latest round per reproduction) on a fresh copy of the current candidate and tells the reviewer which still fail.
    * Re-running is controller evidence about this exact candidate, never reuse of an earlier candidate's evidence; static review executes nothing, so every check is "unverified" there and nothing is enforced.
+   *
+   * FNXC:AutonomousRunDispute 2026-12-24-11:13:
+   * A finding a binding adjudication dismissed is excluded: its reproduction still fails on a correct candidate by construction (the check, not the candidate, was wrong), so re-running it would turn a settled finding back into grounds and relitigate the ruling.
+   * A failed reproduction shows the candidate fails that check, not that the check is a requirement; only the adjudication decides the latter. Upheld findings stay in the re-check: the coder must correct them.
    */
   private async recheckPriorFindings(ws: Workspace): Promise<{ checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }> {
-    const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed").map((f) => ({ round: r.round, finding: f })));
+    const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed" && settledRuling(this.state.disputes, f)?.ruling.decision !== "dismiss").map((f) => ({ round: r.round, finding: f })));
     const latest = earlier.filter((e, i) => !earlier.slice(i + 1).some((later) => later.finding.reproduction === e.finding.reproduction));
     if (!latest.length) return { checks: [] };
     const rerun = await validateFindings(latest.map((e) => e.finding), { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
@@ -3273,6 +3412,15 @@ class AutonomousRun {
     if (!failing.length) return { ...verdict, priorFindingChecks: record };
     const affected = [...new Set(failing.flatMap((f) => f.criteria))].sort((a, b) => a - b);
     const grounds = failing.map((f) => `Still unresolved after the repair (earlier confirmed finding, reproduction re-run by the controller on this candidate):\n${formatFindingIssue(f)}`);
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-11:29:
+    Operator directive: neither the original reviewer nor the coder may reopen a binding adjudication. A finding the adjudicator upheld cannot be withdrawn by a reviewer reversal while its controller re-run still fails; only the re-run passing resolves it.
+    */
+    const binding = failing.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "uphold");
+    if (verdict.verdict === "approve" && binding.length) {
+      await this.emit("prior-findings-binding", `the approval contradicts ${binding.map((f) => f.id).join(", ")}, upheld by binding adjudication and still failing on this candidate; the round is a revision`, "reviewer");
+      return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
+    }
     if (verdict.verdict === "approve" && affected.every((id) => verdict.reversals?.some((r) => r.criterion === id))) {
       // The approval already withdraws every affected criterion with a justified reversal (parseReview enforced the evidence length): no re-check turn is needed.
       await this.emit("prior-findings-withdrawn", `the approval withdraws ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");
@@ -3307,6 +3455,17 @@ class AutonomousRun {
   }
 
   /**
+   * FNXC:AutonomousRunDispute 2026-12-24-11:01:
+   * A finding an adjudication dismissed is retired, whatever label or reproduction it is re-raised with; it is never a ground again.
+   * Applied on every path that turns reviewer findings into coder work: ordinary substantiation and the incomplete-assessment repair (the live N2 run reached the coder through the latter).
+   */
+  private async retireDismissed(findings: ReviewFinding[]): Promise<ReviewFinding[]> {
+    const retired = findings.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
+    if (retired.length) await this.emit("finding-retired", `${retired.map((f) => f.id).join(", ")} repeat finding(s) an adjudication dismissed; retired`, "reviewer");
+    return retired.length ? findings.filter((f) => !retired.includes(f)) : findings;
+  }
+
+  /**
    * FNXC:AutonomousRunReview 2026-12-24-01:40:
    * Operator directive after live run 51481197233 (csvstats; DealSpec#23 comments 8016220330 and 8016311120): incomplete assessment must block approval, but must not block correction of independently validated defects.
    * In that run the reviewer's correct, reproducible finding (header-only text output printed `mean: None`) was escalated unvalidated because one unrelated criterion stayed incomplete after two completion turns.
@@ -3321,8 +3480,9 @@ class AutonomousRun {
    */
   private async routeConfirmedFindings(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     if (!verdict.findings?.length) return verdict;
-    const findings = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
+    const validated = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
+    const findings = await this.retireDismissed(validated);
     const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
@@ -3362,7 +3522,8 @@ class AutonomousRun {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
       const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
         sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
-      return { verdict: { ...v, findings }, assessment: assessFindings(findings, unmetOf(v)) };
+      const kept = await this.retireDismissed(findings);
+      return { verdict: { ...v, findings: kept }, assessment: assessFindings(kept, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
     const falsePositives = [...assessment.refuted];
