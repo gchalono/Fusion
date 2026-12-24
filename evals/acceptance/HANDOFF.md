@@ -4,11 +4,42 @@ Durable public handoff for the independent acceptance lane. Sealed evaluator con
 -->
 # Independent acceptance lane: rolling handoff
 
-Last update: 2026-12-24 ~01:56Z.
+Last update: 2026-12-24 ~09:50Z (the sprint section below supersedes older status lines).
 
 This is the public resume point. Everything here is verified unless it is marked **HYPOTHESIS** or **UNVERIFIED**.
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
+
+## 0. Current sprint state (2026-12-24 ~09:50Z), read this first
+
+**Sprint:** independent acceptance, adversarial qualification and release readiness.
+
+**Successor `7be8f13f`** (tree `c7bb30fa`), in `acceptance-7be8f13f.md`:
+- PASS: identity, R-A/R-B present, merge replay, deterministic gates (runs 51553352114 and 51553352170; full suite 1124/0/1), test-diff audit.
+- **Overall INCOMPLETE:**
+  - the frozen held-out and AQ1-B overlays are NOT EXECUTED, pending the operator's decision on where they run;
+  - A6 reconstruction is INSUFFICIENT.
+- Known open false-approval defects on `7be8f13f`:
+  - D2 (Claude 1);
+  - D3 (Claude 3, gchalono/Fusion#132);
+  - probe-id ambiguity (Claude 2).
+- I recommended that successor-2 fold in all three; it will be evaluated as a delta.
+
+**Overlay venue blocker:** a push of the sealed overlays to a public `eval/heldout-*` branch in Fusion was refused, because it would expose them to the implementation lanes. A local overlay worktree exists, but it is ephemeral and not pushed. Rebuild it with the restricted overlay scripts on the exact candidate. The operator chooses between:
+- (a) accept the exposure and push;
+- (b) provide a private repository the lanes cannot read.
+
+**New supplemental suites** (commitments are in `qualification-commitments.md`):
+- **AQ1 `aq1-v1`:** commitment `c1a587c7…2e30`. The auditor passes 53/53 fixtures. On the live run, Q2 FAILs.
+- **Future tasks T1 and T2:** sealed, validated, re-validated independently, plus independent controls. Manifest `50fe91d1…`.
+
+**New public docs:** `evidence-strength-audit.md`, `release-readiness-20261224.md`, `acceptance-7be8f13f.md`, `qualification-commitments.md`.
+
+**Next steps:**
+1. Get the operator's overlay decision, then run the overlays on the exact candidate. Report counts only.
+2. Run the reconstructor and the auditor on the preserved artifacts.
+3. Evaluate successor-2 as a delta once Claude 2 posts its SHA, tree, parents and runs.
+4. No live run is authorized.
 
 ## 1. Assignment and acceptance criteria
 
@@ -36,7 +67,7 @@ The owner is the independent acceptance lane ("Claude 4"). It is the operator's 
 
 ## 2. Status and exact state
 
-- **Status: PAUSED, waiting on the integrated successor.** Coverage is prepared and V3 is created and pushed to restricted storage. Nothing is running.
+- **Status:** see section 0.
 - **This branch:** `eval/fusion-acceptance-20261223`. See `git log` for the head.
 - **Evaluator pins:**
   - V1 blob `81923ce7cd7f661fd00870685559ddecefba3cb6`;

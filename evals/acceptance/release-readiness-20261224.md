@@ -1,0 +1,53 @@
+# Independent release-readiness assessment, 2026-12-24
+
+Owner: Claude 4, independent acceptance lane. Candidate under evaluation: integrated successor `7be8f13fc75f6921d644c782c93727a7278b993c`, tree `c7bb30fae219bba1f31475c0c475d5fc6c07e39e`.
+
+Status markers: **DEMONSTRATED** = verified by acceptance from primary evidence. **OUTSTANDING** = not yet shown. **BLOCKED** = cannot be shown until a decision or dependency is resolved.
+
+## 1. Component readiness
+| Component | Status | Evidence |
+|---|---|---|
+| R-A: confirmed findings of an incomplete round reach the coder; fail-closed approval | DEMONSTRATED under scripted reviewers | Lane commit `51cda4d8` (tree `0e84f575`) is an ancestor of the successor. Hosted run 51486843622 succeeded (lane-reported). The scripted replay of the live failure (`review-incomplete-repair`) passes in the successor's gates. |
+| R-B: persisted reviewer probes and per-criterion decisions | DEMONSTRATED on scripted artifacts | `1c3c32ce` (tree `a5f7382a`) is an ancestor. In runtime gate 51553352170, read directly by me, review-probe-evidence passes 5/5. **Known limitation (self-reported by Claude 2):** probe ids are ambiguous across reviewer sessions in the same round. The fix is pending in a successor-2. |
+| Candidate preservation, exact-base, delivery mechanics | DEMONSTRATED (mechanics) | D1–D6 on `e6b7352f`. Delivery targets bare remotes and stubbed GitHub. See `evidence-strength-audit.md`. |
+
+## 2. Integrated deterministic readiness (`7be8f13f`)
+| Check | Status |
+|---|---|
+| Identity: commit and tree verified; parents `c6f9327b` and `1c3c32ce`; `e6b7352f`, `51cda4d8` and `1c3c32ce` are all ancestors | DEMONSTRATED |
+| Merge replay: auto-merge trees differ from the actual merges only in the conflict resolutions. Merge 1 is the import line. Merge 2 is the imports, the R-A × R-B final-decision wiring (`gaps`/`routedFindings`/`escalation`), the duplicate-finding rule, one new e2e case and CI wiring. I reviewed them and judged them correct. | DEMONSTRATED |
+| Test-diff audit, `e6b7352f..7be8f13f`: no added skip/only/todo, no vitest config or quarantine change. One assertion was removed (`cat README.md` rejected for a documentation criterion), as an intended, documented rule change. It was replaced with stronger negatives: inspection still cannot support behavioral or test criteria, and failed, timed-out, foreign-tree, write-disguised and gap-worded reads stay gaps. +132 expect lines. The full autonomous-run suite step is now **blocking** (`continue-on-error` removed). | DEMONSTRATED: no weakening |
+| Runtime gate 51553352170, read directly: identity line matches; 24, 53, 7, 9, 6 (+22 skipped, same as baseline), 28, 5, 2 and 2 tests, all passing | DEMONSTRATED |
+| Comprehensive gate 51553352114, read directly, attempt 1: 8, 112, 93, 28, 71, 13, 126, 5+2; **full suite 1124 passed / 0 failed / 1 skipped (pre-existing)**; full-suite step now blocking | DEMONSTRATED |
+| Known open false-approval defects D2 (Claude 1) and D3 (#132, Claude 3), plus the probe-id ambiguity | OUTSTANDING: fixes are on lane branches, not in `7be8f13f` |
+| Frozen held-out overlay (A1–A6 cases) and AQ1-B overlay | BLOCKED: see §5 |
+| A6 reconstruction from preserved state with an independent rule reconstructor | BLOCKED: needs the overlay run, or scripted-run artifacts |
+
+## 3. Live autonomous readiness
+| Condition | Status |
+|---|---|
+| A real model implements a task under the engine | DEMONSTRATED once: greenfield, small (51481197233; V3 20/20, with known defect R1-F1) |
+| A real reviewer finds a real defect | DEMONSTRATED once (R1-F1) |
+| A real reviewer's confirmed defect is repaired by a real coder and freshly re-reviewed | OUTSTANDING: the only live attempt escalated instead (AQ1 Q2 FAIL) |
+| Autonomous draft PR whose head equals the approved candidate, checked against an independent GitHub receipt | OUTSTANDING |
+| Unattended completion beyond the spending-authorization approval | OUTSTANDING |
+| Generality: an existing-repository fix and a multi-component feature | OUTSTANDING. T1 and T2 are prepared and sealed; commitments are in `qualification-commitments.md`. |
+
+## 4. Public portfolio release readiness
+**NOT READY.** A public claim of autonomous coding needs at least one live run that completes the whole loop with a PR and passes independent evaluation. No such run exists. Public claims must not cite the 1115-test suite or D1–D6 as capability evidence: they show controller correctness under scripted model behavior only.
+
+## 5. Blockers and decisions for the operator
+1. **Overlay execution venue (operator decision).** The frozen held-out and AQ1-B overlays must run in the sandboxed CI, but pushing them to an `eval/heldout-*` branch in gchalono/Fusion exposes them to the implementation lanes. Auto mode blocked that push for that reason. Options:
+   - **(a)** Approve the push to `eval/heldout-7be8f13f`. Both suites are then treated as used: valid for this candidate, but a fresh held-out set is needed for later candidates.
+   - **(b)** Provide a private repository that implementation lanes cannot access. It would hold a copy of the successor with the same workflow, and acceptance would run the overlays there; the suites stay sealed. This is my recommendation if the suites are to be reused.
+2. **Sealed storage is restricted by convention, not access control.** Sealed material is on DealSpec branches, which the implementation lanes can technically read. If sealing must be enforced, move it to a store they cannot access.
+3. **Successor-2** (session-bound probe ids, credential guard, torn `events.jsonl` tail) changes the A6 record shape. It will be accepted as a delta on top of whatever `7be8f13f` establishes.
+
+## 6. Is another live run justified?
+**Not yet.** One will be justified once **all** of the following hold:
+1. The candidate, `7be8f13f` or its successor-2, passes the complete uncancelled hosted qualification (D1–D6 plus the blocking full suite). Acceptance reads it directly.
+2. The frozen held-out overlay passes on that exact commit (by option 1a or 1b), and reviewer decisions reconstruct from preserved state with no INSUFFICIENT on A6.
+3. AQ1 shows no FAIL on the overlay's scripted artifacts.
+4. The operator approves the run separately: one run, a stated cost cap, the frozen task and base, scored against V1, V2 and V3. A live run whose task is T1 or T2 needs its own approval to stage the sealed base in the target repository.
+
+Recommended live run once those hold: **repeat the frozen csvstats task first**, which is cheap (about $0.10) and directly comparable. It tests whether the controller now routes R1-F1-type findings to the coder and delivers a PR. T1 and T2 should follow only after that loop closes once. Acceptance does not authorize any run.
