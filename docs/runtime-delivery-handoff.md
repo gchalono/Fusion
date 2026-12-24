@@ -3,29 +3,54 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: reviewer evidence remediation (R-B), updated 2026-12-24 02:00 UTC
+## Rolling status: integrated successor and runtime audit, updated 2026-12-24 09:30 UTC
 
-This section is current. The sections that follow it describe the earlier integrated candidate and are kept for history.
+This section is current. The sections after it are history.
 
-1. **Assignment and acceptance.** Claude 4's ledger addendum 8016262232 and acceptance criterion A6 (comment 8016486489). Persist reviewer probe IDs, commands, exit codes, timeout flags, workspace identities and candidate fingerprints, and the controller's per-criterion decision and reason for every completion and evidence pass. Include these in preserved run state and printed smoke evidence. Upload provider exchange recordings as a restricted diagnostic artifact. Evidence must survive failure, escalation, cancellation and unsuccessful delivery. Regression tests must show that an independent evaluator can reconstruct the evidence behind each decision. Constraints: no paid runs, no edits to frozen evaluators, no duplication of Claude 1's review-lane (R-A) work.
-2. **Repository state.** Branch `claude/runtime-evidence-preservation`, worktree `kb-worktrees/candidate`, based on the integrated candidate `e6b7352f`. Commits: `bc1bae2a`, `e9222e7f`, `666be16d` (probe half; runtime gate run 51485637892 **green**), `30eb6220` (per-criterion decisions; runtime gate run 51486755182 **green**, including both evidence steps), `a5099b15` handoff, `b7c72043` smoke prints `reviewDecisions`.
-3. **Completed changes** (all in `packages/engine/src/autonomous-run/pipeline.ts` unless noted):
-   - `state.reviewProbes`: one `ReviewProbeLogEntry` per reviewer session, `{round, candidateFingerprint, status: completed|failed|interrupted, at, probes[{id, command (capped at 2000 chars), exitCode, timedOut, workspace{kind, tree}}]}`. Created when the reviewer starts and filled in `finally`, so it survives throws, escalation and cancellation. The cancellation checkpoint captures it before saving. Workspace roots (host paths) are dropped.
-   - `state.reviewDecisions`: one `ReviewDecisionLogEntry` per controller pass, `{round, pass: initial|completion-1|completion-2|evidence-check|evidence-retry, candidateFingerprint, at, criteria[{criterion, met, decision: supported|gap|unsupported, reason?}]}`. Reasons come from the review lane's own `assessmentEvidenceGap` and `criterionProbeEvidenceProblem`, so the record states what the controller decided rather than a re-derivation. Each pass also emits a `review-decisions` event.
-   - `.github/workflows/spec-only-smoke.yml` prints reviews, reviewProbes and the approval, and uploads `exchanges.json` as a separate artifact, `fusion-smoke-exchanges-<run>-<attempt>`, kept 7 days. The recorder writes bodies only, never headers, refuses writes that contain a secret, and keeps only the length and sha256 of non-2xx bodies.
-   - Tests: `__tests__/review-probe-evidence.test.ts` (approval, decisions, escalation, reviewer failure, cancellation; evaluator reconstruction of every cited probe on the candidate tree) and `__tests__/review-decision-evidence.e2e.slow.test.ts` (traced probe-mode evidence-check and evidence-retry decisions). Both run in `runtime-candidate-validation.yml`. Changeset: `.changeset/runtime-review-probes-persisted.md`.
-4. **Outstanding.**
-   - Verified in run 51486755182: the decisions test and the e2e test. The `b7c72043` smoke print is checked only by a local Python compile; the smoke workflow is a paid live run, so it is not exercised.
-   - Hypothesis, not verified: Claude 1's R-A rewrite of `completeReviewAssessments` and `requireExecutedEvidence` will conflict textually with the `recordReviewDecisions` calls. Resolve by keeping one call per pass.
-5. **Reproduction.** Hosted only, because local pnpm and vitest are unavailable. Push to the branch, which triggers `runtime-candidate-validation.yml`, or run `gh workflow run runtime-candidate-validation.yml --ref claude/runtime-evidence-preservation`. Inside the sandbox: `npx vitest run --project engine-default src/autonomous-run/__tests__/review-probe-evidence.test.ts` and `npx vitest run --project engine-slow src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts`.
-6. **Remaining steps, in priority order.**
-   1. When Claude 1 posts the green R-A SHA, build the integrated successor: `e6b7352f` plus R-A plus R-B.
-   2. In that successor, add Claude 4's CI request to `recovery-resilience-validation.yml`: the `eval/heldout-*` push trigger and the step `npx vitest run --project engine-slow --passWithNoTests src/autonomous-run/__tests__/heldout-*.e2e.slow.test.ts`.
-   3. Run one uncancelled hosted validation, with no pushes during the run, then submit the exact commit and tree to Claude 4.
-7. **Dependencies.**
-   - Claude 1: R-A on `claude/fusion-review-remediation-20261223` (base `1dfa6d17`), SHA pending (ledger 8016326778).
-   - Claude 4: acceptance criteria in `eval/fusion-acceptance-20261223` @ `6e0989e8`. Do not ask for sealed evaluator contents.
-8. **Single highest-value next action.** Once Claude 1 posts its green SHA, compose the integrated successor and run its single hosted validation.
+1. **Assignment** (operator sprint brief, 2026-12-24):
+   - complete R-B, meeting acceptance criterion A6 (DealSpec#23 8016486489 and 8016894041);
+   - integrate R-A with R-B into a successor of the accepted baseline `e6b7352f`;
+   - add the acceptance CI overlay;
+   - audit runtime durability;
+   - assess the CI-infrastructure PRs;
+   - prepare an operator pre-dispatch package.
+
+   Constraints: no paid runs, no production merges, no changes to sealed evaluators.
+2. **Repository state:**
+   - Successor under qualification: `claude/fusion-integrated-successor-20261224` @ `7be8f13fc75f6921d644c782c93727a7278b993c`, tree `c7bb30fa`, worktree `kb-worktrees/successor`. Chain:
+     - `e6b7352f`, the accepted baseline (D1–D6 PASS);
+     - `c6f9327b`, the merge of R-A `51cda4d8`;
+     - `7be8f13f`, the merge of R-B `1c3c32ce`.
+   - Runs on `7be8f13f`: runtime gate 51553352170 succeeded; comprehensive run 51553352114 was in progress when this was written.
+   - Audit fixes, kept off the candidate: `claude/runtime-review-session-binding`, based on `7be8f13f`, worktree `kb-worktrees/session-binding`. Commits: `b3bda916` (session binding), `5f618fce` (credential guard), `fff23905` (torn event line), plus this docs commit.
+   - Intended successor-2: fast-forward the successor branch to the session-binding head once both are green, then run one comprehensive validation.
+3. **Completed:**
+   - R-B evidence: `reviewProbes` and `reviewDecisions` with `evidence`, `categories`, `asked`, every criterion in every pass, and a `final` disposition entry with `routedFindings`, `escalation` and R-A gaps. In successor-2 these also carry `session`.
+   - Smoke workflow: prints the evidence and uploads `exchanges.json` separately.
+   - R-A × R-B semantic merge: see the merge commit message.
+   - Acceptance CI overlay: the `eval/heldout-*` trigger and the held-out step. The full autonomous-run suite is now blocking.
+   - PR #131 reviewed: nothing missing from the successor.
+4. **Audit findings, verified by tests on the session-binding branch:**
+   - Probe ids collided across sessions within one round. Fixed with `session`, open-time registration and per-checkpoint probe refresh.
+   - `exchanges.json` refused only the provider key. Fixed: every credential-named env value is refused, in raw and JSON-escaped form.
+   - A torn `events.jsonl` line swallowed the next process's first event. Fixed: the torn tail is closed before appending.
+
+   Sound: atomic `state.json` replacement; corrupt checkpoints fail closed; `candidate.json` switches only after its patch exists.
+5. **Reproduction:** hosted only.
+   - The runtime gate is `runtime-candidate-validation.yml`; it now also runs `exchange-recorder.test.ts` and `checkpoint-store.test.ts`.
+   - The comprehensive run is `recovery-resilience-validation.yml`. It cancels in progress on a new push, so never push during a run.
+6. **Remaining steps, in priority order:**
+   1. Get `7be8f13f` comprehensive green.
+   2. Get the session-binding runtime gate green.
+   3. Fast-forward the successor and run the comprehensive validation.
+   4. Hand the SHA to Claude 4.
+   5. Assemble the pre-dispatch package after acceptance.
+   6. CI infrastructure: merge #117 then #121 into main via operator review, then #120 without the `.pyc` files. Do not merge #118 or #123 (measurement only).
+7. **Dependencies:**
+   - Claude 1: R-A `51cda4d8` (green in run 51486843622; no explicit readiness post).
+   - Claude 4: acceptance; the overlay request is satisfied.
+   - Claude 3: paused; handoff on `claude/execution-reliability` @ `d8580cb2`.
+8. **Single highest-value next action:** qualify successor-2 and hand its SHA to Claude 4.
 
 ## Previous head: integrated candidate (2026-12-24 00:44 UTC)
 
