@@ -13,7 +13,8 @@ import { runAutonomousTask, type AutonomousRunOptions, type RunState } from "../
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const TRANSIENT = "503 Service Unavailable: upstream overloaded";
-const VERIFY = "grep -qx 42 value.txt && grep -qx done notes.txt";
+// T1 alone passes (notes.txt still holds the base "todo"); T2's "wip" fails until a repair records a finished note.
+const VERIFY = "grep -qx 42 value.txt && ! grep -q wip notes.txt";
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const PLAN = json({
   title: "Set value and notes", summary: "Write 42 into value.txt, then record done in notes.txt.", steps: ["value", "notes"],
@@ -92,7 +93,7 @@ describe("a staged run interrupted during a task's repair", () => {
     expect(first.state.failureRecoverable).toBe(true);
     expect(first.saved.cursor).toMatchObject({ kind: "repair", repairs: 1 });
     // The resumed repair still fails; the budget of 1 is already spent by the interrupted repair, so no further coder turn is granted.
-    const second = await attempt(fx, [{ write: { "notes.txt": "still wrong\n" } }], { runId: first.state.runId, maxRepairIterations: 1 });
+    const second = await attempt(fx, [{ write: { "notes.txt": "still wip\n" } }], { runId: first.state.runId, maxRepairIterations: 1 });
     expect(second.state.outcome).not.toBe("success");
     expect(second.coderPrompts).toHaveLength(1);
     expect(second.coderPrompts[0]).toContain("Independent verification failed");
