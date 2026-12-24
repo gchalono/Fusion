@@ -4,7 +4,8 @@ FNXC:SpecOnlySmoke 2026-12-24-11:00:
 Operator directive after live run 51557681503 (DealSpec#23 comment 8030217447): no smoke evidence is published unless it has been scanned for credentials first.
 Scope is exactly what the workflow uploads: every regular file under ev/, and the RUNS_ROOT upload globs below (the run's repo checkout is never uploaded and is not scanned).
 An exact configured secret value deletes the file that holds it. A credential-shaped string (OpenAI or GitHub token form) is redacted in place, and the pre-redaction sha256 goes to ev/REDACTIONS.json.
-Any hit of either kind deletes ev/exchanges.json and exits 1, so the restricted exchanges upload, which requires this scan to succeed, never runs on a hit.
+Any hit of either kind deletes ev/exchanges.json and exits 3, so the restricted exchanges upload, which requires this scan to succeed, never runs on a hit.
+FNXC:SpecOnlySmoke 2026-12-24-11:03: exit 0 (clean) and 3 (hit, handled) are the only codes that mean every file was scanned; the workflow publishes the candidate artifact only on those, so a scanner crash (any other code) uploads nothing unscanned (M1 lane review, DealSpec#23 8030662305).
 The log and ev/WITHHELD name files and counts only, never matched text.
 
 Usage: scan-evidence.py <secret-values-file> <ev-dir> <runs-root>
@@ -19,6 +20,7 @@ RUN_UPLOAD_GLOBS = (
     "candidate.json", "candidate.patch", "candidate-*.patch", "state.json", "events.jsonl",
     "report.md", "provenance.json", "verify-*.log", "clean-verify.log",
 )
+SCAN_HIT = 3
 SHAPED = re.compile(rb"(sk-(proj-)?[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[opsu]_[A-Za-z0-9]{30,})")
 
 
@@ -77,7 +79,7 @@ def main(secrets_file: str, ev_dir: str, runs_root: str) -> int:
         print("evidence scan: no credential values or credential-shaped strings")
         return 0
     print("::error::credential scan hit; exchanges.json withheld: " + json.dumps({"withheld": withheld, "redacted": redactions}))
-    return 1
+    return SCAN_HIT
 
 
 if __name__ == "__main__":

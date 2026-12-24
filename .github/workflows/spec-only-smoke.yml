@@ -123,7 +123,7 @@ jobs:
           exit 0
       # FNXC:SpecOnlySmoke 2026-12-24-11:00: operator directive after live run 51557681503 (DealSpec#23 comment 8030217447): its exchanges artifact was uploaded under the recorder's guard alone and had to be deleted unscanned. Subsequent runs carry the M1 workflow's pre-upload scan.
       # Every file the two uploads below can publish (ev/ and the RUNS_ROOT upload paths) is scanned for the exact OPENAI_API_KEY and TEST_APP_DELIVERY_TOKEN values and for credential-shaped strings, before the evidence is printed or uploaded.
-      # Any hit deletes exchanges.json and fails this step; the exchanges upload runs only when this step succeeded. Other files: an exact secret deletes the file, a credential-shaped string is redacted in place with its pre-redaction sha256 in ev/REDACTIONS.json. Names and counts are logged, never matched text.
+      # Any hit deletes exchanges.json and fails this step; the exchanges upload runs only when this step succeeded, and the candidate upload only when the scan completed (outputs.scanned), so a scanner crash publishes nothing unscanned. Other files: an exact secret deletes the file, a credential-shaped string is redacted in place with its pre-redaction sha256 in ev/REDACTIONS.json. Names and counts are logged, never matched text.
       - name: Refuse to publish evidence containing a credential
         id: credential-scan
         if: ${{ always() && env.RUNS_ROOT != '' }}
@@ -139,6 +139,8 @@ jobs:
           unset OPENAI_API_KEY GH_TOKEN
           rc=0; python3 -I .github/smoke/scan-evidence.py "$pats" "$EV" "$RUNS_ROOT" || rc=$?
           rm -f "$pats"
+          # 0 = clean, 3 = hit handled (deleted or redacted); both mean every uploadable file was scanned. Any other code is a scanner failure.
+          if [[ "$rc" == 0 || "$rc" == 3 ]]; then echo "scanned=true" >> "$GITHUB_OUTPUT"; fi
           exit $rc
       - name: Smoke evidence (printed into the log)
         if: ${{ always() }}
@@ -180,7 +182,7 @@ jobs:
       # FNXC:AutonomousRunEvidence 2026-12-24-02:01: acceptance A6, the printed evidence also lists the controller's per-criterion decision and reason for every review pass (state.reviewDecisions).
       # FNXC:AutonomousRunPersistence 2026-12-23-22:55: the upload keys on RUNS_ROOT (exported before fn starts) so a timed-out or cancelled run, which never writes RUN_DIR, still uploads every candidate snapshot. fn's SIGINT/SIGTERM handler writes a final "interrupted" snapshot before exiting.
       - name: Preserve candidate and diagnostics independently of delivery
-        if: ${{ always() && env.RUNS_ROOT != '' }}
+        if: ${{ always() && env.RUNS_ROOT != '' && steps.credential-scan.outputs.scanned == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fusion-smoke-${{ github.run_id }}-${{ github.run_attempt }}
