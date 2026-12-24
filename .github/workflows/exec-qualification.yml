@@ -4,7 +4,7 @@
 name: Execution qualification (credential-free)
 on:
   push:
-    branches: [claude/arch-qualification, claude/exec-compound-recovery, claude/verifier-adequacy-2]
+    branches: [claude/arch-qualification, 'claude/arch-qualification-**', claude/exec-compound-recovery, claude/verifier-adequacy-2, 'claude/verifier-adequacy-2-**']
 permissions:
   contents: read
 concurrency:
@@ -28,18 +28,19 @@ jobs:
           set -euo pipefail
           pnpm --filter @fusion/core build
           pnpm --filter @fusion/engine typecheck
-      - name: Staged orchestration units (no sandbox)
+      - name: Verification classification and staged orchestration units (no sandbox)
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           cd packages/engine
           npx vitest run --project engine-default \
+            src/autonomous-run/__tests__/masked-verification.test.ts \
+            src/autonomous-run/__tests__/verification-evidence.test.ts \
             src/autonomous-run/__tests__/staged-ownership.test.ts \
             src/autonomous-run/__tests__/staged-tasks.test.ts \
             src/autonomous-run/__tests__/parallel-waves.test.ts \
             src/autonomous-run/__tests__/replan.test.ts \
-            src/autonomous-run/__tests__/task-graph.test.ts \
-            src/autonomous-run/__tests__/probes.test.ts
+            src/autonomous-run/__tests__/task-graph.test.ts
       - name: Provision the OS sandbox (same configuration as the M1 live workflow)
         if: ${{ !cancelled() }}
         run: |
@@ -61,6 +62,7 @@ jobs:
           npx vitest run --project engine-default \
             src/autonomous-run/__tests__/staged-resume.test.ts \
             src/autonomous-run/__tests__/verifier-adequacy.test.ts \
+            src/autonomous-run/__tests__/probes.test.ts \
             src/autonomous-run/__tests__/provider-errors.test.ts \
             src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts
       - name: Interrupted-run recovery scenarios (sandbox)
