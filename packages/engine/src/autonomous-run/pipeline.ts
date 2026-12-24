@@ -94,7 +94,7 @@ import { judgeBehavior, observeBehavior, operatorChecks as suppliedOperatorCheck
 import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavior-runtime.js";
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
-import { classifyViolations, describeExpansion, effectiveChanges, type ScopeGrant } from "./scope-policy.js";
+import { classifyViolations, describeExpansion, effectiveChanges, isProtectedPath, type ScopeGrant } from "./scope-policy.js";
 import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
@@ -2188,9 +2188,15 @@ class AutonomousRun {
     const listed = violations.map((v) => `${v.path} (${v.kind})`).join(", ");
     await this.emit("scope-violation", `file scope refused the change ${verifyCommand ? `after verification (${verifyCommand})` : "after the coder turn"}: ${listed}`, "coder");
     attempts.push({ diffSha256: await diffFingerprint(ws), outcome: "scope", signature: sha256(canonicalJson(violations)) });
+    /*
+    FNXC:AutonomousRunScope 2026-12-23-23:49:
+    Supplemental assignment (.gitattributes delivery semantics, DealSpec#23): a violation the coder will not remove ends the run fail-closed before review, so the failure must name what was refused, in the delivery gate's own words, instead of only "the repair left the patch unchanged".
+    Protected paths (.gitattributes, .gitmodules, CI config, generated output; isProtectedPath) can never be authorized by the operator map or granted by expansion, because the controller cannot guarantee that their attributes, filters or normalization leave the approved content and candidate identity intact; they are refused, never delivered.
+    */
+    const refusal = `unauthorized change, copy or mode at ${violations.map((v) => `${v.path}${isProtectedPath(v.path) ? " (protected path: never authorized or granted)" : ""}`).join(", ")}`;
     const stall = detectRepairStagnation(attempts);
-    if (stall) await this.stall(stall);
-    if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${listed}`);
+    if (stall) await this.stall({ ...stall, message: `${stall.message}; ${refusal}` });
+    if (iteration >= maxRepairs) throw new RunFailure(`file scope still violated after ${maxRepairs} repair attempts: ${refusal}`);
     const repairInstruction = scopeRepairPrompt(violations, scope.changes, verifyCommand, describeExpansion(this.options.sourceScope.expansion, this.state.scopeGrants));
     this.state.cursor = { step: "code", kind: "repair", prompt: repairInstruction, repairs: iteration + 1, attempts };
     await this.enter("coding");
