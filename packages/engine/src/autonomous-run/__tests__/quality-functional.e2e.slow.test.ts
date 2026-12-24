@@ -369,6 +369,36 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-24-00:15:
+  Acceptance finding S1 (DealSpec#23 comment 8014014006), live traced probe configuration: a retry that cites only a behavior probe cannot support tests, documentation or maintainability criteria.
+  They stay unsupported after the one evidence request, become unmet with a coder issue, and the change is approved only on criterion-relevant evidence.
+  */
+  it("does not let a probe that assesses another category support a met criterion, even on the evidence retry", () => {
+    const r = runScenario("review-evidence-irrelevant");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-requested:"))).toHaveLength(1);
+    expect(r.events.filter((e: string) => e.startsWith("probe-evidence-missing:"))).toEqual(["probe-evidence-missing:criteria 2, 3, 4, 5 still cite no executed probe; treated as unmet"]);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
+    expect(r.state.reviews[0].criteria.filter((c: { met: boolean }) => !c.met).map((c: { id: number }) => c.id)).toEqual([2, 3, 4, 5]);
+    expect(r.state.reviews[0].issues.some((i: string) => i.includes("Criteria 2, 3, 4, 5 could not be demonstrated by any executed probe"))).toBe(true);
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
+  // FNXC:AutonomousRunReviewEvidence 2026-12-24-00:15: acceptance S2. Requirement-map restate together with probe-mode executed evidence (the live spec-only csvstats path): one restate, no probe-evidence request, every cited requirement recorded met.
+  it("restates a probe-mode traced approval that cites recorded probes but omits the per-requirement map, then delivers", () => {
+    const r = runScenario("review-map-restate-probed");
+    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.events.filter((e: string) => e.startsWith("review-malformed:"))).toHaveLength(1);
+    expect(r.events.find((e: string) => e.startsWith("review-malformed:"))).toContain('criterion 3 cites requirements S-002, S-003, S-004 but "requirements" does not mark S-002, S-003, S-004 met');
+    expect(r.events.some((e: string) => e.startsWith("probe-evidence-requested:"))).toBe(false);
+    expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["approve"]);
+    expect(r.state.reviews[0].criteria.every((c: { met: boolean; evidence: string }) => c.met && /\bP[1-4]\b/.test(c.evidence))).toBe(true);
+    expect(r.state.reviews[0].criteria[2].requirements).toEqual({ "S-002": true, "S-003": true, "S-004": true });
+    expect(r.state.approval).toBeDefined();
+    expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
+  });
+
   it("stops a persistent scope violation through the repair-loop stagnation rules, without review or delivery", () => {
     const r = runScenario("scope-persistent");
     expect(r.state.outcome, r.state.failureReason).toBe("stalled");

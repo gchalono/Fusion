@@ -21,7 +21,7 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { criterionProbeEvidenceProblem, isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { assessmentEvidenceGap, reviewAssessmentGaps } from "./review-assessment.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
@@ -1723,7 +1723,16 @@ class AutonomousRun {
     // FNXC:AutonomousRunReviewEvidence 2026-12-23-17:53: a cited probe must have exited 0 without timing out and be more than a listing; presence of a citation alone let a failed probe or `ls -la` approve (Claude-3, run 51314230674).
     const probes = new Set((reviewer.executedCommands?.() ?? []).filter((p) => isEvidenceProbe(p) && p.workspace?.kind === "candidate" && p.workspace.tree === this.reviewedFingerprint).map((p) => p.id));
     const browserCriteria = new Set(this.state.frontend?.criteria ?? []);
-    return verdict.criteria.filter((c) => c.met && !(browserCriteria.has(c.id) && c.browser?.length && c.observed?.length) && !(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id))).map((c) => c.id);
+    /*
+    FNXC:AutonomousRunReviewEvidence 2026-12-24-00:09:
+    Acceptance finding S1 (DealSpec#23 comment 8014014006): citing some recorded probe id is not enough in the live traced probe configuration.
+    A met criterion is also unsupported when the shared evidence rule (criterionProbeEvidenceProblem) rejects its evidence: evidence-gap wording, or no cited probe that is a successful non-trivial candidate probe relevant to a category the criterion names.
+    The rule applies to the probe-request retry as well, which never passes through completeReviewAssessments, so an irrelevant or trivial citation cannot approve on the retry either.
+    */
+    const executed = reviewer.executedCommands?.() ?? [];
+    const criteriaText = this.state.plan?.acceptanceCriteria ?? [];
+    return verdict.criteria.filter((c) => c.met && !(browserCriteria.has(c.id) && c.browser?.length && c.observed?.length)
+      && (!(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id)) || criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) !== undefined)).map((c) => c.id);
   }
 
   /**

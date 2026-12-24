@@ -48,7 +48,35 @@ export function reviewerProbeTarget(command: string, candidateRoot: string, refe
   return "unknown";
 }
 
-/** Why a cited probe cannot support the reviewer’s assessment of this criterion, if any. */
+type EvidenceCategory = "documentation" | "tests" | "maintainability" | "behavior";
+const CATEGORY_TERMS: ReadonlyArray<[Exclude<EvidenceCategory, "behavior">, RegExp]> = [
+  ["documentation", /\b(?:readme|documentation|documented|usage|examples?)\b/i],
+  ["tests", /\b(?:tests?|coverage|repeatable)\b/i],
+  ["maintainability", /\b(?:maintainability|layering|readable|style|formatting)\b/i],
+];
+const CATEGORY_PROBES: Record<Exclude<EvidenceCategory, "behavior">, RegExp> = {
+  documentation: /(?:^|[\s/])(?:README(?:\.\w+)?|docs\/)/i,
+  tests: /(?:^|[\s/])tests?\/|\b(?:unittest|pytest|vitest|jest|mocha|cargo test|go test)\b/i,
+  maintainability: /\.(?:py|ts|tsx|js|jsx|go|rs)\b|\b(?:ruff|eslint|mypy|pyright)\b/i,
+};
+
+/** Every evidence category a criterion names; a criterion naming none is a behavior criterion. */
+export function criterionEvidenceCategories(criterion: string): EvidenceCategory[] {
+  const named = CATEGORY_TERMS.filter(([, terms]) => terms.test(criterion)).map(([category]) => category);
+  return named.length ? named : ["behavior"];
+}
+
+/**
+ * Why a cited probe cannot support the reviewer’s assessment of this criterion, if any.
+ *
+ * FNXC:AutonomousRunReviewEvidence 2026-12-24-00:09:
+ * Acceptance-lane finding S1 on d44c7b56 (DealSpec#23 comment 8014014006): approval-side evidence must stay as strict as rejection-side evidence, because requireExecutedEvidence only checks that some recorded probe id is cited.
+ * Evidence-gap wording ("could not verify") is a gap whether the criterion is judged met or unmet.
+ * A met judgement needs at least one cited probe of the reviewed candidate tree that completed successfully and is a real evidence probe (isEvidenceProbe: not a bare exit status, not only a listing or file dump).
+ * Relevance accepts any category the criterion names, so a compound criterion ("expose subtract, add regression tests and document README usage") is supported by a unit-test run; hosted run 51444374564 re-opened such matrices when only the first-matching category counted.
+ * A criterion that names only documentation is not supported by a behavior or test probe.
+ * Judgements that cite no probe id are not second-guessed here; whether a traced approval cites executed evidence at all stays with requireExecutedEvidence.
+ */
 export function criterionProbeEvidenceProblem(
   criterion: string,
   evidence: string,
@@ -63,18 +91,16 @@ export function criterionProbeEvidenceProblem(
   if (!ids.length) return undefined;
   const cited = ids.map((id) => probes.find((probe) => probe.id === id)).filter((probe): probe is NonNullable<typeof probe> => Boolean(probe));
   if (!cited.length) return "the cited probe was not recorded by this reviewer";
-  const category = /\b(?:readme|documentation|documented|usage|examples?)\b/i.test(criterion) ? "documentation"
-    : /\b(?:tests?|coverage|repeatable)\b/i.test(criterion) ? "tests"
-      : /\b(?:maintainability|layering|readable|style|formatting)\b/i.test(criterion) ? "maintainability" : "behavior";
+  const categories = criterionEvidenceCategories(criterion);
   const relevant = cited.some((probe) => {
-    if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut || (assessmentMet && probe.exitCode !== 0)) return false;
-    const command = probe.command;
-    if (category === "documentation") return /(?:^|[\s/])(?:README(?:\.\w+)?|docs\/)/i.test(command);
-    if (category === "tests") return /(?:^|[\s/])tests?\/|\b(?:unittest|pytest|vitest|jest|mocha|cargo test|go test)\b/i.test(command);
-    if (category === "maintainability") return /\.(?:py|ts|tsx|js|jsx|go|rs)\b|\b(?:ruff|eslint|mypy|pyright)\b/i.test(command);
-    return assessmentMet ? isEvidenceProbe(probe) : !isTrivialCommand(command) && !isReadOnlyListing(command);
+    if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut) return false;
+    // A met judgement rests only on a successful, non-trivial probe; an unmet one may cite a failing probe, but not a bare exit status or listing for behavior.
+    if (assessmentMet ? !isEvidenceProbe(probe) : false) return false;
+    return categories.some((category) => category === "behavior"
+      ? assessmentMet || (!isTrivialCommand(probe.command) && !isReadOnlyListing(probe.command))
+      : CATEGORY_PROBES[category].test(probe.command));
   });
-  return relevant ? undefined : `the cited probe does not assess the criterion's ${category} evidence`;
+  return relevant ? undefined : `the cited probe does not assess the criterion's ${categories.join(" or ")} evidence`;
 }
 
 /** Names a probe may use to reach the repository: top-level files and directories, and their module stems. */
