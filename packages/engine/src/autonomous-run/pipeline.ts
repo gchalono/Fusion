@@ -999,7 +999,7 @@ FNXC:AutonomousRunReview 2026-12-20-23:55:
 The third Assignment 2 run converged (10 -> 6 -> 2 legitimate findings) but hit the 3-round limit one fix short and was discarded as unapproved.
 When the limit is reached, grant one extra revise-and-review round if the latest round has strictly fewer issues than the one before, up to MAX_GRACE_REVIEW_ROUNDS; a reviewer that keeps raising as many or more issues still stops at the limit.
 */
-/** Fail-first control: kept only so tests that import it still compile; nothing in this tree calls it. */
+/** Fail-first control: the type surface of 4725906b is kept (RoundTrend parameters, uncalled criteriaProgress) so the tests compile; the stall and grace rules are the pre-range behaviour. */
 type RoundTrend = { verdict: string; issues: string[]; criteria?: ReadonlyArray<{ id: number; met: boolean }> };
 export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): boolean {
   if (!previous.criteria?.length || !latest.criteria?.length) return false;
@@ -1010,7 +1010,7 @@ export function criteriaProgress(previous: RoundTrend, latest: RoundTrend): bool
   return newlyMet.length > 0 && newlyUnmet.length === 0;
 }
 
-export function grantGraceRound(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>, maxRounds: number): boolean {
+export function grantGraceRound(reviews: ReadonlyArray<RoundTrend>, maxRounds: number): boolean {
   if (maxRounds < 1 || reviews.length < 2) return false;
   if (reviews.length >= maxRounds + MAX_GRACE_REVIEW_ROUNDS) return false;
   const [previous, latest] = reviews.slice(-2);
@@ -1022,7 +1022,7 @@ FNXC:AutonomousRunReview 2026-12-21-00:29:
 Assignment 4b stalled at 4 -> 3 -> 3 findings and ended unapproved while each revision stacked another workaround; flat or growing findings are the signature of a wrong approach, not of a nearly finished one.
 A stalled review triggers one redesign revision (redesignPrompt) per run; when the stall happens at the round limit it may use one grace round, still within maxRounds + MAX_GRACE_REVIEW_ROUNDS.
 */
-export function reviewStalled(reviews: ReadonlyArray<{ verdict: string; issues: string[] }>): boolean {
+export function reviewStalled(reviews: ReadonlyArray<RoundTrend>): boolean {
   if (reviews.length < 2) return false;
   const [previous, latest] = reviews.slice(-2);
   return latest!.verdict === "revise" && latest!.issues.length > 0 && latest!.issues.length >= previous!.issues.length;
