@@ -70,3 +70,15 @@
 4. **Operator:** decide whether V2 R15–R18 test the public spec. If not, a revised evaluator needs a new version and new blob pins. The frozen score stays 16/20.
 
 No further paid runs are authorized.
+
+## Addendum 2026-12-24: V3 rescore
+
+The original text above is unchanged. The candidate (tree `2ac2d08c`) was rescored with V1, V2 and V3, with pinned blobs verified:
+
+| Evaluator | Score |
+|---|---|
+| V1 | 16/16 |
+| V2 (frozen) | 16/20 |
+| V3 | **20/20** |
+
+The verdict is unchanged: **FAIL, not release-ready.** The failure comes from the review escalation and the lack of delivery, not from functional scoring.

@@ -70,3 +70,31 @@ Pass criteria for the live retry: delivery verified, V1 16/16, no V2 regression 
 ```bash
 evals/acceptance/rescore.sh <sealed-dir> <checkout>
 ```
+
+## Evaluator V3 (added 2026-12-24, operator-approved; V1, V2, the task and historical scores unchanged)
+
+| Evaluator | Git blob | Status |
+|---|---|---|
+| V1 `check_csvstats_v1.py` | `81923ce7cd7f661fd00870685559ddecefba3cb6` | frozen |
+| V2 `check_csvstats_v2.py` | `8341a1c25da7211252513a4a575b10ac3bd48b79` | frozen |
+| V3 `check_csvstats_v3.py` | `2531aa160f16c1bccba5443b68a63ea9d39bba2e` (sha256 `ef5eeb94cdfc2b8829bfe2e88ff33486acde393e9cbc0de0cc4654b57ca822ad`) | sealed; derived from V2 |
+
+**What V3 changes.** V2-R15 to R18 contained an output-format requirement that the public task does not state. V3 corrects only that requirement, in only those four checks. Everything else is identical to V2:
+- every input;
+- every expected numeric value;
+- the numeric-classification rule;
+- R1–R14;
+- the requirement IDs.
+
+V3 was validated against mutated candidates and is no weaker on substance. The exact change, the justification and the validation are held in the sealed record, available to acceptance and the operator only.
+
+**Scores (`rescore-v3.sh`; `rescore.sh` is preserved unchanged):**
+
+| Candidate | Tree | V1 | V2 (frozen) | V3 |
+|---|---|---|---|---|
+| Historical smoke 51424720342 | `3aa476fa` | 16/16 | 19/20 | 19/20 (V2-R15, a genuine exponent-classification defect) |
+| Live run 51481197233 | `2ac2d08c` | 16/16 | 16/20 | 20/20 |
+
+**Reporting rule:** every future live-run result is scored and reported against V1, V2 and V3 together.
+
+The live candidate's text-mode header-only defect, found by its reviewer, is outside all three evaluators. It remains a separate finding.
