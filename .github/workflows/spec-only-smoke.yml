@@ -82,6 +82,7 @@ jobs:
             .github/smoke
             .github/actions/setup-node-pnpm
             .github/workflows/spec-only-smoke.yml
+            .github/workflows/smoke-workflow-check.yml
           sparse-checkout-cone-mode: false
       - name: Verify the candidate identity
         run: |
@@ -150,6 +151,7 @@ jobs:
             .github/smoke
             .github/actions/setup-node-pnpm
             .github/workflows/spec-only-smoke.yml
+            .github/workflows/smoke-workflow-check.yml
           sparse-checkout-cone-mode: false
       - name: Re-verify the candidate identity
         run: |

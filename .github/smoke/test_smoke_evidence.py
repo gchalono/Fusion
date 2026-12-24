@@ -275,9 +275,11 @@ class DispatchGuards(unittest.TestCase):
             self.assertTrue(path.startswith("./.smoke-control/"), f"{path} would run candidate-controlled action code")
         sparse = re.findall(r"sparse-checkout: \|\n((?:\s{12}\S.*\n)+)", self.text)
         self.assertEqual(len(sparse), 2)
+        # Every path this self-test reads must be in the control checkout, or the preflight self-test fails on a real dispatch (hosted run 51682058225).
+        needed = {str(p.relative_to(ROOT)) for p in (WORKFLOW, CHECK_WORKFLOW)} | {".github/smoke", ".github/actions/setup-node-pnpm"}
         for block in sparse:
-            self.assertIn(".github/actions/setup-node-pnpm", block)
-            self.assertIn(".github/smoke", block)
+            listed = {line.strip() for line in block.splitlines() if line.strip()}
+            self.assertLessEqual(needed, listed, f"control sparse checkout is missing {needed - listed}")
 
     def test_identity_is_reverified_after_setup_and_before_any_secret(self) -> None:
         for job, stop, reverify in (("  preflight:", "  smoke:", "Re-verify the candidate identity after setup and build"),
