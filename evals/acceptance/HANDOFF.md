@@ -10,38 +10,65 @@ This is the public resume point. Everything here is verified unless it is marked
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
 
-## 0. Current sprint state (2026-12-24 ~11:30Z), read this first
+## 0. Current sprint state (2026-12-24 ~12:10Z, operator said stop), read this first
 
-**Sealed venue (operator decision):** private acceptance repository `gchalono/Fusion-acceptance`. Implementation lanes must not attach it.
-- `main` holds:
-  - the sealed suites (held-out, AQ1, AQ2, csvstats, T1/T2);
+**Stopped mid-run on the operator's instruction.** Everything is pushed. Nothing local is unpushed except throwaway scratch.
+
+### Sealed venue
+Private repo `gchalono/Fusion-acceptance`. Implementation lanes must not attach it.
+- **`main` @ `9e88f3c`:**
+  - suites: held-out `ee2ba952…`, aq1-v1 `c1a587c7…`, aq2-v1 `552fb5c1…` (+ ADDENDUM-1/2), aq1b-v2 `31394b49…`, csvstats V1–V3, T1/T2;
   - `verify-commitments.sh`, all OK;
   - `tools/make-acceptance-workflow.py <fusion-clone> <sha40>`.
-- Each pinned candidate gets an `eval/<sha8>` branch. Its workflow checks out gchalono/Fusion at the exact SHA, verifies commit and tree, re-verifies commitments and applies the add-only overlays. Gate steps are byte-identical; the generator asserts this.
-- **Harness-only deviations:** `NODE_OPTIONS` heap 6144 MB (run 51568565819 hit OOM in tsc) and job timeout 100 min (the private runner is about 1.5× slower). Both are documented in the generator.
+- **The generator:**
+  - checks out gchalono/Fusion at the exact SHA and verifies commit and tree;
+  - re-verifies commitments;
+  - applies the add-only overlays: held-out, AQ1-B v1 and AQ1-B2;
+  - keeps gate steps byte-identical and asserts this;
+  - applies harness-only deviations: heap 6144 MB and timeout 100 min, because the private 2-vCPU runner is about 1.5× slower.
+- To evaluate a new candidate:
+  1. Generate the workflow into `.github/workflows/acceptance-<sha8>.yml` on a branch `eval/<sha8>` (add the branch to the `on.push.branches` list if you use a suffix).
+  2. Push.
+  3. Read the job logs through `api.github.com/repos/gchalono/Fusion-acceptance/actions/jobs/<id>/logs`.
 
-**Candidates:**
-- `05531640` (successor-2): acceptance runs 51569648931 (40-min timeout) and 51573196747 (t100).
-- `bae73177` (successor-3 = succ-2 + D3 + D2 + O1):
-  - identity, qualification (51562482762: full suite 1157/0/1; 51562482802) and test audit all PASS (ledger 8031002947);
-  - acceptance runs 51569868887 and 51573202828 (t100). **The held-out step failed on 51569868887; analysis is pending.**
-- Successor-4, as planned by Claude 2: bae73177 + N3 (`b7da8f49`) + the N1/N2 adjudication path + patch-repair `80c35b52`. I require one coherent adjudication path, reconstructable from state.json alone.
+### Runs still in flight when stopped (not cancelled; read their logs next)
+| Run | Branch | Candidate | Purpose |
+|---|---|---|---|
+| 51573196747 | eval/05531640-t100 | successor-2 | full suite, including held-out remediation H1–H6 |
+| 51573202828 | eval/bae73177-t100 | successor-3 | full suite, including H1–H6 |
+| 51577055855 | eval/05531640-b2 | successor-2 | aq1b-v2. Prediction: C4 FAIL (no D2), others PASS |
+| 51577060045 | eval/bae73177-b2 | successor-3 | aq1b-v2. Prediction: all PASS |
+| (latest on eval/6c0b2496) | eval/6c0b2496 | successor-4 `6c0b2496727993e208f86545cf87ededd388e79b` | full acceptance |
 
-**Supplemental suites:**
-- aq1-v1 `c1a587c7…`.
-- **aq2-v1 `552fb5c1…`** (S1 D3, S2 N3, S3 N1, S4 O1, S5 binding), published in ledger 8030403349.
-  - Live 51557681503: S2, S3 and S4 FAIL. Live 51481197233: S4 FAIL.
-  - AQ2-ADDENDUM-1 (S2 vs persisted `resolved`) and ADDENDUM-2 (S3 vs `disputes[]`) were recorded before first use, in the private repo.
+In the logs, grep for `AQB2 ` lines (per-case diagnostics and the aq2 audit), `AQ1 audit`, and per-file counts.
 
-**Ledger posts this session:** 8030235307 (venue + defect list), 8030403349 (AQ2 commitment), 8031002947 (succ-3 interim).
+### Results so far (aggregate only; posted in ledger 8031601198)
+- **`05531640` and `bae73177`:**
+  - identity and commitments PASS;
+  - all gate counts match hosted qualification;
+  - **frozen held-out evidence scenarios 10/10 PASS on both.**
+- **AQ1-B v1:** 0/5 on both. This is an **evaluator defect**, so no defect is charged to either candidate:
+  - B1: path-existence repro, never executed;
+  - B2: out-of-scope regression;
+  - B3/B4: the aq1 Q3 rule keys on event names the engine doesn't emit;
+  - B4 also can't isolate D2.
+  - aq1b-v2 corrects these and adds the D2 discriminator C4 with control C4-control. Its commitment was posted before use.
+- **Full suite** (held-out remediation): cut by the 40-min timeout on the first runs; t100 reruns pending.
+- **Successor-3 `bae73177`** (tree `3a6a5246`): identity, qualification (51562482762 at 1157/0/1, and 51562482802) and test audit (+82/−0) PASS. Ledger 8031002947.
+- **Successor-4 `6c0b2496`** (tree `c2de180d`; parents `caf8685c`, `83451ddd`): one adjudication path (Claude 3's N2 + Claude 1's upheld-binding fix), N3, patch-repair and smoke scan.
+  - Identity PASS; test audit PASS (+132/−0, workflow triggers only).
+  - **Its own qualification (51576830481, 51576830595) has not yet been checked by me.**
+- **Live artifacts under aq2-v1** (supplemental): 51557681503 S2/S3/S4 FAIL (N3/N1/O1); 51481197233 S4 FAIL.
+- **Observations to weigh:**
+  - recheck finding ids look like `R1r-F1`; this trips S4 strictly, though the round is recoverable;
+  - unverifiable findings are forwarded as labelled unvalidated grounds;
+  - M1-lane R-A1: the dispute key is not stable across reviewer sessions. It bears on N1 "no relitigation" in successor-4.
 
-**Next steps:**
-1. Read the private run logs and report counts per file and case only:
-   - held-out step: heldout-evidence and AQ1-B;
-   - full suite, including heldout-remediation.
-2. Post verdicts for 05531640 and bae73177.
-3. Evaluate successor-4 when it is posted.
-4. No live run is authorized.
+### Next actions, in order
+1. Read the five runs above. Post verdicts with counts only.
+2. Check successor-4's hosted qualification logs directly. If complete and uncancelled, and acceptance passes, it becomes the release-readiness reference.
+3. Apply aq2-v1 by hand to any successor-4 artifact, using ADDENDUM-1/2 interpretation rules. Weigh R-A1 and N4.
+4. Update `release-readiness-20261224.md`. No live run is authorized by acceptance; operator approval is separate.
 
 ## 1. Assignment and acceptance criteria
 
