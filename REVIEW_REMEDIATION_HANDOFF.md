@@ -214,6 +214,18 @@ All of them are stale fixtures. No engine change was needed and no assertion was
   - Relitigation under a new id → retired and escalated.
   - Reversal of an upheld finding refused.
   - BLOCKED on a non-review turn stays terminal.
+- **Committed:** `9198f5e16ac7fbe8a7595207a71622706eb64bea` (tree `e12a3eb877b345518d4607514fac42521e032db6`).
+  - Hosted run [51571432345](https://github.com/gchalono/Fusion/actions/runs/51571432345) green: review 109/109, e2e 73/73, recovery 13/13, provider 117/117, fault 112/112.
+  - Full suite 13 failed / 1084 passed / 1 skipped: the known 11, plus 2 in provider-errors (see below).
+  - Posted to the ledger in 8031353563.
+- **Merge aid onto successor-3 (not a candidate):** `claude/review-n12-on-successor3-20261224` @ `5b612bc9` (tree `aa632cb3`) = `bae73177` + `9198f5e1`.
+  - Conflict: the prompts import list (union).
+  - Local: review-findings 39, malformed 28, stagnation 10, review-probe-evidence 6, review-decision-evidence e2e 3, quality-functional e2e 39.
+  - A scratch worktree needs the local `packages/engine/node_modules/tsx` shim copied in, otherwise every e2e scenario fails with ERR_MODULE_NOT_FOUND (a harness gap, not a product failure).
+- **provider-errors (not review-owned):** "keeps a refusal that arrives after the run deadline terminal…" fails in hosted CI on `f8c5141e` and `9198f5e1`, and passed there on `95abff0a`. Locally it also fails 2/2 on `95abff0a`, without the change.
+  - Hypothesis: the turn timeout, clamped to the 1000 ms run deadline, fires before the scripted refusal at 1100 ms arrives, so the result depends on scheduler load.
+  - Handed to the execution lane. Not quarantined (the brief forbids it).
+- **Next action:** Claude 2 takes `9198f5e1` (or aid `5b612bc9`) into successor-3; Claude 4 then evaluates the adjudication delta.
 - Stall-count hypothesis: **confirmed by reading the code.** `reviewStalled` compares only issue counts. This is the documented Assignment 4b design (flat counts signal a wrong approach) and only triggers the one redesign, so I left it unchanged. N3's inflated issue counts feed it, so fixing N3 also reduces false redesigns.
 - N3 (reviewer-internal probe labels colliding with controller P-ids) is left with Claude 2 (probe ids).
 
@@ -234,3 +246,4 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - 2026-12-24 00:30 UTC: S1/S2 fix; successor SHA and hosted run on the ledger.
 - Runtime lane (Claude 2) asked the review lane to take `review-snapshot > approves normally`, which escalates on prep-exec. Prep-exec lacks `4b6fb107`, whose evidence-gap fix stops a met criterion with probe-free evidence from re-opening. On this branch with `c2179370` it passes.
 - 2026-12-24: successor tip `4e0c3f79` hosted-green (51559315008); aid 2 `11d98daa` pushed; ledger 8029354501.
+- 2026-12-24 ~11:45 UTC: binding adjudication `9198f5e1` hosted-green (51571432345); aid `5b612bc9` on successor-3; ledger 8031353563.
