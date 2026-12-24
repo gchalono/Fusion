@@ -166,7 +166,12 @@ describe("review-loop stagnation", () => {
     // FNXC:AutonomousRunReview 2026-12-23-23:48: the plan matrix is the two operator checks, the planner's two matching obligations, then the standard criteria; the wrong value leaves operator check 1 and its restating obligation 3 unmet.
     const all = (unmet: number[]) => Array.from({ length: 2 * criteria.length + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
     // Round 1 has two grounds and round 2 one, so no redesign is due: only the claim rule keeps round 2 from being a stall.
-    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1, 3]), issues: [], findings: [finding({ criteria: [1, 3] }), finding({ id: "F2", criteria: [1, 3], summary: "app.py prints no usage line", file: "app.py", expected: "a usage line", actual: "none", reproduction: "grep -q usage app.py", acceptance: "app.py prints a usage line" })] });
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-02:50:
+    Since successor D2 the controller re-runs earlier confirmed reproductions on every later candidate, and an approval they contradict is not accepted.
+    F2 used to be a defect nothing ever fixed (app.py usage) that the reviewer silently dropped before approving; it now describes the same wrong value through another observable (the file's first line), so the 42 fix resolves it and the test keeps its subject, the refuted conflict claim.
+    */
+    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1, 3]), issues: [], findings: [finding({ criteria: [1, 3] }), finding({ id: "F2", criteria: [1, 3], summary: "the first line of value.txt is not 42", expected: "42", actual: "40", reproduction: "test \"$(head -n 1 value.txt)\" = 42", acceptance: "value.txt starts with 42" })] });
     const refuted = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1, 3]), issues: [], findings: [finding({ criteria: [1, 3] })], conflictGenuine: false, conflictAssessment: "Criterion 2 is about the original file; both hold." });
     const approve = json({ verdict: "approve", summary: "Correct.", criteria: all([]), issues: [], findings: [] });
     const { state, coderPrompts } = await run({ values: ["40", "40", "42"], criteria, coderTexts: ["Done.\nSTATUS: DONE", claim], reviews: [revise, refuted, approve] });

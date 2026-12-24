@@ -33,7 +33,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type IncompleteAssessment, type Plan, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
+  type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, priorFindingContradictionPrompt, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -265,6 +265,10 @@ export interface ReviewRecord {
   reversals?: Array<{ criterion: number; evidence: string }>;
   /** The controller's record of an assessment that stayed incomplete this round: unresolved criteria with reasons, and the confirmed findings routed to the coder despite it. */
   incompleteAssessment?: IncompleteAssessment;
+  /** A verdict that stayed malformed after its restate, whose controller-confirmed findings were routed to the coder instead of escalating. */
+  malformedRepair?: { problems: string[]; routedFindings: string[] };
+  /** Controller re-runs of earlier confirmed reproductions on this round's candidate. */
+  priorFindingChecks?: PriorFindingCheck[];
 }
 
 /** One controller-recorded reviewer probe as persisted for evidence audit (see RunState.reviewProbes). */
@@ -321,7 +325,7 @@ export interface ReviewDecisionLogEntry {
   round: number;
   /** The reviewer session (ReviewProbeLogEntry.session) whose answers and probes this pass judged; cited probe ids resolve within it. */
   session?: number;
-  pass: "initial" | "completion-1" | "completion-2" | "evidence-check" | "evidence-retry" | "final";
+  pass: "initial" | "completion-1" | "completion-2" | "completion-3" | "evidence-check" | "evidence-retry" | "final";
   candidateFingerprint?: string;
   /** Only on "final": the round's disposition (approve, review_escalated, stalled, tradeoff_required, revise = repair issued). */
   outcome?: string;
@@ -2806,6 +2810,8 @@ class AutonomousRun {
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}),
         ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
         ...(verdict.incompleteAssessment ? { incompleteAssessment: verdict.incompleteAssessment } : {}),
+        ...(verdict.malformedRepair ? { malformedRepair: verdict.malformedRepair } : {}),
+        ...(verdict.priorFindingChecks ? { priorFindingChecks: verdict.priorFindingChecks } : {}),
       });
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
@@ -3015,16 +3021,22 @@ class AutonomousRun {
         ? "\n\nStable requirement identities (reviewer criteria use the numeric review indices; OP criteria are operator-authorized, REQ criteria are planner-derived and require evidence, not model assertions alone):\n" +
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}`);
+      const priorChecks = await this.recheckPriorFindings(ws);
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}`);
       const parsedFirst = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
       // Missing assessment rows in an otherwise structured approval are sent to criterion completion, not the generic malformed-review repair path.
       const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));
       const first = onlyMissingAssessments ? { ...parsedFirst, malformed: undefined } : await this.repairMalformedReview(reviewer, parsedFirst);
       let verdict = first.escalationKind === "malformed" ? first : await this.completeReviewAssessments(reviewer, first, verificationText);
-      if (verdict.escalationKind === "incomplete_assessment") verdict = await this.repairDespiteIncompleteAssessment(ws, verdict);
-      else if (verdict.escalationKind !== "malformed") verdict = await this.substantiateFindings(ws, reviewer, verdict);
+      if (verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed") verdict = await this.routeConfirmedFindings(ws, verdict);
+      else verdict = await this.substantiateFindings(ws, reviewer, verdict);
       // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
-      if (probe && this.state.plan?.requirementInventory?.length && verdict.escalationKind !== "malformed") verdict = await this.requireExecutedEvidence(reviewer, verdict);
+      // FNXC:AutonomousRunReview 2026-12-24-02:20: a round whose confirmed findings were routed out of an incomplete or malformed verdict cannot approve, and the fresh review of the repaired candidate applies the executed-evidence rule; asking for probe evidence here only spent a reviewer turn.
+      const routedOnly = Boolean(verdict.malformedRepair || verdict.incompleteAssessment?.routedFindings.length);
+      // FNXC:AutonomousRunReview 2026-12-24-03:10: successor E1. An incomplete assessment that still escalates cannot approve either; live run 51481197233 spent a probe-evidence turn after its assessment had already escalated.
+      const cannotApprove = routedOnly || verdict.escalationKind === "malformed" || verdict.escalationKind === "incomplete_assessment";
+      if (probe && this.state.plan?.requirementInventory?.length && !cannotApprove) verdict = await this.requireExecutedEvidence(reviewer, verdict);
+      if (priorChecks.checks.length) verdict = await this.enforcePriorFindings(reviewer, verdict, priorChecks);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
@@ -3107,8 +3119,17 @@ class AutonomousRun {
    */
   private async repairMalformedReview(reviewer: RoleAgent, first: ReviewVerdict): Promise<ReviewVerdict> {
     if (!first.malformed?.length) return first;
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-02:20:
+    The findings of an unusable answer are kept (both answers, deduplicated), not acted on: review() hands them to routeConfirmedFindings, which routes only the ones the controller reproduces itself.
+    Dropping them let a controller-reproducible defect inside a self-contradicting approval escalate unrepaired (successor audit, same failure class as live run 51481197233).
+    */
+    const kept = (v: ReviewVerdict) => {
+      const all = [...(first.findings ?? []), ...(v === first ? [] : v.findings ?? [])];
+      return all.filter((f, i) => all.findIndex((g) => g.summary === f.summary && (g.reproduction ?? "") === (f.reproduction ?? "")) === i);
+    };
     const escalate = (v: ReviewVerdict, repaired: boolean): ReviewVerdict => ({
-      ...v, verdict: "revise", issues: [], findings: undefined, escalationKind: "malformed",
+      ...v, verdict: "revise", issues: [], findings: kept(v).length ? kept(v) : undefined, escalationKind: "malformed",
       escalation: `the reviewer's answer is not a usable verdict${repaired ? " after one format repair request" : " and contains no JSON, so it was not re-requested"}: ${v.malformed!.join("; ")}`,
     });
     if (first.noVerdictJson) {
@@ -3144,15 +3165,22 @@ class AutonomousRun {
     // only a recovery path for actual gaps; forcing it for a complete matrix
     // adds an unnecessary reviewer turn and can exhaust bounded sessions.
     let completedVerdict: ReviewVerdict | undefined = missing.length === 0 ? initial : undefined;
-    for (let attempt = 0; attempt < 2 && (missing.length || !completedVerdict); attempt++) {
-      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/2`, "reviewer");
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-03:00:
+    Successor audit D3, the live mechanism of run 51481197233: when the second completion turn closed the last gap, the loop ended before the reviewer was asked for its final verdict, and the round escalated with every criterion assessed.
+    A third turn is spent only in exactly that state (no gap left, no complete final verdict yet); it asks for the final verdict against the complete matrix and is accepted only under the same rules (complete, evidence-backed, preserving every recorded assessment).
+    */
+    const finalVerdictDue = (attempt: number) => attempt === 2 && !missing.length && !completedVerdict;
+    for (let attempt = 0; (attempt < 2 && (missing.length || !completedVerdict)) || finalVerdictDue(attempt); attempt++) {
+      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/${attempt === 2 ? 3 : 2}`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
       const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved);
       const response = await this.turn(reviewer, prompt);
       const raw = extractJson(response.text);
       const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];
       const commands = reviewer.executedCommands?.() ?? [];
-      const parsed = parseReview(response.text, criteria, `completion-${attempt + 1}`, this.reviewMustInspect);
+      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`); the former `Rcompletion-<turn>-F<n>` repeated in every round, so records and D2's prior-finding checks could not tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
+      const parsed = parseReview(response.text, criteria, `${this.state.reviews.length + 1}c${attempt + 1}`, this.reviewMustInspect);
       const parsedById = new Map(parsed.criteria.map((entry) => [entry.id, entry]));
       const preservedIntact = preserved.every((entry) => {
         const returned = parsedById.get(entry.id);
@@ -3177,7 +3205,8 @@ class AutonomousRun {
       // A returned assessment the rule rejected is reported with its own reason; an asked criterion with no usable answer keeps the reason of the assessment it still has.
       const answered = this.assessmentDecisions(asked, parsedById, commands);
       const standing = this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, commands);
-      await this.recordReviewDecisions(attempt === 0 ? "completion-1" : "completion-2", standing.map((d) => {
+      // FNXC:AutonomousRunReview 2026-12-24-03:25: successor D3 adds a third, final-verdict completion turn, recorded as its own pass.
+      await this.recordReviewDecisions(attempt === 0 ? "completion-1" : attempt === 1 ? "completion-2" : "completion-3", standing.map((d) => {
         const i = asked.indexOf(d.criterion);
         if (i < 0) return d;
         return { ...(missing.includes(d.criterion) && answered[i]!.decision === "gap" && parsedById.has(d.criterion) ? answered[i]! : d), asked: true };
@@ -3189,10 +3218,10 @@ class AutonomousRun {
       const gaps = reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
       /*
       FNXC:AutonomousRunReview 2026-12-24-01:40:
-      The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (repairDespiteIncompleteAssessment).
+      The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (routeConfirmedFindings).
       The event names each unresolved criterion with the controller's reason (acceptance finding 3: reconstruct the gap decision without the transcript).
       */
-      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")})` : "no complete final reviewer verdict was obtained"} after two targeted completion turns; approval is blocked`, "reviewer");
+      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns` : "no complete final reviewer verdict was obtained after the targeted completion turns and one final-verdict request"}; approval is blocked`, "reviewer");
       // Unresolved criteria are preserved explicitly as unmet (an absent row would read as "not assessed" in one place and be skipped in another).
       const gapIds = new Set(gaps.map((g) => g.criterion));
       const preservedCriteria = criteria.map((_, index) => {
@@ -3211,6 +3240,69 @@ class AutonomousRun {
   }
 
   /**
+   * FNXC:AutonomousRunReview 2026-12-24-02:35:
+   * Successor audit D2 (DealSpec#23): a later round's approval was accepted while the reproduction of an earlier controller-confirmed defect still failed on the repaired candidate; in a spec-only run no operator oracle catches that before delivery.
+   * Before each review after the first, the controller re-runs every earlier confirmed reproduction of this review session (latest round per reproduction) on a fresh copy of the current candidate and tells the reviewer which still fail.
+   * Re-running is controller evidence about this exact candidate, never reuse of an earlier candidate's evidence; static review executes nothing, so every check is "unverified" there and nothing is enforced.
+   */
+  private async recheckPriorFindings(ws: Workspace): Promise<{ checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }> {
+    const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed").map((f) => ({ round: r.round, finding: f })));
+    const latest = earlier.filter((e, i) => !earlier.slice(i + 1).some((later) => later.finding.reproduction === e.finding.reproduction));
+    if (!latest.length) return { checks: [] };
+    const rerun = await validateFindings(latest.map((e) => e.finding), { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
+      sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
+    const checks = rerun.map((finding, i) => ({ id: finding.id, round: latest[i]!.round, finding, status: (finding.validation?.status === "confirmed" ? "still_failing" : finding.validation?.status === "not_reproduced" ? "resolved" : "unverified") as PriorFindingCheck["status"] }));
+    const failing = checks.filter((c) => c.status === "still_failing");
+    await this.emit("prior-findings-recheck", `${failing.length} of ${checks.length} earlier confirmed reproduction(s) still fail on this candidate${failing.length ? `: ${failing.map((c) => c.id).join(", ")}` : ""}`, "reviewer");
+    return { checks };
+  }
+
+  /**
+   * FNXC:AutonomousRunReview 2026-12-24-02:35:
+   * An approval contradicted by a still-failing earlier reproduction gets one re-check turn; it stands only when the reviewer withdraws each affected criterion with a justified reversal (the ReversalGuard rule), because the earlier expectation may itself have been wrong.
+   * Otherwise the round is a revision whose grounds are those controller-confirmed defects, and a rejection that had no other substantiated grounds (or an incomplete or malformed one) is routed to the coder instead of escalating; an operator judgment escalation still stands.
+   * Every outcome records the checks on the round (priorFindingChecks), and repeated failure is bounded by the existing round limit and stagnation rules.
+   */
+  private async enforcePriorFindings(reviewer: RoleAgent, verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }): Promise<ReviewVerdict> {
+    const record = prior.checks.map(({ id, round, status }) => ({ id, round, status }));
+    const failing = prior.checks.filter((c) => c.status === "still_failing").map((c) => c.finding);
+    if (!failing.length) return { ...verdict, priorFindingChecks: record };
+    const affected = [...new Set(failing.flatMap((f) => f.criteria))].sort((a, b) => a - b);
+    const grounds = failing.map((f) => `Still unresolved after the repair (earlier confirmed finding, reproduction re-run by the controller on this candidate):\n${formatFindingIssue(f)}`);
+    if (verdict.verdict === "approve" && affected.every((id) => verdict.reversals?.some((r) => r.criterion === id))) {
+      // The approval already withdraws every affected criterion with a justified reversal (parseReview enforced the evidence length): no re-check turn is needed.
+      await this.emit("prior-findings-withdrawn", `the approval withdraws ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");
+      return { ...verdict, priorFindingChecks: record };
+    }
+    if (verdict.verdict === "approve") {
+      await this.emit("prior-findings-contradicted", `the approval contradicts ${failing.length} still-failing earlier reproduction(s) (${failing.map((f) => f.id).join(", ")}); asking the reviewer to re-check`, "reviewer");
+      const guard: ReversalGuard = { criteria: affected, basis: "an earlier round's controller-confirmed reproduction still fails on this candidate" };
+      const retry = await this.turn(reviewer, priorFindingContradictionPrompt(failing.map((f) => ({ id: f.id, summary: f.summary, criteria: f.criteria, command: f.reproduction!, exitCode: f.validation?.exitCode, output: f.validation?.outputTail }))));
+      let parsed: ReviewVerdict | undefined;
+      try {
+        parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, guard) : undefined;
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed && !parsed.malformed?.length && parsed.verdict === "approve" && affected.every((id) => parsed!.reversals?.some((r) => r.criterion === id))) {
+        await this.emit("prior-findings-withdrawn", `the reviewer withdrew ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");
+        return { ...verdict, reversals: [...(verdict.reversals ?? []), ...parsed.reversals!], priorFindingChecks: record };
+      }
+      return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
+    }
+    if (verdict.verdict !== "revise") return { ...verdict, priorFindingChecks: record };
+    // A revision keeps its own grounds and gains the still-failing defects it did not restate (same reproduction), so a forgotten defect is not dropped.
+    const restated = new Set((verdict.findings ?? []).filter((f) => f.validation?.status === "confirmed").map((f) => f.reproduction));
+    const added = grounds.filter((_, i) => !restated.has(failing[i]!.reproduction));
+    const reroute = verdict.escalationKind === "unsubstantiated" || verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed";
+    return {
+      ...verdict, ...(reroute ? { escalation: undefined, escalationKind: undefined } : {}),
+      criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)),
+      issues: [...verdict.issues, ...added], priorFindingChecks: record,
+    };
+  }
+
+  /**
    * FNXC:AutonomousRunReview 2026-12-24-01:40:
    * Operator directive after live run 51481197233 (csvstats; DealSpec#23 comments 8016220330 and 8016311120): incomplete assessment must block approval, but must not block correction of independently validated defects.
    * In that run the reviewer's correct, reproducible finding (header-only text output printed `mean: None`) was escalated unvalidated because one unrelated criterion stayed incomplete after two completion turns.
@@ -3218,24 +3310,31 @@ class AutonomousRun {
    * Only blocking reproducible findings the controller itself confirmed (reproduction exits non-zero on a fresh candidate copy, no field problems, not operator-escalated) are routed to the coder; unverified, refuted, malformed and judgment findings never drive a repair from an incomplete round.
    * The unresolved criteria stay explicitly unmet (completeReviewAssessments) and are recorded with the controller's reason, so this round cannot approve and the next round must assess them afresh.
    * With no confirmed finding the round escalates as before.
+   *
+   * FNXC:AutonomousRunReview 2026-12-24-02:20:
+   * The same rule covers a verdict that stayed malformed after its one restate (for example an approval reporting a blocking finding, twice): a controller-confirmed defect is routed (recorded as malformedRepair), anything else escalates; an answer with no JSON at all carries no findings and escalates unchanged.
    * The repair re-enters the ordinary loop: controller verification and a new reviewer session on the repaired tree (probe evidence is bound to that session and tree), within the existing round limit, grace rule and stagnation detection, so incomplete rounds cannot cycle without bound.
    */
-  private async repairDespiteIncompleteAssessment(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
+  private async routeConfirmedFindings(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     if (!verdict.findings?.length) return verdict;
     const findings = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
     const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
-    const incomplete = verdict.incompleteAssessment ?? { gaps: [], noFinalVerdict: true, routedFindings: [] };
     if (!confirmed.length) return { ...verdict, findings };
+    const routed = confirmed.map((f) => f.id);
+    const affected = new Set(confirmed.flatMap((f) => f.criteria));
+    const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
+    if (verdict.escalationKind === "malformed") {
+      // The unusable answer's criterion judgements are not trusted beyond what the confirmed findings show: their criteria are unmet, and nothing in this round can approve.
+      await this.emit("review-malformed-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} from an unusable reviewer answer to the coder; approval waits for a fresh review of the repaired candidate`, "reviewer");
+      return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), malformedRepair: { problems: verdict.malformed ?? [], routedFindings: routed } };
+    }
+    const incomplete = verdict.incompleteAssessment ?? { gaps: [], noFinalVerdict: true, routedFindings: [] };
     const unresolved = new Set(incomplete.gaps.map((g) => g.criterion));
-    await this.emit("review-incomplete-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${confirmed.map((f) => f.id).join(", ")} to the coder; ${unresolved.size ? `criteria ${[...unresolved].join(", ")} stay unresolved (treated as unmet)` : "no complete final verdict was given"}, so approval waits for a fresh review of the repaired candidate`, "reviewer");
-    return {
-      ...verdict, findings, verdict: "revise", escalation: undefined, escalationKind: undefined,
-      issues: confirmed.map(formatFindingIssue),
-      incompleteAssessment: { ...incomplete, routedFindings: confirmed.map((f) => f.id) },
-    };
+    await this.emit("review-incomplete-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} to the coder; ${unresolved.size ? `criteria ${[...unresolved].join(", ")} stay unresolved (treated as unmet)` : "no complete final verdict was given"}, so approval waits for a fresh review of the repaired candidate`, "reviewer");
+    return { ...base, incompleteAssessment: { ...incomplete, routedFindings: routed } };
   }
 
   /**

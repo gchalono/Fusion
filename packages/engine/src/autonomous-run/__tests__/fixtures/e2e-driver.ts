@@ -140,6 +140,8 @@ const partialCompletion = (evidence: string) => ({ text: "```json\n" + JSON.stri
 /** A compliant approval whose maintainability evidence is a successful inspection of the changed sources (P4 = `cat calc.py test_calc.py`). */
 const INSPECTED_APPROVAL = { text: CITED_APPROVAL.text.replace(CITED_EVIDENCE[4]!, "P4 read calc.py and test_calc.py: subtract sits beside add, conventional formatting") };
 const INSPECTION_PROBES: FakeTurn[] = [...CRITERION_PROBES.slice(0, 3), worker("cat calc.py test_calc.py")];
+/** An approval that never assesses the maintainability criterion and supports criterion 1 with prose instead of a probe id. */
+const OMIT_LAST_APPROVAL = { text: "```json\n" + JSON.stringify({ verdict: "approve", summary: "Implements subtract.", criteria: ["subtract(5, 3) printed 2", ...CITED_EVIDENCE.slice(1, 4)].map((evidence, i) => ({ id: i + 1, met: true, evidence, ...(i === 2 ? { requirements: { "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [], findings: [] }) + "\n```" };
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
 const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
@@ -615,7 +617,30 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_ZERO_BUG), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("subtract(a, 0) now returns a.\nSTATUS: DONE")],
-      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), ...CRITERION_PROBES, CITED_APPROVAL],
+      // FNXC:AutonomousRunReview 2026-12-24-03:00: since successor D3 a closed matrix earns one final-verdict request; this replay's reviewer answers it with the partial shape again, so the round still ends without a final verdict and exercises the routing of the confirmed finding.
+      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), ...CRITERION_PROBES, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReview 2026-12-24-03:10: successor E1. The live run spent a probe-evidence turn after its assessment had already escalated; an escalating incomplete round cannot approve, so no evidence turn follows it (criterion 1 cites no probe, which would otherwise trigger one).
+  "review-incomplete-escalated": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [...CRITERION_PROBES, OMIT_LAST_APPROVAL, OMIT_LAST_APPROVAL, OMIT_LAST_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReview 2026-12-24-03:00: successor D3. The same live shape, but the reviewer answers the final-verdict request with a complete revision, so the confirmed finding takes the ordinary substantiation path instead of an escalation or a routed repair.
+  "review-final-verdict": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_ZERO_BUG), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("subtract(a, 0) now returns a.\nSTATUS: DONE")],
+      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), { text: INCOMPLETE_REJECTION.text.replace("P1 printed 2; subtract sits beside add", "P5 read calc.py: subtract sits beside add with conventional formatting") }, ...CRITERION_PROBES, CITED_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },

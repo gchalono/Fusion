@@ -146,6 +146,8 @@ describe("evidence-backed reviewer findings", () => {
     expect(coderPrompts[1]).toContain("[R1-F1 major, criteria 1] value.txt:1 value.txt does not contain 42");
     expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
     expect(coderPrompts[1].match(/value\.txt does not contain 42/g)).toHaveLength(1);
+    // Completion findings are round-numbered (acceptance O1): the restated finding of completion turn 1 in round 1 would be R1c1-F1, never a round-less id.
+    expect(JSON.stringify(state.reviews)).not.toMatch(/Rcompletion-/);
     const first = state.reviews[0]!;
     expect(first.verdict).toBe("revise");
     expect(first.escalation).toBeUndefined();
@@ -189,6 +191,120 @@ describe("evidence-backed reviewer findings", () => {
     expect(coderPrompts.length).toBeLessThanOrEqual(state.reviews.length + 1);
     // Every round kept the unresolved criterion explicitly unmet.
     for (const r of state.reviews) expect(r.criteria!.find((c) => c.id === CRITERIA)?.met).toBe(false);
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-02:20:
+  Successor audit (DealSpec#23): a malformed verdict escalates after one restate and discards its findings, so a controller-reproducible defect reported beside one invalid finding, or inside a self-contradicting approval, never reached the coder (the live-run failure class of 51481197233 on another path).
+  A malformed answer still never approves; only findings the controller itself confirms are routed, and the round is reviewed afresh after the repair.
+  */
+  it("routes a controller-confirmed finding that arrived beside an invalid finding in an approval that stayed malformed", async () => {
+    // On a revision an invalid finding is not malformed (it goes to the findings re-check); on an approval it is.
+    const invalid = { id: "F2", severity: "major", kind: "reproducible", criteria: [1], summary: "something else is wrong" };
+    const malformed = verdict("approve", [finding(), invalid]);
+    const { state, coderPrompts, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [malformed, malformed, verdict("approve", [])] });
+    expect(events.filter((e) => e.startsWith("review-malformed:"))).toHaveLength(2);
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(coderPrompts[1]).not.toContain("something else is wrong");
+    expect(state.reviews[0]!.escalation).toBeUndefined();
+    expect(state.reviews[0]!.malformedRepair?.routedFindings).toHaveLength(1);
+    expect(state.reviews.map((r) => r.verdict)).toEqual(["revise", "approve"]);
+  });
+
+  it("routes a confirmed blocking finding from an approval that kept contradicting itself, and never approves that round", async () => {
+    const contradiction = verdict("approve", [finding()]);
+    const { state, coderPrompts } = await run({ values: ["40", "42"], reviews: [contradiction, contradiction, verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("confirmed by the controller, exit 1");
+    expect(state.reviews[0]!.verdict).toBe("revise");
+    expect(state.approval?.round).toBe(2);
+  });
+
+  it("still escalates a malformed verdict whose findings the controller does not confirm, and an answer without JSON", async () => {
+    const contradiction = verdict("approve", [finding()]);
+    const refuted = await run({ values: ["42"], reviews: [contradiction, contradiction] });
+    expect(refuted.state.outcome).toBe("review_escalated");
+    expect(refuted.coderPrompts).toHaveLength(1);
+    const noJson = await run({ values: ["40"], reviews: ["I cannot review this."] });
+    expect(noJson.state.outcome).toBe("review_escalated");
+    expect(noJson.reviewerPrompts).toHaveLength(1);
+    expect(noJson.coderPrompts).toHaveLength(1);
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-02:35:
+  Successor audit D2: an approval in a later round was accepted while the reproduction of an earlier controller-confirmed defect still failed on the repaired candidate (no operator oracle in spec-only runs would catch it).
+  The controller re-runs earlier confirmed reproductions on every later candidate; an approval they contradict gets one re-check turn and stands only if the reviewer explicitly withdraws the finding with a justified reversal.
+  */
+  it("does not approve a repaired candidate while an earlier controller-confirmed reproduction still fails", async () => {
+    const { state, reviewerPrompts, events } = await run({ values: ["40", "41"], reviews: [verdict("revise", [finding()]), verdict("approve", []), verdict("revise", [finding()])] });
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+    expect(reviewerPrompts.length).toBeGreaterThanOrEqual(3);
+    expect(reviewerPrompts[1]).toContain("R1-F1");
+    expect(reviewerPrompts[1]).toMatch(/still fails/);
+    expect(reviewerPrompts[2]).toMatch(/contradicts|still fails/);
+    expect(state.reviews[1]!.verdict).toBe("revise");
+    expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "still_failing" }]);
+    expect(events.some((e) => e.startsWith("prior-findings-recheck:"))).toBe(true);
+  });
+
+  it("approves without an extra turn when every earlier confirmed reproduction now passes", async () => {
+    const { state, reviewerPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding()]), verdict("approve", [])] });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toMatch(/now passes/);
+    expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "resolved" }]);
+  });
+
+  it("accepts the approval when the reviewer explicitly withdraws a wrong earlier finding with a justified reversal", async () => {
+    // The earlier finding expected 43 (wrong); the repaired candidate is correct (42), so its reproduction still fails and the reviewer withdraws it.
+    const wrong = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
+    const { state, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [wrong]), verdict("approve", []), justifiedApprove()] });
+    expect(events.some((e) => e.startsWith("prior-findings-withdrawn:"))).toBe(true);
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(state.reviews[1]!.reversals?.map((r) => r.criterion)).toEqual([1]);
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-03:00:
+  Successor audit D3, the live mechanism of run 51481197233: the second completion turn closed the last gap, so every criterion was assessed, but the two-turn loop ended before the reviewer was asked for its final verdict ("no complete final reviewer verdict was obtained").
+  One more turn is spent only in exactly that state, asking for the final verdict against the now complete matrix; it can approve only as a complete, evidence-backed verdict that preserves every recorded assessment.
+  */
+  it("numbers completion-turn findings by round so ids stay unique across rounds (acceptance O1)", async () => {
+    const omitted = (findings: unknown[]) => json({ verdict: "revise", summary: "Wrong value.", criteria: allMet([1]).slice(0, CRITERIA - 1), issues: [], findings });
+    const other = finding({ id: "F9", summary: "value.txt has a trailing space", reproduction: "! grep -q ' $' value.txt", acceptance: "no trailing space" });
+    const { state } = await run({ values: ["40 ", "42"], reviews: [omitted([finding()]), omitted([finding(), other]), omitted([finding(), other]), verdict("approve", [])] });
+    const ids = state.reviews[0]!.findings!.map((f) => f.id);
+    expect(ids).toContain("R1-F1");
+    // Ids are numbered by position within each answer; the new finding of completion turn 1 is labelled with round 1.
+    expect(state.reviews[0]!.findings!.find((f) => f.summary === "value.txt has a trailing space")?.id).toMatch(/^R1c1-F\d+$/);
+  });
+
+  it("asks once for the final verdict when the second completion closed the last gap, instead of escalating", async () => {
+    const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
+    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts, coderPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(4);
+    expect(reviewerPrompts[3]).toContain("No criterion remains missing; state your final verdict against the complete matrix.");
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews[0]!.incompleteAssessment).toBeUndefined();
+  });
+
+  it("escalates when the final-verdict turn is still unusable, and never spends more than three completion turns", async () => {
+    const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
+    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("review_escalated");
+    expect(reviewerPrompts).toHaveLength(4);
+    expect(state.reviews[0]!.incompleteAssessment?.noFinalVerdict).toBe(true);
   });
 
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
