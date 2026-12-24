@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent, type RoleAgentFactory } from "../agents.js";
 import { runAutonomousTask, REVIEW_PROBE_COMMAND_CAP, type AutonomousRunOptions, type ReviewProbeLogEntry, type RunState } from "../pipeline.js";
+import { criterionEvidenceCategories } from "../probes.js";
 import { assessmentEvidenceGap } from "../review-assessment.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
@@ -124,27 +125,43 @@ describe("reviewer probe evidence survives every review outcome", () => {
   /*
   FNXC:AutonomousRunEvidence 2026-12-24-01:53:
   Acceptance criterion A6: the controller's per-criterion decision and reason are persisted for the initial assessment and each targeted completion, so an evaluator can check them against the recorded probes and the plan's criterion texts.
+
+  FNXC:AutonomousRunEvidence 2026-12-24-02:04:
+  Acceptance reply 8016894041: every pass lists every criterion with its cited probe ids and rule categories, and a "final" entry ties the round's disposition to the same round and fingerprint.
   */
   it("persists the controller's per-criterion decisions and reasons, which an evaluator can verify from state.json alone", async () => {
     let turn = 0;
     const state = persisted(await run(factory(async () => (turn++ === 0 ? TIMED_OUT_CITATION : APPROVE))));
     expect(state.outcome, state.failureReason).toBe("success");
     const decisions = state.reviewDecisions!;
-    expect(decisions.map((d) => [d.round, d.pass])).toEqual([[1, "initial"], [1, "completion-1"]]);
-    const [initial, completion] = decisions;
-    expect(initial!.candidateFingerprint).toBe(state.approval!.diffSha256);
-    expect(completion!.candidateFingerprint).toBe(state.approval!.diffSha256);
+    expect(decisions.map((d) => [d.round, d.pass])).toEqual([[1, "initial"], [1, "completion-1"], [1, "final"]]);
+    const [initial, completion, final] = decisions;
+    for (const entry of decisions) expect(entry.candidateFingerprint).toBe(state.approval!.diffSha256);
+    // Every pass lists every criterion with the categories the rule applied to it.
+    const texts = state.plan!.acceptanceCriteria;
+    for (const entry of decisions) {
+      expect(entry.criteria.map((c) => c.criterion)).toEqual(texts.map((_, i) => i + 1));
+      expect(entry.criteria.map((c) => c.categories)).toEqual(texts.map((t) => criterionEvidenceCategories(t)));
+    }
     // Initial pass: criterion 1 is a gap, every other criterion is supported.
     expect(initial!.criteria.filter((c) => c.decision !== "supported").map((c) => c.criterion)).toEqual([1]);
     const gap = initial!.criteria[0]!;
-    expect(gap).toMatchObject({ criterion: 1, met: true, decision: "gap" });
+    expect(gap).toMatchObject({ criterion: 1, met: true, decision: "gap", evidence: ["P3"] });
     // The evaluator re-applies the published rule to the persisted inputs and gets the reason the engine recorded.
     const probes = state.reviewProbes!.find((e) => e.round === 1)!.probes;
     const criterionText = state.plan!.acceptanceCriteria[0]!;
     expect(gap.reason).toBe(assessmentEvidenceGap(criterionText, { id: 1, met: true, evidence: "P3 printed the stored value" }, probes, initial!.candidateFingerprint!));
     expect(gap.reason).toMatch(/\S/);
-    // Completion pass: only the criterion that was sent back is decided, now supported.
-    expect(completion!.criteria).toEqual([{ criterion: 1, met: true, decision: "supported" }]);
+    // Completion pass: the criterion sent back is marked asked and now supported on probes that resolve to successful candidate probes.
+    expect(completion!.criteria.filter((c) => c.asked).map((c) => c.criterion)).toEqual([1]);
+    expect(completion!.criteria[0]).toMatchObject({ criterion: 1, met: true, decision: "supported", evidence: ["P1", "P2"], asked: true });
+    expect(completion!.criteria.slice(1).every((c) => c.decision === "supported" && !c.asked)).toBe(true);
+    for (const id of completion!.criteria[0]!.evidence) {
+      expect(probes.find((p) => p.id === id)).toMatchObject({ exitCode: 0, timedOut: false, workspace: { kind: "candidate", tree: completion!.candidateFingerprint } });
+    }
+    // The final entry ties the round's disposition to the same round and candidate.
+    expect(final).toMatchObject({ round: 1, pass: "final", outcome: "approve" });
+    expect(final!.criteria.every((c) => c.met === true)).toBe(true);
   });
 
   it("keeps the probes behind a review_escalated round, with nothing approved", async () => {
@@ -154,6 +171,11 @@ describe("reviewer probe evidence survives every review outcome", () => {
     const [round] = reconstruct(state);
     expect(round!.resolved.map((p) => p.id)).toEqual(["P1", "P2"]);
     expectRecordedProbes(round!.entry);
+    // The escalated disposition and the unmet criterion are recorded for the round, even with nothing missing in the assessment.
+    const passes = state.reviewDecisions!.map((d) => d.pass);
+    expect([passes[0], passes.at(-1)]).toEqual(["initial", "final"]);
+    expect(state.reviewDecisions!.at(-1)).toMatchObject({ round: 1, outcome: "review_escalated", candidateFingerprint: round!.entry.candidateFingerprint });
+    expect(state.reviewDecisions!.at(-1)!.criteria[0]).toMatchObject({ criterion: 1, met: false });
   });
 
   it("keeps the probes of a reviewer that fails mid-review, marked failed", async () => {

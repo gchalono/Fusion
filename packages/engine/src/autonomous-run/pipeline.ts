@@ -21,7 +21,7 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { criterionProbeEvidenceProblem, isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { criterionEvidenceCategories, criterionProbeEvidenceProblem, isEvidenceProbe, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { assessmentEvidenceGap, reviewAssessmentGaps } from "./review-assessment.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
@@ -298,12 +298,20 @@ export interface ReviewDecisionRecord {
   decision: "supported" | "gap" | "unsupported";
   /** The exact reason the engine's evidence rule returned (review-assessment.ts, probes.ts). */
   reason?: string;
+  /** Probe ids the assessment's evidence cites, resolvable against reviewProbes[].probes[].id for the same round and candidateFingerprint. */
+  evidence: string[];
+  /** Evidence categories the criterion names, as the rule used them (criterionEvidenceCategories). */
+  categories: string[];
+  /** True when the pass re-asked this criterion; other criteria carry the decision that stood during the pass. */
+  asked?: boolean;
 }
 
 export interface ReviewDecisionLogEntry {
   round: number;
-  pass: "initial" | "completion-1" | "completion-2" | "evidence-check" | "evidence-retry";
+  pass: "initial" | "completion-1" | "completion-2" | "evidence-check" | "evidence-retry" | "final";
   candidateFingerprint?: string;
+  /** Only on "final": the round's disposition (approve, review_escalated, stalled, tradeoff_required, revise = repair issued). */
+  outcome?: string;
   at: string;
   criteria: ReviewDecisionRecord[];
 }
@@ -321,6 +329,11 @@ export interface RunState {
    * FNXC:AutonomousRunEvidence 2026-12-24-01:53:
    * Acceptance criterion A6 (DealSpec#23 comment 8016486489): an evaluator must be able to verify that the engine took the decision it reports, not only recompute it.
    * Each review pass (initial assessment, each targeted completion, the executed-evidence check and its retry) persists the controller's per-criterion decision and the exact rule reason, with the reviewed candidate fingerprint; criterion texts stay in plan.acceptanceCriteria.
+   *
+   * FNXC:AutonomousRunEvidence 2026-12-24-02:04:
+   * Acceptance reply 8016894041: a decision must be re-derivable, not only trusted.
+   * Every entry lists every criterion with the probe ids its evidence cites and the categories the rule applied, including passes where nothing was missing.
+   * A "final" entry per round records the controller's final per-criterion judgement and the round's disposition, tied to the same round and fingerprint.
    */
   reviewDecisions?: ReviewDecisionLogEntry[];
   /** Why the run ended as stalled. */
@@ -1159,14 +1172,34 @@ class AutonomousRun {
     }
   }
 
+  /** One decision record with the cited probe ids and the criterion's evidence categories. */
+  private decision(criterion: number, met: boolean | null, decision: ReviewDecisionRecord["decision"], evidence: string | undefined, reason?: string): ReviewDecisionRecord {
+    const text = this.state.plan?.acceptanceCriteria?.[criterion - 1] ?? "";
+    return { criterion, met, decision, ...(reason ? { reason } : {}), evidence: [...new Set(evidence?.match(/\bP\d+\b/g) ?? [])], categories: criterionEvidenceCategories(text) };
+  }
+
+  /** Record the round's final per-criterion judgement and disposition (pass "final"); a repeated disposition of the same round replaces it. Never throws. */
+  private recordFinalDecision(round: number, outcome: string, criteria: ReadonlyArray<{ id: number; met: boolean; evidence: string }>): void {
+    try {
+      const log = (this.state.reviewDecisions ??= []);
+      const index = log.findIndex((e) => e.round === round && e.pass === "final");
+      const entry: ReviewDecisionLogEntry = { round, pass: "final", ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), outcome,
+        criteria: criteria.map((c) => this.decision(c.id, c.met, "supported", c.evidence)) };
+      if (index >= 0) log[index] = entry;
+      else log.push(entry);
+    } catch {
+      // Evidence recording must never change the run's outcome.
+    }
+  }
+
   /** Decisions of the shared assessment rule (assessmentEvidenceGap) for `ids`, exactly as reviewAssessmentGaps applies it. */
   private assessmentDecisions(ids: readonly number[], assessments: ReadonlyMap<number, { id: number; met: boolean; evidence: string }>, probes: ReturnType<NonNullable<RoleAgent["executedCommands"]>>): ReviewDecisionRecord[] {
     const criteria = this.state.plan?.acceptanceCriteria ?? [];
     return ids.map((id) => {
       const assessment = assessments.get(id);
-      if (!assessment) return { criterion: id, met: null, decision: "gap", reason: "the criterion was not assessed" };
+      if (!assessment) return this.decision(id, null, "gap", undefined, "the criterion was not assessed");
       const reason = assessmentEvidenceGap(criteria[id - 1] ?? "", assessment, probes, this.reviewedFingerprint ?? "");
-      return reason ? { criterion: id, met: assessment.met, decision: "gap", reason } : { criterion: id, met: assessment.met, decision: "supported" };
+      return this.decision(id, assessment.met, reason ? "gap" : "supported", assessment.evidence, reason);
     });
   }
 
@@ -2043,9 +2076,9 @@ class AutonomousRun {
     const executed = reviewer.executedCommands?.() ?? [];
     const criteriaText = this.state.plan?.acceptanceCriteria ?? [];
     return verdict.criteria.map((c) => {
-      if (!unsupported.includes(c.id)) return { criterion: c.id, met: c.met, decision: "supported" as const };
+      if (!unsupported.includes(c.id)) return this.decision(c.id, c.met, "supported", c.evidence);
       const reason = criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) ?? "no cited probe is a successful, non-trivial probe of the reviewed candidate";
-      return { criterion: c.id, met: c.met, decision: "unsupported" as const, reason };
+      return this.decision(c.id, c.met, "unsupported", c.evidence, reason);
     });
   }
 
@@ -2081,12 +2114,16 @@ class AutonomousRun {
       const asked = missing;
       missing = missing.filter((id) => !supported.has(id) && !refuted.includes(id));
       const retried = parsed;
-      await this.recordReviewDecisions("evidence-retry", asked.map((id): ReviewDecisionRecord => (refuted.includes(id) ? { criterion: id, met: false, decision: "supported" }
-        : supported.has(id) ? { criterion: id, met: true, decision: "supported" }
-        : this.evidenceDecisions(reviewer, retried, [id]).find((d) => d.criterion === id) ?? { criterion: id, met: true, decision: "unsupported", reason: "the evidence retry did not assess the criterion" })));
+      const askedDecision = (id: number): ReviewDecisionRecord => {
+        const answer = retried.criteria.find((c) => c.id === id);
+        if (refuted.includes(id)) return this.decision(id, false, "supported", answer?.evidence);
+        if (supported.has(id)) return this.decision(id, true, "supported", answer?.evidence);
+        return this.evidenceDecisions(reviewer, retried, [id]).find((d) => d.criterion === id) ?? this.decision(id, true, "unsupported", criteria.find((c) => c.id === id)?.evidence, "the evidence retry did not assess the criterion");
+      };
+      await this.recordReviewDecisions("evidence-retry", criteria.map((c) => (asked.includes(c.id) ? { ...askedDecision(c.id), asked: true } : this.decision(c.id, c.met, "supported", c.evidence))));
       if (refuted.length) await this.emit("probe-evidence-refuted", `probing showed criteria ${refuted.join(", ")} unmet`, "reviewer");
     }
-    if (!parsed && missing.length) await this.recordReviewDecisions("evidence-retry", missing.map((id) => ({ criterion: id, met: true, decision: "unsupported" as const, reason: "the evidence retry returned no usable verdict" })));
+    if (!parsed && missing.length) await this.recordReviewDecisions("evidence-retry", criteria.map((c) => (missing.includes(c.id) ? { ...this.decision(c.id, c.met, "unsupported", c.evidence, "the evidence retry returned no usable verdict"), asked: true } : this.decision(c.id, c.met, "supported", c.evidence))));
     if (missing.length) {
       await this.emit("probe-evidence-missing", `criteria ${missing.join(", ")} still cite no executed probe; treated as unmet`, "reviewer");
       criteria = criteria.map((c) => (missing.includes(c.id) ? { ...c, met: false, evidence: `${c.evidence} [controller: no executed probe cited]` } : c));
@@ -2738,7 +2775,10 @@ class AutonomousRun {
       }
       // Escalations judged by this round get its final disposition: "tradeoff_required" when it pauses, else the recorded verdict.
       const claimSettled = claim ? verdict.conflictGenuine === true : undefined;
-      const settle = (disposition: string) => noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
+      const settle = (disposition: string) => {
+        this.recordFinalDecision(roundNumber, disposition, verdict.criteria ?? []);
+        return noteEscalationOutcomes(this.state.reasoning!, roundNumber, disposition, claimSettled);
+      };
       await this.emit("review", `round ${roundNumber}: ${verdict.verdict}${verdict.issues.length ? ` (${verdict.issues.length} issues)` : ""} — ${verdict.summary}`, "reviewer");
       // The round is saved together with what follows from it (approval, pause, or the next coder instruction), so an interruption never leaves a recorded round without its consequence.
       // Criteria judged unmet (or not assessed) this round; a trade-off may only stop the run when nothing outside the conflict is left to fix.
@@ -3093,8 +3133,12 @@ class AutonomousRun {
       missing = missingNow();
       // A returned assessment the rule rejected is reported with its own reason; an asked criterion with no usable answer keeps the reason of the assessment it still has.
       const answered = this.assessmentDecisions(asked, parsedById, commands);
-      await this.recordReviewDecisions(attempt === 0 ? "completion-1" : "completion-2", asked.map((id, i) => (!missing.includes(id) ? { criterion: id, met: assessmentMap.get(id)?.met ?? null, decision: "supported" as const }
-        : answered[i]!.decision === "gap" && parsedById.has(id) ? answered[i]! : this.assessmentDecisions([id], assessmentMap, commands)[0]!)));
+      const standing = this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, commands);
+      await this.recordReviewDecisions(attempt === 0 ? "completion-1" : "completion-2", standing.map((d) => {
+        const i = asked.indexOf(d.criterion);
+        if (i < 0) return d;
+        return { ...(missing.includes(d.criterion) && answered[i]!.decision === "gap" && parsedById.has(d.criterion) ? answered[i]! : d), asked: true };
+      }));
     }
     if (missing.length || !completedVerdict) {
       const unresolved = missing.length ? missing : criteria.map((_, index) => index + 1);
