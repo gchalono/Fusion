@@ -167,4 +167,3 @@ describe("reviewer probe evidence survives every review outcome", () => {
     if (final) expect(persisted(final).reviewProbes?.at(-1)).toMatchObject({ round: 1, status: "interrupted" });
   });
 });
-});
