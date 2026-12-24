@@ -60,6 +60,23 @@ const CATEGORY_PROBES: Record<Exclude<EvidenceCategory, "behavior">, RegExp> = {
   maintainability: /\.(?:py|ts|tsx|js|jsx|go|rs)\b|\b(?:ruff|eslint|mypy|pyright)\b/i,
 };
 
+/*
+FNXC:AutonomousRunReviewEvidence 2026-12-24-01:40:
+Operator directive after live run 51481197233 (DealSpec#23 comments 8016220330, 8016311120): relevant source inspection is maintainability and documentation evidence; it never substitutes for behavioral verification.
+A successful read of files the criterion is about (`cat csvstats/stats.py`, `head README.md`) is how a reviewer judges layering, formatting or documented usage, and the strict rule turned such a judgement into an assessment gap that blocked repair of an unrelated validated defect.
+Inspection counts only for a criterion whose every named category is documentation or maintainability; behavior and tests criteria still need an executed, non-listing probe.
+*/
+const CONTENT_READ_STEP = /^(?:cat|head|tail|less|more|nl|sed\s+-n)\s+\S/;
+const INSPECTION_CATEGORIES: ReadonlySet<EvidenceCategory> = new Set(["documentation", "maintainability"]);
+
+/** A read-only command that reads at least one file's content: every step lists, reads or changes directory, nothing is redirected or edited in place. */
+export function isSourceInspection(command: string): boolean {
+  if (/>|\s-i\b/.test(command)) return false;
+  const steps = command.trim().split(/\s*(?:&&|\|\||;|\|)\s*/).filter(Boolean).map((step) => step.replace(/^\(+|\)+$/g, "").trim());
+  return steps.length > 0 && steps.some((s) => CONTENT_READ_STEP.test(s))
+    && steps.every((s) => CONTENT_READ_STEP.test(s) || READ_ONLY_STEP.test(s) || TRIVIAL_STEP.test(s) || /^cd\s+\S+$/.test(s));
+}
+
 /** Every evidence category a criterion names; a criterion naming none is a behavior criterion. */
 export function criterionEvidenceCategories(criterion: string): EvidenceCategory[] {
   const named = CATEGORY_TERMS.filter(([, terms]) => terms.test(criterion)).map(([category]) => category);
@@ -76,6 +93,9 @@ export function criterionEvidenceCategories(criterion: string): EvidenceCategory
  * Relevance accepts any category the criterion names, so a compound criterion ("expose subtract, add regression tests and document README usage") is supported by a unit-test run; hosted run 51444374564 re-opened such matrices when only the first-matching category counted.
  * A criterion that names only documentation is not supported by a behavior or test probe.
  * Judgements that cite no probe id are not second-guessed here; whether a traced approval cites executed evidence at all stays with requireExecutedEvidence.
+ *
+ * FNXC:AutonomousRunReviewEvidence 2026-12-24-01:40:
+ * Exception to "not a file dump": a met judgement of a criterion that names only documentation and/or maintainability may rest on a successful candidate inspection of the relevant files (isSourceInspection plus the category's file pattern).
  */
 export function criterionProbeEvidenceProblem(
   criterion: string,
@@ -92,10 +112,11 @@ export function criterionProbeEvidenceProblem(
   const cited = ids.map((id) => probes.find((probe) => probe.id === id)).filter((probe): probe is NonNullable<typeof probe> => Boolean(probe));
   if (!cited.length) return "the cited probe was not recorded by this reviewer";
   const categories = criterionEvidenceCategories(criterion);
+  const inspectable = categories.every((category) => INSPECTION_CATEGORIES.has(category));
   const relevant = cited.some((probe) => {
     if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut) return false;
-    // A met judgement rests only on a successful, non-trivial probe; an unmet one may cite a failing probe, but not a bare exit status or listing for behavior.
-    if (assessmentMet ? !isEvidenceProbe(probe) : false) return false;
+    // A met judgement rests only on a successful, non-trivial probe (or, for a documentation/maintainability criterion, a successful read of the relevant files); an unmet one may cite a failing probe, but not a bare exit status or listing for behavior.
+    if (assessmentMet && !isEvidenceProbe(probe) && !(inspectable && probe.exitCode === 0 && isSourceInspection(probe.command))) return false;
     return categories.some((category) => category === "behavior"
       ? assessmentMet || (!isTrivialCommand(probe.command) && !isReadOnlyListing(probe.command))
       : CATEGORY_PROBES[category].test(probe.command));

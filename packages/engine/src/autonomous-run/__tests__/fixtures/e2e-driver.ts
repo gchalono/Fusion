@@ -125,6 +125,21 @@ const citedApproval = (withMap: boolean) => ({ text: "```json\n" + JSON.stringif
 const CITED_APPROVAL = citedApproval(true);
 /** The same per-criterion evidence without the grouped criterion's per-requirement map (acceptance S2: map restate in a probe-mode review). */
 const CITED_APPROVAL_NO_MAP = citedApproval(false);
+/*
+FNXC:AutonomousRunReview 2026-12-24-01:40:
+Scripted replay of live run 51481197233 (DealSpec#23 comment 8016220330), on the calculator instead of csvstats (general mechanism, no task-specific accommodation).
+Round 1: the candidate passes the unit tests but subtract(a, 0) returns 0; the reviewer reports that as a reproducible finding, while its maintainability assessment cites a behavior probe (an assessment gap).
+The two completion answers return only the missing criterion, so every criterion ends up assessed but no single answer is a complete final verdict: the live "no complete final reviewer verdict" escalation that left the confirmed defect unrepaired.
+The second completion cites a successful inspection of calc.py, which the maintainability criterion now accepts.
+*/
+const CALC_ZERO_BUG = `${CALC}\n\ndef subtract(a, b):\n    return a - b if b else 0\n`;
+const ZERO_FINDING = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "calc.py", line: 5, summary: "subtract(7, 0) returns 0 instead of 7", expected: "7", actual: "0", reproduction: "python3 -c 'import calc; assert calc.subtract(7, 0) == 7, calc.subtract(7, 0)'", acceptance: "subtract(a, 0) returns a" };
+const INCOMPLETE_EVIDENCE = ["F1: subtract(7, 0) returns 0", ...CITED_EVIDENCE.slice(1, 4), "P1 printed 2; subtract sits beside add"];
+const INCOMPLETE_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "subtract mishandles a zero subtrahend.", criteria: INCOMPLETE_EVIDENCE.map((evidence, i) => ({ id: i + 1, met: i !== 0, evidence, ...(i === 2 ? { requirements: { "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: [], findings: [ZERO_FINDING] }) + "\n```" };
+const partialCompletion = (evidence: string) => ({ text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Completed the maintainability assessment.", criteria: [{ id: 5, met: true, evidence }], findings: [] }) + "\n```" });
+/** A compliant approval whose maintainability evidence is a successful inspection of the changed sources (P4 = `cat calc.py test_calc.py`). */
+const INSPECTED_APPROVAL = { text: CITED_APPROVAL.text.replace(CITED_EVIDENCE[4]!, "P4 read calc.py and test_calc.py: subtract sits beside add, conventional formatting") };
+const INSPECTION_PROBES: FakeTurn[] = [...CRITERION_PROBES.slice(0, 3), worker("cat calc.py test_calc.py")];
 /** Round-1 rejection of criterion 1 only (legacy free-text verdict, so no finding reproduction runs). */
 const REVERSAL_REJECTION = { text: "```json\n" + JSON.stringify({ verdict: "revise", summary: "Criterion 1 not shown.", criteria: Array.from({ length: CALC_CRITERIA + 1 }, (_, i) => ({ id: i + 1, met: i !== 0, evidence: i === 0 ? "subtract CLI behavior not demonstrated" : "test_calc.py test_subtract; README.md", ...(i === 2 ? { requirements: { "S-001": true, "S-002": true, "S-003": true, "S-004": true } } : {}) })), issues: ["Demonstrate the subtract CLI behavior"] }) + "\n```" };
 const withFields = (turn: { text: string }, fields: Record<string, unknown>) => {
@@ -591,6 +606,27 @@ const scenarios: Record<string, Scenario> = {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
       reviewer: [...CRITERION_PROBES, CITED_APPROVAL_NO_MAP, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  "review-incomplete-repair": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_ZERO_BUG), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("subtract(a, 0) now returns a.\nSTATUS: DONE")],
+      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), ...CRITERION_PROBES, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReviewEvidence 2026-12-24-01:40: a complete probe-mode approval whose maintainability criterion rests on a successful inspection of the changed sources is final: no completion turn, no probe-evidence request.
+  "review-inspection-evidence": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE")],
+      reviewer: [...INSPECTION_PROBES, INSPECTED_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },

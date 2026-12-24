@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reviewAssessmentGaps } from "../review-assessment.js";
-import { completeReviewAssessmentPrompt } from "../prompts.js";
+import { completeReviewAssessmentPrompt, STANDARD_CRITERIA } from "../prompts.js";
 
 const tree = "a".repeat(40);
 const candidate = (id: string, command: string) => ({ id, command, exitCode: 0, timedOut: false, workspace: { kind: "candidate" as const, tree } });
@@ -55,8 +55,33 @@ describe("criterion-specific review evidence recovery", () => {
     for (const command of ["echo ok", "true", "ls -la", "exit 0"]) {
       expect(reviewAssessmentGaps(criteria.slice(0, 1), [{ id: 1, met: true, evidence: "P1 passed" }], [candidate("P1", command)], tree)).toEqual([1]);
     }
-    // A file dump names the README but exercises nothing.
-    expect(reviewAssessmentGaps(criteria, [{ id: 1, met: true, evidence: "P2 ran" }, { id: 2, met: true, evidence: "P1 shows the README" }], [candidate("P1", "cat README.md"), candidate("P2", "python3 -m csvstats sample.csv")], tree)).toEqual([2]);
+    // A listing names the README but reads nothing; a file dump exercises no behavior.
+    expect(reviewAssessmentGaps(criteria, [{ id: 1, met: true, evidence: "P2 ran" }, { id: 2, met: true, evidence: "P1 shows the README" }], [candidate("P1", "ls -la README.md"), candidate("P2", "python3 -m csvstats sample.csv")], tree)).toEqual([2]);
+    expect(reviewAssessmentGaps(criteria.slice(0, 1), [{ id: 1, met: true, evidence: "P1 shows the code" }], [candidate("P1", "cat csvstats/stats.py")], tree)).toEqual([1]);
+  });
+
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-24-01:40:
+  Operator directive after live run 51481197233: relevant source inspection is maintainability and documentation evidence, never behavioral evidence.
+  The S1 case above formerly asserted that `cat README.md` cannot support a documentation-only criterion; that encoded the rule this directive changes, so the README dump moved here as accepted evidence and the trivial case keeps a listing and a behavior criterion.
+  */
+  it("accepts a successful inspection of the relevant files for documentation and maintainability criteria only", () => {
+    const maintainability = STANDARD_CRITERIA.find((c) => c.startsWith("Maintainability"))!;
+    const docs = "README.md documents installation-free usage with concrete examples";
+    expect(reviewAssessmentGaps([maintainability], [{ id: 1, met: true, evidence: "P4: stats.py holds summarization; cli.py only parses and prints" }], [candidate("P4", "cat csvstats/stats.py csvstats/cli.py")], tree)).toEqual([]);
+    expect(reviewAssessmentGaps([maintainability], [{ id: 1, met: true, evidence: "P4 read the CLI" }], [candidate("P4", "cd csvstats && sed -n '1,80p' cli.py")], tree)).toEqual([]);
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P5 shows the usage examples" }], [candidate("P5", "head -40 README.md")], tree)).toEqual([]);
+    // Inspection of a file the criterion is not about, a write disguised as a read, a failed or timed-out read, and another tree stay gaps.
+    expect(reviewAssessmentGaps([maintainability], [{ id: 1, met: true, evidence: "P1 read it" }], [candidate("P1", "cat README.md")], tree)).toEqual([1]);
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P1 read it" }], [candidate("P1", "cat > README.md")], tree)).toEqual([1]);
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P1 read it" }], [{ ...candidate("P1", "cat README.md"), exitCode: 1 }], tree)).toEqual([1]);
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P1 read it" }], [{ ...candidate("P1", "cat README.md"), timedOut: true }], tree)).toEqual([1]);
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P1 read it" }], [{ ...candidate("P1", "cat README.md"), workspace: { kind: "candidate" as const, tree: "b".repeat(40) } }], tree)).toEqual([1]);
+    // Behavioral and test criteria keep strict executable evidence, also when they mention documentation.
+    expect(reviewAssessmentGaps(["Tests cover the header-only case"], [{ id: 1, met: true, evidence: "P1 shows the test" }], [candidate("P1", "cat tests/test_cli.py")], tree)).toEqual([1]);
+    expect(reviewAssessmentGaps(["Expose subtract(a,b), add regression tests and document README usage"], [{ id: 1, met: true, evidence: "P1 shows the README" }], [candidate("P1", "cat README.md calc.py")], tree)).toEqual([1]);
+    // Evidence-gap wording beside an inspection is still a gap.
+    expect(reviewAssessmentGaps([docs], [{ id: 1, met: true, evidence: "P1 read it; could not verify the examples" }], [candidate("P1", "cat README.md")], tree)).toEqual([1]);
   });
 
   it("treats evidence that admits a gap as a gap for a met judgement, even beside a valid probe", () => {
