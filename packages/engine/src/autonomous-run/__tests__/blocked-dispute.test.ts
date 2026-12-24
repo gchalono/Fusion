@@ -275,6 +275,22 @@ describe("interrupted adjudication", () => {
   });
 
   /*
+  FNXC:AutonomousRunReview 2026-12-24-20:57:
+  The ruling binds the finding the adjudicator decided, not one failure output: the coder's partial "correction" changes what the still-failing reproduction prints, and a settlement identity that includes the failure signature (Claude 3's round-6 keys) would stop matching the re-run.
+  The prior-finding check therefore looks the ruling up by the earlier finding itself.
+  */
+  it("keeps an upheld finding binding when its still-failing reproduction prints something different after the coder's change", async () => {
+    const PRINTING = { ...REAL, reproduction: "cat value.txt && grep -qx 42 value.txt" };
+    const reversal = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [],
+      reversals: [{ criterion: 1, evidence: "On reflection the trailing text is acceptable; value.txt starts with 42, which satisfies criterion 1." }] });
+    const { state, adjudications, events } = await run({ verify: "test -f value.txt", values: ["42 extra", "42 extra", "42 more"], coder: [DONE, dispute(), DONE], reviews: [revise(PRINTING), reversal, reversal, reversal, reversal, reversal], rulings: [ruling("uphold")] });
+    expect(adjudications).toHaveLength(1);
+    expect(state.approval).toBeUndefined();
+    expect(events.some((e) => e.type === "prior-findings-binding")).toBe(true);
+    expect(events.some((e) => e.type === "prior-findings-withdrawn")).toBe(false);
+  });
+
+  /*
   FNXC:AutonomousRunReview 2026-12-24-20:36:
   Claude 2's N4 review question (DealSpec#23 8045297838): after N4 a re-check that cannot run as evidence is "unverified", not falsely "confirmed", so an upheld finding no longer bound an approval when its re-check could not be verified.
   The ruling is binding until the controller observes the correction: an approval with an upheld finding whose re-check is unverified is neither delivered nor sent back to the coder (who cannot change verifiability); the operator decides.

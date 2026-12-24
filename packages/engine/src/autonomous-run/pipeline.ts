@@ -3383,13 +3383,14 @@ class AutonomousRun {
    * A finding a binding adjudication dismissed is excluded: its reproduction still fails on a correct candidate by construction (the check, not the candidate, was wrong), so re-running it would turn a settled finding back into grounds and relitigate the ruling.
    * A failed reproduction shows the candidate fails that check, not that the check is a requirement; only the adjudication decides the latter. Upheld findings stay in the re-check: the coder must correct them.
    */
-  private async recheckPriorFindings(ws: Workspace): Promise<{ checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }> {
+  private async recheckPriorFindings(ws: Workspace): Promise<{ checks: Array<PriorFindingCheck & { finding: ReviewFinding; upheld: boolean }> }> {
     const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed" && settledRuling(this.state.disputes, f)?.ruling.decision !== "dismiss").map((f) => ({ round: r.round, finding: f })));
     const latest = earlier.filter((e, i) => !earlier.slice(i + 1).some((later) => later.finding.reproduction === e.finding.reproduction));
     if (!latest.length) return { checks: [] };
     const rerun = await validateFindings(latest.map((e) => e.finding), { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
-    const checks = rerun.map((finding, i) => ({ id: finding.id, round: latest[i]!.round, finding, status: (finding.validation?.status === "confirmed" ? "still_failing" : finding.validation?.status === "not_reproduced" ? "resolved" : "unverified") as PriorFindingCheck["status"] }));
+    // The ruling is looked up by the earlier finding itself: the re-run replaces its validation, and a settlement identity that includes the failure signature would no longer match an upheld finding whose output changed.
+    const checks = rerun.map((finding, i) => ({ id: finding.id, round: latest[i]!.round, finding, upheld: settledRuling(this.state.disputes, latest[i]!.finding)?.ruling.decision === "uphold", status: (finding.validation?.status === "confirmed" ? "still_failing" : finding.validation?.status === "not_reproduced" ? "resolved" : "unverified") as PriorFindingCheck["status"] }));
     const failing = checks.filter((c) => c.status === "still_failing");
     await this.emit("prior-findings-recheck", `${failing.length} of ${checks.length} earlier confirmed reproduction(s) still fail on this candidate${failing.length ? `: ${failing.map((c) => c.id).join(", ")}` : ""}`, "reviewer");
     return { checks };
@@ -3401,7 +3402,7 @@ class AutonomousRun {
    * Otherwise the round is a revision whose grounds are those controller-confirmed defects, and a rejection that had no other substantiated grounds (or an incomplete or malformed one) is routed to the coder instead of escalating; an operator judgment escalation still stands.
    * Every outcome records the checks on the round (priorFindingChecks), and repeated failure is bounded by the existing round limit and stagnation rules.
    */
-  private async enforcePriorFindings(reviewer: RoleAgent, verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }): Promise<ReviewVerdict> {
+  private async enforcePriorFindings(reviewer: RoleAgent, verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding; upheld: boolean }> }): Promise<ReviewVerdict> {
     const record = prior.checks.map(({ id, round, status }) => ({ id, round, status }));
     const failing = prior.checks.filter((c) => c.status === "still_failing").map((c) => c.finding);
     /*
@@ -3409,8 +3410,9 @@ class AutonomousRun {
     A ruling that upheld a finding binds until the controller observes the correction. After N4 a re-check that cannot run as evidence is "unverified" rather than falsely confirmed; such an upheld finding must not let an approval through.
     The coder cannot change whether a check is verifiable, so the round is not a revision: it escalates to the operator (Claude 2's N4 review question, DealSpec#23 8045297838).
     */
-    const unverifiedUpheld = prior.checks.filter((c) => c.status === "unverified" && settledRuling(this.state.disputes, c.finding)?.ruling.decision === "uphold").map((c) => c.finding);
-    if (verdict.verdict === "approve" && unverifiedUpheld.length && !failing.some((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "uphold")) {
+    const unverifiedUpheld = prior.checks.filter((c) => c.status === "unverified" && c.upheld).map((c) => c.finding);
+    const binding = prior.checks.filter((c) => c.status === "still_failing" && c.upheld).map((c) => c.finding);
+    if (verdict.verdict === "approve" && unverifiedUpheld.length && !binding.length) {
       const held = [...new Set(unverifiedUpheld.flatMap((f) => f.criteria))];
       await this.emit("prior-findings-unverifiable", `the approval contradicts ${unverifiedUpheld.map((f) => f.id).join(", ")}, upheld by binding adjudication, whose re-check could not run as evidence on this candidate; escalating instead of approving`, "reviewer");
       return {
@@ -3425,7 +3427,6 @@ class AutonomousRun {
     FNXC:AutonomousRunReview 2026-12-24-11:29:
     Operator directive: neither the original reviewer nor the coder may reopen a binding adjudication. A finding the adjudicator upheld cannot be withdrawn by a reviewer reversal while its controller re-run still fails; only the re-run passing resolves it.
     */
-    const binding = failing.filter((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "uphold");
     if (verdict.verdict === "approve" && binding.length) {
       await this.emit("prior-findings-binding", `the approval contradicts ${binding.map((f) => f.id).join(", ")}, upheld by binding adjudication and still failing on this candidate; the round is a revision`, "reviewer");
       return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
