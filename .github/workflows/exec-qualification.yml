@@ -4,7 +4,7 @@
 name: Execution qualification (credential-free)
 on:
   push:
-    branches: [claude/arch-qualification, claude/exec-compound-recovery, claude/verifier-adequacy-2]
+    branches: [claude/arch-qualification, 'claude/arch-qualification-**', claude/exec-compound-recovery, claude/verifier-adequacy-2, 'claude/verifier-adequacy-2-**']
 permissions:
   contents: read
 concurrency:
