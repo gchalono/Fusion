@@ -3,9 +3,83 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: successor-5 and release convergence, updated 2026-12-24 21:48 UTC
+## Rolling status: successor-7 qualified, waiting on independent acceptance (updated 2026-12-24 23:25 UTC)
 
 This section is current. The sections after it are history. The coordination ledger is DealSpec#23.
+
+### 1. Current candidate (frozen; never push to it)
+**successor-7:** `claude/fusion-integrated-successor7-20261224`, worktree `kb-worktrees/successor7`.
+- **Commit:** `360bd18c5fda8eef05f09d39def43bf5453c934a`
+- **Tree:** `341b9d3988461f74c342a19383516e02543f18cc`
+- **Composition:** `5d8ccabf` merges these four commits, plus one commit that only changes the CI trigger list:
+  - `4543dd58` (successor-6);
+  - `f5e1eb5c` (Claude 3's convergence/R-A1 range);
+  - `e7e7d95a` (D2-R);
+  - `9bf22e98` (credential-log gap).
+- **Hosted qualification:**
+  - Gate [51679265691](https://github.com/gchalono/Fusion/actions/runs/51679265691): success.
+  - Comprehensive [51679265638](https://github.com/gchalono/Fusion/actions/runs/51679265638): success, full suite 1218/0/1.
+- **Fail-first controls** (each reverts the source and keeps every test):
+  - D2-R `edfec00f`, run 51679271490: exactly 3 failures, as registered.
+  - Convergence/R-A1 range `0e069678`, run 51679909576: 11 failures, all in the four predicted files.
+  - Credential-log gap `b40e3c9e`, run 51675090433: 6 of 6 fail.
+  - The earlier attempt `8eff8a99` is void (typecheck stop).
+- **Acceptance package:** ledger 8049098014.
+- **Acceptance:** pending. Claude 4 froze aq1b-v5 (the versioned R-A1 v2 criterion) and registered expectations before any run (8048876747). My qualification is not acceptance.
+
+### 2. Release classification
+**Release-blocking, fixed in successor-7:** D2-R, R-A1 and the credential-log gap.
+- R-A1's residual is nonblocking under the operator's ruling: reliably identifying semantic equivalence between materially reworded claims.
+
+**Nonblocking:**
+- the candidate-fingerprint field;
+- S4 `R1r-` ids;
+- N1: a consistently wrong judgement is left to the dispute;
+- malformed or incomplete verdicts are not reconciled;
+- `::stop-commands::` is not used on printed evidence;
+- non-deterministic output leans toward re-review;
+- retirement is recorded as an event only;
+- the candidate's build and `fn` run candidate code by design (contained by the sandbox and the scan).
+
+### 3. Merge readiness (sequential)
+1. **gchalono/Fusion#136** (`claude/quarantine-ratchet-expiry` @ `1ec388ea`):
+   - deletes the three quarantined files whose 14-day clock has expired, with their ledger entries, excludes and baseline line;
+   - PR Checks 51680139008: success;
+   - Desktop packaging 51680139010: success on re-run (the first attempt timed out).
+2. **gchalono/Fusion#135** (`claude/smoke-manual-dispatch` @ `62db082f`):
+   - Smoke workflow check: push 51682180797 and PR 51682187619, both success.
+   - PR Checks fails only at Lint → Quarantine deletion ratchet. That failure is pre-existing on main and fixed by #136.
+   - The two PRs share no files. A local merge of both passes the ratchet, all 18 smoke tests and the FNXC check.
+
+### 4. Launching Fusion through GitHub Actions
+**One-time setup:**
+1. Merge #136, then #135. Merging runs nothing: manual dispatch is the workflow's only trigger.
+2. In Settings → Environments → `m1-live`:
+   - Deployment branches: `main` only.
+   - Required reviewer: yourself.
+   - Secrets: `OPENAI_API_KEY` and `TEST_APP_DELIVERY_TOKEN`. The token must read `gchalono/test-app` and must not read DealSpec or dealspec-pilot; the run checks both.
+3. Leave `claude/spec-only-smoke` alone. Its branch copy of the workflow is still push-triggered, so do not push to it. Delete it only once you no longer need it.
+
+**Each run:**
+1. **Pick the candidate.** Use only a candidate Claude 4 has accepted, and take its full commit and tree SHAs from the verdict.
+2. **Free preflight:**
+   - Go to Actions → **Spec-only live smoke (development)** → **Run workflow**, with "Use workflow from" set to `main`.
+   - Enter `candidate_commit` and `candidate_tree` (both full 40-character SHAs) and set `mode` = `preflight`.
+   - This needs no environment and no secrets, and makes no model call.
+3. **Billable run:** if preflight is green, dispatch again with the same SHAs and `mode` = `billable`.
+   - Preflight runs again, then the `smoke` job waits for your **m1-live** approval.
+   - Approving it authorizes spending: `MAX_COST_USD=8` and a 40-minute run limit inside a 75-minute job.
+   - A re-run of the same attempt is refused; dispatch a new run instead.
+
+**What protects the run:**
+- **Inputs:** the SHAs are validated; a billable run must come from `main`.
+- **Candidate identity:** the checkout must match both SHAs.
+- **Control code:** task, scope, scanner and setup action come from a sparse control checkout of the dispatching `main` commit, never from the candidate. This closes AltCodex's review 6501791175.
+- **Second identity check:** after setup and build, and before any secret is touched, the commit, tree and a clean set of tracked files are verified again.
+- **Credential scan:** it must complete before anything is printed or uploaded.
+- **Delivery:** the draft PR on `gchalono/test-app` is the only thing delivered; nothing is merged.
+
+## Previous rolling status: successor-6 and release convergence (2026-12-24 21:48 UTC)
 
 ### 1. Current candidate (one at a time)
 **successor-6:** `claude/fusion-integrated-successor6-20261224` @ `4543dd58b009e175dcb593c0211f8b8b6a0ca432`, tree `57bb463dc2e5b56695afa9d59cc6aa95e7ee1dff`, worktree `kb-worktrees/successor6`. Frozen; never push to it.
