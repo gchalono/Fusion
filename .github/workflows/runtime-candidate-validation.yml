@@ -104,6 +104,14 @@ jobs:
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
           cd packages/engine
           npx vitest run --project engine-default src/autonomous-run/__tests__/review-probe-evidence.test.ts
+      # FNXC:AutonomousRunEvidence 2026-12-24-01:53: acceptance A6, per-criterion decisions of the executed-evidence passes in the traced probe-mode configuration (scripted server, real controller).
+      - name: Reviewer decision evidence in a traced probe review (e2e in the sandbox)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts
       - name: Checkpoint-before-snapshot seam (real scripted run in the sandbox)
         run: |
           set -euo pipefail

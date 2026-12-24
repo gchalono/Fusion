@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent, type RoleAgentFactory } from "../agents.js";
 import { runAutonomousTask, REVIEW_PROBE_COMMAND_CAP, type AutonomousRunOptions, type ReviewProbeLogEntry, type RunState } from "../pipeline.js";
+import { assessmentEvidenceGap } from "../review-assessment.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
@@ -22,6 +23,8 @@ const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.
  */
 const cited = (met: boolean) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met, evidence: i === 0 ? "P1 exited 0 and P2 printed 84: value.txt holds exactly 42" : "checked" }));
 const APPROVE = json({ verdict: "approve", summary: "Correct.", criteria: cited(true), issues: [], findings: [] });
+/** The same approval with criterion 1 resting only on the timed-out probe P3, which the evidence rule cannot accept. */
+const TIMED_OUT_CITATION = json({ verdict: "approve", summary: "Correct.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, evidence: "P3 printed the stored value" } : c)), issues: [], findings: [] });
 const JUDGMENT = json({
   verdict: "revise", summary: "Needs an operator decision.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, met: false } : c)), issues: [],
   findings: [{ id: "F1", severity: "major", kind: "judgment", criteria: [1], file: "value.txt", line: 1, summary: "Plain-text storage conflicts with policy.", evidence: "P1 shows the value is stored in plain text.", escalate: true }],
@@ -116,6 +119,32 @@ describe("reviewer probe evidence survives every review outcome", () => {
     // The probes ran on exactly the candidate that was approved.
     expect(round!.entry.candidateFingerprint).toBe(state.approval!.diffSha256);
     expectRecordedProbes(round!.entry);
+  });
+
+  /*
+  FNXC:AutonomousRunEvidence 2026-12-24-01:53:
+  Acceptance criterion A6: the controller's per-criterion decision and reason are persisted for the initial assessment and each targeted completion, so an evaluator can check them against the recorded probes and the plan's criterion texts.
+  */
+  it("persists the controller's per-criterion decisions and reasons, which an evaluator can verify from state.json alone", async () => {
+    let turn = 0;
+    const state = persisted(await run(factory(async () => (turn++ === 0 ? TIMED_OUT_CITATION : APPROVE))));
+    expect(state.outcome, state.failureReason).toBe("success");
+    const decisions = state.reviewDecisions!;
+    expect(decisions.map((d) => [d.round, d.pass])).toEqual([[1, "initial"], [1, "completion-1"]]);
+    const [initial, completion] = decisions;
+    expect(initial!.candidateFingerprint).toBe(state.approval!.diffSha256);
+    expect(completion!.candidateFingerprint).toBe(state.approval!.diffSha256);
+    // Initial pass: criterion 1 is a gap, every other criterion is supported.
+    expect(initial!.criteria.filter((c) => c.decision !== "supported").map((c) => c.criterion)).toEqual([1]);
+    const gap = initial!.criteria[0]!;
+    expect(gap).toMatchObject({ criterion: 1, met: true, decision: "gap" });
+    // The evaluator re-applies the published rule to the persisted inputs and gets the reason the engine recorded.
+    const probes = state.reviewProbes!.find((e) => e.round === 1)!.probes;
+    const criterionText = state.plan!.acceptanceCriteria[0]!;
+    expect(gap.reason).toBe(assessmentEvidenceGap(criterionText, { id: 1, met: true, evidence: "P3 printed the stored value" }, probes, initial!.candidateFingerprint!));
+    expect(gap.reason).toMatch(/\S/);
+    // Completion pass: only the criterion that was sent back is decided, now supported.
+    expect(completion!.criteria).toEqual([{ criterion: 1, met: true, decision: "supported" }]);
   });
 
   it("keeps the probes behind a review_escalated round, with nothing approved", async () => {

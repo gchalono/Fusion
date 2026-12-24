@@ -289,6 +289,25 @@ export interface ReviewProbeLogEntry {
 /** Upper bound on a persisted probe command, so a pathological command cannot bloat state.json. */
 export const REVIEW_PROBE_COMMAND_CAP = 2000;
 
+/** The controller's decision on one criterion assessment in one review pass (see RunState.reviewDecisions). */
+export interface ReviewDecisionRecord {
+  criterion: number;
+  /** The judgement the decision applies to; null when the criterion was not assessed. */
+  met: boolean | null;
+  /** supported: the assessment stands; gap: incomplete, sent back to the reviewer; unsupported: a met judgement without qualifying executed evidence, treated as unmet. */
+  decision: "supported" | "gap" | "unsupported";
+  /** The exact reason the engine's evidence rule returned (review-assessment.ts, probes.ts). */
+  reason?: string;
+}
+
+export interface ReviewDecisionLogEntry {
+  round: number;
+  pass: "initial" | "completion-1" | "completion-2" | "evidence-check" | "evidence-retry";
+  candidateFingerprint?: string;
+  at: string;
+  criteria: ReviewDecisionRecord[];
+}
+
 export interface RunState {
   version: 1;
   /**
@@ -298,6 +317,12 @@ export interface RunState {
    * Captured when the reviewer finishes or throws, and live by the cancellation checkpoint, so the record survives escalation, failure, cancellation and skipped delivery.
    */
   reviewProbes?: ReviewProbeLogEntry[];
+  /**
+   * FNXC:AutonomousRunEvidence 2026-12-24-01:53:
+   * Acceptance criterion A6 (DealSpec#23 comment 8016486489): an evaluator must be able to verify that the engine took the decision it reports, not only recompute it.
+   * Each review pass (initial assessment, each targeted completion, the executed-evidence check and its retry) persists the controller's per-criterion decision and the exact rule reason, with the reviewed candidate fingerprint; criterion texts stay in plan.acceptanceCriteria.
+   */
+  reviewDecisions?: ReviewDecisionLogEntry[];
   /** Why the run ended as stalled. */
   stagnation?: StagnationDiagnostic;
   runId: string;
@@ -1119,6 +1144,30 @@ class AutonomousRun {
     if (this.deliveryError) return { status: "failed", ...base, error: this.deliveryError };
     if (this.state.pushed) return { status: requested.pr && this.state.outcome ? "failed" : "pushed", ...base };
     return { status: this.state.outcome ? "skipped" : "pending", ...base };
+  }
+
+  /** Persist one review pass's per-criterion decisions (RunState.reviewDecisions) and mirror them in events.jsonl. Never throws. */
+  private async recordReviewDecisions(pass: ReviewDecisionLogEntry["pass"], criteria: ReviewDecisionRecord[]): Promise<void> {
+    try {
+      const entry: ReviewDecisionLogEntry = { round: this.state.reviews.length + 1, pass, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), criteria };
+      (this.state.reviewDecisions ??= []).push(entry);
+      const part = (d: ReviewDecisionRecord["decision"]) => criteria.filter((c) => c.decision === d);
+      const gaps = [...part("gap"), ...part("unsupported")].map((c) => `${c.criterion} ${c.decision}${c.reason ? ` (${c.reason})` : ""}`);
+      await this.emit("review-decisions", `round ${entry.round} ${pass}: supported ${part("supported").map((c) => c.criterion).join(", ") || "none"}${gaps.length ? `; ${gaps.join("; ")}` : ""}`.slice(0, 2000), "reviewer");
+    } catch {
+      // Evidence recording must never change the run's outcome.
+    }
+  }
+
+  /** Decisions of the shared assessment rule (assessmentEvidenceGap) for `ids`, exactly as reviewAssessmentGaps applies it. */
+  private assessmentDecisions(ids: readonly number[], assessments: ReadonlyMap<number, { id: number; met: boolean; evidence: string }>, probes: ReturnType<NonNullable<RoleAgent["executedCommands"]>>): ReviewDecisionRecord[] {
+    const criteria = this.state.plan?.acceptanceCriteria ?? [];
+    return ids.map((id) => {
+      const assessment = assessments.get(id);
+      if (!assessment) return { criterion: id, met: null, decision: "gap", reason: "the criterion was not assessed" };
+      const reason = assessmentEvidenceGap(criteria[id - 1] ?? "", assessment, probes, this.reviewedFingerprint ?? "");
+      return reason ? { criterion: id, met: assessment.met, decision: "gap", reason } : { criterion: id, met: assessment.met, decision: "supported" };
+    });
   }
 
   /** Record the active reviewer's probes in state.reviewProbes with the given status; a later capture of the same call replaces its entry. Never throws. */
@@ -1989,6 +2038,17 @@ class AutonomousRun {
       && (!(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id)) || criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) !== undefined)).map((c) => c.id);
   }
 
+  /** Per-criterion decisions of the executed-evidence rule: met criteria in `unsupported` are unsupported (with the shared rule's reason), every other assessment stands. */
+  private evidenceDecisions(reviewer: RoleAgent, verdict: ReviewVerdict, unsupported: readonly number[]): ReviewDecisionRecord[] {
+    const executed = reviewer.executedCommands?.() ?? [];
+    const criteriaText = this.state.plan?.acceptanceCriteria ?? [];
+    return verdict.criteria.map((c) => {
+      if (!unsupported.includes(c.id)) return { criterion: c.id, met: c.met, decision: "supported" as const };
+      const reason = criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) ?? "no cited probe is a successful, non-trivial probe of the reviewed candidate";
+      return { criterion: c.id, met: c.met, decision: "unsupported" as const, reason };
+    });
+  }
+
   /**
    * FNXC:AutonomousRunReviewEvidence 2026-12-23-10:12:
    * Evidence-backed approval for traced probe reviews: a criterion judged met must cite a controller-recorded probe id. Missing citations go back to the same reviewer once (the coder cannot supply them).
@@ -1996,6 +2056,7 @@ class AutonomousRun {
    */
   private async requireExecutedEvidence(reviewer: RoleAgent, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     let missing = this.unsupportedCriteria(reviewer, verdict);
+    await this.recordReviewDecisions("evidence-check", this.evidenceDecisions(reviewer, verdict, missing));
     if (!missing.length) return verdict;
     await this.emit("probe-evidence-requested", `criteria ${missing.join(", ")} judged met without citing an executed probe; asking the reviewer to exercise them`, "reviewer");
     const guard = this.reversalAfter(verdict);
@@ -2017,9 +2078,15 @@ class AutonomousRun {
         return answer && (supported.has(c.id) || refuted.includes(c.id)) ? { ...c, met: answer.met, evidence: answer.evidence } : c;
       });
       if (refuted.length) issues.push(...parsed.issues.filter((i) => !issues.includes(i)));
+      const asked = missing;
       missing = missing.filter((id) => !supported.has(id) && !refuted.includes(id));
+      const retried = parsed;
+      await this.recordReviewDecisions("evidence-retry", asked.map((id): ReviewDecisionRecord => (refuted.includes(id) ? { criterion: id, met: false, decision: "supported" }
+        : supported.has(id) ? { criterion: id, met: true, decision: "supported" }
+        : this.evidenceDecisions(reviewer, retried, [id]).find((d) => d.criterion === id) ?? { criterion: id, met: true, decision: "unsupported", reason: "the evidence retry did not assess the criterion" })));
       if (refuted.length) await this.emit("probe-evidence-refuted", `probing showed criteria ${refuted.join(", ")} unmet`, "reviewer");
     }
+    if (!parsed && missing.length) await this.recordReviewDecisions("evidence-retry", missing.map((id) => ({ criterion: id, met: true, decision: "unsupported" as const, reason: "the evidence retry returned no usable verdict" })));
     if (missing.length) {
       await this.emit("probe-evidence-missing", `criteria ${missing.join(", ")} still cite no executed probe; treated as unmet`, "reviewer");
       criteria = criteria.map((c) => (missing.includes(c.id) ? { ...c, met: false, evidence: `${c.evidence} [controller: no executed probe cited]` } : c));
@@ -2989,6 +3056,7 @@ class AutonomousRun {
     let structuredFindings = initial.findings !== undefined;
     const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
     let missing = missingNow();
+    await this.recordReviewDecisions("initial", this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, reviewer.executedCommands?.() ?? []));
     // The initial response is already the final verdict when it explicitly
     // assesses every criterion with usable evidence. Targeted completion is
     // only a recovery path for actual gaps; forcing it for a complete matrix
@@ -3021,7 +3089,12 @@ class AutonomousRun {
       if (parsed.findings !== undefined) structuredFindings = true;
       const completedFindings = parsed.findings ?? [];
       for (const finding of completedFindings) if (!findings.some((existing) => existing.id === finding.id && existing.summary === finding.summary)) findings.push(finding);
+      const asked = missing;
       missing = missingNow();
+      // A returned assessment the rule rejected is reported with its own reason; an asked criterion with no usable answer keeps the reason of the assessment it still has.
+      const answered = this.assessmentDecisions(asked, parsedById, commands);
+      await this.recordReviewDecisions(attempt === 0 ? "completion-1" : "completion-2", asked.map((id, i) => (!missing.includes(id) ? { criterion: id, met: assessmentMap.get(id)?.met ?? null, decision: "supported" as const }
+        : answered[i]!.decision === "gap" && parsedById.has(id) ? answered[i]! : this.assessmentDecisions([id], assessmentMap, commands)[0]!)));
     }
     if (missing.length || !completedVerdict) {
       const unresolved = missing.length ? missing : criteria.map((_, index) => index + 1);
