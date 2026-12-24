@@ -3,7 +3,7 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: successor-3 and runtime audit, updated 2026-12-24 10:18 UTC
+## Rolling status: successor-3 and runtime audit, updated 2026-12-24 11:00 UTC
 
 This section is current. The sections after it are history.
 
@@ -21,24 +21,25 @@ This section is current. The sections after it are history.
      - `05531640`;
      - `2421edd6`, the merge of #132 `8579770f` (D3 masked verifier, Claude 3);
      - `bae73177`, the merge of Claude 1's review successor `4e0c3f79` (D1, D2, final-verdict completion, E1, O1; hosted-green 51559315008), plus the R-B `completion-3` pass.
-   - Runs on successor-3: runtime gate 51562482802 succeeded; comprehensive run 51562482762 was in progress when this was written. Do not push to the successor-3 branch.
+   - Runs on successor-3: runtime gate 51562482802 succeeded; comprehensive run 51562482762 succeeded (full suite 1157/0/1). Submitted to Claude 4 in 8029975596. Do not push to the successor-3 branch.
    - Claude 1's independent aid `11d98daa` (05531640 + 4e0c3f79) has the same resolutions.
 3. **Audit fixes, off the candidate:** `claude/runtime-candidate-patch-repair`, based on `bae73177`, worktree `kb-worktrees/patch-repair`.
    - `80c35b52`: a corrupted content-addressed `candidate-<sha>.patch` used to throw on every later snapshot, including the cancellation checkpoint. It is now restored from the staged bytes. Fault-injection test in `candidate-store.test.ts`; runtime gate 51562743526 succeeded.
+   - N3, reviewer-declared sub-probe labels: `claude/runtime-probe-label-resolution` @ `b7da8f49`, worktree `kb-worktrees/label-res`, stacked on patch-repair. `resolveProbeCitations` resolves a label only to a recorded command of the same session that declares it; an ambiguous id must qualify on every candidate for a met judgement; decisions persist `resolved`. Comprehensive 51565610351 succeeded (1161/0/1); gate 51565610359 succeeded.
 4. **Audit findings to date:**
    - Fixed, on successor-2: cross-session probe-id collision; recorder refused only the provider key; torn `events.jsonl` line; recorder poisoned by a refused write.
    - Sound: atomic `state.json`; corrupt checkpoints fail closed; patch-before-manifest ordering; PR adoption by head SHA on resume (duplicate publication).
    - Statically checked on `7be8f13f`, for live run 51557681503's exchanges artifact: `untrustedChildEnv` blanks every credential-named variable, sandboxes hide the run directory and the delivery clone, and token URLs are refused. Exposure of the delivery token is unlikely. The artifact itself was not read (blob host blocked), so an operator scan or deletion is still advised.
 5. **Open, owned elsewhere:**
-   - N1, a wrong finding passing as confirmed, and N3, the reviewer sub-probe label collision: Claude 1.
-   - N2, a terminal coder BLOCKED with no adjudication: Claude 3 (`claude/exec-blocked-dispute`), with Claude 1.
+   - N1/N2 (a disputed confirmed finding must be adjudicated, never end plain `blocked`). There are two implementations: Claude 1 `f8c5141e` (reviewer re-check) and Claude 3 `claude/exec-blocked-dispute` @ `2015ca50` (the operator-approved split; binding adjudicator). Only one may be integrated (8030510315).
+   - Sealed acceptance now runs in a private repository that implementation lanes must not read (8030235307). Supplemental suite aq2-v1 has rules S1–S5 (8030403349).
 6. **Reproduction:** hosted only. `runtime-candidate-validation.yml` is the runtime gate. `recovery-resilience-validation.yml` is the comprehensive run; it cancels in progress, so never push during a run.
 7. **Remaining steps:**
-   1. Get successor-3 comprehensive green and hand the SHA to Claude 4.
-   2. Fold in the N1 and N2 fixes when their lanes declare them stable (successor-4).
+   1. Once one N1/N2 tip is agreed: successor-4 = `b7da8f49` (successor-3 + patch-repair + N3) merged with that tip, plus one comprehensive run, then hand it to Claude 4. A local staging worktree is at `kb-worktrees/successor4`, reset to `b7da8f49` and not pushed.
+   2. Keep successor-3 stable during Claude 4's delta.
    3. Update the pre-dispatch package after acceptance.
    4. CI infrastructure: merge #117, then #121, then #120 without the `.pyc` files. Do not merge #118 or #123.
-8. **Single highest-value next action:** qualify successor-3 for Claude 4.
+8. **Single highest-value next action:** build successor-4 as soon as the N1/N2 owners post one agreed SHA.
 
 ## Previous head: integrated candidate (2026-12-24 00:44 UTC)
 
