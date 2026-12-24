@@ -21,7 +21,7 @@ const VALUE_TEST = "import unittest\n\nclass ValueTest(unittest.TestCase):\n    
 const GREP = "grep -qx 42 value.txt";
 
 /** The planner answers the plan first, then `corrections[i]` on its i-th verifier-correction turn; the coder writes `values[i]` on its i-th turn. */
-async function run(script: { extraFiles?: Record<string, string>; corrections?: string[]; values?: string[] }) {
+async function run(script: { extraFiles?: Record<string, string>; corrections?: string[]; values?: string[]; plan?: string }) {
   const plannerPrompts: string[] = [];
   const coderPrompts: string[] = [];
   const events: Array<{ type: string; message: string }> = [];
@@ -42,7 +42,7 @@ async function run(script: { extraFiles?: Record<string, string>; corrections?: 
       prompt: async (text: string) => {
         if (options.role === "planner") {
           const turn = plannerPrompts.push(text) - 1;
-          const answer = turn === 0 ? plan(GREP) : json({ verifyCommand: script.corrections?.[turn - 1] ?? GREP });
+          const answer = turn === 0 ? plan(script.plan ?? GREP) : json({ verifyCommand: script.corrections?.[turn - 1] ?? GREP });
           return { text: answer, stopReason: "stop", toolCalls: 0, continuations: 0 };
         }
         const turn = coderPrompts.push(text) - 1;
@@ -126,6 +126,21 @@ describe("an inadequate planner-selected verifier", () => {
     expect(coderPrompts[1]).toContain("python3 -m unittest discover -v");
     expect(events.filter((e) => e.type === "verify-inadequate")).toHaveLength(1);
     expect(state.verifications.map((v) => [v.passed, v.inadequateVerifier === true])).toEqual([[false, true], [false, false], [true, false]]);
+  });
+
+  /*
+  FNXC:AutonomousRunVerification 2026-12-24-09:40:
+  A real masked verifier in the sandbox: `| tail` makes the pipeline exit 0 while unittest reports FAILED (failures=1). It must be a failed verification fed to the coder, never a pass of the wrong value.
+  */
+  it("treats a test runner whose exit status a pipe masked as failing when the runner reports failures", async () => {
+    const masked = "python3 -m unittest discover -v 2>&1 | tail -n 20";
+    const { state, coderPrompts } = await run({ extraFiles: { "test_value.py": VALUE_TEST }, plan: masked, values: ["41", "42"] });
+    expect(state.verifications[0]).toMatchObject({ command: masked, exitCode: 0, passed: false, evidenceKind: "tests" });
+    expect(state.verifications[0]!.outputTail).toContain("FAILED (failures=1)");
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain(masked);
+    expect(state.outcome).toBe("success");
+    expect(state.verifications.at(-1)).toMatchObject({ command: masked, passed: true });
   });
 
   it("feeds a failing planner verifier to the coder as before; only an exit-zero result without evidence is the verifier's fault", async () => {
