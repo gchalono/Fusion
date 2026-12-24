@@ -116,11 +116,19 @@ jobs:
             export LANG=C.UTF-8 FUSION_RUNS_DIR="$CTL_RUNS"
             exec node "$FN" "${args[@]}" ) > "$EV/run.json" 2> "$EV/run.stderr" || rc=$?
           echo "fn exit $rc"
-          echo "::group::fn stderr (tail)"; tail -n 80 "$EV/run.stderr"; echo "::endgroup::"
           id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
           echo "RUN_DIR=$RUNS/$id" >> "$GITHUB_ENV"
           echo "$rc" > "$EV/fn-exit-code"
           exit 0
+      # FNXC:SpecOnlySmoke 2026-12-24-22:03: operator directive (release convergence): the credential scan covers everything this job prints into its log, before it is printed. The candidate patch and fn's stderr used to be printed straight from the unscanned checkout and file; both are now written into ev/ here, scanned below with the rest of ev/, and printed only from the scanned copy.
+      # Nothing from fn's output reaches the log before the scan: the billable step prints only the argv (no secrets) and the exit code.
+      - name: Collect the candidate patch into the scanned evidence
+        if: ${{ always() && env.RUN_DIR != '' }}
+        run: |
+          set -uo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ev"
+          git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" > "$RUNNER_TEMP/ev/candidate-format.patch" 2>&1 || true
       # FNXC:SpecOnlySmoke 2026-12-24-11:00: operator directive after live run 51557681503 (DealSpec#23 comment 8030217447): its exchanges artifact was uploaded under the recorder's guard alone and had to be deleted unscanned. Subsequent runs carry the M1 workflow's pre-upload scan.
       # Every file the two uploads below can publish (ev/ and the RUNS_ROOT upload paths) is scanned for the exact OPENAI_API_KEY and TEST_APP_DELIVERY_TOKEN values and for credential-shaped strings, before the evidence is printed or uploaded.
       # Any hit deletes exchanges.json and fails this step; the exchanges upload runs only when this step succeeded, and the candidate upload only when the scan completed (outputs.scanned), so a scanner crash publishes nothing unscanned. Other files: an exact secret deletes the file, a credential-shaped string is redacted in place with its pre-redaction sha256 in ev/REDACTIONS.json. Names and counts are logged, never matched text.
@@ -142,10 +150,16 @@ jobs:
           # 0 = clean, 3 = hit handled (deleted or redacted); both mean every uploadable file was scanned. Any other code is a scanner failure.
           if [[ "$rc" == 0 || "$rc" == 3 ]]; then echo "scanned=true" >> "$GITHUB_OUTPUT"; fi
           exit $rc
+      # FNXC:SpecOnlySmoke 2026-12-24-22:03: evidence is printed only when the credential scan completed (exit 0 or 3); a scanner crash or a skipped scan prints nothing and fails the job in the next step instead of authorising publication.
+      # A file the scan deleted for holding a configured secret is reported as withheld by name; a credential-shaped string arrives already redacted. Matched text never reaches the log.
       - name: Smoke evidence (printed into the log)
-        if: ${{ always() }}
+        if: ${{ always() && steps.credential-scan.outputs.scanned == 'true' }}
         run: |
           set -uo pipefail
+          EV="$RUNNER_TEMP/ev"
+          echo "::group::fn stderr (tail, scanned)"
+          if [[ -f "$EV/run.stderr" ]]; then tail -n 80 "$EV/run.stderr"; else echo "fn stderr withheld: the credential scan removed it (see ev/WITHHELD)"; fi
+          echo "::endgroup::"
           s="${RUN_DIR:-}/state.json"
           [[ -f "$s" ]] || { echo "::error::no run state"; exit 1; }
           python3 -I - "$s" <<'PY'
@@ -176,8 +190,15 @@ jobs:
           echo "::group::events"; tail -n 200 "$RUN_DIR/events.jsonl" 2>/dev/null || true; echo "::endgroup::"
           echo "::group::report.md"; cat "$RUN_DIR/report.md" 2>/dev/null || true; echo "::endgroup::"
           # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
-          echo "::group::candidate patch (base..HEAD)"; git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" 2>&1 || true; echo "::endgroup::"
+          echo "::group::candidate patch (base..HEAD, scanned)"
+          if [[ -f "$EV/candidate-format.patch" ]]; then cat "$EV/candidate-format.patch"; else echo "candidate patch withheld: the credential scan removed it (see ev/WITHHELD); the candidate remains in the uploaded artifact only if its own copy was clean"; fi
+          echo "::endgroup::"
           python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+      - name: Refuse to authorise publication without a completed credential scan
+        if: ${{ always() && steps.credential-scan.outputs.scanned != 'true' }}
+        run: |
+          echo "::error::evidence not printed and not uploaded: the credential scan did not complete"
+          exit 1
       # FNXC:AutonomousRunEvidence 2026-12-24-01:35: live run 51481197233 (DealSpec#23 comment 8016220330) ended review_escalated and could not be analyzed: exchanges.json was recorded but not uploaded, and the printed evidence had no reviewer probes. The printed evidence lists each round's escalation, unmet criteria and findings, every review call's probes with the reviewed candidate fingerprint (state.reviewProbes), the approval; exchanges.json is uploaded as a separate restricted artifact.
       # FNXC:AutonomousRunEvidence 2026-12-24-02:01: acceptance A6, the printed evidence also lists the controller's per-criterion decision and reason for every review pass (state.reviewDecisions).
       # FNXC:AutonomousRunPersistence 2026-12-23-22:55: the upload keys on RUNS_ROOT (exported before fn starts) so a timed-out or cancelled run, which never writes RUN_DIR, still uploads every candidate snapshot. fn's SIGINT/SIGTERM handler writes a final "interrupted" snapshot before exiting.
