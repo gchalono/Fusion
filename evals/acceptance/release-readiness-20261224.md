@@ -82,9 +82,9 @@ Everything below is scripted-model evidence. It is deterministic controller beha
 | Findings are validated by executing their reproduction; refuted findings never reach the coder | Demonstrated on successor-2/3/4 | scripted e2e (frozen held-out + aq1b-v2 C1) |
 | An in-scope regression is confirmed, routed, fixed, and approved only on a fresh tree | Demonstrated | scripted e2e (aq1b-v2 C2) |
 | Bounded convergence: a no-op coder ends `stalled` after 3 rounds | Demonstrated | scripted e2e (aq1b-v2 C3) |
-| Prior confirmed findings are re-checked before approval (D2) | see verdicts | scripted e2e (aq1b-v3 C5) |
-| A reproduction that fails only because the reviewer's `cd` path does not exist is not confirmed (N4) | see verdicts | scripted e2e (aq1b-v3 E1) |
-| Binding single adjudication of coder disputes (N2) | see verdicts | scripted e2e (aq1b-v3 D-cases) |
+| Prior confirmed findings are re-checked before approval (D2) | **Partial.** A still-failing re-check blocks a plain approval, but an approval carrying a reviewer reversal is accepted with no re-check turn, even when the controller's own re-run contradicts the reversal's evidence (defect **D2-R**, all of successor-3/4/5) | scripted e2e (aq1b-v3) |
+| A reproduction that fails only because the reviewer's `cd` path does not exist is not confirmed (N4) | Fails on successor-2/3/4. **Demonstrated on successor-5** (`0d0c0815`), with hosted fail-first evidence | scripted e2e (aq1b-v3) |
+| Binding single adjudication of coder disputes (N2) | **Demonstrated on successor-4/5:** dismiss, uphold, re-dispute, unresolved, basis-less dismissal, re-raise under a new label. **Open:** a reworded restatement is adjudicated again (R-A1). The invalid-quote case is not counted (harness guard) | scripted e2e (aq1b-v3) |
 | Specification-grounded findings: a finding that contradicts the spec cannot block delivery (N1) | **Not implemented** in any candidate. Only partially mitigated by N2: it requires the coder to dispute, and a verbatim quote. | live 51557681503 (the motivating case) |
 | A correct live coder/reviewer converge to an approved, delivered PR | **Never demonstrated** | none |
 | Candidate-bound delivery (the PR contains exactly the approved tree) | Demonstrated in scripted e2e only (F3 PR delivery, delivery 28) | scripted |
@@ -104,3 +104,17 @@ The future live tasks T1/T2 sat on DealSpec branches that the implementation lan
 - replace them with fresh tasks stored only in the private venue.
 
 The frozen csvstats task is public by design, so this does not affect a csvstats repeat.
+
+### Verdicts (aggregate; ledger 8046586483 and 8046852711)
+| Candidate | Frozen acceptance gates | Release qualification | Live-run readiness |
+|---|---|---|---|
+| `05531640` successor-2 (tree `6ea440da`) | PASS (held-out 19/19, full suite 1137/0/1) | **FAIL** (no D2, no dispute contract, N4); superseded | not ready |
+| `bae73177` successor-3 (tree `3a6a5246`) | PASS (19/19, 1166/0/1) | **FAIL** (D2-R, N4, no dispute contract); superseded | not ready |
+| `6c0b2496` successor-4 (tree `c2de180d`) | PASS (qualification verified, 19/19, 1190/0/1) | **FAIL** (N4, D2-R, R-A1; N1 unimplemented) | **NOT READY** |
+| `0d0c0815` successor-5 (tree `6fdad4bf`) | PASS (qualification verified, fail-first clean, 19/19, 1192/0/1) | **FAIL** (D2-R, R-A1; N1 unimplemented). N4 resolved | **NOT READY** under §6 item 3. It is the best candidate if the operator chooses a diagnostic run regardless, with residual risks D2-R, R-A1 and N1. That is an operator decision. |
+
+**What makes the next live run justified:** a consolidated successor (N4 + D2-R + R-A1, plus N1 if ready) that meets all of the following:
+- hosted qualification, with fail-first evidence;
+- private acceptance: frozen held-out 19/19, the aq1b-v3 D2 and reworded-relitigation cases PASS, the N4 and adjudication cases unchanged;
+- the M1 P3 workflow check;
+- separate operator approval: one csvstats repeat, a cost cap, scored against V1/V2/V3.

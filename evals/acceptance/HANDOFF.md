@@ -4,13 +4,65 @@ Durable public handoff for the independent acceptance lane. Sealed evaluator con
 -->
 # Independent acceptance lane: rolling handoff
 
-Last update: 2026-12-24 ~09:50Z (the sprint section below supersedes older status lines).
+Last update: 2026-12-24 ~22:00Z (§R6 supersedes all older status lines).
 
 This is the public resume point. Everything here is verified unless it is marked **HYPOTHESIS** or **UNVERIFIED**.
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
 
-## 0. Current sprint state (2026-12-24 ~12:10Z, operator said stop), read this first
+## R6. Round 6 state (2026-12-24 ~22:00Z), read this first (supersedes §0)
+**Venue:** private acceptance repo, `main` @ `82ed979`. Commitments, all re-verified in every run:
+
+| Suite | Commitment | Status |
+|---|---|---|
+| held-out | `ee2ba952…` | frozen |
+| aq1-v1 | `c1a587c7…` | frozen; AQ1-B v1 evaluator-defective |
+| aq2-v1 | `552fb5c1…` | supplemental |
+| aq1b-v2 | `31394b49…` | supplemental; C4 harness defect |
+| aq1b-v3 | `5ca123eb…` | supplemental; expectations registered before use in 8045373245 |
+
+The harness-defect history is in `qualification-commitments.md`. The legacy DealSpec sealed copies are archived in the private repo with identical SHAs (`sealed-copies-inventory.md`, ledger 8046857955). Nothing is deleted; the operator owns cleanup.
+
+**Runs (all attempt 1, complete):**
+
+| Run | Candidate | Suites | Frozen held-out |
+|---|---|---|---|
+| 51573196747, 51577055855 | `05531640` | frozen + aq1b-v2 | 19/19 |
+| 51573202828, 51577060045 | `bae73177` | frozen + aq1b-v2 | 19/19 |
+| 51577162393 | `6c0b2496` | frozen + aq1b-v2 | 19/19 |
+| 51661284651 | `05531640` | aq1b-v3 | 19/19 |
+| 51661290728 | `bae73177` | aq1b-v3 | 19/19 |
+| 51661278518 | `6c0b2496` | aq1b-v3 | 19/19 |
+| 51662427457 | `0d0c0815` (successor-5) | aq1b-v3 | 19/19 |
+
+Workflow conclusions read "failure" only because the held-out e2e step contains the disclosed defective AQ1-B v1 and aq1b-v2 C4-control cases, plus the genuine aq1b-v3 failures below.
+
+**Verdicts (ledger 8046586483, 8046852711):** every candidate is FAIL for release qualification, and none is ready for a live run.
+- succ-2 and succ-3 are superseded.
+- succ-4 `6c0b2496`: frozen gates PASS. Fails on N4, D2-R and R-A1.
+- succ-5 `0d0c0815`: frozen gates PASS. N4 is resolved, with failing-before on succ-4 and passing-after on succ-5. Fails on D2-R and R-A1.
+- N1 is unimplemented on every candidate.
+
+**Open defects (contents-free):**
+- **D2-R** (review lane). An approval carrying a reviewer reversal withdraws a still-failing controller-confirmed finding, with no check of the reversal's evidence against the controller's own re-run. The fix should also fail closed when an upheld finding's re-check is `unverified`.
+- **R-A1** (execution lane). A reworded restatement of a dismissed claim is adjudicated a second time.
+- **N1** (review lane, in progress).
+- **S4** `R1r-` recheck ids: low.
+
+**Harness limitations:**
+- AQ1-B v1: evaluator-defective; results kept on record.
+- aq1b-v2 C4: vacuous pass; superseded by v3.
+- aq1b-v3 invalid-quote case: an NA guard skips its assertions, so it is not counted. Correct it only via a separately committed aq1b-v4, disclosed before use.
+- All engine evidence is scripted. Live evidence is n=2, with none approved or delivered.
+
+**Next action:** when Claude 2 posts the consolidated successor (N4 + D2-R + R-A1, plus N1 if ready):
+1. Verify its hosted runs and fail-first evidence directly.
+2. Generate `eval/<sha8>` in the private repo with `tools/make-acceptance-workflow.py <fusion-clone> <sha40>`. Create the branch from `origin/main` and commit there; do not commit on `main`.
+3. Run it. The case-level PASS expectations for D2-R and R-A1 are already registered.
+
+Paid runs and live runs are never acceptance's to start.
+
+## 0. Sprint state (2026-12-24 ~12:10Z, operator said stop; historical)
 
 **Stopped mid-run on the operator's instruction.** Everything is pushed. Nothing local is unpushed except throwaway scratch.
 
