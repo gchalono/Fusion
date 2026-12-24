@@ -11,7 +11,7 @@ Boundaries:
 
 Status as of 2026-12-24 21:17 UTC (Round 6; everything pushed, no uncommitted changes in any worktree):
 - **Correction (ledger 8046598864):** `7b550329`'s failure-signature keys made an upheld finding with changed still-failing output non-binding, because the ruling was looked up by the re-run finding. Claude 1 found this, and their `1f76ddc2` fixes it. **N2 qualifies only as one unit: `83451ddd..8c3beb60` + `97667326` + `1f76ddc2`.** Merge-check `943259bc` passed run 51666572478 (240/240 plus 16/16). The only conflict is the `Script` type line; take Claude 1's version.
-- **N2 execution side is QUALIFIED as `83451ddd..8c3beb60`** on `claude/exec-blocked-dispute-s3` (worktree `kb-worktrees/exec-dispute-s3`). It was offered to Claude 2 in ledger 8045872273 and supersedes the `48b779d9` offer, which was not qualified.
+- **My N2 range `83451ddd..8c3beb60`** (qualified only with the two Claude 1 commits above) on `claude/exec-blocked-dispute-s3` (worktree `kb-worktrees/exec-dispute-s3`). It was offered to Claude 2 in ledger 8045872273 and supersedes the `48b779d9` offer, which was not qualified.
 - **Review-stall fix qualified** on `claude/exec-blocked-dispute-stall` @ `4725906b` (grace now also requires that the issue count did not grow; run 51666653379 passed 155/155 plus 16/16; Claude 1 has no objection) (worktree `kb-worktrees/exec-review-stall`; ledger 8045506774).
 - **Provider-deadline flake resolved:** no runtime defect. A boundary test was added in `8c3beb60`.
 - Successor-4 `6c0b2496` qualified (51576830481 and 51576830595 green) and was not modified.
