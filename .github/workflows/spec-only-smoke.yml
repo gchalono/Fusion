@@ -142,6 +142,8 @@ jobs:
                               "probes": [{"id": p.get("id"), "command": p.get("command"), "exitCode": p.get("exitCode"), "timedOut": p.get("timedOut"),
                                           "workspace": (p.get("workspace") or {}).get("kind"), "tree": (p.get("workspace") or {}).get("tree")} for p in (e.get("probes") or [])]}
                              for e in st.get("reviewProbes", [])],
+            "reviewDecisions": [{"round": e.get("round"), "pass": e.get("pass"), "candidateFingerprint": e.get("candidateFingerprint"),
+                                 "criteria": e.get("criteria")} for e in st.get("reviewDecisions", [])],
             "approval": st.get("approval"),
             "repairIterations": st.get("repairIterations"), "commit": st.get("commit"), "pushed": st.get("pushed"), "branch": st.get("branch"),
             "pr": st.get("pr") or st.get("pullRequest"), "deliveredAs": st.get("deliveredAs"),
@@ -155,7 +157,8 @@ jobs:
           # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
           echo "::group::candidate patch (base..HEAD)"; git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" 2>&1 || true; echo "::endgroup::"
           python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
-      # FNXC:AutonomousRunEvidence 2026-12-24-01:35: live run 51481197233 (DealSpec#23 comment 8016220330) ended review_escalated and could not be analyzed: exchanges.json was recorded but not uploaded, and the printed evidence had no reviewer probes. The printed evidence lists each round's escalation, unmet criteria and findings, every review call's probes with the reviewed candidate fingerprint (state.reviewProbes), and the approval; exchanges.json is uploaded as a separate restricted artifact.
+      # FNXC:AutonomousRunEvidence 2026-12-24-01:35: live run 51481197233 (DealSpec#23 comment 8016220330) ended review_escalated and could not be analyzed: exchanges.json was recorded but not uploaded, and the printed evidence had no reviewer probes. The printed evidence lists each round's escalation, unmet criteria and findings, every review call's probes with the reviewed candidate fingerprint (state.reviewProbes), the approval; exchanges.json is uploaded as a separate restricted artifact.
+      # FNXC:AutonomousRunEvidence 2026-12-24-02:01: acceptance A6, the printed evidence also lists the controller's per-criterion decision and reason for every review pass (state.reviewDecisions).
       # FNXC:AutonomousRunPersistence 2026-12-23-22:55: the upload keys on RUNS_ROOT (exported before fn starts) so a timed-out or cancelled run, which never writes RUN_DIR, still uploads every candidate snapshot. fn's SIGINT/SIGTERM handler writes a final "interrupted" snapshot before exiting.
       - name: Preserve candidate and diagnostics independently of delivery
         if: ${{ always() && env.RUNS_ROOT != '' }}
