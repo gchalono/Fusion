@@ -76,6 +76,55 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - CI: `.github/workflows/recovery-resilience-validation.yml` now triggers on this branch and runs a blocking "Review engine suites in the sandbox" step before the e2e scenarios.
 - Package registries are blocked, so `vitest` cannot be installed. Local runs instead use a dependency-free Node 22 harness (kept in the session scratchpad, not committed): a loader maps `.js` imports to `.ts` and stubs `undici`, a minimal `vitest` stand-in supplies `describe`/`it`/`expect`, and Node runs with `--experimental-transform-types`. The local sandbox needs `/usr/bin/python3` to resolve inside the namespace and v1 `fusion-workers` cgroups. Locally, the review-findings / snapshot results reproduced hosted CI exactly. `vi.mock` suites (review-snapshot's swap case) and tsx-spawned scenarios still need hosted CI.
 
+## Round 3: R-A live-run remediation (run 51481197233), started 2026-12-24 01:40 UTC
+
+**Assignment** (operator, 2026-12-24): incomplete assessment must block approval, but must not block correction of independently validated defects.
+- Route validated, actionable findings to the coder despite unrelated incomplete assessments.
+- Accept relevant source inspection as maintainability and documentation evidence. Behavioral criteria keep strict executable evidence.
+- Preserve unresolved criteria explicitly. Every repair is followed by fresh candidate-bound verification and review.
+- No infinite repair cycles, no stale evidence reuse, no unsupported approvals, no repairs from unvalidated findings.
+- Scripted regression of the live failure. Keep existing tests and acceptance requirements.
+- No paid runs. Do not modify test-app or the frozen evaluators. General fixes only (nothing csvstats-specific).
+- Acceptance restatement: R-A in DealSpec#23 comment 8016311120. My start notice: 8016326778.
+
+**Diagnosis (verified)**, from artifact evidence on Fusion `eval/fusion-acceptance-20261223` @ `cd2abe59`, `evals/acceptance/live-51481197233/job.log`:
+- `completeReviewAssessments` filled every criterion across two completion turns, but no single answer was a complete final verdict. It then escalated `incomplete_assessment` ("no complete final reviewer verdict was obtained").
+- `review()` skipped `substantiateFindings` for that kind, so R1-F1 (correct and reproducible: header-only text output printed `mean: None`) stayed "not validated" and never reached the coder.
+
+**Hypothesis (not verified, because the probe records were not persisted):** criterion 11 (Maintainability) cited a `cat` inspection, which the strict rule rejected.
+
+**Fix (this commit)**
+- `pipeline.ts`:
+  - New `repairDespiteIncompleteAssessment`. For an incomplete round it validates findings (same `validateFindings` as `substantiateFindings`, with no extra reviewer turn). It routes only blocking reproducible findings with status `confirmed` that are not escalated, have no problems, and are not meaningless or unrunnable. Otherwise the round still escalates.
+  - Unresolved criteria are forced unmet with the evidence suffix `[controller: assessment incomplete]`.
+  - New `incompleteAssessment {gaps:[{criterion,reason}], noFinalVerdict, routedFindings}` on both the verdict and the ReviewRecord.
+  - The escalation event lists per-criterion reasons.
+  - Completion findings are deduplicated by summary plus reproduction.
+  - `unsupportedCriteria` pool: any successful candidate probe on the reviewed tree. Strength is decided by `criterionProbeEvidenceProblem`.
+  - Bounding comes from the existing maxRounds, grace and stagnation rules.
+- `probes.ts`: new `isSourceInspection` (cat/head/tail/less/more/nl/`sed -n`, no redirect, no `-i`). A met criterion whose categories are all documentation or maintainability accepts a successful candidate inspection that matches the category's file pattern.
+- `review-assessment.ts`: new `reviewAssessmentGapReasons`.
+- `prompts.ts`: new `IncompleteAssessment` type.
+
+**Tests added**
+- review-findings (3): replay with routing, then a fresh-review approval; no repair from refuted, unverified, judgment or meaningless findings; cycles bounded.
+- review-assessment (1 new; 1 revised, my own S1 `cat README.md` case, which encoded the changed rule).
+- quality-functional e2e (2): scenarios `review-incomplete-repair` (live shape, probe mode, sandbox) and `review-inspection-evidence`.
+- The replay tests fail on the old engine (`review_escalated`) and pass with the fix. This is verified locally.
+
+**Local results (harness):**
+- review-findings 23/23, review-assessment 12/12, review-diff 5/5, review-malformed 28/28, probes 40/40, stagnation-run 10/10, clean-verify 6/6.
+- requirement-trace, resume-inheritance and review-snapshot fail only on known shim gaps (`__dirname`, `rejects.toThrow(Class)`, `vi.hoisted`).
+- The full e2e run was in progress at commit time.
+
+**Not yet done:** hosted CI on this commit; ledger publication; integration with Claude 2's `claude/runtime-evidence-preservation`, whose hunks touch `review()` entry/finally, `checkpointInterrupt` and RunState probe fields; acceptance by Claude 4.
+
+**Next action:** watch the hosted run of `recovery-resilience-validation.yml` on this branch. When it is green, post the commit and tree on DealSpec#23 and message Claude 2 (session_016ZarFg6JDBPU5PwdFdFeuZ) and Claude 4 (session_016ZarFetm9wq8PruGPYsyrv).
+
+**Local harness:** `/tmp/claude-0/s/842062585293/scratchpad/harness/rt.sh <file>.test.ts`, filtered with `T=regex`.
+- It needs `/usr/bin/python3` → `python3.13`.
+- It needs `mkdir -p /sys/fs/cgroup/{cpu,memory,pids}/fusion-workers`; this is lost on container restart.
+
 ## Status log
 
 - 2026-12-23 23:04 UTC: `7a9b43cf` pushed; run 51459485906: typecheck/build passed; review gate 8/85 failed, offline e2e 1/67 failed (was 38), recovery 13/13, provider 117/117, unit fault injection 112/112, full unit suite 47 failed / 1026 passed.

@@ -31,9 +31,17 @@ export function assessmentEvidenceGap(criterion: string, assessment: ReviewAsses
 export function reviewAssessmentGaps(
   criteria: readonly string[], assessments: readonly ReviewAssessmentLike[], probes: readonly ReviewProbeLike[], tree: string,
 ): number[] {
+  return reviewAssessmentGapReasons(criteria, assessments, probes, tree).map((gap) => gap.criterion);
+}
+
+/** The same gaps with the controller's reason for each, for the event log and the review record. */
+export function reviewAssessmentGapReasons(
+  criteria: readonly string[], assessments: readonly ReviewAssessmentLike[], probes: readonly ReviewProbeLike[], tree: string,
+): Array<{ criterion: number; reason: string }> {
   const byId = new Map(assessments.map((assessment) => [assessment.id, assessment]));
   return criteria.flatMap((criterion, index) => {
     const assessment = byId.get(index + 1);
-    return !assessment || assessmentEvidenceGap(criterion, assessment, probes, tree) ? [index + 1] : [];
+    const reason = assessment ? assessmentEvidenceGap(criterion, assessment, probes, tree) : "the criterion was not assessed";
+    return reason ? [{ criterion: index + 1, reason }] : [];
   });
 }
