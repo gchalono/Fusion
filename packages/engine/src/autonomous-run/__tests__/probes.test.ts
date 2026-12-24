@@ -80,6 +80,11 @@ describe("probe heuristics", () => {
     expect(probeErrorProblem("AssertionError: add(1, 1) returned 0\n", dir)).toBeUndefined();
     expect(probeErrorProblem("sh: 1: pytset: not found\n", dir)).toMatch(/not found/);
     expect(probeErrorProblem("/bin/sh: line 3: jq: command not found\n", dir)).toMatch(/not found/);
+    // N4: a probe whose own cd fails (dash, bash, zsh wording) shows nothing about the candidate.
+    expect(probeErrorProblem("/bin/sh: 1: cd: can't cd to /tmp/fusion-review-x/work\n", dir)).toMatch(/directory/);
+    expect(probeErrorProblem("bash: line 1: cd: /tmp/r/work: No such file or directory\n", dir)).toMatch(/directory/);
+    expect(probeErrorProblem("zsh:cd:1: no such file or directory: /tmp/r\n", dir)).toMatch(/directory/);
+    expect(probeErrorProblem("Error: could not cd to the output directory\n", dir)).toBeUndefined();
     expect(probeErrorProblem("zsh: command not found: pytset\n", dir)).toMatch(/not found/);
     // Re-review R9: a script's own missing command is the probe's fault, wherever the script lives.
     expect(probeErrorProblem("./run.sh: line 3: pytest: command not found\n", dir)).toMatch(/not found/);
