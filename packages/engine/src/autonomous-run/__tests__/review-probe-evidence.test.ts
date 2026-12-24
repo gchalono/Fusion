@@ -1,0 +1,223 @@
+/**
+ * FNXC:AutonomousRunEvidence 2026-12-24-01:37:
+ * Acceptance finding 3 and addendum (DealSpec#23 comments 8016220330, 8016262232): live run 51481197233 ended review_escalated, and the reviewer probes (P1-P5) behind that decision were persisted nowhere, so the cause stayed inferred.
+ * These are real pipeline runs with scripted planner, coder and reviewer sessions (no model, no network). An independent evaluator reads only the persisted state.json and must be able to resolve every probe id a reviewer cited to a controller-recorded probe (command, exit code, timed-out flag, workspace binding) on the exact candidate the reviewer was shown.
+ * Covered outcomes: approval, review_escalated, a reviewer that fails mid-review, and a cancellation mid-review (the interrupt checkpoint itself must carry the probes).
+ */
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { emptyUsage, type RoleAgent, type RoleAgentFactory } from "../agents.js";
+import { runAutonomousTask, REVIEW_PROBE_COMMAND_CAP, type AutonomousRunOptions, type ReviewProbeLogEntry, type RunState } from "../pipeline.js";
+import { criterionEvidenceCategories } from "../probes.js";
+import { assessmentEvidenceGap } from "../review-assessment.js";
+import { STANDARD_CRITERIA } from "../prompts.js";
+import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+
+const CRITERIA = 2 + STANDARD_CRITERIA.length;
+const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
+const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: null, installCommand: null, notes: "" });
+/**
+ * The behavioral criterion cites both behavior probes; the other criteria give prose evidence.
+ * Probe relevance per criterion category is review-lane policy (criterionProbeEvidenceProblem) and not under test here: citing a behavior probe for a maintainability criterion is classified as incomplete.
+ */
+const cited = (met: boolean) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met, evidence: i === 0 ? "P1 exited 0 and P2 printed 84: value.txt holds exactly 42" : "checked" }));
+const APPROVE = json({ verdict: "approve", summary: "Correct.", criteria: cited(true), issues: [], findings: [] });
+/** The same approval with criterion 1 resting only on the timed-out probe P3, which the evidence rule cannot accept. */
+const TIMED_OUT_CITATION = json({ verdict: "approve", summary: "Correct.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, evidence: "P3 printed the stored value" } : c)), issues: [], findings: [] });
+const JUDGMENT = json({
+  verdict: "revise", summary: "Needs an operator decision.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, met: false } : c)), issues: [],
+  findings: [{ id: "F1", severity: "major", kind: "judgment", criteria: [1], file: "value.txt", line: 1, summary: "Plain-text storage conflicts with policy.", evidence: "P1 shows the value is stored in plain text.", escalate: true }],
+});
+
+interface ScriptedProbe { command: string; exitCode: number | null; timedOut?: boolean }
+const PROBES: ScriptedProbe[] = [
+  { command: "grep -qx 42 value.txt", exitCode: 0 },
+  { command: "python3 app.py 2", exitCode: 0 },
+  { command: `printf '%s' ${"x".repeat(REVIEW_PROBE_COMMAND_CAP + 50)}`, exitCode: null, timedOut: true },
+];
+
+/** Each reviewer session runs PROBES (recorded with the controller's evidence binding), then answers with `answer`. */
+function factory(answer: () => Promise<string>): RoleAgentFactory {
+  return async (options) => {
+    const executed: Array<{ id: string; command: string; exitCode: number | null; timedOut: boolean; workspace?: { kind: "candidate"; root: string; tree: string } }> = [];
+    const agent = {
+      role: options.role,
+      prompt: async () => {
+        if (options.role === "planner") return { text: PLAN, stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "coder") {
+          writeFileSync(join(options.cwd, "value.txt"), "42\n");
+          return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
+        }
+        if (!executed.length) {
+          const binding = options.reviewerEvidence;
+          PROBES.forEach((p, i) => executed.push({
+            id: `P${i + 1}`, command: p.command, exitCode: p.exitCode, timedOut: p.timedOut === true,
+            ...(binding ? { workspace: { kind: "candidate" as const, root: binding.candidateRoot, tree: binding.candidateTree } } : {}),
+          }));
+        }
+        return { text: await answer(), stopReason: "stop", toolCalls: executed.length, continuations: 0 };
+      },
+      executedCommands: () => executed.map((e) => ({ ...e })),
+      usage: () => emptyUsage(),
+      dispose: async () => {},
+    } as unknown as RoleAgent;
+    return agent;
+  };
+}
+
+async function run(agentFactory: RoleAgentFactory, extra: Partial<AutonomousRunOptions> = {}) {
+  const fx = valueFixture({ criteria: ["value.txt contains exactly 42"] });
+  const result = await runAutonomousTask({
+    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-probe-evidence-runs-")),
+    isolatePython: false, repoMap: false, browserReview: false, differential: false, reviewMode: "probe", agentFactory, ...extra,
+  });
+  return result.state as RunState;
+}
+
+/** What an independent evaluator sees: the persisted state.json, not the in-memory result. */
+const persisted = (state: RunState): RunState => JSON.parse(readFileSync(join(state.runDir, "state.json"), "utf8"));
+
+/**
+ * The evaluator's reconstruction: every probe id cited by a recorded round resolves, in that round's probe log entry, to a probe bound to the exact candidate the reviewer was shown.
+ * Returns the resolved probes per round so callers can assert on them.
+ */
+function reconstruct(state: RunState) {
+  return state.reviews.map((round) => {
+    const entry = state.reviewProbes?.find((e) => e.round === round.round);
+    expect(entry, `round ${round.round} has no probe log entry`).toBeDefined();
+    expect(entry!.status).toBe("completed");
+    expect(entry!.candidateFingerprint).toMatch(/^fp2:sha256:[0-9a-f]{64}$/);
+    const texts = [...(round.criteria ?? []).map((c) => c.evidence), ...(round.findings ?? []).map((f) => f.evidence ?? "")];
+    const citedIds = [...new Set(texts.flatMap((t) => t.match(/\bP\d+\b/g) ?? []))];
+    expect(citedIds.length).toBeGreaterThan(0);
+    const resolved = citedIds.map((id) => {
+      const probe = entry!.probes.find((p) => p.id === id);
+      expect(probe, `round ${round.round} cites ${id}, which is not recorded`).toBeDefined();
+      expect(probe!.workspace).toEqual({ kind: "candidate", tree: entry!.candidateFingerprint });
+      return probe!;
+    });
+    return { round: round.round, entry: entry!, resolved };
+  });
+}
+
+const expectRecordedProbes = (entry: ReviewProbeLogEntry) => {
+  expect(entry.probes.map((p) => [p.id, p.exitCode, p.timedOut])).toEqual([["P1", 0, false], ["P2", 0, false], ["P3", null, true]]);
+  expect(entry.probes.map((p) => p.command.slice(0, 22))).toEqual(["grep -qx 42 value.txt", "python3 app.py 2", "printf '%s' xxxxxxxxxx"]);
+  expect(entry.probes[2]!.command).toHaveLength(REVIEW_PROBE_COMMAND_CAP);
+  // The probe copy's temporary root is not persisted.
+  expect(JSON.stringify(entry)).not.toContain('"root"');
+};
+
+describe("reviewer probe evidence survives every review outcome", () => {
+  it("lets an evaluator resolve every cited probe of an approving round to the exact approved candidate", async () => {
+    const state = persisted(await run(factory(async () => APPROVE)));
+    expect(state.outcome, state.failureReason).toBe("success");
+    const [round] = reconstruct(state);
+    expect(round!.resolved.map((p) => p.command)).toEqual(["grep -qx 42 value.txt", "python3 app.py 2"]);
+    expect(round!.resolved.every((p) => p.exitCode === 0 && !p.timedOut)).toBe(true);
+    // The probes ran on exactly the candidate that was approved.
+    expect(round!.entry.candidateFingerprint).toBe(state.approval!.diffSha256);
+    expectRecordedProbes(round!.entry);
+  });
+
+  /*
+  FNXC:AutonomousRunEvidence 2026-12-24-01:53:
+  Acceptance criterion A6: the controller's per-criterion decision and reason are persisted for the initial assessment and each targeted completion, so an evaluator can check them against the recorded probes and the plan's criterion texts.
+
+  FNXC:AutonomousRunEvidence 2026-12-24-02:04:
+  Acceptance reply 8016894041: every pass lists every criterion with its cited probe ids and rule categories, and a "final" entry ties the round's disposition to the same round and fingerprint.
+  */
+  it("persists the controller's per-criterion decisions and reasons, which an evaluator can verify from state.json alone", async () => {
+    let turn = 0;
+    const state = persisted(await run(factory(async () => (turn++ === 0 ? TIMED_OUT_CITATION : APPROVE))));
+    expect(state.outcome, state.failureReason).toBe("success");
+    const decisions = state.reviewDecisions!;
+    expect(decisions.map((d) => [d.round, d.pass])).toEqual([[1, "initial"], [1, "completion-1"], [1, "final"]]);
+    const [initial, completion, final] = decisions;
+    for (const entry of decisions) expect(entry.candidateFingerprint).toBe(state.approval!.diffSha256);
+    // Every pass lists every criterion with the categories the rule applied to it.
+    const texts = state.plan!.acceptanceCriteria;
+    for (const entry of decisions) {
+      expect(entry.criteria.map((c) => c.criterion)).toEqual(texts.map((_, i) => i + 1));
+      expect(entry.criteria.map((c) => c.categories)).toEqual(texts.map((t) => criterionEvidenceCategories(t)));
+    }
+    // Initial pass: criterion 1 is a gap, every other criterion is supported.
+    expect(initial!.criteria.filter((c) => c.decision !== "supported").map((c) => c.criterion)).toEqual([1]);
+    const gap = initial!.criteria[0]!;
+    expect(gap).toMatchObject({ criterion: 1, met: true, decision: "gap", evidence: ["P3"] });
+    // The evaluator re-applies the published rule to the persisted inputs and gets the reason the engine recorded.
+    const probes = state.reviewProbes!.find((e) => e.round === 1)!.probes;
+    const criterionText = state.plan!.acceptanceCriteria[0]!;
+    expect(gap.reason).toBe(assessmentEvidenceGap(criterionText, { id: 1, met: true, evidence: "P3 printed the stored value" }, probes, initial!.candidateFingerprint!));
+    expect(gap.reason).toMatch(/\S/);
+    // Completion pass: the criterion sent back is marked asked and now supported on probes that resolve to successful candidate probes.
+    expect(completion!.criteria.filter((c) => c.asked).map((c) => c.criterion)).toEqual([1]);
+    expect(completion!.criteria[0]).toMatchObject({ criterion: 1, met: true, decision: "supported", evidence: ["P1", "P2"], asked: true });
+    expect(completion!.criteria.slice(1).every((c) => c.decision === "supported" && !c.asked)).toBe(true);
+    for (const id of completion!.criteria[0]!.evidence) {
+      expect(probes.find((p) => p.id === id)).toMatchObject({ exitCode: 0, timedOut: false, workspace: { kind: "candidate", tree: completion!.candidateFingerprint } });
+    }
+    // The final entry ties the round's disposition to the same round and candidate.
+    expect(final).toMatchObject({ round: 1, pass: "final", outcome: "approve" });
+    expect(final!.criteria.every((c) => c.met === true)).toBe(true);
+  });
+
+  it("keeps the probes behind a review_escalated round, with nothing approved", async () => {
+    const state = persisted(await run(factory(async () => JUDGMENT)));
+    expect(state.outcome, state.failureReason).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+    const [round] = reconstruct(state);
+    expect(round!.resolved.map((p) => p.id)).toEqual(["P1", "P2"]);
+    expectRecordedProbes(round!.entry);
+    // The escalated disposition and the unmet criterion are recorded for the round, even with nothing missing in the assessment.
+    const passes = state.reviewDecisions!.map((d) => d.pass);
+    expect([passes[0], passes.at(-1)]).toEqual(["initial", "final"]);
+    expect(state.reviewDecisions!.at(-1)).toMatchObject({ round: 1, outcome: "review_escalated", candidateFingerprint: round!.entry.candidateFingerprint });
+    expect(state.reviewDecisions!.at(-1)!.criteria[0]).toMatchObject({ criterion: 1, met: false });
+  });
+
+  it("keeps the probes of a reviewer that fails mid-review, marked failed", async () => {
+    const state = persisted(await run(factory(async () => { throw new Error("reviewer session crashed after probing"); })));
+    expect(state.outcome).not.toBe("success");
+    expect(state.reviews).toEqual([]);
+    expect(state.approval).toBeUndefined();
+    const entry = state.reviewProbes?.at(-1);
+    expect(entry).toMatchObject({ round: 1, status: "failed" });
+    expect(entry!.candidateFingerprint).toMatch(/^fp2:sha256:[0-9a-f]{64}$/);
+    expectRecordedProbes(entry!);
+  });
+
+  it("writes the probes into the interrupt checkpoint itself when the run is cancelled mid-review", async () => {
+    const controller = new AbortController();
+    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-probe-evidence-cancel-"));
+    let atCheckpoint: RunState | undefined;
+    let checkpointed!: () => void;
+    const checkpointWritten = new Promise<void>((resolve) => { checkpointed = resolve; });
+    const final = await run(factory(async () => {
+      // Cancel while the reviewer session is still open, after it has run its probes; the session ends only after the checkpoint is on disk.
+      controller.abort("SIGTERM");
+      await checkpointWritten;
+      throw new Error("reviewer session aborted");
+    }), {
+      runsRoot,
+      cancellation: {
+        signal: controller.signal,
+        onCheckpoint: () => {
+          const dir = readdirSync(runsRoot).map((d) => join(runsRoot, d)).find((d) => existsSync(join(d, "state.json")));
+          atCheckpoint = dir ? JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) : undefined;
+          checkpointed();
+        },
+      },
+    }).catch(() => undefined);
+    expect(atCheckpoint, "the interrupt checkpoint wrote no state.json").toBeDefined();
+    const entry = atCheckpoint!.reviewProbes?.at(-1);
+    expect(entry).toMatchObject({ round: 1, status: "interrupted" });
+    expect(entry!.candidateFingerprint).toMatch(/^fp2:sha256:[0-9a-f]{64}$/);
+    expectRecordedProbes(entry!);
+    expect(atCheckpoint!.approval).toBeUndefined();
+    // The run's final state keeps the same interrupted record.
+    if (final) expect(persisted(final).reviewProbes?.at(-1)).toMatchObject({ round: 1, status: "interrupted" });
+  });
+});

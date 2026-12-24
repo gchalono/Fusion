@@ -6,7 +6,7 @@
 name: Runtime candidate validation (credential-free)
 on:
   push:
-    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223]
+    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223, claude/runtime-evidence-preservation, claude/fusion-integrated-successor-20261224]
 permissions:
   contents: read
 concurrency:
@@ -96,6 +96,22 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
           npx vitest run --project engine-default src/autonomous-run/__tests__/delivery.test.ts
+      # FNXC:AutonomousRunEvidence 2026-12-24-01:37: acceptance finding 3 (DealSpec#23 8016220330/8016262232). An evaluator reading only state.json resolves every cited reviewer probe to its command, exit status and candidate fingerprint, after approval, escalation, a failed reviewer and a cancellation mid-review.
+      - name: Reviewer probe evidence survives every review outcome (real scripted runs in the sandbox)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run/__tests__/review-probe-evidence.test.ts
+      # FNXC:AutonomousRunEvidence 2026-12-24-01:53: acceptance A6, per-criterion decisions of the executed-evidence passes in the traced probe-mode configuration (scripted server, real controller).
+      - name: Reviewer decision evidence in a traced probe review (e2e in the sandbox)
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          cd packages/engine
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts
       - name: Checkpoint-before-snapshot seam (real scripted run in the sandbox)
         run: |
           set -euo pipefail

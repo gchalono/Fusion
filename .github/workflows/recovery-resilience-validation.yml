@@ -2,10 +2,12 @@
 # Branch-scoped, credential-free validation for autonomous recovery and runtime delivery reliability.
 # The offline e2e scenarios need the same delegated fusion-workers cgroup and bubblewrap profile as the M1 live workflow, which is the only other place they run before main.
 # No secrets, no paid inference, no model provider: every scenario talks to the in-process fake OpenAI-compatible server.
+# FNXC:AutonomousRunRecoveryCI 2026-12-24-09:13:
+# Acceptance overlay (Claude 4, DealSpec#23 comment 8016486489): pushes to eval/heldout-* run this same validation, plus held-out e2e files the acceptance lane adds on that branch; the integrated successor branch is gated here too.
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability, claude/fusion-review-remediation-20261223, claude/fusion-integrated-candidate-20261223]
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, codex/runtime-delivery-reliability-20261223, claude/execution-reliability, claude/fusion-review-remediation-20261223, claude/fusion-integrated-candidate-20261223, claude/fusion-integrated-successor-20261224, 'eval/heldout-*']
 permissions:
   contents: read
 concurrency:
@@ -118,12 +120,29 @@ jobs:
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
           npx vitest run --project engine-default src/autonomous-run/__tests__/provider-errors.test.ts src/autonomous-run/__tests__/probes.test.ts src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts src/autonomous-run/__tests__/verifier-adequacy.test.ts
+      # FNXC:AutonomousRunEvidence 2026-12-24-09:13:
+      # Reviewer evidence (R-B, acceptance A6): probe records and per-criterion decisions survive approval, escalation, reviewer failure, cancellation and an incomplete round that routes a confirmed finding to the coder.
+      - name: Reviewer evidence persistence in the sandbox
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-default src/autonomous-run/__tests__/review-probe-evidence.test.ts
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts
+      # FNXC:AutonomousRunRecoveryCI 2026-12-24-09:13: acceptance overlay; held-out scenarios exist only on eval/heldout-* branches, so other branches pass with no tests.
+      - name: Acceptance held-out e2e scenarios (eval/heldout-* only)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          cd packages/engine
+          npx vitest run --project engine-slow --passWithNoTests src/autonomous-run/__tests__/heldout-*.e2e.slow.test.ts
       # FNXC:AutonomousRunIntegration 2026-12-23-19:20:
       # Integration candidate regression: the whole autonomous-run unit suite inside the delegated cgroup (locally 83 tests in 14 files fail only because they need this sandbox).
-      # FNXC:AutonomousRunIntegration 2026-12-23-19:20: 58 failures in 11 files (delivery, review-findings, clean-verify, stagnation-run, resume-inheritance, ...) are pre-existing on BOTH parents (runs 51412504533 on 70d5b27e7 and 51412520300 on the pre-merge stack), so this step is evidence, not a gate, until those stale fixtures are repaired.
-      - name: Full autonomous-run unit suite in the sandbox (integration evidence; pre-existing baseline failures)
+      # FNXC:AutonomousRunIntegration 2026-12-24-09:13: the 58 pre-existing failures are gone (0 failed in runs 51471636840 and 51476239103), so the whole suite is now a blocking gate.
+      - name: Full autonomous-run unit suite in the sandbox
         if: ${{ !cancelled() }}
-        continue-on-error: true
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
