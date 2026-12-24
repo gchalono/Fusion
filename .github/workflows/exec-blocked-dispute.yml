@@ -54,7 +54,8 @@ jobs:
             src/autonomous-run/__tests__/stagnation-run.test.ts \
             src/autonomous-run/__tests__/rejected-operation-recovery.test.ts \
             src/autonomous-run/__tests__/masked-verification.test.ts \
-            src/autonomous-run/__tests__/review-probe-evidence.test.ts
+            src/autonomous-run/__tests__/review-probe-evidence.test.ts \
+            src/autonomous-run/__tests__/provider-errors.test.ts
       - name: Interrupted-run recovery scenarios (sandbox)
         if: ${{ !cancelled() }}
         run: |

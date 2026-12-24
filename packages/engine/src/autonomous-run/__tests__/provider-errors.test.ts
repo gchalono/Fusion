@@ -152,7 +152,7 @@ FNXC:AutonomousRunProviderFailures 2026-12-23-22:59:
 Refusal-after-deadline cases must place the deadline inside the planner turn. A 1000 ms run budget slept past in real time also had to cover repository preparation; once checkpoints took a candidate snapshot, preparation alone exceeded it and the run correctly timed out before the planner was asked (runs 51442223775, 51444156815), so the case no longer tested the race it names.
 `pastDeadline` moves the controller clock beyond a generous deadline while the turn is in flight, independent of host speed, and the cases assert that the planner was prompted.
 */
-async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; pastDeadline?: boolean; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
+async function runWithPlannerError(error: string, extra: { maxDurationMs?: number; pastDeadline?: boolean; deadlineBeforeTurn?: boolean; failure?: ProviderFailureClassification; guard?: { retriesSuppressed: number; requestsBlocked: number }; stopReason?: string } = {}) {
   let plannerPrompts = 0;
   const events: string[] = [];
   const fx = valueFixture({ bare: false });
@@ -168,6 +168,12 @@ async function runWithPlannerError(error: string, extra: { maxDurationMs?: numbe
     ...(extra.maxDurationMs ? { maxDurationMs: extra.maxDurationMs } : {}),
     agentFactory: async (options) => {
       if (options.role !== "planner") return createRoleAgent(options);
+      if (extra.deadlineBeforeTurn) {
+        // Preparation finished but used the whole budget: the clock passes the deadline before the planner's first request.
+        const realNow = Date.now.bind(Date);
+        const shift = (extra.maxDurationMs ?? 0) + 1;
+        vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift);
+      }
       const agent: RoleAgent = {
         role: "planner",
         prompt: async () => {
@@ -233,6 +239,20 @@ describe("a provider failure during a run", () => {
     expect(plannerPrompts).toBe(1);
     expect(state).toMatchObject({ outcome: "failed", failureClass: "policy_refusal", failureRecoverable: false });
     expect(resumeDisposition(state).resumable).toBe(false);
+  });
+
+  /*
+  FNXC:AutonomousRunProviderFailures 2026-12-24-20:25:
+  Round 6 deadline investigation: the review branch's "refusal after the run deadline" failures (run 51571432345: timed_out instead of failed/policy_refusal) came from the pre-1bd19138 test, which slept 1100 ms against a real 1000 ms run budget. On hosted runners preparation alone takes about 1.2-2.5 s (successor-3 51562482762, successor-4 51576830595), so the deadline passed before the planner was asked and the refusal under test never happened.
+  This case pins that boundary deterministically: a deadline that passes after preparation but before the first request ends the run as a resumable timeout with no request sent and no turn recorded. It is the only route to timed_out without a refusal class, so that signature never means a refusal was mislabelled.
+  */
+  it("ends the run as a resumable timeout without sending a request when the deadline passes before the planner's first turn", async () => {
+    const { state, plannerPrompts } = await runWithPlannerError(OPENAI_POLICY, { maxDurationMs: 10 * 60_000, deadlineBeforeTurn: true });
+    expect(plannerPrompts).toBe(0);
+    expect(state.outcome).toBe("timed_out");
+    expect(state.failureClass).toBeUndefined();
+    expect((state.turns ?? []).filter((t) => t.role === "planner")).toHaveLength(0);
+    expect(resumeDisposition(state).resumable).toBe(true);
   });
 
   // Control for the two cases above: the same in-turn deadline passage without a refusal is a resumable timeout, so those cases exercise the refusal precedence rather than an unconditional "failed".
