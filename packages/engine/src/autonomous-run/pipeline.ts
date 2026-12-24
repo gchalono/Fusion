@@ -84,6 +84,7 @@ import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposi
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
 import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, type DisputeRecord } from "./disputes.js";
+import { consistencyNote, contestedCriteria, isDistinguished, parseDistinctions, reconciliationRequest, requirementConflicts, settledJudgements, type RequirementConsistency } from "./spec-fidelity.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { detectUnchangedFailingRepair } from "./redundant-repair.js";
 import { assessFindings, formatFindingIssue, isBlocking, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
@@ -268,6 +269,8 @@ export interface ReviewRecord {
   incompleteAssessment?: IncompleteAssessment;
   /** A verdict that stayed malformed after its restate, whose controller-confirmed findings were routed to the coder instead of escalating. */
   malformedRepair?: { problems: string[]; routedFindings: string[] };
+  /** The round's requirement-consistency check (spec-fidelity.ts): conflicts, how they were reconciled, and what later rounds are told. */
+  requirementConsistency?: RequirementConsistency;
   /** Controller re-runs of earlier confirmed reproductions on this round's candidate. */
   priorFindingChecks?: PriorFindingCheck[];
 }
@@ -2934,6 +2937,7 @@ class AutonomousRun {
         ...(verdict.reversals ? { reversals: verdict.reversals } : {}),
         ...(verdict.incompleteAssessment ? { incompleteAssessment: verdict.incompleteAssessment } : {}),
         ...(verdict.malformedRepair ? { malformedRepair: verdict.malformedRepair } : {}),
+        ...(verdict.requirementConsistency ? { requirementConsistency: verdict.requirementConsistency } : {}),
         ...(verdict.priorFindingChecks ? { priorFindingChecks: verdict.priorFindingChecks } : {}),
       });
       if (this.state.requirements) {
@@ -3157,19 +3161,21 @@ class AutonomousRun {
           this.state.requirements.map(r => `${r.reviewIndex}. [${r.id}] ${r.source}: ${r.criterion}`).join("\n") + (probe && this.state.plan?.requirementInventory?.length ? `\n${PROBE_EVIDENCE_NOTE}` : "")
         : "";
       const priorChecks = await this.recheckPriorFindings(ws);
-      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}${settledFindingsNote(this.state.disputes)}`);
+      const result = await this.turn(reviewer, `${reviewPrompt(this.state.task, this.state.plan!, diffForReview, verificationText, prior, this.reviewReversal)}${legend}${assessment}${browserText}${priorFindingNote(priorChecks.checks.map((c) => ({ ...c, summary: c.finding.summary, command: c.finding.reproduction })))}${settledFindingsNote(this.state.disputes)}${consistencyNote(this.state.reviews.slice(this.state.reviewBase ?? 0))}`);
       const parsedFirst = parseReview(result.text, this.state.plan!.acceptanceCriteria ?? [], this.state.reviews.length + 1, this.reviewMustInspect, this.reviewReversal);
       // Missing assessment rows in an otherwise structured approval are sent to criterion completion, not the generic malformed-review repair path.
       const onlyMissingAssessments = Boolean(parsedFirst.malformed?.length) && parsedFirst.malformed!.every((problem) => /^the verdict is "approve" but criteria [\d, ]+ are not assessed$/.test(problem));
       const first = onlyMissingAssessments ? { ...parsedFirst, malformed: undefined } : await this.repairMalformedReview(reviewer, parsedFirst);
       let verdict = first.escalationKind === "malformed" ? first : await this.completeReviewAssessments(reviewer, first, verificationText);
-      if (verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed") verdict = await this.routeConfirmedFindings(ws, verdict);
+      if (!verdict.escalationKind) verdict = await this.reconcileRequirementJudgments(reviewer, verdict);
+      if (verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed" || verdict.escalationKind === "inconsistent") verdict = await this.routeConfirmedFindings(ws, verdict);
       else verdict = await this.substantiateFindings(ws, reviewer, verdict);
       // FNXC:AutonomousRunReviewEvidence 2026-12-23-10:44: scoped to plans with a requirement inventory (the M1 traced-spec shape, same condition as REQUIREMENT_REVIEW_NOTE); state.requirements alone also holds the OP criteria of every operator-scoped run.
       // FNXC:AutonomousRunReview 2026-12-24-02:20: a round whose confirmed findings were routed out of an incomplete or malformed verdict cannot approve, and the fresh review of the repaired candidate applies the executed-evidence rule; asking for probe evidence here only spent a reviewer turn.
-      const routedOnly = Boolean(verdict.malformedRepair || verdict.incompleteAssessment?.routedFindings.length);
+      const routedOnly = Boolean(verdict.malformedRepair || verdict.incompleteAssessment?.routedFindings.length || verdict.requirementConsistency?.routedFindings.length);
       // FNXC:AutonomousRunReview 2026-12-24-03:10: successor E1. An incomplete assessment that still escalates cannot approve either; live run 51481197233 spent a probe-evidence turn after its assessment had already escalated.
-      const cannotApprove = routedOnly || verdict.escalationKind === "malformed" || verdict.escalationKind === "incomplete_assessment";
+      // FNXC:AutonomousRunSpecFidelity 2026-12-24-20:25: an unresolved requirement contradiction (N1) cannot approve either.
+      const cannotApprove = routedOnly || verdict.escalationKind === "malformed" || verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "inconsistent";
       if (probe && this.state.plan?.requirementInventory?.length && !cannotApprove) verdict = await this.requireExecutedEvidence(reviewer, verdict);
       if (priorChecks.checks.length) verdict = await this.enforcePriorFindings(reviewer, verdict, priorChecks);
       if (!browser) {
@@ -3488,18 +3494,73 @@ class AutonomousRun {
    * The same rule covers a verdict that stayed malformed after its one restate (for example an approval reporting a blocking finding, twice): a controller-confirmed defect is routed (recorded as malformedRepair), anything else escalates; an answer with no JSON at all carries no findings and escalates unchanged.
    * The repair re-enters the ordinary loop: controller verification and a new reviewer session on the repaired tree (probe evidence is bound to that session and tree), within the existing round limit, grace rule and stagnation detection, so incomplete rounds cannot cycle without bound.
    */
+  /**
+   * FNXC:AutonomousRunSpecFidelity 2026-12-24-20:25:
+   * Round 6 N1: one verdict that marks the same inventory requirement met under one criterion and unmet under another contradicts itself (spec-fidelity.ts).
+   * The same reviewer gets one reconciliation turn with the verbatim requirement text; a consistent restated verdict, or a distinction naming the differing condition, resolves it.
+   * Anything else leaves the conflicting criteria unmet with escalationKind "inconsistent": the round cannot approve, and only controller-confirmed findings outside the conflict reach the coder (routeConfirmedFindings).
+   */
+  private async reconcileRequirementJudgments(reviewer: RoleAgent, verdict: ReviewVerdict): Promise<ReviewVerdict> {
+    const inventory = this.state.plan?.requirementInventory;
+    if (!inventory?.length || verdict.verdict === "tradeoff") return verdict;
+    const criteria = this.state.plan!.acceptanceCriteria ?? [];
+    const conflicts = requirementConflicts(verdict.criteria);
+    if (!conflicts.length) return verdict;
+    const offered = parseDistinctions(extractJson(verdict.raw)?.distinctions);
+    const open = conflicts.filter((c) => !isDistinguished(c, offered));
+    if (!open.length) {
+      await this.emit("review-consistency", `requirement(s) ${conflicts.map((c) => c.requirement).join(", ")} judged differently under different criteria, each with a stated distinguishing condition`, "reviewer");
+      return { ...verdict, requirementConsistency: { conflicts, restated: false, distinctions: offered, unresolved: [], settled: settledJudgements(conflicts, verdict.criteria, offered), routedFindings: [] } };
+    }
+    await this.emit("review-inconsistent", `requirement(s) ${open.map((c) => `${c.requirement} (met under ${c.met.join(", ")}, unmet under ${c.unmet.join(", ")})`).join("; ")}; asking the reviewer once to reconcile`, "reviewer");
+    const guard = this.reversalAfter(verdict);
+    const retry = await this.turn(reviewer, `${reconciliationRequest(open, criteria, inventory)}${reversalNote(guard)}`);
+    let restated: ReviewVerdict | undefined;
+    try {
+      restated = /```json|\{/.test(retry.text) ? parseReview(retry.text, criteria, `${this.state.reviews.length + 1}k`, this.reviewMustInspect, guard) : undefined;
+    } catch {
+      restated = undefined;
+    }
+    // Only a complete, usable restatement replaces the verdict; anything else keeps the first answer and its contradiction.
+    if (restated && (restated.malformed?.length || restated.verdict === "tradeoff" || criteria.some((_, i) => !restated!.criteria.some((c) => c.id === i + 1)))) restated = undefined;
+    const final = restated ?? verdict;
+    const distinctions = [...offered, ...(restated ? parseDistinctions(extractJson(retry.text)?.distinctions) : [])];
+    const unresolved = requirementConflicts(final.criteria).filter((c) => !isDistinguished(c, distinctions));
+    const record = { conflicts, restated: Boolean(restated), distinctions, unresolved, settled: settledJudgements(conflicts, final.criteria, distinctions), routedFindings: [] as string[] };
+    if (!unresolved.length) {
+      await this.emit("review-consistency", `requirement judgements reconciled${restated ? " in the restated verdict" : ""}${distinctions.length ? `; distinctions: ${distinctions.map((d) => d.requirement).join(", ")}` : ""}`, "reviewer");
+      return { ...final, requirementConsistency: record };
+    }
+    const contested = contestedCriteria(unresolved);
+    await this.emit("review-inconsistent", `requirement(s) ${unresolved.map((c) => c.requirement).join(", ")} still judged both met and unmet after one reconciliation request; criteria ${[...contested].join(", ")} are treated as unmet and the round cannot approve`, "reviewer");
+    return {
+      ...final, verdict: "revise", issues: [], requirementConsistency: record, escalationKind: "inconsistent",
+      criteria: final.criteria.map((c) => (contested.has(c.id) ? { ...c, met: false } : c)),
+      escalation: `the reviewer judged requirement(s) ${unresolved.map((c) => `${c.requirement} met under criteria ${c.met.join(", ")} and unmet under criteria ${c.unmet.join(", ")}`).join("; ")} in the same verdict, after one reconciliation request and with no stated distinguishing condition`,
+    };
+  }
+
   private async routeConfirmedFindings(ws: Workspace, verdict: ReviewVerdict): Promise<ReviewVerdict> {
     if (!verdict.findings?.length) return verdict;
     const validated = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
     const findings = await this.retireDismissed(validated);
-    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
+    /*
+    FNXC:AutonomousRunSpecFidelity 2026-12-24-20:25:
+    A finding on a criterion whose requirement judgement contradicts itself rests on that contradiction (N1: the finding behind criterion 4 demanded what no requirement text states), so it is not routed even when its reproduction fails; independently confirmed findings elsewhere still are.
+    */
+    const contested = contestedCriteria(verdict.requirementConsistency?.unresolved ?? requirementConflicts(verdict.criteria));
+    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable && !f.criteria.some((id) => contested.has(id)));
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
     if (!confirmed.length) return { ...verdict, findings };
     const routed = confirmed.map((f) => f.id);
     const affected = new Set(confirmed.flatMap((f) => f.criteria));
     const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
+    if (verdict.escalationKind === "inconsistent") {
+      await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} outside the contradictory requirement judgements to the coder; criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
+      return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), requirementConsistency: { ...verdict.requirementConsistency!, routedFindings: routed } };
+    }
     if (verdict.escalationKind === "malformed") {
       // The unusable answer's criterion judgements are not trusted beyond what the confirmed findings show: their criteria are unmet, and nothing in this round can approve.
       await this.emit("review-malformed-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} from an unusable reviewer answer to the coder; approval waits for a fresh review of the repaired candidate`, "reviewer");
