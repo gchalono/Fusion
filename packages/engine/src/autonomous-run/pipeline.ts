@@ -3105,7 +3105,20 @@ class AutonomousRun {
     // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
     const currentDiff = await diffFingerprint(ws);
     const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
-    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    const unmetBefore = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    /*
+     * FNXC:AutonomousRunDispute 2026-12-24-11:25:
+     * After a dismissal the coder deliberately leaves the diff unchanged, so the next review sees the same diff the dismissed finding rejected, and the reversal guard asked the reviewer to justify approving it again.
+     * A plain approval was malformed (one restate, then operator escalation), so a correct candidate could not be delivered after a binding ruling in its favour.
+     * The binding adjudication is that justification for a criterion whose earlier "unmet" rested only on findings it dismissed: at least one blocking finding of that round cites the criterion, and every such finding was dismissed.
+     * The reviewer must still mark the criterion met; a criterion unmet on any other grounds (an undisputed finding, or no finding at all) keeps the guard.
+     */
+    const settledByAdjudication = unmetBefore.filter((id) => {
+      const grounds = (sameDiff?.findings ?? []).filter((f) => isBlocking(f) && f.criteria.includes(id));
+      return grounds.length > 0 && grounds.every((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
+    });
+    if (settledByAdjudication.length) await this.emit("reversal-settled-by-adjudication", `criteria ${settledByAdjudication.join(", ")} were unmet on this diff only through finding(s) a binding adjudication dismissed; approving them needs no further reversal`, "reviewer");
+    const reversible = unmetBefore.filter((id) => !settledByAdjudication.includes(id));
     this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
     const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`

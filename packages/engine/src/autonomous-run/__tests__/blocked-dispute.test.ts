@@ -132,6 +132,27 @@ describe("execution after a dismissal", () => {
     expect(state.outcome).toBe("success");
   });
 
+  it("a plain approval of the unchanged diff after a dismissal is accepted: the binding adjudication is the new evidence for criteria whose only grounds were dismissed findings", async () => {
+    // The reviewer approves without a "reversals" entry; before, the same-diff reversal guard made this malformed (restate, then operator escalation) and the correct candidate was never delivered.
+    const { state, reviewerPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG), approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(events.some((e) => e.type === "reversal-settled-by-adjudication")).toBe(true);
+    expect(state.approval?.round).toBe(2);
+    expect(state.outcome).toBe("success");
+  });
+
+  it("the adjudication does not waive the reversal guard for a criterion that was also unmet on grounds no one disputed", async () => {
+    // Criterion 2 was judged unmet with no finding; the dismissal of F1 (criterion 1) says nothing about it, so a plain approval stays malformed and escalates.
+    const both = json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1, 2]), issues: ["criterion 2 is not demonstrated"], findings: [WRONG] });
+    const { state, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [both, approve, approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    // Only criterion 2 still needs a reversal; criterion 1's earlier rejection rested solely on the dismissed finding.
+    expect(events.some((e) => e.type === "review-malformed" && e.message.includes("approves criteria 2 that"))).toBe(true);
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+  });
+
   it("the controller's re-check of earlier confirmed reproductions skips a dismissed finding: its reproduction still fails on the correct, changed candidate, which does not relitigate the ruling", async () => {
     // Round 1 raises the contradictory F1 and the genuine F2; the coder fixes F2 (the diff changes) and disputes F1 alone, which is dismissed.
     const real2 = { ...REAL, id: "F2" };
