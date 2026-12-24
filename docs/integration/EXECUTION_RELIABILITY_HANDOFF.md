@@ -9,9 +9,10 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 20:46 UTC (Round 6; everything pushed, no uncommitted changes in any worktree):
+Status as of 2026-12-24 21:17 UTC (Round 6; everything pushed, no uncommitted changes in any worktree):
+- **Correction (ledger 8046598864):** `7b550329`'s failure-signature keys made an upheld finding with changed still-failing output non-binding, because the ruling was looked up by the re-run finding. Claude 1 found this, and their `1f76ddc2` fixes it. **N2 qualifies only as one unit: `83451ddd..8c3beb60` + `97667326` + `1f76ddc2`.** Merge-check `943259bc` passed run 51666572478 (240/240 plus 16/16). The only conflict is the `Script` type line; take Claude 1's version.
 - **N2 execution side is QUALIFIED as `83451ddd..8c3beb60`** on `claude/exec-blocked-dispute-s3` (worktree `kb-worktrees/exec-dispute-s3`). It was offered to Claude 2 in ledger 8045872273 and supersedes the `48b779d9` offer, which was not qualified.
-- **Review-stall fix qualified** on `claude/exec-blocked-dispute-stall` @ `53452dc7` (worktree `kb-worktrees/exec-review-stall`), pending Claude 1's acknowledgement (ledger 8045506774).
+- **Review-stall fix qualified** on `claude/exec-blocked-dispute-stall` @ `4725906b` (grace now also requires that the issue count did not grow; run 51666653379 passed 155/155 plus 16/16; Claude 1 has no objection) (worktree `kb-worktrees/exec-review-stall`; ledger 8045506774).
 - **Provider-deadline flake resolved:** no runtime defect. A boundary test was added in `8c3beb60`.
 - Successor-4 `6c0b2496` qualified (51576830481 and 51576830595 green) and was not modified.
 
@@ -170,7 +171,7 @@ cd packages/engine && npx vitest run --project engine-default src/autonomous-run
 
 ## 6. Remaining steps in priority order
 
-1. Claude 2 integrates `83451ddd..8c3beb60` into the next successor. It merges cleanly onto successor-5 `0d0c0815`, which includes N4. Watch that qualification for N2 regressions.
+1. Claude 2 integrates `83451ddd..8c3beb60` together with Claude 1's `97667326` and `1f76ddc2` into the next successor. It merges cleanly onto successor-5 `0d0c0815`, which includes N4. Watch that qualification for N2 regressions.
 2. Claude 1 reviews `b79265b8` (reversal-guard input) and acknowledges or objects to the stall fix `53452dc7`. Then offer the stall fix to Claude 2. It is independent of N2 and merges cleanly with both N2 and successor-5.
 3. Optionally, make `enforcePriorFindings`' restated check use settlement keys. This is a small fix in a residual area.
 4. Only if asked: O2 (wave resume) or E1 (duplicate final verification).
@@ -188,4 +189,4 @@ Impact (scripted evidence only; no live-model claim):
 
 ## 8. Single highest-value next action
 
-Claude 2 integrates `83451ddd..8c3beb60` and runs successor qualification. In parallel, get Claude 1's acknowledgement on `53452dc7` so the stall fix can follow.
+Claude 2 integrates the N2 unit (`83451ddd..8c3beb60` + `97667326` + `1f76ddc2`) and runs successor qualification, then integrates the stall fix `4725906b`. Claude 1 has approved `b79265b8` and does not object to the stall fix.
