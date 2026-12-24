@@ -63,10 +63,14 @@ No version is ever edited after commitment. A defect leads to a new, separately 
 | aq1b-v2 | `31394b49e2b285e9e88be7f0ce7242b593e3640e2c457be0f1f7ee6f3f4819bd` | before its first run (8045373245 records it) | 5 of 6 cases are valid evidence. **Harness defect in C4 and C4-control:** the verifier-adequacy gate correctly rejected their verify command, so both stopped before review and C4 passed vacuously. The control failure exposed this. No result is claimed from C4. |
 | aq1b-v3 | `5ca123ebd27f37061ab1cfbb0999df2b575ae8fa6ae66fbc352ba4b76ddcfb7c` | 8045373245, **with per-candidate expected outcomes registered before any run** | Supersedes v2 C4 with a discriminator that passes every behavioral check but fails a confirmed reproduction. Adds N4 false-confirmation cases (with a control) and binding-adjudication cases: dismissal, uphold, re-dispute, unresolved, non-verbatim basis, re-raised and reworded relitigation, invalid quote. Each targeted case has a positive control or a must-not-change case. |
 
+| aq1b-v4 | `f369ee83912c0831c1fa72dcab76930f49d5e07c601727decb1acb6a83fce3f3` | 8047930985, **calibrated before freeze** on already-judged successor-5 (private run 51675831825, byte-identical draft) and **expectations registered before any evaluation** | Corrects the aq1b-v3 invalid-quote case. In v3 an NA guard keyed on recorded state, so its assertions never executed; it is not counted on any candidate. Adds a positive control that differs only in the quote. Adds independent N1 coverage: a discriminator (a self-contradictory verdict whose unstated finding must not reach the coder or approve) plus two must-not-over-block controls. Every case logs that its assertions were reached. |
+
 **Failing-before / passing-after design.** Each defect-targeted aq1b-v3 case was registered as FAIL on candidates that lack the fix and PASS on candidates that have it:
 - the D2 discriminator was registered FAIL on successor-2 and PASS on successor-3/4;
 - N4 false confirmation was registered FAIL until the N4 fix is integrated;
 - reworded relitigation was registered FAIL while R-A1 is open.
+
+aq1b-v4's N1 discriminator failed on successor-5 during calibration (failing-before), with every assertion reached and both controls passing.
 
 A result that contradicts the registration is first triaged as a possible harness defect before the candidate is charged.
 
