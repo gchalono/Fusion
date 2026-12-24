@@ -274,6 +274,10 @@ describe("reviewer-declared sub-probe labels (N3)", () => {
   it("resolves a cited label that is not a controller id to the command that declared it, and only to it", () => {
     expect(resolveProbeCitations("P9 printed counts of 0", [script, failing])).toEqual([{ cited: "P9", probes: [script] }]);
     expect(resolveProbeCitations("P7 printed counts of 0", [script, failing])).toEqual([{ cited: "P7", probes: [] }]);
+    const wrapped = at("P3", "bash -lc '# P11 empty column\npython3 app.py'", 0);
+    expect(resolveProbeCitations("P11 shows it", [script, wrapped]).map((c) => c.probes.map((p) => p.id))).toEqual([["P3"]]);
+    // A label merely mentioned (grep pattern, trailing comment) is not a declaration.
+    expect(resolveProbeCitations("P9", [at("P4", "grep -c P9 notes.txt; echo done # see P9", 0)])).toEqual([{ cited: "P9", probes: [] }]);
     expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P9 printed counts of 0", [script, failing], tree, true)).toBeUndefined();
     // Before N3 this citation was "not recorded" and the met criterion became a gap.
     expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P7 printed counts of 0", [script, failing], tree, true)).toBe("the cited probe was not recorded by this reviewer");
@@ -289,7 +293,7 @@ describe("reviewer-declared sub-probe labels (N3)", () => {
   });
 
   it("approves on a cited sub-probe label and persists how the citation was resolved", async () => {
-    const LABELLED: ScriptedProbe[] = [{ command: "sh -c '# P7 stored value\ngrep -qx 42 value.txt && python3 app.py 2'", exitCode: 0 }];
+    const LABELLED: ScriptedProbe[] = [{ command: "sh -c 'set -e\n# P7 stored value\ngrep -qx 42 value.txt && python3 app.py 2'", exitCode: 0 }];
     const answer = json({ verdict: "approve", summary: "Correct.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, evidence: "P7 exited 0: value.txt holds exactly 42" } : c)), issues: [], findings: [] });
     const state = persisted(await run(factory(async () => answer, LABELLED)));
     expect(state.outcome, state.failureReason).toBe("success");

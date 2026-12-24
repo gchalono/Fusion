@@ -90,6 +90,7 @@ function declaresProbeLabel(command: string, label: string): boolean {
   const mark = String.raw`[=\-\[]*\s*`;
   const forms = [
     new RegExp(String.raw`^#+\s*${mark}${label}\b`),
+    new RegExp(String.raw`^(?:ba|z)?sh\s+(?:-[a-zA-Z]+\s+)*["']\s*#+\s*${mark}${label}\b`),
     new RegExp(String.raw`^(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*["']?${mark}${label}\b`),
     new RegExp(String.raw`\bprint\(\s*f?["']${mark}${label}\b`),
     new RegExp(String.raw`^${label}\s*[:)]`),
