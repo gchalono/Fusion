@@ -38,7 +38,7 @@ const ruling = (decision: string, basis: string | undefined = CRITERION, finding
   json({ rulings: [{ finding, decision, ...(basis ? { basis } : {}), rationale: "decided against the task text" }] });
 const DONE = "Done.\nSTATUS: DONE";
 
-type Script = { coder: string[]; values?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; runId?: string; runsRoot?: string; adjudicatorError?: string };
+type Script = { coder: string[]; values?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; runId?: string; runsRoot?: string; adjudicatorError?: string; reviewerErrorAt?: number; reviewMode?: "static" | "probe" };
 
 async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], bare: false })) {
   const coderPrompts: string[] = [];
@@ -51,6 +51,7 @@ async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], ba
   const result = await runAutonomousTask({
     repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot,
     isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: verify,
+    ...(script.reviewMode ? { reviewMode: script.reviewMode } : {}),
     ...(script.runId ? { runId: script.runId } : {}),
     agentFactory: async (options) => ({
       role: options.role,
@@ -67,6 +68,7 @@ async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], ba
           return { text: script.rulings?.[turn] ?? ruling("unresolved", undefined), stopReason: "stop", toolCalls: 0, continuations: 0 };
         }
         const turn = reviewerPrompts.push(text) - 1;
+        if (turn === script.reviewerErrorAt) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: "503 Service Unavailable: upstream overloaded" };
         return { text: script.reviews?.[turn] ?? approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
       },
       usage: () => emptyUsage(),
@@ -270,5 +272,27 @@ describe("interrupted adjudication", () => {
     expect(state.outcome).not.toBe("success");
     expect(events.some((e) => e.type === "prior-findings-binding")).toBe(true);
     expect(events.some((e) => e.type === "prior-findings-withdrawn")).toBe(false);
+  });
+
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-20:36:
+  Claude 2's N4 review question (DealSpec#23 8045297838): after N4 a re-check that cannot run as evidence is "unverified", not falsely "confirmed", so an upheld finding no longer bound an approval when its re-check could not be verified.
+  The ruling is binding until the controller observes the correction: an approval with an upheld finding whose re-check is unverified is neither delivered nor sent back to the coder (who cannot change verifiability); the operator decides.
+  */
+  it("does not deliver an approval while an upheld finding cannot be re-verified on the candidate (fail closed)", async () => {
+    const approveWithReason = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [],
+      reversals: [{ criterion: 1, evidence: "On reflection the trailing text is acceptable; value.txt starts with 42, which satisfies criterion 1." }] });
+    const first = await run({ verify: "test -f value.txt", values: ["42 extra"], coder: [DONE, dispute(), DONE], reviews: [revise(REAL)], rulings: [ruling("uphold")], reviewerErrorAt: 1 });
+    expect(first.state.disputes?.[0]?.rulings?.[0]?.decision).toBe("uphold");
+    expect(first.state.failureRecoverable).toBe(true);
+    // A static resume cannot execute the upheld reproduction, so its re-check is unverified.
+    const second = await run({ verify: "test -f value.txt", values: ["42 extra"], coder: [DONE], reviews: [approveWithReason, approveWithReason], runId: first.state.runId, runsRoot: first.runsRoot, reviewMode: "static" }, first.fx);
+    expect(second.state.reviews.at(-1)?.priorFindingChecks).toEqual([expect.objectContaining({ status: "unverified" })]);
+    // The review round itself must not approve (on the old code it did; only an unrelated behaviour-evidence gate then withheld delivery).
+    expect(second.state.reviews.at(-1)?.verdict).toBe("revise");
+    expect(second.state.approval).toBeUndefined();
+    expect(second.state.outcome).toBe("review_escalated");
+    expect(second.state.reviews.at(-1)?.escalation).toContain("upheld by binding adjudication");
+    expect(second.events.some((e) => e.type === "prior-findings-unverifiable")).toBe(true);
   });
 });

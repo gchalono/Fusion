@@ -3404,6 +3404,20 @@ class AutonomousRun {
   private async enforcePriorFindings(reviewer: RoleAgent, verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }): Promise<ReviewVerdict> {
     const record = prior.checks.map(({ id, round, status }) => ({ id, round, status }));
     const failing = prior.checks.filter((c) => c.status === "still_failing").map((c) => c.finding);
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-20:36:
+    A ruling that upheld a finding binds until the controller observes the correction. After N4 a re-check that cannot run as evidence is "unverified" rather than falsely confirmed; such an upheld finding must not let an approval through.
+    The coder cannot change whether a check is verifiable, so the round is not a revision: it escalates to the operator (Claude 2's N4 review question, DealSpec#23 8045297838).
+    */
+    const unverifiedUpheld = prior.checks.filter((c) => c.status === "unverified" && settledRuling(this.state.disputes, c.finding)?.ruling.decision === "uphold").map((c) => c.finding);
+    if (verdict.verdict === "approve" && unverifiedUpheld.length && !failing.some((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "uphold")) {
+      const held = [...new Set(unverifiedUpheld.flatMap((f) => f.criteria))];
+      await this.emit("prior-findings-unverifiable", `the approval contradicts ${unverifiedUpheld.map((f) => f.id).join(", ")}, upheld by binding adjudication, whose re-check could not run as evidence on this candidate; escalating instead of approving`, "reviewer");
+      return {
+        ...verdict, verdict: "revise", issues: [], criteria: verdict.criteria.map((c) => (held.includes(c.id) ? { ...c, met: false } : c)), priorFindingChecks: record, escalationKind: "judgment",
+        escalation: `finding(s) ${unverifiedUpheld.map((f) => f.id).join(", ")} were upheld by binding adjudication and their correction could not be verified on this candidate (the controller's re-check did not run as evidence); the operator decides`,
+      };
+    }
     if (!failing.length) return { ...verdict, priorFindingChecks: record };
     const affected = [...new Set(failing.flatMap((f) => f.criteria))].sort((a, b) => a - b);
     const grounds = failing.map((f) => `Still unresolved after the repair (earlier confirmed finding, reproduction re-run by the controller on this candidate):\n${formatFindingIssue(f)}`);
