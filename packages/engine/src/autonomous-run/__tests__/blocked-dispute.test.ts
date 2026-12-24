@@ -1,80 +1,202 @@
 /**
- * FNXC:AutonomousRunReview 2026-12-24-10:01:
- * N2 (DealSpec#23 comment 8028960879, live run 51557681503 on 7be8f13f): after a reviewer finding that contradicted the task, the coder answered the revision with `STATUS: BLOCKED` and a correct objection, and the run ended `blocked` (not resumable) with no adjudication of the disputed finding.
- * Real pipeline runs with scripted sessions pin the invariants: a BLOCKED that disputes a reviewer finding during a revision reaches an independent adjudication before the run ends, a BLOCKED on a turn that answers no finding stays terminal, and repeated disputes stay bounded.
- * Failing-first reproduction only; the fix's shape (who adjudicates and how) is coordinated with the review lane on the ledger.
+ * FNXC:AutonomousRunDispute 2026-12-24-10:40:
+ * N2 (DealSpec#23 comment 8028960879, live run 51557681503 on 7be8f13f): after a reviewer finding that contradicted the task, the coder answered the revision with `STATUS: BLOCKED` and a correct objection, and the run ended `blocked` (not resumable) with no adjudication.
+ * Real pipeline runs with scripted sessions pin the binding single-adjudication mechanism (disputes.ts): a valid objection is routed once to a fresh adjudicator with the task, finding, objection and evidence; dismissal retires the finding, uphold requires a correction, unresolved escalates without delivery.
+ * Covered: valid objections (structured and after the one challenge), invalid objections, legitimate blockers, upheld findings corrected or re-disputed, unresolved and malformed rulings, interrupted adjudication, and a reviewer re-raising a dismissed finding under a new label.
+ * The adjudicator is the reviewer role answering a prompt that starts "Dispute adjudication."; every other reviewer prompt is an ordinary review turn.
  */
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
+import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
 const CRITERIA = 2 + STANDARD_CRITERIA.length;
-const VERIFY = "grep -qx 42 value.txt";
+const CRITERION = "value.txt contains exactly 42";
+const STRICT = "grep -qx 42 value.txt";
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
-const plan = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: VERIFY, installCommand: null, differential: null });
+const plan = (verify: string) => json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [CRITERION], verifyCommand: verify, installCommand: null, differential: null });
 const criteria = (unmet: number[]) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
-/** A reproducible finding whose expectation (43) contradicts the task's own criterion (42); its reproduction fails on the correct candidate, so the controller confirms it. */
-const WRONG_FINDING = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt must contain 43",
+/** Reproducible finding whose expectation (43) contradicts the task (42); its reproduction fails on the correct candidate, so the controller confirms it. Confirmation is not proof of a requirement. */
+const WRONG = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt must contain 43",
   expected: "43", actual: "42", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" };
-const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1]), issues: [], findings: [WRONG_FINDING] });
+/** A genuine defect: extra text after 42 violates "exactly 42". */
+const REAL = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt has text after 42",
+  expected: "42", actual: "42 extra", reproduction: STRICT, acceptance: CRITERION };
+const revise = (...findings: unknown[]) => json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1]), issues: [], findings });
 const approve = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [] });
-const OBJECTION = "reviewer finding F1 requires 43, which contradicts acceptance criterion 1 (value.txt contains exactly 42)";
+/** Approval of the byte-identical diff an earlier round rejected: the reversal guard requires explicit evidence, here the binding dismissal. */
+const approveAfterDismissal = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [],
+  reversals: [{ criterion: 1, evidence: "Adjudication D1 dismissed R1-F1 as not required by the task; cat value.txt prints exactly 42, which is what criterion 1 requires." }] });
+const dispute = (specQuote = CRITERION, findings = ["F1"]) =>
+  `The value is correct.\n${json({ dispute: { findings, objection: "The task requires exactly 42; the finding demands 43, which contradicts it.", specQuote, evidence: ["cat value.txt printed 42"] } })}\nSTATUS: BLOCKED: disputed finding`;
+const ruling = (decision: string, basis: string | undefined = CRITERION, finding = "R1-F1") =>
+  json({ rulings: [{ finding, decision, ...(basis ? { basis } : {}), rationale: "decided against the task text" }] });
+const DONE = "Done.\nSTATUS: DONE";
 
-async function run(script: { coderTexts: string[]; reviews: string[] }) {
+type Script = { coder: string[]; values?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; runId?: string; runsRoot?: string; adjudicatorError?: string };
+
+async function run(script: Script, fx = valueFixture({ criteria: [CRITERION], bare: false })) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
-  const events: string[] = [];
-  const fx = valueFixture({ criteria: ["value.txt contains exactly 42"], bare: false });
+  const adjudications: string[] = [];
+  const events: Array<{ type: string; message: string }> = [];
+  const verify = script.verify ?? STRICT;
+  const runsRoot = script.runsRoot ?? mkdtempSync(join(tmpdir(), "fusion-blocked-dispute-"));
+  const values = script.values ?? ["42"];
   const result = await runAutonomousTask({
-    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope,
-    runsRoot: mkdtempSync(join(tmpdir(), "fusion-blocked-dispute-")),
-    isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: VERIFY,
+    repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot,
+    isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: verify,
+    ...(script.runId ? { runId: script.runId } : {}),
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: plan, stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "planner") return { text: plan(verify), stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
           const turn = coderPrompts.push(text) - 1;
-          // The coder always leaves the correct value; only its status line differs.
-          writeFileSync(join(options.cwd, "value.txt"), "42\n");
-          return { text: script.coderTexts[Math.min(turn, script.coderTexts.length - 1)], stopReason: "stop", toolCalls: 1, continuations: 0 };
+          writeFileSync(join(options.cwd, "value.txt"), `${values[Math.min(turn, values.length - 1)]}\n`);
+          return { text: script.coder[Math.min(turn, script.coder.length - 1)], stopReason: "stop", toolCalls: 1, continuations: 0 };
+        }
+        if (text.startsWith("Dispute adjudication.")) {
+          const turn = adjudications.push(text) - 1;
+          if (script.adjudicatorError) return { text: "", stopReason: "error", toolCalls: 0, continuations: 0, error: script.adjudicatorError };
+          return { text: script.rulings?.[turn] ?? ruling("unresolved", undefined), stopReason: "stop", toolCalls: 0, continuations: 0 };
         }
         const turn = reviewerPrompts.push(text) - 1;
-        return { text: script.reviews[turn] ?? approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
+        return { text: script.reviews?.[turn] ?? approve, stopReason: "stop", toolCalls: 0, continuations: 0 };
       },
       usage: () => emptyUsage(),
       dispose: async () => {},
     } as unknown as RoleAgent),
-    onEvent: (e) => events.push(`${e.type}:${e.message}`),
+    onEvent: (e) => events.push({ type: e.type, message: e.message }),
   });
-  return { state: result.state as RunState, coderPrompts, reviewerPrompts, events };
+  const state = result.state as RunState;
+  const saved = JSON.parse(readFileSync(join(state.runDir, "state.json"), "utf8")) as RunState;
+  return { state, saved, coderPrompts, reviewerPrompts, adjudications, events, runsRoot, fx };
 }
 
-describe("a coder BLOCKED that disputes a reviewer finding (N2)", () => {
-  it("is adjudicated independently instead of ending the run blocked, and a sustained objection lets the correct candidate pass", async () => {
-    const { state, reviewerPrompts } = await run({ coderTexts: ["Done.\nSTATUS: DONE", `The value is already correct.\nSTATUS: BLOCKED: ${OBJECTION}`], reviews: [revise, approve] });
+describe("a valid objection to a reviewer finding (N2)", () => {
+  it("is adjudicated once by a fresh reviewer with the task, finding, objection and evidence; a dismissal retires the finding and the correct candidate passes ordinary review", async () => {
+    const { state, coderPrompts, reviewerPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG), approveAfterDismissal], rulings: [ruling("dismiss")] });
+    expect(state.outcome).toBe("success");
+    expect(adjudications).toHaveLength(1);
+    for (const part of [VALUE_TASK, CRITERION, "value.txt must contain 43", "Reviewer expects: 43", "grep -qx 43 value.txt", "contradicts it", "cat value.txt printed 42"]) expect(adjudications[0]).toContain(part);
+    // The revision told the coder how to dispute; after the dismissal no coder turn was needed.
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain('"dispute"');
+    // The reviewer that raised the finding is not the adjudicator, and the next review is told the finding is settled; a dismissal itself never approves.
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(reviewerPrompts[1]).toContain("DISMISSED");
+    expect(state.disputes).toEqual([expect.objectContaining({ id: "D1", round: 1, status: "settled", rulings: [expect.objectContaining({ findingId: "R1-F1", decision: "dismiss", basis: CRITERION })] })]);
+    expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["dispute-raised", "dispute-adjudication", "dispute-settled"]));
+    expect(state.approval?.round).toBe(2);
+    expect(renderReport(state)).toContain("## Disputed findings and binding adjudications");
+  });
+
+  it("reproduces the live shape: an unstructured BLOCKED objection gets one challenge, then the structured dispute is adjudicated instead of ending the run blocked", async () => {
+    const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, "STATUS: BLOCKED: reviewer finding F1 requires 43, which contradicts acceptance criterion 1", dispute()], reviews: [revise(WRONG), approveAfterDismissal], rulings: [ruling("dismiss")] });
     expect(state.outcome).not.toBe("blocked");
-    // The objection reaches an independent reviewer turn after the BLOCKED.
-    expect(reviewerPrompts.slice(1).some((p) => p.includes(OBJECTION))).toBe(true);
+    expect(state.outcome).toBe("success");
+    expect(coderPrompts).toHaveLength(3);
+    expect(events.filter((e) => e.type === "dispute-challenge")).toHaveLength(1);
+    expect(adjudications).toHaveLength(1);
+  });
+
+  it("a reviewer re-raising the dismissed finding under a new label is retired, never reaches the coder and is never adjudicated again", async () => {
+    const relabelled = { ...WRONG, id: "F9", summary: "value must be forty-three", reproduction: "test \"$(cat value.txt)\" = 43" };
+    const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG), revise(relabelled), approveAfterDismissal], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(events.some((e) => e.type === "finding-retired")).toBe(true);
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.approval).toBeDefined();
+    expect(state.outcome).toBe("success");
+  });
+});
+
+describe("rulings that do not clear the finding", () => {
+  it("upheld: the coder must correct the finding, and the corrected candidate passes", async () => {
+    const { state, coderPrompts, adjudications } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42 extra", "42"], coder: [DONE, dispute(VALUE_TASK), DONE], reviews: [revise(REAL), approve], rulings: [ruling("uphold")] });
+    expect(adjudications).toHaveLength(1);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("binding and cannot be disputed again");
+    expect(coderPrompts[2]).toContain(`Specification basis: "${CRITERION}"`);
     expect(state.outcome).toBe("success");
   });
 
-  it("stays bounded when the dispute is rejected and the coder blocks again", async () => {
-    const { state, coderPrompts } = await run({ coderTexts: ["Done.\nSTATUS: DONE", `STATUS: BLOCKED: ${OBJECTION}`], reviews: [revise, revise, revise, revise] });
-    expect(state.outcome).not.toBe("success");
-    expect(coderPrompts.length).toBeLessThanOrEqual(3);
+  it("upheld then disputed again: no second adjudication, no appeal; the run ends blocked without delivery", async () => {
+    const { state, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra"], coder: [DONE, dispute(VALUE_TASK)], reviews: [revise(REAL)], rulings: [ruling("uphold")] });
+    expect(adjudications).toHaveLength(1);
+    expect(events.filter((e) => e.type === "dispute-challenge")).toHaveLength(0);
+    expect(state.outcome).toBe("blocked");
+    expect(state.failureReason).toContain("cannot be disputed again");
     expect(state.approval).toBeUndefined();
+    expect(state.pushed).toBeFalsy();
+  });
+
+  it("unresolved: escalates to the operator, approves nothing and delivers nothing", async () => {
+    const { state, coderPrompts, adjudications } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG)], rulings: [ruling("unresolved", undefined)] });
+    expect(adjudications).toHaveLength(1);
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+    expect(state.pushed).toBeFalsy();
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.disputes?.[0]?.rulings?.[0]?.decision).toBe("unresolved");
+  });
+
+  it("a ruling without a verbatim specification basis counts as unresolved (fail closed)", async () => {
+    const { state } = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG)], rulings: [ruling("dismiss", "the reviewer seems wrong to me")] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.disputes?.[0]?.rulings?.[0]).toMatchObject({ decision: "unresolved" });
+    expect(state.approval).toBeUndefined();
+  });
+});
+
+describe("objections and blockers that are not adjudicated", () => {
+  it("an objection that does not quote the specification is challenged once, then the run ends blocked with the reason and no adjudication", async () => {
+    const { state, coderPrompts, adjudications } = await run({ coder: [DONE, dispute("value.txt must never change")], reviews: [revise(WRONG)] });
+    expect(adjudications).toHaveLength(0);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("not verbatim text from the task");
+    expect(state.outcome).toBe("blocked");
+    expect(state.failureReason).toContain("not verbatim");
+    expect(state.disputes ?? []).toHaveLength(0);
+  });
+
+  it("a legitimate external blocker during a revision stays terminal after the one challenge", async () => {
+    const { state, coderPrompts, adjudications } = await run({ coder: [DONE, "STATUS: BLOCKED: the sandbox has no network"], reviews: [revise(WRONG)] });
+    expect(adjudications).toHaveLength(0);
+    expect(coderPrompts).toHaveLength(3);
+    expect(state.outcome).toBe("blocked");
+    expect(state.failureReason).toContain("no network");
+    expect(resumeDisposition(state).resumable).toBe(false);
   });
 
   it("control: a BLOCKED on the initial turn, answering no finding, stays terminal and is never reviewed", async () => {
-    const { state, reviewerPrompts } = await run({ coderTexts: ["STATUS: BLOCKED: the sandbox has no network"], reviews: [] });
+    const { state, reviewerPrompts, adjudications } = await run({ coder: ["STATUS: BLOCKED: the sandbox has no network"] });
     expect(state.outcome).toBe("blocked");
     expect(resumeDisposition(state).resumable).toBe(false);
     expect(reviewerPrompts).toHaveLength(0);
+    expect(adjudications).toHaveLength(0);
+  });
+});
+
+describe("interrupted adjudication", () => {
+  it("keeps the dispute pending across the failure, and the resume adjudicates it exactly once without replaying the coder", async () => {
+    const first = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG)], adjudicatorError: "503 Service Unavailable: upstream overloaded" });
+    expect(first.state.outcome).toBe("failed");
+    expect(first.state.failureRecoverable).toBe(true);
+    expect(first.saved.disputes).toEqual([expect.objectContaining({ id: "D1", status: "pending" })]);
+    expect(first.saved.disputes?.[0]?.rulings).toBeUndefined();
+    expect(resumeDisposition(first.saved).resumable).toBe(true);
+
+    const second = await run({ coder: [DONE], reviews: [approveAfterDismissal], rulings: [ruling("dismiss")], runId: first.state.runId, runsRoot: first.runsRoot }, first.fx);
+    expect(second.adjudications).toHaveLength(1);
+    expect(second.coderPrompts).toHaveLength(0);
+    expect(second.state.disputes).toEqual([expect.objectContaining({ id: "D1", status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] })]);
+    expect(second.state.outcome).toBe("success");
   });
 });
