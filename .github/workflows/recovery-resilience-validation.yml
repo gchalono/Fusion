@@ -5,7 +5,7 @@
 name: Autonomous recovery validation (credential-free)
 on:
   push:
-    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, claude/fusion-review-remediation-20261223]
+    branches: [claude/autonomous-recovery-resilience, claude/m1-baseline-test-repairs, claude/fusion-integration-v2, claude/fusion-review-remediation-20261223, claude/fusion-review-successor-20261224]
 permissions:
   contents: read
 concurrency:
