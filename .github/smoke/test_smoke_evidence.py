@@ -21,6 +21,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/spec-only-smoke.yml"
+CHECK_WORKFLOW = ROOT / ".github/workflows/smoke-workflow-check.yml"
 # Synthetic only. The "configured" values stand in for OPENAI_API_KEY and TEST_APP_DELIVERY_TOKEN; SHAPED is a credential-shaped string that is not a configured secret.
 FAKE_OPENAI = "sk-proj-SYNTHETICopenai000000000000000000"
 FAKE_DELIVERY = "github_pat_SYNTHETICdelivery0000000000000000"
@@ -233,6 +234,8 @@ class DispatchGuards(unittest.TestCase):
     def test_the_billable_job_repeats_the_preflight_checks_verbatim(self) -> None:
         st = steps()
         for pre, bill in (("Validate the dispatch inputs", "Re-validate the dispatch inputs"), ("Verify the candidate identity", "Re-verify the candidate identity"),
+                          ("Verify the candidate identity", "Re-verify the candidate identity after setup and build"),
+                          ("Verify the candidate identity", "Re-verify the candidate identity after setup and build (billable)"),
                           ("Build and confirm spec-only support (no secrets)", "Identity and build (no secrets in this step)"), ("Generate the spec-only source scope", "Spec-only source scope")):
             self.assertEqual(st[bill]["run"], st[pre]["run"], f"{bill!r} must run exactly what preflight {pre!r} checked")
 
@@ -262,6 +265,51 @@ class DispatchGuards(unittest.TestCase):
         self.assertNotEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE="f" * 40).returncode, 0)
         self.assertNotEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT="e" * 40, CANDIDATE_TREE=self.tree).returncode, 0)
         self.assertEqual(steps()["Re-verify the candidate identity"]["run"], steps()["Verify the candidate identity"]["run"])
+
+
+    def test_the_setup_action_comes_from_the_control_checkout(self) -> None:
+        # AltCodex audit (PR #135 review 6501791175): `uses: ./.github/actions/setup-node-pnpm` ran the candidate's composite action.
+        local = re.findall(r"^\s*(?:- )?uses: (\./\S+)", self.text, re.M)
+        self.assertTrue(local, "expected the setup action to be a local action")
+        for path in local:
+            self.assertTrue(path.startswith("./.smoke-control/"), f"{path} would run candidate-controlled action code")
+        sparse = re.findall(r"sparse-checkout: \|\n((?:\s{12}\S.*\n)+)", self.text)
+        self.assertEqual(len(sparse), 2)
+        for block in sparse:
+            self.assertIn(".github/actions/setup-node-pnpm", block)
+            self.assertIn(".github/smoke", block)
+
+    def test_identity_is_reverified_after_setup_and_before_any_secret(self) -> None:
+        for job, stop, reverify in (("  preflight:", "  smoke:", "Re-verify the candidate identity after setup and build"),
+                                     ("  smoke:", "      - name: Run fn (billable, spec-only)", "Re-verify the candidate identity after setup and build (billable)")):
+            block = section(self.text, job, stop)
+            setup = block.index("uses: ./.smoke-control/.github/actions/setup-node-pnpm")
+            again = block.index(f"- name: {reverify}\n")
+            self.assertLess(setup, again, f"{job.strip()}: identity must be re-verified after setup")
+            for later in ("pnpm build", ):
+                self.assertLess(block.index(later), again, f"{job.strip()}: identity must be re-verified after the build")
+            if "secrets." in block:
+                self.assertLess(again, block.index("secrets."), f"{job.strip()}: identity must be re-verified before any secret is exposed")
+
+    def test_identity_check_refuses_modified_tracked_files(self) -> None:
+        (self.repo / "a.txt").write_text("changed by setup\n")
+        bad = self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("tracked files differ", bad.stdout + bad.stderr)
+        # Untracked build output and the control checkout do not count as candidate changes.
+        (self.repo / "a.txt").write_text("a\n")
+        (self.repo / ".smoke-control").mkdir()
+        (self.repo / "dist.js").write_text("built\n")
+        self.assertEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree).returncode, 0)
+
+    def test_the_hosted_layout_check_runs_the_preflight_steps_verbatim(self) -> None:
+        check = CHECK_WORKFLOW.read_text()
+        preflight = section(self.text, "  preflight:", "  smoke:")
+        steps_text = preflight[preflight.index("    steps:\n"):]
+        layout = check[check.index("  preflight-layout:\n"):]
+        self.assertIn(steps_text.rstrip("\n"), layout, "smoke-workflow-check preflight-layout must run exactly the dispatch preflight steps")
+        self.assertNotIn("secrets.", check)
+        self.assertNotIn("environment:", check)
 
 
 if __name__ == "__main__":

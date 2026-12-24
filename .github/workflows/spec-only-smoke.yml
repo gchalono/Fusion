@@ -11,6 +11,9 @@
 # The preflight job (default mode) is free: no environment, no secrets, no model call. It validates the inputs and candidate identity, builds the candidate, generates the spec-only scope and runs the smoke workflow's own containment self-test with synthetic credentials.
 # The billable job runs only in mode "billable", only when dispatched from main (the reviewed copy of this file), only after preflight passed, and only after the operator approves the m1-live deployment. That approval remains the spending authorization; MAX_COST_USD stays the controller's fixed reservation ceiling and is not an input.
 # The task, scope generator, credential scanner and self-test come from the dispatching commit (.smoke-control), not from the candidate, so a candidate cannot change the frozen task or weaken the scan.
+# FNXC:SpecOnlySmoke 2026-12-24-22:55:
+# Independent operator-launch audit (AltCodex, PR #135 review 6501791175): both jobs ran the setup composite action from the candidate checkout, after the identity check and before the secret-bearing steps. The setup action now comes from the dispatching commit (.smoke-control), like every other control file.
+# Identity (commit, tree, and tracked files unchanged) is re-verified after setup and build, before scope generation, the sandbox and any secret. The candidate's own code still runs by design: its build here, and fn itself with the credentials in the billable step.
 name: Spec-only live smoke (development)
 run-name: "Spec-only smoke ${{ inputs.mode }} ${{ inputs.candidate_commit }}"
 on:
@@ -68,7 +71,7 @@ jobs:
           echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_commit }}
+          ref: ${{ env.CANDIDATE_COMMIT }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +80,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/smoke
+            .github/actions/setup-node-pnpm
             .github/workflows/spec-only-smoke.yml
           sparse-checkout-cone-mode: false
       - name: Verify the candidate identity
@@ -86,15 +90,24 @@ jobs:
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
+          git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
       - name: Smoke workflow containment self-test (synthetic credentials)
         run: python3 -I "$SMOKE_CONTROL/test_smoke_evidence.py"
-      - uses: ./.github/actions/setup-node-pnpm
+      - uses: ./.smoke-control/.github/actions/setup-node-pnpm
       - name: Build and confirm spec-only support (no secrets)
         run: |
           set -euo pipefail
           pnpm build
           node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
           grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+      - name: Re-verify the candidate identity after setup and build
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
+          [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
+          [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
+          git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
       - name: Generate the spec-only source scope
         run: |
           set -euo pipefail
@@ -126,7 +139,7 @@ jobs:
           echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_commit }}
+          ref: ${{ env.CANDIDATE_COMMIT }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,6 +148,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/smoke
+            .github/actions/setup-node-pnpm
             .github/workflows/spec-only-smoke.yml
           sparse-checkout-cone-mode: false
       - name: Re-verify the candidate identity
@@ -144,13 +158,22 @@ jobs:
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
-      - uses: ./.github/actions/setup-node-pnpm
+          git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
+      - uses: ./.smoke-control/.github/actions/setup-node-pnpm
       - name: Identity and build (no secrets in this step)
         run: |
           set -euo pipefail
           pnpm build
           node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
           grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+      - name: Re-verify the candidate identity after setup and build (billable)
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
+          [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
+          [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
+          git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
       - name: Spec-only source scope
         run: |
           set -euo pipefail
