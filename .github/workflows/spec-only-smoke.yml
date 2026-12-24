@@ -1,0 +1,334 @@
+# FNXC:SpecOnlySmoke 2026-12-23-19:40:
+# Operator directive (after D-EVAL-1): establish a working live execution loop before more architecture work. Run a minimal, reproducible spec-only smoke test against the disposable gchalono/test-app.
+# It must show repository acquisition, model invocation, autonomous implementation, test execution, review and correction, and delivery as a draft PR.
+# This is a development smoke test. It is separate from Claude-3's formal benchmark and from independent acceptance, and it does not reuse their inputs, held-outs or reference solutions.
+# Spending: the billable job runs in the m1-live environment, which needs the operator's approval for every run. That approval is the spending authorization. MAX_COST_USD is the controller's internal reservation ceiling (runaway protection, not a target).
+# No behavioral checks and no reference program are supplied: the source scope names only the task, the base and the permitted files.
+# FNXC:SpecOnlySmoke 2026-12-24-22:11:
+# Operator directive (manual dispatch): the operator launches the smoke from the GitHub Actions page without Claude or Codex, choosing an exact, independently accepted candidate.
+# Manual dispatch is the only trigger: no push or pull_request event can start this workflow, so editing it never starts a billable run.
+# The operator supplies the accepted commit AND its tree; both jobs refuse to continue unless the checked-out candidate has exactly that identity.
+# The preflight job (default mode) is free: no environment, no secrets, no model call. It validates the inputs and candidate identity, builds the candidate, generates the spec-only scope and runs the smoke workflow's own containment self-test with synthetic credentials.
+# The billable job runs only in mode "billable", only when dispatched from main (the reviewed copy of this file), only after preflight passed, and only after the operator approves the m1-live deployment. That approval remains the spending authorization; MAX_COST_USD stays the controller's fixed reservation ceiling and is not an input.
+# The task, scope generator, credential scanner and self-test come from the dispatching commit (.smoke-control), not from the candidate, so a candidate cannot change the frozen task or weaken the scan.
+name: Spec-only live smoke (development)
+run-name: "Spec-only smoke ${{ inputs.mode }} ${{ inputs.candidate_commit }}"
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_commit:
+        description: "Accepted candidate commit: the full 40-character SHA from the acceptance verdict"
+        required: true
+        type: string
+      candidate_tree:
+        description: "That candidate's full 40-character tree SHA, from the same verdict (the run refuses on any mismatch)"
+        required: true
+        type: string
+      mode:
+        description: "preflight: free checks only, no secrets, no approval. billable: one paid run, after preflight and m1-live approval"
+        required: true
+        type: choice
+        options: [preflight, billable]
+        default: preflight
+permissions: {}
+concurrency:
+  group: spec-only-smoke
+  cancel-in-progress: false
+env:
+  TEST_APP: gchalono/test-app
+  TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+  ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+  MODEL: openai/gpt-5.4-mini-2026-03-17
+  PRICE_INPUT: "0.75"
+  PRICE_CACHED: "0.075"
+  PRICE_OUTPUT: "4.50"
+  MAX_COST_USD: "8"
+  MAX_OUTPUT_TOKENS: "32000"
+  THINKING: "off"
+  MAX_DURATION_MINUTES: "40"
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  # Inputs reach scripts only through these variables, never as ${{ }} text inside a run script.
+  CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+  CANDIDATE_TREE: ${{ inputs.candidate_tree }}
+  SMOKE_MODE: ${{ inputs.mode }}
+  SMOKE_CONTROL: ${{ github.workspace }}/.smoke-control/.github/smoke
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Validate the dispatch inputs
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character lowercase commit SHA"; exit 1; }
+          [[ "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be a full 40-character lowercase tree SHA"; exit 1; }
+          if [[ "$SMOKE_MODE" == billable && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::billable runs must be dispatched from main (got $GITHUB_REF)"; exit 1; fi
+          echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_commit }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .smoke-control
+          persist-credentials: false
+          sparse-checkout: |
+            .github/smoke
+            .github/workflows/spec-only-smoke.yml
+          sparse-checkout-cone-mode: false
+      - name: Verify the candidate identity
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
+          [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
+          [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
+      - name: Smoke workflow containment self-test (synthetic credentials)
+        run: python3 -I "$SMOKE_CONTROL/test_smoke_evidence.py"
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build and confirm spec-only support (no secrets)
+        run: |
+          set -euo pipefail
+          pnpm build
+          node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
+          grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+      - name: Generate the spec-only source scope
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in"
+          python3 -I "$SMOKE_CONTROL/make-scope.py" "$SMOKE_CONTROL/task.md" "$TEST_APP_BASE" "$RUNNER_TEMP/in/scope.json"
+          python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "checks" not in s, "smoke scope must be spec-only"' "$RUNNER_TEMP/in/scope.json"
+      - name: Preflight result
+        run: |
+          if [[ "$SMOKE_MODE" == billable ]]; then echo "preflight passed; the billable job now waits for m1-live approval"; else echo "preflight passed; no billable job in preflight mode"; fi
+  smoke:
+    needs: preflight
+    if: ${{ inputs.mode == 'billable' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: m1-live
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse re-run attempts (each run is separately authorized)
+        if: ${{ github.run_attempt != 1 }}
+        run: |
+          echo "::error::re-running a billable smoke run is refused; dispatch a new run instead"; exit 1
+      - name: Re-validate the dispatch inputs
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character lowercase commit SHA"; exit 1; }
+          [[ "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be a full 40-character lowercase tree SHA"; exit 1; }
+          if [[ "$SMOKE_MODE" == billable && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::billable runs must be dispatched from main (got $GITHUB_REF)"; exit 1; fi
+          echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_commit }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .smoke-control
+          persist-credentials: false
+          sparse-checkout: |
+            .github/smoke
+            .github/workflows/spec-only-smoke.yml
+          sparse-checkout-cone-mode: false
+      - name: Re-verify the candidate identity
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
+          [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
+          [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Identity and build (no secrets in this step)
+        run: |
+          set -euo pipefail
+          pnpm build
+          node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
+          grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+      - name: Spec-only source scope
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/in"
+          python3 -I "$SMOKE_CONTROL/make-scope.py" "$SMOKE_CONTROL/task.md" "$TEST_APP_BASE" "$RUNNER_TEMP/in/scope.json"
+          python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "checks" not in s, "smoke scope must be spec-only"' "$RUNNER_TEMP/in/scope.json"
+      - name: Provision the OS sandbox (same configuration as the M1 live workflow)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --tmpfs /tmp --proc /proc -- /usr/bin/true
+          sudo mkdir -p /sys/fs/cgroup/fusion-workers/controller
+          printf '+cpu +memory +pids\n' | sudo tee /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers /sys/fs/cgroup/fusion-workers/cgroup.procs /sys/fs/cgroup/fusion-workers/cgroup.subtree_control
+          sudo chown "$(id -u):$(id -g)" /sys/fs/cgroup/fusion-workers/controller /sys/fs/cgroup/fusion-workers/controller/cgroup.procs
+      - name: Verify credentials without exposing them
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.TEST_APP_DELIVERY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "${OPENAI_API_KEY:-}" && -n "${GH_TOKEN:-}" ]] || { echo "::error::OPENAI_API_KEY or TEST_APP_DELIVERY_TOKEN missing from environment m1-live"; exit 1; }
+          code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o /dev/null -w '%{http_code}' "https://api.openai.com/v1/models/${MODEL#openai/}")"
+          [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
+          gh_code() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+          [[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::delivery token cannot read $TEST_APP"; exit 1; }
+          for repo in $ACCEPTANCE_REPOS; do c="$(gh_code "repos/$repo")"; [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::delivery token can read $repo; it must be scoped to $TEST_APP"; exit 1; }; done
+          echo "credentials ok: model visible (metadata, not billable); token scoped to $TEST_APP"
+      - name: Run fn (billable, spec-only)
+        timeout-minutes: 50
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.TEST_APP_DELIVERY_TOKEN }}
+        run: |
+          set -uo pipefail
+          umask 077
+          RUNS="$RUNNER_TEMP/runs"; LEDGER="$RUNNER_TEMP/ledger/ledger.json"; EV="$RUNNER_TEMP/ev"
+          mkdir -p "$RUNS" "$(dirname "$LEDGER")" "$EV"
+          # FNXC:AutonomousRunPersistence 2026-12-23-22:55: export the runs root BEFORE fn starts. A step timeout or a cancelled job kills this script before RUN_DIR is written, and the always() upload below must still find the candidate.
+          echo "RUNS_ROOT=$RUNS" >> "$GITHUB_ENV"
+          sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
+          grep -q '/fusion-workers/controller$' /proc/self/cgroup
+          git config --global --replace-all credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          FN="$GITHUB_WORKSPACE/packages/cli/bin.mjs"
+          # FNXC:AutonomousRunDelivery 2026-12-23-22:55: the run starts from the exact pinned base, not whatever main points at when the job runs; a moved main can no longer change the candidate's base.
+          args=(run --repo "$TEST_APP" --base main --base-commit "$TEST_APP_BASE" --task-file "$SMOKE_CONTROL/task.md" --source-scope "$RUNNER_TEMP/in/scope.json"
+                --model "$MODEL" --thinking "$THINKING"
+                --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
+                --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS"
+                --no-browser-review --record-exchanges "$EV/exchanges.json" --max-duration-minutes "$MAX_DURATION_MINUTES"
+                --pr --draft --runs-dir "$RUNS" --json)
+          printf '%q ' fn "${args[@]}"; echo
+          # Allowlisted controller environment: no secret in argv; only PATH, HOME, LANG and the two credentials pass through.
+          rc=0
+          # Smoke run 51419018439: values are captured before the unset loop, which also removes RUNNER_TEMP.
+          CTL_RUNS="$RUNS"
+          ( for v in $(compgen -e); do case "$v" in PATH|HOME|LANG|OPENAI_API_KEY|GH_TOKEN) ;; *) unset "$v" 2>/dev/null ;; esac; done
+            export LANG=C.UTF-8 FUSION_RUNS_DIR="$CTL_RUNS"
+            exec node "$FN" "${args[@]}" ) > "$EV/run.json" 2> "$EV/run.stderr" || rc=$?
+          echo "fn exit $rc"
+          id="$(find "$RUNS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | head -n 1 | cut -d' ' -f2)"
+          echo "RUN_DIR=$RUNS/$id" >> "$GITHUB_ENV"
+          echo "$rc" > "$EV/fn-exit-code"
+          exit 0
+      # FNXC:SpecOnlySmoke 2026-12-24-22:03: operator directive (release convergence): the credential scan covers everything this job prints into its log, before it is printed. The candidate patch and fn's stderr used to be printed straight from the unscanned checkout and file; both are now written into ev/ here, scanned below with the rest of ev/, and printed only from the scanned copy.
+      # Nothing from fn's output reaches the log before the scan: the billable step prints only the argv (no secrets) and the exit code.
+      - name: Collect the candidate patch into the scanned evidence
+        if: ${{ always() && env.RUN_DIR != '' }}
+        run: |
+          set -uo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ev"
+          git -C "$RUN_DIR/repo" format-patch --stdout "$TEST_APP_BASE..HEAD" > "$RUNNER_TEMP/ev/candidate-format.patch" 2>&1 || true
+      # FNXC:SpecOnlySmoke 2026-12-24-11:00: operator directive after live run 51557681503 (DealSpec#23 comment 8030217447): its exchanges artifact was uploaded under the recorder's guard alone and had to be deleted unscanned. Subsequent runs carry the M1 workflow's pre-upload scan.
+      # Every file the two uploads below can publish (ev/ and the RUNS_ROOT upload paths) is scanned for the exact OPENAI_API_KEY and TEST_APP_DELIVERY_TOKEN values and for credential-shaped strings, before the evidence is printed or uploaded.
+      # Any hit deletes exchanges.json and fails this step; the exchanges upload runs only when this step succeeded, and the candidate upload only when the scan completed (outputs.scanned), so a scanner crash publishes nothing unscanned. Other files: an exact secret deletes the file, a credential-shaped string is redacted in place with its pre-redaction sha256 in ev/REDACTIONS.json. Names and counts are logged, never matched text.
+      - name: Refuse to publish evidence containing a credential
+        id: credential-scan
+        if: ${{ always() && env.RUNS_ROOT != '' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.TEST_APP_DELIVERY_TOKEN }}
+        run: |
+          set -uo pipefail
+          umask 077
+          EV="$RUNNER_TEMP/ev"; mkdir -p "$EV"
+          pats="$RUNNER_TEMP/.credential-values"
+          { [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true
+          unset OPENAI_API_KEY GH_TOKEN
+          rc=0; python3 -I "$SMOKE_CONTROL/scan-evidence.py" "$pats" "$EV" "$RUNS_ROOT" || rc=$?
+          rm -f "$pats"
+          # 0 = clean, 3 = hit handled (deleted or redacted); both mean every uploadable file was scanned. Any other code is a scanner failure.
+          if [[ "$rc" == 0 || "$rc" == 3 ]]; then echo "scanned=true" >> "$GITHUB_OUTPUT"; fi
+          exit $rc
+      # FNXC:SpecOnlySmoke 2026-12-24-22:03: evidence is printed only when the credential scan completed (exit 0 or 3); a scanner crash or a skipped scan prints nothing and fails the job in the next step instead of authorising publication.
+      # A file the scan deleted for holding a configured secret is reported as withheld by name; a credential-shaped string arrives already redacted. Matched text never reaches the log.
+      - name: Smoke evidence (printed into the log)
+        if: ${{ always() && steps.credential-scan.outputs.scanned == 'true' }}
+        run: |
+          set -uo pipefail
+          EV="$RUNNER_TEMP/ev"
+          echo "::group::fn stderr (tail, scanned)"
+          if [[ -f "$EV/run.stderr" ]]; then tail -n 80 "$EV/run.stderr"; else echo "fn stderr withheld: the credential scan removed it (see ev/WITHHELD)"; fi
+          echo "::endgroup::"
+          s="${RUN_DIR:-}/state.json"
+          [[ -f "$s" ]] || { echo "::error::no run state"; exit 1; }
+          python3 -I - "$s" <<'PY'
+          import json, sys
+          st = json.load(open(sys.argv[1]))
+          u = st.get("usage", {})
+          print(json.dumps({
+            "outcome": st.get("outcome"), "phase": st.get("phase"), "failureReason": st.get("failureReason"), "failureClass": st.get("failureClass"),
+            "filesChanged": st.get("filesChanged"), "verifications": [{"passed": v.get("passed"), "command": v.get("command")} for v in st.get("verifications", [])],
+            "reviews": [{"round": r.get("round"), "verdict": r.get("verdict"), "escalation": r.get("escalation"),
+                         "unmet": [c.get("id") for c in (r.get("criteria") or []) if c.get("met") is not True],
+                         "findings": [{"id": f.get("id"), "severity": f.get("severity"), "criteria": f.get("criteria"), "validation": (f.get("validation") or {}).get("status")} for f in (r.get("findings") or [])]}
+                        for r in st.get("reviews", [])],
+            "reviewProbes": [{"session": e.get("session"), "round": e.get("round"), "status": e.get("status"), "candidateFingerprint": e.get("candidateFingerprint"),
+                              "probes": [{"id": p.get("id"), "command": p.get("command"), "exitCode": p.get("exitCode"), "timedOut": p.get("timedOut"),
+                                          "workspace": (p.get("workspace") or {}).get("kind"), "tree": (p.get("workspace") or {}).get("tree")} for p in (e.get("probes") or [])]}
+                             for e in st.get("reviewProbes", [])],
+            "reviewDecisions": [{"session": e.get("session"), "round": e.get("round"), "pass": e.get("pass"), "candidateFingerprint": e.get("candidateFingerprint"),
+                                 "criteria": e.get("criteria")} for e in st.get("reviewDecisions", [])],
+            "approval": st.get("approval"),
+            "repairIterations": st.get("repairIterations"), "commit": st.get("commit"), "pushed": st.get("pushed"), "branch": st.get("branch"),
+            "pr": st.get("pr") or st.get("pullRequest"), "deliveredAs": st.get("deliveredAs"),
+            "behaviorEvidenceOracle": (st.get("behaviorEvidence") or {}).get("oracle"),
+            "modelCalls": {k: v.get("modelCalls") for k, v in u.items()}, "costUsd": {k: v.get("costUsd") for k, v in u.items()},
+            "budget": {k: st.get("budget", {}).get(k) for k in ("limitUsd", "committedUsd", "refused")},
+          }, indent=2, default=str))
+          PY
+          echo "::group::events"; tail -n 200 "$RUN_DIR/events.jsonl" 2>/dev/null || true; echo "::endgroup::"
+          echo "::group::report.md"; cat "$RUN_DIR/report.md" 2>/dev/null || true; echo "::endgroup::"
+          # Claude-3 request: the candidate as a patch, so it can be black-box checked independently of the review verdict.
+          echo "::group::candidate patch (base..HEAD, scanned)"
+          if [[ -f "$EV/candidate-format.patch" ]]; then cat "$EV/candidate-format.patch"; else echo "candidate patch withheld: the credential scan removed it (see ev/WITHHELD); the candidate remains in the uploaded artifact only if its own copy was clean"; fi
+          echo "::endgroup::"
+          python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+      - name: Refuse to authorise publication without a completed credential scan
+        if: ${{ always() && steps.credential-scan.outputs.scanned != 'true' }}
+        run: |
+          echo "::error::evidence not printed and not uploaded: the credential scan did not complete"
+          exit 1
+      # FNXC:AutonomousRunEvidence 2026-12-24-01:35: live run 51481197233 (DealSpec#23 comment 8016220330) ended review_escalated and could not be analyzed: exchanges.json was recorded but not uploaded, and the printed evidence had no reviewer probes. The printed evidence lists each round's escalation, unmet criteria and findings, every review call's probes with the reviewed candidate fingerprint (state.reviewProbes), the approval; exchanges.json is uploaded as a separate restricted artifact.
+      # FNXC:AutonomousRunEvidence 2026-12-24-02:01: acceptance A6, the printed evidence also lists the controller's per-criterion decision and reason for every review pass (state.reviewDecisions).
+      # FNXC:AutonomousRunPersistence 2026-12-23-22:55: the upload keys on RUNS_ROOT (exported before fn starts) so a timed-out or cancelled run, which never writes RUN_DIR, still uploads every candidate snapshot. fn's SIGINT/SIGTERM handler writes a final "interrupted" snapshot before exiting.
+      - name: Preserve candidate and diagnostics independently of delivery
+        if: ${{ always() && env.RUNS_ROOT != '' && steps.credential-scan.outputs.scanned == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fusion-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.RUNS_ROOT }}/*/candidate.json
+            ${{ env.RUNS_ROOT }}/*/candidate.patch
+            ${{ env.RUNS_ROOT }}/*/candidate-*.patch
+            ${{ env.RUNS_ROOT }}/*/state.json
+            ${{ env.RUNS_ROOT }}/*/events.jsonl
+            ${{ env.RUNS_ROOT }}/*/report.md
+            ${{ env.RUNS_ROOT }}/*/provenance.json
+            ${{ env.RUNS_ROOT }}/*/verify-*.log
+            ${{ env.RUNS_ROOT }}/*/clean-verify.log
+            ${{ runner.temp }}/ev/run.json
+            ${{ runner.temp }}/ev/run.stderr
+            ${{ runner.temp }}/ev/fn-exit-code
+            ${{ runner.temp }}/ev/REDACTIONS.json
+            ${{ runner.temp }}/ev/WITHHELD
+          if-no-files-found: warn
+          retention-days: 14
+      # Provider recordings are kept apart from the candidate artifact so they can be expired or deleted on their own; the recorder stores bodies only, never headers, refuses any write containing a provided secret, and keeps only length and sha256 of non-2xx bodies.
+      - name: Preserve provider exchange recordings (restricted diagnostics)
+        if: ${{ always() && env.RUNS_ROOT != '' && steps.credential-scan.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fusion-smoke-exchanges-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ev/exchanges.json
+          if-no-files-found: warn
+          retention-days: 7

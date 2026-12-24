@@ -1,0 +1,36 @@
+# FNXC:SpecOnlySmoke 2026-12-24-22:11:
+# Operator directive (manual dispatch): validate the billable smoke workflow without paid inference. Every change to it, or to its control files, runs the containment and dispatch-guard self-test (synthetic credentials) and actionlint with shellcheck.
+# Credential-free: no environment, no secrets, read-only token. The linters are pinned release binaries checked against fixed sha256 digests.
+name: Smoke workflow check (credential-free)
+on:
+  pull_request:
+    paths:
+      - .github/smoke/**
+      - .github/workflows/spec-only-smoke.yml
+      - .github/workflows/smoke-workflow-check.yml
+  push:
+    branches: [claude/smoke-manual-dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Identity
+        run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Containment and dispatch-guard self-test (synthetic credentials)
+        run: python3 -I .github/smoke/test_smoke_evidence.py
+      - name: actionlint and shellcheck (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o al.tgz https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          curl -sSfL -o sc.txz https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz
+          printf '%s  %s\n' 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757 al.tgz 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87 sc.txz | sha256sum -c -
+          tar xzf al.tgz actionlint && tar xJf sc.txz
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" .github/workflows/spec-only-smoke.yml .github/workflows/smoke-workflow-check.yml
