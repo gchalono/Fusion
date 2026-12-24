@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
+import { credentialValues, openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -1068,7 +1068,7 @@ class AutonomousRun {
     if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
     try {
       const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
-      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY] });
+      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY, ...credentialValues()] });
     } catch (error) {
       throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
     }

@@ -38,6 +38,7 @@ jobs:
           cd packages/engine
           npx vitest run --project engine-default \
             src/autonomous-run/__tests__/candidate-store.test.ts \
+            src/autonomous-run/__tests__/exchange-recorder.test.ts \
             src/autonomous-run/__tests__/candidate-store-roundtrip.test.ts \
             src/autonomous-run/__tests__/candidate-publication-rejection.test.ts \
             src/autonomous-run/__tests__/workspace-base-commit.test.ts \

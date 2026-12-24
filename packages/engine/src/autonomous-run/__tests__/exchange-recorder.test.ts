@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetGuard } from "../budget.js";
-import { openExchangeRecorder, recordingPath, RECORDING_SCHEMA } from "../exchange-recorder.js";
+import { credentialValues, openExchangeRecorder, recordingPath, RECORDING_SCHEMA } from "../exchange-recorder.js";
 import { controllerTransport, type Message } from "../wire-provider.js";
 
 const CANARY = "sk-test-CANARY-7f3c9a1e5b2d4c6e8a0b";
@@ -104,6 +104,24 @@ describe("fn run --record-exchanges", () => {
     await expect(live([{ role: "user", content: "x" }], new AbortController().signal, "turn")).rejects.toThrow(/would contain a credential/);
     expect(readFileSync(recorder.path, "utf8")).toBe(before);
     expect(readFileSync(recorder.path, "utf8")).not.toContain(CANARY);
+  });
+
+  /*
+  FNXC:AutonomousRunEvidence 2026-12-24-09:18: every credential in the controller environment, not only the provider key, is refused, in raw and JSON-escaped form.
+  */
+  it("refuses every credential-named environment value, raw or JSON-escaped, and ignores non-credentials", () => {
+    const env = { GH_TOKEN: "ghp_deliveryTOKEN0123456789", GITHUB_TOKEN: "ghs_workflow0123456789", AWS_SECRET_ACCESS_KEY: "aws\\secret\"quoted0123", HOME: "/home/runner-long-path", PATH: "/usr/bin:/bin:/usr/local", PATTERN: "not-a-credential-value", SHORT_TOKEN: "abc" };
+    expect(credentialValues(env).sort()).toEqual([env.AWS_SECRET_ACCESS_KEY, env.GH_TOKEN, env.GITHUB_TOKEN].sort());
+    const recorder = open({ secrets: credentialValues(env) });
+    const before = readFileSync(recorder.path, "utf8");
+    // The delivery token echoed in a response body: raw bytes in the serialized recording.
+    expect(() => recorder.exchange('{"a":1}', 200, `remote: https://x-access-token:${env.GH_TOKEN}@github.com/o/r`, { ok: true })).toThrow(/would contain a credential/);
+    // A secret with a quote and a backslash appears only JSON-escaped in the serialized recording.
+    expect(() => recorder.exchange('{"a":2}', 200, "{}", { echoed: env.AWS_SECRET_ACCESS_KEY })).toThrow(/would contain a credential/);
+    expect(readFileSync(recorder.path, "utf8")).toBe(before);
+    // Values of non-credential variables are recorded normally.
+    recorder.exchange('{"a":3}', 200, "{}", { cwd: env.HOME, note: env.PATTERN });
+    expect(readFileSync(recorder.path, "utf8")).toContain(env.PATTERN);
   });
 
   it("refuses a second model, an existing file on a fresh run, and paths a sandbox can reach", () => {

@@ -56,6 +56,20 @@ export interface ExchangeRecorder {
 
 const sha256 = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 
+/** Environment variable names whose values are credentials (provider keys, delivery tokens, passwords). */
+const CREDENTIAL_NAME = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?)(?:$|_)/i;
+
+/**
+ * Credential values present in `env`, for the recorder's fail-closed check.
+ *
+ * FNXC:AutonomousRunEvidence 2026-12-24-09:18:
+ * Runtime evidence audit: the recorder refused only the provider key, but the live smoke process also holds the test-app delivery token (GH_TOKEN), and exchanges.json is uploaded as an artifact, which GitHub does not mask the way it masks logs.
+ * Every credential-named variable's value is refused, so a token that reaches a provider request body (a tool output, a git error, a remote URL) can never be persisted into the recording.
+ */
+export function credentialValues(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.entries(env).filter(([name, value]) => CREDENTIAL_NAME.test(name) && typeof value === "string" && value.length >= 8).map(([, value]) => value!);
+}
+
 function inside(path: string, root: string): boolean {
   const rel = relative(root, path);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
@@ -110,7 +124,8 @@ export function openExchangeRecorder(options: { path: string; stored?: string; m
 
   const write = () => {
     const text = `${JSON.stringify(doc)}\n`;
-    if (secrets.some((secret) => text.includes(secret))) throw new Error("refusing to write the exchange recording: it would contain a credential value");
+    // A secret is refused in raw and JSON-escaped form (a quote, backslash or control character changes its serialized bytes).
+    if (secrets.some((secret) => text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error("refusing to write the exchange recording: it would contain a credential value");
     const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
     try {
       writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
