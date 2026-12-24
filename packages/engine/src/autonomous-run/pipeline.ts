@@ -1405,7 +1405,6 @@ class AutonomousRun {
   /** Prompt an agent, account usage, and turn hard failures into a RunFailure. */
   private async turn(agent: RoleAgent, prompt: string): Promise<AgentTurnResult> {
     this.lease.assertHeld();
-    this.clampToDeadline(1);
     const before = agent.usage();
     const result = await observeTurn(
       () => agent.prompt(prompt),
