@@ -14,6 +14,7 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
   - `c2179370`: F2/F3 fixture repairs (operator `verifyCommand` where a fixture meant its check as the operator's; transient 503 instead of NO_KEY in resume-inheritance).
   - `f608434b`, `826e1aec`: cherry-picks of `f5583bff` (refused run leaves no run directory) and `52df3e63` (bubblewrap test module reset).
   - `4a2ad3cd`: run-admission observes cgroup nesting from the host (bwrap's cgroup namespace shows `0::/` inside).
+  - `519a3fe2`: a stalled scope repair names refused paths (protected paths marked); `.gitattributes` semantics pinned (never authorized; concealment via unscoped attribute sources covered through delivery).
   - `faf436a1`: an inadequate non-operator verifier is named and replaced (detected command, else one planner turn; at most 2), then the run fails non-resumably asking for `--verify`.
 - Evidence composition: `claude/execution-reliability-combined` = this branch + review lane `7a9b43cf` (worktree `/home/user/kb-worktrees/execution-reliability-combined`). It exists for hosted evidence only; the runtime lane assembles the integrated candidate.
 - Hosted validation workflow: `.github/workflows/recovery-resilience-validation.yml`. A push to this branch triggers it.
@@ -31,7 +32,7 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
 | spending-policy leftover run directory (F4) | Refused run created its directory first | Cherry-pick `f5583bff` | Fixed `f608434b`; 21/21 in run 51461515060 |
 | run-admission `0::/` (F4) | bwrap `--unshare-all` includes `--unshare-cgroup`; test read the path inside the namespace | Mine (test) | Fixed `4a2ad3cd`; 7/7 in run 51461515060 |
 | Delivery PR-reporting x6 on the composition | Fail `failed`/recoverable before the fake `gh` is consulted | Runtime lane (Claude 2) | Reported (ledger 8013118422) |
-| Delivery `.gitattributes` x3 on the composition | Per-turn scope repair (2026-12-23-07:45) now catches the planted file before review | Scope owner | Reported; contract decision needed |
+| Delivery `.gitattributes` x3 on the composition | Tests encoded review-before-refusal; the per-turn scope repair (2026-12-23-07:45) refuses the protected path before review, and the stall did not name it | Mine (supplemental) | Fixed `519a3fe2`: refusal names the path; tests split into refusal + `.git/info/attributes`/`core.attributesFile` concealment through delivery; 8/8 in run 51467344827 |
 | Review engine / review-findings | Review lane | Claude 1 | Theirs |
 
 ## Invariants now under test
@@ -52,6 +53,6 @@ Ledger: `gchalono/DealSpec` issue #23 (REST only). Do not merge to main. No paid
 
 ## Next steps
 
-1. Read hosted runs 51464399505 (lane, `faf436a1`) and 51464495147 (composition, `b7920b38`) and record them on the ledger.
-2. Follow up on the PR-reporting (runtime lane) and `.gitattributes` (scope owner) delivery failures.
-3. The runtime lane assembles `claude/fusion-integrated-candidate-20261223`; make sure it carries `faf436a1` and `4a2ad3cd`.
+1. Latest hosted evidence: composition `2cb8d081` run 51467344827 (recovery 13/13, provider 126/126, attribute cases 8/8). Remaining failures belong to the runtime lane (6 PR-reporting delivery cases) and the review lane.
+2. Claude 2 assembles the common candidate from `519a3fe2` (ledger 8014199586 lists the commits and the one import conflict with fp2).
+3. Re-check the candidate's single hosted run once it is posted.
