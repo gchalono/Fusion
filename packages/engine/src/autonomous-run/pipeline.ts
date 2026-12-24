@@ -2947,9 +2947,15 @@ class AutonomousRun {
       FNXC:AutonomousRunStagnation 2026-12-21-10:03:
       Stagnation never preempts an existing intervention: while the one redesign round is still due (a flat review trend), nothing is declared stalled; the redesign is tried first.
       */
-      const redesignDue = reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
+      /*
+      FNXC:AutonomousRunDispute 2026-12-24-11:12:
+      The round after a dismissal reviews a deliberately unchanged patch: the binding ruling is new information, like a judged conflict claim, so it is neither a stall nor a redesign trigger.
+      Without this, a genuinely new defect found on that diff stalled the run (unchanged_patch), or a redesign replayed the dismissed finding to the coder, whose renewed objection then ended the run blocked.
+      */
+      const afterDismissal = (this.state.disputes ?? []).some((d) => d.status === "settled" && d.round === roundNumber - 1 && d.rulings?.some((r) => r.decision === "dismiss"));
+      const redesignDue = !afterDismissal && reviewStalled(sessionReviews()) && (this.state.redesignRounds ?? 0) === 0;
       const trendChecks = (this.state.redesignRounds ?? 0) > 0 && !grantGraceRound(sessionReviews(), maxRounds);
-      const reviewStall = !claim && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
+      const reviewStall = !claim && !afterDismissal && !redesignDue && verdict.verdict !== "tradeoff" ? detectReviewStagnation(sessionReviews().map((r) => this.reviewSnapshot(r)), { trend: trendChecks }) : undefined;
       if (reviewStall) {
         settle("stalled");
         this.state.stagnation = reviewStall;
@@ -2988,11 +2994,12 @@ class AutonomousRun {
       const reviews = sessionReviews();
       const round = reviews.length;
       const trend = reviews.slice(-2).map((r) => r.issues.length).join(" -> ");
-      const stalled = reviewStalled(reviews);
+      const stalled = !afterDismissal && reviewStalled(reviews);
       const redesign = stalled && (this.state.redesignRounds ?? 0) === 0;
       const converging = grantGraceRound(reviews, maxRounds);
       const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
-      if (round >= maxRounds && !converging && !(redesign && withinGraceCap)) {
+      // FNXC:AutonomousRunDispute 2026-12-24-11:12: a round spent on a finding the adjudicator dismissed was the reviewer's error, so the next round may use the existing grace round (same cap) to let the coder fix a genuinely new defect.
+      if (round >= maxRounds && !converging && !(redesign && withinGraceCap) && !(afterDismissal && withinGraceCap)) {
         this.state.outcome = "unapproved";
         if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
@@ -3000,14 +3007,16 @@ class AutonomousRun {
       }
       if (redesign) {
         this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
-        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
+        // Dismissed findings are retired: the redesign constraint set never replays them.
+        const dismissed = (this.state.disputes ?? []).flatMap((d) => (d.rulings ?? []).filter((r) => r.decision === "dismiss").map((r) => r.findingId));
+        const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues.filter((issue) => !dismissed.some((id) => issue.startsWith(`[${id} `))) }));
         this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
       } else {
         this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
       }
       if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
       await this.save();
-      if (round >= maxRounds) await this.emit("review-grace", converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
+      if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);
       if (redesign) await this.emit("review-redesign", `review stalled (${trend} issues); asking the coder to redesign from the root cause`, "coder");
     }
     this.state.cursor = undefined;

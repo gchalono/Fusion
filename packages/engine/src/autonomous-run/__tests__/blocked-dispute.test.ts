@@ -117,6 +117,22 @@ describe("a valid objection to a reviewer finding (N2)", () => {
   });
 });
 
+describe("execution after a dismissal", () => {
+  it("a genuinely new defect found on the deliberately unchanged diff goes to the coder as an ordinary revision: no stall, no redesign replaying the dismissed finding", async () => {
+    const { state, coderPrompts, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42 extra", "42"], coder: [DONE, dispute(VALUE_TASK), DONE], reviews: [revise(WRONG), revise(REAL), approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(state.stagnation).toBeUndefined();
+    expect(state.redesignRounds ?? 0).toBe(0);
+    expect(events.some((e) => e.type === "stalled")).toBe(false);
+    // The default two review rounds: the dismissed finding's round does not starve the coder of a round for the new defect.
+    expect(events.some((e) => e.type === "review-grace" && e.message.includes("dismissed"))).toBe(true);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("value.txt has text after 42");
+    expect(coderPrompts[2]).not.toContain("value.txt must contain 43");
+    expect(state.outcome).toBe("success");
+  });
+});
+
 describe("rulings that do not clear the finding", () => {
   it("upheld: the coder must correct the finding, and the corrected candidate passes", async () => {
     const { state, coderPrompts, adjudications } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42 extra", "42"], coder: [DONE, dispute(VALUE_TASK), DONE], reviews: [revise(REAL), approve], rulings: [ruling("uphold")] });
