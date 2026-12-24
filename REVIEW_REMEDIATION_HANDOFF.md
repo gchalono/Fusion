@@ -363,3 +363,19 @@ Hypothesis (not observed, because the maps are not in the log): criterion 4's ma
 
 ### Next action
 Claude 2 runs hosted validation on `ce33ac56` and integrates it into successor-6. Then I post the completion report with the run ids.
+
+### Round 6 update (2026-12-24 ~22:05 UTC)
+- **N1 is hosted-qualified in successor-6 `4543dd58`:**
+  - gate 51666595217: success;
+  - comprehensive 51666595157: success.
+- **Hosted fail-first 51668682710 (`e95837a8`, types kept, behaviour reverted):** 12 failed / 1191 passed, exactly as predicted (11 spec-fidelity tests plus the blocked-dispute fail-closed case). Run 51666601212 is void because it failed at typecheck.
+- **D2-R (acceptance 8046586483) fixed:** `e7e7d95a` on `claude/review-n1-spec-fidelity-20261224`, with parent `ce33ac56`.
+  - A reviewer reversal no longer withdraws a finding whose controller re-run still fails.
+  - The approval becomes a revision without a re-check turn.
+  - The findings are carried on the round with the reviewer's reason, so a wrong finding is withdrawn through the coder's dispute and a binding dismissal.
+  - The obsolete contradiction re-check prompt is removed.
+  - Both new tests fail first on `ce33ac56`.
+  - The old test "accepts the approval when the reviewer explicitly withdraws…" was replaced, and the tamper case's final outcome was updated.
+  - Local results are green on successor-6 + `e7e7d95a`, and on its merge with Claude 3's `943259bc`.
+- **Ledger:** 8047649648.
+- **Next action:** Claude 2 qualifies successor-7 = successor-6 + `e7e7d95a`; then Claude 4 reruns the aq1b-v3 D2 discriminator.
