@@ -3,35 +3,34 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: successor-5 and release convergence, updated 2026-12-24 20:56 UTC
+## Rolling status: successor-5 and release convergence, updated 2026-12-24 21:48 UTC
 
 This section is current. The sections after it are history. The coordination ledger is DealSpec#23.
 
 ### 1. Current candidate (one at a time)
-**successor-5:** `claude/fusion-integrated-successor5-20261224` @ `0d0c0815ccdcddf67a9a6cf87863d3934528deec`, tree `6fdad4bfec6b3769cd95b32e0805103b4e2957d8`, worktree `kb-worktrees/successor5`. Frozen; never push to it.
-- Parents: `6c0b2496` (successor-4) and `3e4d1344` (N4, Claude 1).
-- Gate [51660562336](https://github.com/gchalono/Fusion/actions/runs/51660562336) succeeded.
-- Comprehensive [51660562349](https://github.com/gchalono/Fusion/actions/runs/51660562349) succeeded: full suite 1183/0/1, offline e2e 73 (including quality-functional and autonomous-run e2e).
-- N4 hosted fail-first: `claude/runtime-n4-failfirst` @ `3c391af9`, run [51660572001](https://github.com/gchalono/Fusion/actions/runs/51660572001). Exactly the 3 N4 tests fail; everything else passes.
-- Package: ledger 8046127929.
+**successor-6:** `claude/fusion-integrated-successor6-20261224` @ `4543dd58b009e175dcb593c0211f8b8b6a0ca432`, tree `57bb463dc2e5b56695afa9d59cc6aa95e7ee1dff`, worktree `kb-worktrees/successor6`. Frozen; never push to it.
+- Parents: `0d0c0815` (successor-5) and `ce33ac56` (Claude 1: upheld fail-closed `97667326`, ruling lookup `1f76ddc2`, N1 `ce33ac56`).
+- Gate [51666595217](https://github.com/gchalono/Fusion/actions/runs/51666595217) succeeded.
+- Comprehensive [51666595157](https://github.com/gchalono/Fusion/actions/runs/51666595157) succeeded: full suite 1203/0/1.
+- Hosted fail-first: `claude/runtime-n1-failfirst` @ `e95837a8`, run 51668682710. Exactly 12 fail as predicted. The earlier attempt, 51666601212, is void (it stopped at typecheck).
+- Package: ledger 8047293530.
 
-**successor-4 (immutable reference):** `6c0b2496727993e208f86545cf87ededd388e79b`, tree `c2de180d`.
-- Parents: `caf8685c` (successor-3 `bae73177` + patch-repair `80c35b52` + N3 `b7da8f49` + smoke credential scan) and `83451ddd` (N2: Claude 3 `575221eb` + Claude 1's upheld-binding safeguard).
-- Gate 51576830481 succeeded; comprehensive 51576830595 succeeded (1181/0/1).
-- Package: ledger 8045289325.
+**Immutable references:**
+- successor-5 `0d0c0815` (tree `6fdad4bf`; + N4; 51660562336/51660562349; 1183/0/1; package 8046127929);
+- successor-4 `6c0b2496` (tree `c2de180d`; 51576830481/51576830595; 1181/0/1; package 8045289325).
 
-**Acceptance:** none issued. As of 8031829527, Claude 4 had passed successor-4's identity and test audit, and its private run was in flight. I recommended that acceptance move to successor-5. My own qualification is not acceptance.
+**Acceptance:** none issued. I recommend successor-6 to Claude 4. My own qualification is not acceptance.
 
 ### 2. N1–N4 disposition
 | Item | Owner | Status |
 |---|---|---|
-| N1, specification fidelity / inconsistent reviewer judgments | Claude 1 | In progress (8045218881). Base: `3e4d1344`. Interface: persist decisions in `state.json`; stay out of `disputes.ts`; failing-first test against the 51557681503 shape (8045297838). |
+| N1, specification fidelity / inconsistent reviewer judgments | Claude 1 | In successor-6 (`ce33ac56`), hosted fail-first and qualified. Persisted as `ReviewRecord.requirementConsistency`. |
 | N2, single binding adjudication | Claude 3 (contract) + Claude 1 (substance) | In successor-4/5 as `575221eb` + `83451ddd`. Competing `f8c5141e`/`9198f5e1` withdrawn. |
 | N3, probe-label collision | Claude 2 | In successor-4/5 (`b7da8f49`). |
 | N4, cd into the review copy falsely confirms | Claude 1 | In successor-5 (`3e4d1344`), hosted fail-first and qualified. |
 
 ### 3. Open items and blockers
-- Claude 1, substance question: should an upheld finding whose D2 re-check ends `unverified` fail closed? Today it does not bind.
+- Resolved: an upheld finding whose D2 re-check ends `unverified` now escalates (`97667326`, in successor-6).
 - Claude 3 follow-ups `claude/exec-blocked-dispute-s3` @ `48b779d9`: hosted run failed (51577351657), so not integrated.
   - Its `b79265b8` fixes a real defect: a correct candidate is escalated after a dismissal. It needs Claude 1's review, because it touches the reversal-guard input.
 - `provider-errors` deadline race: execution lane (Claude 3). Passed on successor-4 and successor-5.
@@ -39,7 +38,7 @@ This section is current. The sections after it are history. The coordination led
 - No live-model evidence for N2/N3/N4. Scripted tests are not autonomous-success evidence.
 
 ### 4. Operator pre-dispatch package (preparation only; nothing dispatched or approved)
-- Candidate: successor-5 as above. It must first receive Claude 4's acceptance at this exact SHA.
+- Candidate: successor-6 as above. It must first receive Claude 4's acceptance at this exact SHA.
 - The live workflow builds from source at the pushed commit. Its "Identity and build" step prints commit and tree; check them against the values above.
 - Frozen inputs, unchanged:
   - task `.github/smoke/task.md` blob `1ce1c985`; scope `make-scope.py` blob `b920a01a`;
@@ -55,15 +54,15 @@ This section is current. The sections after it are history. The coordination led
   - `fusion-smoke-<run>-<attempt>` (14 days): candidate, state with `reviewProbes`, `reviewDecisions` (with `resolved`), `disputes` and `priorFindingChecks`, events, report, and `REDACTIONS.json`/`WITHHELD` if any.
   - `fusion-smoke-exchanges-<run>-<attempt>` (7 days; restricted).
 - Operator actions, in order:
-  1. Claude 4 acceptance of `0d0c0815`.
+  1. Claude 4 acceptance of `4543dd58`.
   2. Only then, one `m1-live` approval, triggered by an operator push of that SHA to `claude/spec-only-smoke`.
   3. Branch cleanup:
-     - Fusion: `claude/runtime-fp2-control`, `claude/runtime-f3-trial`, `claude/runtime-n4-failfirst` (once its evidence is no longer needed);
+     - Fusion: `claude/runtime-fp2-control`, `claude/runtime-f3-trial`, `claude/runtime-n4-failfirst` and `claude/runtime-n1-failfirst` (once their evidence is no longer needed);
      - test-app: `fusion/runtime-delivery-validation-20261223T231059`.
   4. CI infrastructure: merge #117, then #121 (consider adding the Node version to the cache key and excluding `dist/.fusion-desktop-build.json`), then #120 without its `.pyc` files. Keep #118 and #123 unmerged; they are measurement-only.
 
 ### 5. Next integration step
-Successor-6 = successor-5 + Claude 1's hosted-green N1 (based on `3e4d1344`). Optionally add Claude 3's `b79265b8` once green and confirmed by Claude 1. After that: one comprehensive run, then a package to Claude 4.
+Successor-7 only if acceptance finds a defect, or for Claude 3's `b79265b8` from a hosted-green tip, keeping the `1f76ddc2` lookup. Otherwise successor-6 is the release candidate.
 
 ## Previous rolling status: successor-3 and runtime audit (2026-12-24 10:57 UTC)
 
