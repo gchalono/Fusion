@@ -3,7 +3,7 @@
  * Candidate code must remain reconstructable after a failed, rejected, escalated, or interrupted run so independent acceptance can examine the exact base and patch. Persist the patch and its identity atomically, and keep acceptance status separate from delivery status.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { access, open, readFile, rename, rm } from "node:fs/promises";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { replaceCheckpoint } from "./checkpoint-store.js";
 import { baseTreeSha, stagedCandidateArtifact, type Workspace } from "./workspace.js";
@@ -133,14 +133,19 @@ export async function persistCandidateSnapshot(input: CandidateSnapshotInput): P
 
   const patchPath = patch.length ? join(input.runDir, `candidate-${candidateSha256}.patch`) : null;
   if (patch.length && patchPath) {
+    /*
+    FNXC:AutonomousRunPersistence 2026-12-24-10:10:
+    Durability audit (DealSpec#23 sprint item 3, corrupted artifacts): a content-addressed patch whose bytes no longer hash to its filename (disk corruption, an external writer) used to throw on every later snapshot, so the run could no longer persist any candidate, including at cancellation.
+    The staged bytes in hand hash to that filename by construction, so the file is atomically rewritten from them; every manifest that named this path becomes true again and no other evidence is touched.
+    A file that cannot be read for any reason other than absence still fails closed.
+    */
+    let existing: Buffer | undefined;
     try {
-      await access(patchPath);
-      const existing = await readFile(patchPath);
-      if (createHash("sha256").update(existing).digest("hex") !== candidateSha256) throw new Error("content-addressed candidate patch does not match its filename");
+      existing = await readFile(patchPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      await replaceCandidatePatch(patchPath, patch);
     }
+    if (!existing || createHash("sha256").update(existing).digest("hex") !== candidateSha256) await replaceCandidatePatch(patchPath, patch);
   }
   const snapshot: CandidateSnapshot = {
     schemaVersion: 2,

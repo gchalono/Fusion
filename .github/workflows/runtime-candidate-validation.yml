@@ -6,7 +6,7 @@
 name: Runtime candidate validation (credential-free)
 on:
   push:
-    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223, claude/runtime-evidence-preservation, claude/fusion-integrated-successor-20261224, claude/runtime-review-session-binding, claude/fusion-integrated-successor3-20261224]
+    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223, claude/runtime-evidence-preservation, claude/fusion-integrated-successor-20261224, claude/runtime-review-session-binding, claude/fusion-integrated-successor3-20261224, claude/runtime-candidate-patch-repair]
 permissions:
   contents: read
 concurrency:

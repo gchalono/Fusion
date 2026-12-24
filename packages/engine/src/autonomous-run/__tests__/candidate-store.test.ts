@@ -44,6 +44,31 @@ describe("candidate persistence", () => {
     expect(snapshot.candidateSha256).toBe(snapshot.patchSha256);
   });
 
+  /*
+  FNXC:AutonomousRunPersistence 2026-12-24-10:10:
+  Fault injection for a corrupted content-addressed patch: the next snapshot of the same candidate must restore the exact bytes instead of failing, because a throw here blocks every later snapshot (including the cancellation checkpoint).
+  */
+  it("restores a content-addressed patch whose bytes were corrupted, and keeps persisting snapshots", async () => {
+    candidateDiff.fingerprint = createHash("sha256").update(candidateDiff.patch).digest("hex");
+    const dir = await root();
+    const workspace = { dir: join(dir, "repo"), baseCommit: "base-sha", repo: "test/repo", branch: "fusion/run", baseBranch: "main", remoteWasEmpty: false } as never;
+    const input = {
+      runDir: dir, runId: "run-1", task: "add a value", arm: "fusion" as const, createdAt: "2026-12-23T00:00:00.000Z", phase: "review" as const,
+      models: { planner: "openai/test" }, modelConfig: {}, workspace, verification: [], reviews: [],
+    };
+    const first = await persistCandidateSnapshot({ ...input, disposition: "in_progress" });
+    for (const corrupt of ["", "diff --git a/a.txt b/a.txt\n+tampered\n", candidateDiff.patch.slice(0, 10)]) {
+      await writeFile(first.patchPath!, corrupt);
+      const next = await persistCandidateSnapshot({ ...input, disposition: "interrupted" });
+      expect(next.patchPath).toBe(first.patchPath);
+      const bytes = await readFile(first.patchPath!);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(first.candidateSha256);
+      expect(await readFile(join(dir, "candidate.patch"), "utf8")).toBe(candidateDiff.patch);
+      expect(JSON.parse(await readFile(join(dir, "candidate.json"), "utf8"))).toMatchObject({ disposition: "interrupted", patchSha256: first.candidateSha256 });
+    }
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
   it("keeps the previous complete patch when a process stops before rename", async () => {
     const dir = await root();
     const path = join(dir, "candidate.patch");
