@@ -6,7 +6,7 @@
 name: Runtime candidate validation (credential-free)
 on:
   push:
-    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec]
+    branches: [claude/runtime-integration-20261223, claude/runtime-integ-prep-exec, claude/fusion-integrated-candidate-20261223]
 permissions:
   contents: read
 concurrency:
@@ -79,7 +79,8 @@ jobs:
           grep -q '/fusion-workers/controller$' /proc/self/cgroup
           cd packages/engine
           npx vitest run --project engine-default \
-            src/autonomous-run/__tests__/redundant-repair.test.ts
+            src/autonomous-run/__tests__/redundant-repair.test.ts \
+            src/autonomous-run/__tests__/review-snapshot.test.ts
       # FNXC:AutonomousRunDelivery 2026-12-23-23:49: the six GitHub PR delivery cases (Codex acceptance F3) run real scripted deliveries against a fake gh that reads the request from stdin and writes a stderr notice.
       - name: GitHub pull request delivery (F3) inside real scripted runs
         run: |

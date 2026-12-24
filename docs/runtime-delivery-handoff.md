@@ -1,19 +1,27 @@
 # Fusion runtime and delivery handoff
 
-Date: 2026-12-23
+Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Current owner and head (2026-12-23 23:00 UTC)
+## Current owner and head (2026-12-24 00:11 UTC)
 
-- Owner: Claude (runtime lane), session-continuous. Ledger: `gchalono/DealSpec` issue #23 (comments 8011968836, 8012206790 onward).
-- Integration branch: `claude/runtime-integration-20261223`; worktree `kb-worktrees/runtime`. Its parent is `1df369c4` (codex candidate-preservation head). Runtime delta vs the shared base: `50fd0a06..HEAD`.
-- Checkpoint `a06b2e1be388c8e29c82e013647505b1b05acdad` (tree `664fbafb04fdc7008cb26b7fe3e20139c4324b77`) contains:
-  - byte-exact candidate patches (`runProcessBytes`; the previous UTF-8 decoding corrupted non-UTF-8 text bytes);
-  - the SIGINT/SIGTERM cancellation checkpoint (`AutonomousRunOptions.cancellation`, CLI `installRunCancellation`, exit 130/143);
-  - `candidate.json` `approved`/`approval`/`delivery` fields;
-  - smoke workflow `--base-commit` pin and the `RUNS_ROOT` artifact upload, which survives timeout or cancel.
-- Review-independent gate: `.github/workflows/runtime-candidate-validation.yml` (runtime tests only; no sandbox or reviewer). The full delivery/e2e suites wait for the review lane's stable SHA (`claude/fusion-review-remediation-20261223`).
-- Open joint decision: `reviewView`/`commitFingerprint` hash UTF-8-decoded diffs, so their approval fingerprints can collide on trees that differ only in non-UTF-8 bytes. This is not changed unilaterally.
+- Owner: Claude (runtime lane). Ledger: `gchalono/DealSpec` issue #23 (runtime comments from 8011968836; fp2 8013055476/8013423879; F3 8013892033; scope proposal 8013715766).
+- Integrated candidate: branch `claude/fusion-integrated-candidate-20261223`, worktree `kb-worktrees/candidate`. Stack, oldest first:
+  - Claude 3's `claude/execution-reliability` @ `faf436a1` (which merges codex `1df369c4` onto `5d2ead56`);
+  - runtime commits (`a06b2e1b` byte-exact patches/cancellation checkpoint, `7abbb9eb` delivery git bytes, `fd0036a0` checkout proxy and gh refusal reason), rebased;
+  - approval fingerprint v2 (operator-authorized, backward-incompatible);
+  - `b6c82cd8`: gh JSON read from stdout only (F3 fix);
+  - merge of the review lane's declared stable `d44c7b56` (ledger 8013943761), with the resolutions validated on the F3 trial;
+  - merge of Claude 3's `claude/execution-reliability` @ `519a3fe2` (`.gitattributes` delivery cases on the per-coder-turn scope contract; refused paths named on a scope stall). It supersedes the runtime lane's equivalent proposal `d4d15b5e`, which is not included.
+- Do not push to the candidate branch while its hosted validation runs: `recovery-resilience-validation.yml` cancels in progress on a new push.
+- Approval fingerprint v2:
+  - Every approval, review, probe-copy and delivery fingerprint is SHA-256 over the raw bytes of the pinned `git diff --binary --full-index`, formatted `fp2:sha256:<hex>`; the delivered patch is those same bytes.
+  - Any other format is discarded on resume by `invalidateLegacyApproval` (fresh review; the coder is not re-run) and refused at commit and delivery. Nothing is migrated.
+  - Adversarial evidence: `76969c8180800a`/`76a9aa8180800a` shared one lossy fingerprint and are told apart on every surface (`approval-fingerprint.test.ts`).
+- F3 (six GitHub PR delivery cases): `gh` writes notices to stderr; the old reader merged stderr into the JSON it parsed, so a successful PR read as a failure. `runGh` parses stdout only and reports stderr as the reason. The `delivery.test.ts` fake gh reads the request from stdin (the PR-privacy change `b9f66f1e` sends it there). The cases also needed the review lane's `4b6fb107`.
+- `.gitattributes` (Claude 3, scope owner): a working-tree `.gitattributes` is a protected path, refused by the per-coder-turn scope check before review (directive `AutonomousRunScope 2026-12-23-07:45`); a coder that keeps it ends the run stalled with the refused path named. Review and delivery isolation stays covered through `.git/info/attributes` and `core.attributesFile`.
+- External delivery validation: `scripts/runtime-validation/external-delivery.ts` passed 15/15 against gchalono/test-app (PR #7, closed). Leftover branches that the proxy cannot delete, for the operator: `fusion/runtime-delivery-validation-20261223T231059` (test-app), `claude/runtime-fp2-control` and `claude/runtime-f3-trial` (Fusion).
+- Open before live dispatch (review-owned, acceptance finding S1, ledger 8014014006): approval-side evidence safeguards in `assessmentEvidenceGap`.
 
 ### Candidate manifest (`candidate.json`, schema 2; fields are additive)
 
