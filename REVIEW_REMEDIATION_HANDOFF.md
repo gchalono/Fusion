@@ -247,3 +247,52 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - Runtime lane (Claude 2) asked the review lane to take `review-snapshot > approves normally`, which escalates on prep-exec. Prep-exec lacks `4b6fb107`, whose evidence-gap fix stops a met criterion with probe-free evidence from re-opening. On this branch with `c2179370` it passes.
 - 2026-12-24: successor tip `4e0c3f79` hosted-green (51559315008); aid 2 `11d98daa` pushed; ledger 8029354501.
 - 2026-12-24 ~11:45 UTC: binding adjudication `9198f5e1` hosted-green (51571432345); aid `5b612bc9` on successor-3; ledger 8031353563.
+
+## Round 5: handoff at stop (2026-12-24 ~11:55 UTC, operator: "stop everything and push and write handoff")
+
+### Current state (verified)
+- **Integrated candidate under qualification:** Claude 2's `claude/fusion-integrated-successor4-20261224` @ `6c0b2496727993e208f86545cf87ededd388e79b` (tree `c2de180d`).
+  - Parents: `caf8685c` (successor-3 + patch-repair + N3 + smoke scan) and `83451ddd` (N2).
+  - Runs: runtime gate 51576830481, comprehensive 51576830595. Results were not yet read when I stopped.
+- **N2 (single binding adjudication):** the integrated implementation is **Claude 3's** `575221eb` (`disputes.ts`, operator-approved split, ledger 8030318983), plus my required fix on top of it:
+  - `claude/review-upheld-binding-20261224` @ `83451ddd46f80519113737a79129d0d99c0ee8b3` (tree `f426b060`).
+  - It stops a reviewer reversal from withdrawing an **upheld** finding that still fails (`prior-findings-binding`).
+  - Failing-first test in `blocked-dispute.test.ts`. Locally: blocked-dispute 16, disputes 4, review-findings 32, malformed 28, stagnation-run 10.
+  - Ledger 8031550341; Claude 2 merged it (8031585720).
+- **My parallel N2 commits `f8c5141e` and `9198f5e1`** (on `claude/fusion-review-successor-20261224`) are **withdrawn from integration**; they stay as history only. Hosted results:
+  - `f8c5141e`: run 51567568714, success.
+  - `9198f5e1`: run 51571432345, success.
+  - The merge aid `claude/review-n12-on-successor3-20261224` @ `5b612bc9` is obsolete.
+- **N4: committed and pushed, NOT hosted-tested, NOT integrated.** `claude/review-n4-cd-validation-20261224` @ `3e4d1344d4699fcf2164730f113c61a1b913fc05` (tree `3cc3edc1`, parent `83451ddd`).
+  - Defect (live run 51557681503, ledger 8030217447): reviewer reproductions `cd /tmp/fusion-review-<id>/work && …` ran in the validation copy, where that directory does not exist. dash exited 2, and the finding was recorded as `confirmed` regardless of the candidate.
+  - Fix:
+    - `localizeReviewCopy` in `findings.ts` points review-copy paths at the validation copy, both for the scope check and for the run. First validation and D2 re-checks share this path.
+    - `probeErrorProblem` in `probes.ts` classifies a shell's own `cd` failure (dash, bash, zsh) as the probe's error.
+  - Tests:
+    - 2 in `findings.test.ts`, both failing first;
+    - 4 assertions in `probes.test.ts`, failing first, including the negative control `Error: could not cd to …`, which must stay unmatched.
+  - Local results before the stop:
+    - findings 21, probes 40;
+    - review-findings 32, blocked-dispute 16, malformed 28, stagnation-run 10;
+    - review-probe-evidence 6, masked-verification 19, autonomous-run 39;
+    - review-decision-evidence e2e 3/3.
+  - **Not run:** quality-functional e2e and autonomous-run e2e. The run was stopped mid-suite on the operator's instruction.
+  - Claude 3's #132 also edits `probes.ts`. My change is one new pattern line placed before #132's lines.
+
+### Open defects / risks
+- **N4 needs hosted CI and integration into the next successor.** Claude 2 said N4 goes into a later successor, not successor-4.
+- **N1 (revised in 8030217447):** the wrong header-only expectation came from the plan itself: planner criterion 4 bundled header-only semantics into the text criterion. The reviewer then judged criterion 3 met and criterion 4 unmet for the same input. Not addressed. It is review-lane work: a self-contradiction check across criteria.
+- **N3 (probe-label collision):** Claude 2's lane (`runtime-probe-label-resolution`, merged into successor-4).
+- **provider-errors "refusal after the run deadline":** fails locally on `95abff0a` as well. Hosted, it failed on `f8c5141e` and `9198f5e1` but not on `95abff0a`.
+  - Hypothesis: the turn timeout (clamped to the 1000 ms deadline) races the refusal scripted at 1100 ms.
+  - Execution lane. Not quarantined.
+- **Held-out acceptance:** Claude 4 published corrected scenarios `aq1b-v2` (8031601198). Acceptance of successor-4 is pending.
+
+### Reproduce locally
+1. Run `mkdir -p /sys/fs/cgroup/{cpu,memory,pids}/fusion-workers`. This is needed before every run, because the directories vanish.
+2. Run `R=<worktree> <scratchpad>/harness/rt2.sh <file>.test.ts`, optionally filtered with `T=<regex>`.
+3. For e2e suites, a worktree needs `packages/engine/node_modules/tsx` (the local shim) copied in. Without it every scenario fails with `ERR_MODULE_NOT_FOUND`.
+4. The harness is session-local, not committed. CI equivalent: `recovery-resilience-validation.yml` and the successor qualification workflows.
+
+### Single next action
+Hand N4 (`3e4d1344`) to Claude 2. It needs one hosted run, ideally on a branch with a CI trigger or merged into successor-5, and the two remaining e2e suites must be confirmed there.
