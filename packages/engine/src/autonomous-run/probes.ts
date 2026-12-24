@@ -83,6 +83,36 @@ export function criterionEvidenceCategories(criterion: string): EvidenceCategory
   return named.length ? named : ["behavior"];
 }
 
+type CitableProbe = { id: string; command: string; exitCode: number | null; timedOut: boolean; workspace?: { kind: "candidate" | "base_reference" | "unknown"; tree: string } };
+
+/** Whether a command declares `label` as one of the reviewer's own sub-probe labels (`# P9`, `echo "P9 ...`, `print("P9`, or `P9:` at a line start). */
+function declaresProbeLabel(command: string, label: string): boolean {
+  const mark = String.raw`[=\-\[]*\s*`;
+  const forms = [
+    new RegExp(String.raw`^#+\s*${mark}${label}\b`),
+    new RegExp(String.raw`^(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*["']?${mark}${label}\b`),
+    new RegExp(String.raw`\bprint\(\s*f?["']${mark}${label}\b`),
+    new RegExp(String.raw`^${label}\s*[:)]`),
+  ];
+  return command.split(/\n|;|&&|\|\|/).map((step) => step.trim()).some((step) => forms.some((form) => form.test(step)));
+}
+
+/**
+ * The controller probes a citation in reviewer evidence resolves to.
+ *
+ * FNXC:AutonomousRunEvidence 2026-12-24-10:20:
+ * Live run 51557681503, observation N3 (DealSpec#23 comment 8028960879): the reviewer labelled sub-probes inside one script (`# P8` ... `# P12` inside controller probe P4) and cited those labels, so `P9` matched no controller probe and met criteria became gaps, while a label such as `P1` could resolve to a different command's success.
+ * A cited `Pn` resolves to the controller probe `Pn` plus every other executed command of the session that declares `Pn` as its own label; one candidate is unambiguous, several are ambiguous.
+ * Evidence rules treat an ambiguous citation strictly for a met judgement (every candidate must qualify), so a sub-probe label never borrows another command's success.
+ */
+export function resolveProbeCitations<T extends Pick<CitableProbe, "id" | "command">>(evidence: string, probes: readonly T[]): Array<{ cited: string; probes: T[] }> {
+  return [...new Set(evidence.match(/\bP\d+\b/g) ?? [])].map((cited) => {
+    const exact = probes.filter((probe) => probe.id === cited);
+    const labelled = probes.filter((probe) => probe.id !== cited && declaresProbeLabel(probe.command, cited));
+    return { cited, probes: [...exact, ...labelled] };
+  });
+}
+
 /**
  * Why a cited probe cannot support the reviewer’s assessment of this criterion, if any.
  *
@@ -107,20 +137,22 @@ export function criterionProbeEvidenceProblem(
   if (/\b(?:not fully evidenced|not fully demonstrated|insufficient evidence|not adequately demonstrated|could not verify|not verified)\b/i.test(evidence)) {
     return "the reviewer described an evidence gap, not an observed implementation defect";
   }
-  const ids = evidence.match(/\bP\d+\b/g) ?? [];
-  if (!ids.length) return undefined;
-  const cited = ids.map((id) => probes.find((probe) => probe.id === id)).filter((probe): probe is NonNullable<typeof probe> => Boolean(probe));
-  if (!cited.length) return "the cited probe was not recorded by this reviewer";
+  const citations = resolveProbeCitations(evidence, probes);
+  if (!citations.length) return undefined;
+  const resolved = citations.filter((citation) => citation.probes.length);
+  if (!resolved.length) return "the cited probe was not recorded by this reviewer";
   const categories = criterionEvidenceCategories(criterion);
   const inspectable = categories.every((category) => INSPECTION_CATEGORIES.has(category));
-  const relevant = cited.some((probe) => {
+  const qualifies = (probe: CitableProbe) => {
     if (probe.workspace?.kind !== "candidate" || probe.workspace.tree !== expectedTree || probe.exitCode === null || probe.timedOut) return false;
     // A met judgement rests only on a successful, non-trivial probe (or, for a documentation/maintainability criterion, a successful read of the relevant files); an unmet one may cite a failing probe, but not a bare exit status or listing for behavior.
     if (assessmentMet && !isEvidenceProbe(probe) && !(inspectable && probe.exitCode === 0 && isSourceInspection(probe.command))) return false;
     return categories.some((category) => category === "behavior"
       ? assessmentMet || (!isTrivialCommand(probe.command) && !isReadOnlyListing(probe.command))
       : CATEGORY_PROBES[category].test(probe.command));
-  });
+  };
+  // An ambiguous citation supports a met judgement only when every command it may name qualifies; for an unmet judgement any one suffices.
+  const relevant = resolved.some((citation) => (assessmentMet ? citation.probes.every(qualifies) : citation.probes.some(qualifies)));
   return relevant ? undefined : `the cited probe does not assess the criterion's ${categories.join(" or ")} evidence`;
 }
 

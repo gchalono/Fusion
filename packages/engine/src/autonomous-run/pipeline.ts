@@ -21,7 +21,7 @@ import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type B
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
 import { detectCommands, inspectRepository, listRepositoryFiles, type RepoInspection } from "./inspect.js";
 import { formatEndpoint, interfaceCoveragePrompt, specEndpoints, testSources, uncoveredEndpoints } from "./interface-coverage.js";
-import { criterionEvidenceCategories, criterionProbeEvidenceProblem, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
+import { criterionEvidenceCategories, criterionProbeEvidenceProblem, resolveProbeCitations, isTrivialCommand, ranNoTests, classifyVerification, operatorVerifierAuthorized } from "./probes.js";
 import { assessmentEvidenceGap, reviewAssessmentGapReasons, reviewAssessmentGaps } from "./review-assessment.js";
 import { buildRepoMap } from "./repomap.js";
 import { SpendingPolicyError, assertSpendingPolicy, customProviderHosts } from "./spending-policy.js";
@@ -315,6 +315,8 @@ export interface ReviewDecisionRecord {
   reason?: string;
   /** Probe ids the assessment's evidence cites, resolvable against reviewProbes[].probes[].id for the same round and candidateFingerprint. */
   evidence: string[];
+  /** Citations the controller resolved to other or several probes of the session (reviewer-declared sub-probe labels, ambiguous ids); absent when every citation is exactly the probe of that id. */
+  resolved?: Array<{ cited: string; probes: string[] }>;
   /** Evidence categories the criterion names, as the rule used them (criterionEvidenceCategories). */
   categories: string[];
   /** True when the pass re-asked this criterion; other criteria carry the decision that stood during the pass. */
@@ -1203,7 +1205,10 @@ class AutonomousRun {
   /** One decision record with the cited probe ids and the criterion's evidence categories. */
   private decision(criterion: number, met: boolean | null, decision: ReviewDecisionRecord["decision"], evidence: string | undefined, reason?: string): ReviewDecisionRecord {
     const text = this.state.plan?.acceptanceCriteria?.[criterion - 1] ?? "";
-    return { criterion, met, decision, ...(reason ? { reason } : {}), evidence: [...new Set(evidence?.match(/\bP\d+\b/g) ?? [])], categories: criterionEvidenceCategories(text) };
+    const cited = [...new Set(evidence?.match(/\bP\d+\b/g) ?? [])];
+    // FNXC:AutonomousRunEvidence 2026-12-24-10:20: N3 — a citation the controller resolved to anything other than exactly the probe of that id (a reviewer-declared sub-probe label, or an ambiguous one) is persisted with the probe ids it resolved to, so an evaluator resolves it the way the evidence rule did.
+    const resolved = evidence && cited.length ? resolveProbeCitations(evidence, this.activeReview?.reviewer.executedCommands?.() ?? []).filter((c) => !(c.probes.length === 1 && c.probes[0]!.id === c.cited)).map((c) => ({ cited: c.cited, probes: c.probes.map((p) => p.id) })) : [];
+    return { criterion, met, decision, ...(reason ? { reason } : {}), evidence: cited, ...(resolved.length ? { resolved } : {}), categories: criterionEvidenceCategories(text) };
   }
 
   /** Record the round's final per-criterion judgement and disposition (pass "final"); a repeated disposition of the same round replaces it. Never throws. */
@@ -2108,7 +2113,7 @@ class AutonomousRun {
     const executed = reviewer.executedCommands?.() ?? [];
     const criteriaText = this.state.plan?.acceptanceCriteria ?? [];
     return verdict.criteria.filter((c) => c.met && !(browserCriteria.has(c.id) && c.browser?.length && c.observed?.length)
-      && (!(c.evidence.match(/\bP\d+\b/g) ?? []).some((id) => probes.has(id)) || criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) !== undefined)).map((c) => c.id);
+      && (!resolveProbeCitations(c.evidence, executed).some((citation) => citation.probes.length > 0 && citation.probes.every((p) => probes.has(p.id))) || criterionProbeEvidenceProblem(criteriaText[c.id - 1] ?? "", c.evidence, executed, this.reviewedFingerprint ?? "", true) !== undefined)).map((c) => c.id);
   }
 
   /** Per-criterion decisions of the executed-evidence rule: met criteria in `unsupported` are unsupported (with the shared rule's reason), every other assessment stands. */

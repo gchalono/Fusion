@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent, type RoleAgentFactory } from "../agents.js";
 import { runAutonomousTask, REVIEW_PROBE_COMMAND_CAP, type AutonomousRunOptions, type ReviewProbeLogEntry, type RunState } from "../pipeline.js";
-import { criterionEvidenceCategories } from "../probes.js";
+import { criterionEvidenceCategories, criterionProbeEvidenceProblem, resolveProbeCitations } from "../probes.js";
 import { assessmentEvidenceGap } from "../review-assessment.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
@@ -259,3 +259,45 @@ describe("reviewer probe evidence survives every review outcome", () => {
     expect(round!.resolved.find((p) => p.id === "P1")).toMatchObject({ command: "grep -qx 42 value.txt", exitCode: 0 });
   });
 });
+
+/*
+FNXC:AutonomousRunEvidence 2026-12-24-10:20:
+N3 from live run 51557681503 (DealSpec#23 comment 8028960879): the reviewer cited its own sub-probe labels (`# P9` inside controller probe P4).
+A label citation resolves to the command that declared it; an id that is also another command's label is ambiguous and supports a met judgement only when every candidate qualifies.
+*/
+describe("reviewer-declared sub-probe labels (N3)", () => {
+  const tree = "fp2:sha256:" + "a".repeat(64);
+  const at = (id: string, command: string, exitCode: number | null) => ({ id, command, exitCode, timedOut: false, workspace: { kind: "candidate" as const, tree } });
+  const script = at("P1", "python3 - <<'EOF'\n# P8 empty file\nimport app\n# P9 header only\nprint(app.summarize([], ['name']))\nEOF", 0);
+  const failing = at("P2", "python3 -m unittest -v", 1);
+
+  it("resolves a cited label that is not a controller id to the command that declared it, and only to it", () => {
+    expect(resolveProbeCitations("P9 printed counts of 0", [script, failing])).toEqual([{ cited: "P9", probes: [script] }]);
+    expect(resolveProbeCitations("P7 printed counts of 0", [script, failing])).toEqual([{ cited: "P7", probes: [] }]);
+    expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P9 printed counts of 0", [script, failing], tree, true)).toBeUndefined();
+    // Before N3 this citation was "not recorded" and the met criterion became a gap.
+    expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P7 printed counts of 0", [script, failing], tree, true)).toBe("the cited probe was not recorded by this reviewer");
+  });
+
+  it("never lets an ambiguous label borrow another command's success for a met judgement", () => {
+    // P2 is the failing controller probe, and the successful script also declares a "P2" label: the citation names both.
+    const labelled = at("P1", "echo 'P2: header only' && python3 app.py --header-only", 0);
+    expect(resolveProbeCitations("P2 shows it", [labelled, failing]).map((c) => c.probes.map((p) => p.id))).toEqual([["P2", "P1"]]);
+    expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P2 shows it", [labelled, failing], tree, true)).toMatch(/does not assess/);
+    // An unmet judgement may rest on either candidate.
+    expect(criterionProbeEvidenceProblem("a header-only file prints counts of 0", "P2 shows it fails", [labelled, failing], tree, false)).toBeUndefined();
+  });
+
+  it("approves on a cited sub-probe label and persists how the citation was resolved", async () => {
+    const LABELLED: ScriptedProbe[] = [{ command: "sh -c '# P7 stored value\ngrep -qx 42 value.txt && python3 app.py 2'", exitCode: 0 }];
+    const answer = json({ verdict: "approve", summary: "Correct.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, evidence: "P7 exited 0: value.txt holds exactly 42" } : c)), issues: [], findings: [] });
+    const state = persisted(await run(factory(async () => answer, LABELLED)));
+    expect(state.outcome, state.failureReason).toBe("success");
+    const initial = state.reviewDecisions!.find((d) => d.round === 1 && d.pass === "initial")!;
+    expect(initial.criteria[0]).toMatchObject({ criterion: 1, decision: "supported", evidence: ["P7"], resolved: [{ cited: "P7", probes: ["P1"] }] });
+    // The resolved id is a recorded probe of the approved candidate.
+    const entry = state.reviewProbes!.find((e) => e.session === initial.session)!;
+    expect(entry.probes.find((p) => p.id === "P1")).toMatchObject({ exitCode: 0, workspace: { kind: "candidate", tree: state.approval!.diffSha256 } });
+  });
+});
+
