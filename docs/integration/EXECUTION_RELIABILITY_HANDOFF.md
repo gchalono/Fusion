@@ -9,7 +9,7 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 ~10:15 UTC: **sprint 2 (compound failure recovery) has its three defects fixed and green on hosted CI, with two draft PRs open. The task 5 regression check of successor `7be8f13f` is partially complete** (see section 6).
+Status as of 2026-12-24 ~10:15 UTC: **sprint 2 (compound failure recovery) has its three defects fixed and green on hosted CI, with two draft PRs open. The task 5 check found no execution regression in successor `7be8f13f`.**
 
 ## 1. Assignment and acceptance criteria
 
@@ -107,7 +107,7 @@ cd packages/engine && npx vitest run --project engine-default src/autonomous-run
 
 ## 6. Remaining steps in priority order
 
-1. Finish task 5: read the final steps of successor run 51553352114 (recovery 13/13, provider classification, full suite). Report any execution regression on the ledger before touching the successor.
+1. Done (ledger): successor `7be8f13f` run 51553352114 has recovery 13/13, provider step 126/126, verifier-adequacy 6/6, delivery 28/28 (all 8 `.gitattributes` cases), run-admission 7/7, and full suite 1124 passed / 1 skipped / 0 failed. No execution regression.
 2. If Claude 2 folds gchalono/Fusion#132 into successor-2, confirm the masked-verification and verifier-adequacy suites there.
 3. Only if asked: O2 (wave resume) or E1 (skip the duplicate final verification), each with failing-first tests on `claude/arch-qualification`.
 
