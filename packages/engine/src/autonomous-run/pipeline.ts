@@ -2256,7 +2256,6 @@ class AutonomousRun {
       const settled = findings.map((f) => settledRuling(disputes, f)!);
       return blocked(`finding(s) ${findings.map((f) => f.id).join(", ")} were settled by binding adjudication ${[...new Set(settled.map((s) => s.dispute.id))].join(", ")} (${[...new Set(settled.map((s) => s.ruling.decision))].join(", ")}); they cannot be disputed again`);
     }
-    if (disputes.length >= MAX_DISPUTES) return blocked(`the run already used its ${MAX_DISPUTES} disputes`);
     const spec = this.specification();
     let claim = parseDisputeClaim(text);
     let check = claim && checkClaim(claim, findings, spec, disputes);
@@ -2272,6 +2271,15 @@ class AutonomousRun {
     }
     if (!claim || !check) return blocked("no structured dispute of the review findings was given");
     if (!check.ok) return blocked(`the dispute was not accepted: ${check.reason}`);
+    /*
+     * FNXC:AutonomousRunDispute 2026-12-24-20:23:
+     * Round 6 audit: a valid objection to findings no adjudication has settled, raised after the run spent its MAX_DISPUTES, used to end the run BLOCKED (terminal, as if the coder had hit an external blocker).
+     * It is an unresolved dispute: the operator decides and nothing is delivered (review_escalated). The budget still bounds adjudications per run; only the outcome is corrected.
+     * An invalid or absent claim, and a dispute of an already settled finding, stay BLOCKED as before.
+     */
+    if (disputes.length >= MAX_DISPUTES) {
+      throw new RunFailure(`${reason}; the coder raised a valid objection to ${check.findings.map((f) => f.id).join(", ")}, but the run already used its ${MAX_DISPUTES} disputes, so the objection is unresolved and escalated to the operator; nothing is delivered`, "review_escalated");
+    }
     const record: DisputeRecord = {
       id: `D${disputes.length + 1}`, round: this.state.reviews.at(-1)!.round, findings: check.findings.map(freezeFinding),
       objection: claim.objection.slice(0, 2000), specQuote: claim.specQuote.slice(0, 500), evidence: claim.evidence.map((e) => e.slice(0, 500)), status: "pending", at: new Date().toISOString(),
@@ -2295,7 +2303,7 @@ class AutonomousRun {
     let text: string;
     try {
       // turn() throws on any provider error, leaving the dispute pending for the retry or restart.
-      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute))).text;
+      text = (await this.turn(adjudicator, adjudicationRequest(this.state.task, this.state.plan?.acceptanceCriteria ?? [], dispute, this.state.disputes ?? []))).text;
     } finally {
       await adjudicator.dispose().catch(() => {});
     }
@@ -3114,7 +3122,20 @@ class AutonomousRun {
     // FNXC:AutonomousRunReview 2026-12-23-07:59: an approval that reverses the latest same-diff rejection must carry explicit new evidence (operator directive after M1 run 51277139284).
     const currentDiff = await diffFingerprint(ws);
     const sameDiff = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.diffSha256 === currentDiff && r.criteria).at(-1);
-    const reversible = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    const unmetBefore = sameDiff ? (this.state.plan!.acceptanceCriteria ?? []).map((_, i) => i + 1).filter((id) => sameDiff.criteria!.find((c) => c.id === id)?.met !== true) : [];
+    /*
+     * FNXC:AutonomousRunDispute 2026-12-24-11:25:
+     * After a dismissal the coder deliberately leaves the diff unchanged, so the next review sees the same diff the dismissed finding rejected, and the reversal guard asked the reviewer to justify approving it again.
+     * A plain approval was malformed (one restate, then operator escalation), so a correct candidate could not be delivered after a binding ruling in its favour.
+     * The binding adjudication is that justification for a criterion whose earlier "unmet" rested only on findings it dismissed: at least one blocking finding of that round cites the criterion, and every such finding was dismissed.
+     * The reviewer must still mark the criterion met; a criterion unmet on any other grounds (an undisputed finding, or no finding at all) keeps the guard.
+     */
+    const settledByAdjudication = unmetBefore.filter((id) => {
+      const grounds = (sameDiff?.findings ?? []).filter((f) => isBlocking(f) && f.criteria.includes(id));
+      return grounds.length > 0 && grounds.every((f) => settledRuling(this.state.disputes, f)?.ruling.decision === "dismiss");
+    });
+    if (settledByAdjudication.length) await this.emit("reversal-settled-by-adjudication", `criteria ${settledByAdjudication.join(", ")} were unmet on this diff only through finding(s) a binding adjudication dismissed; approving them needs no further reversal`, "reviewer");
+    const reversible = unmetBefore.filter((id) => !settledByAdjudication.includes(id));
     this.reviewReversal = sameDiff && reversible.length ? { round: sameDiff.round, criteria: reversible } : undefined;
     const testsText = verification
       ? `Command \`${verification.command}\` ${verification.passed ? "PASSED" : "FAILED"} (evidence: ${verification.evidenceKind ?? "legacy/unknown"}; executed tests: ${verification.testCountProven === true ? "confirmed" : "not established"}).\n${verification.outputTail.slice(-3000)}`

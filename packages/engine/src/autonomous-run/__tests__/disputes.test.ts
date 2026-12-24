@@ -36,15 +36,53 @@ describe("dispute claims", () => {
     expect(quotesSpecification("  VALUE.TXT   contains exactly 42. ", SPEC)).toBe(true);
   });
 
-  it("a settled finding cannot be disputed again, even relabelled by the reviewer or re-raised with a different reproduction", () => {
+  it("settlement identity survives reviewer sessions: the engine's random probe and validation directories do not make a dismissed finding new (R-A1)", () => {
+    // The live run's shape: the same claim from two reviewer sessions, each under its own fusion-review-* probe directory, re-run by the controller in its own fusion-finding-* copy; the expected text is restated differently, so only the reproduction key can match.
+    const session = (probe: string, copy: string, expected: string) => finding({ id: "R2-F1", reviewerId: "F4", expected, reproduction: `cd /tmp/fusion-review-${probe}/work && grep -qx 43 value.txt`,
+      validation: { status: "confirmed", command: `cd /tmp/fusion-review-${probe}/work && grep -qx 43 value.txt`, exitCode: 1, outputTail: `grep: /tmp/fusion-finding-${copy}/work/value.txt: mismatch` } as ReviewFinding["validation"] });
+    const first = session("OZaRwD", "a1B2c3", "43");
+    const record = settled("dismiss", first);
+    expect(settledRuling([record], session("3Z3mEx", "Zz9Yy8", "forty-three"))?.ruling.decision).toBe("dismiss");
+    // A different command body is a different check: it is not matched by path canonicalization alone.
+    const other = finding({ id: "R2-F2", expected: "forty-three", reproduction: "cd /tmp/fusion-review-3Z3mEx/work && test \"$(cat value.txt)\" = 43",
+      validation: { status: "confirmed", command: "x", exitCode: 1, outputTail: "" } as ReviewFinding["validation"] });
+    expect(settledRuling([record], other)).toBeUndefined();
+  });
+
+  it("a settled finding cannot be disputed again under a new label or new wording, but a different check is not mechanically the same claim", () => {
     const record = settled("uphold");
-    const relabelled = finding({ id: "R3-F2", reviewerId: "F9", summary: "should be forty-three", reproduction: "test $(cat value.txt) = 43" });
+    // Same check (reproduction, file, failure); new controller id, reviewer label, summary and expected wording: the same claim.
+    const relabelled = finding({ id: "R3-F2", reviewerId: "F9", summary: "should be forty-three", expected: "forty-three" });
     expect(settledRuling([record], relabelled)?.ruling.decision).toBe("uphold");
     expect(checkClaim(parseDisputeClaim(claim({ findings: ["F9"] }))!, [relabelled], SPEC, [record])).toMatchObject({ ok: false, settled: true });
+    // A different command body cannot be proven equivalent mechanically: it is left to the coder and, if disputed, to the adjudication with precedent.
+    expect(settledRuling([record], finding({ reproduction: "test $(cat value.txt) = 43", validation: { status: "confirmed", command: "test $(cat value.txt) = 43", exitCode: 1, outputTail: "" } as ReviewFinding["validation"] }))).toBeUndefined();
     // A different expectation is a different finding.
     expect(settledRuling([record], finding({ expected: "44", reproduction: "grep -qx 44 value.txt", validation: { status: "confirmed", command: "grep -qx 44 value.txt", exitCode: 1, outputTail: "x" } as ReviewFinding["validation"] }))).toBeUndefined();
     // A pending dispute is not a settlement.
     expect(settledRuling([{ ...record, status: "pending", rulings: undefined }], finding())).toBeUndefined();
+  });
+
+  it("a dismissal does not immunize a different defect on the same file that happens to state the same generic expectation (round 6 audit)", () => {
+    const generic = { expected: "exit status 0", actual: "exit status 1", file: "value.txt" };
+    const dismissed = settled("dismiss", finding({ ...generic, summary: "value.txt must not end with a newline", reproduction: "test $(wc -c < value.txt) -eq 2",
+      validation: { status: "confirmed", command: "test $(wc -c < value.txt) -eq 2", exitCode: 1, outputTail: "" } as ReviewFinding["validation"] }));
+    const crash = finding({ id: "R2-F1", ...generic, summary: "value.txt has text after 42", reproduction: "grep -qx 42 value.txt",
+      validation: { status: "confirmed", command: "grep -qx 42 value.txt", exitCode: 1, outputTail: "" } as ReviewFinding["validation"] });
+    expect(settledRuling([dismissed], crash)).toBeUndefined();
+    // The same check failing the same way is still the settled claim.
+    expect(settledRuling([dismissed], finding({ id: "R2-F3", ...generic, summary: "trailing newline present", reproduction: "test $(wc -c < value.txt) -eq 2",
+      validation: { status: "confirmed", command: "test $(wc -c < value.txt) -eq 2", exitCode: 1, outputTail: "" } as ReviewFinding["validation"] }))?.ruling.decision).toBe("dismiss");
+  });
+
+  it("the same check failing differently after a behavior change is reviewed again, and an unconfirmed reproduction is keyed by its command", () => {
+    const dismissed = settled("dismiss");
+    const changedBehavior = finding({ id: "R4-F1", validation: { status: "confirmed", command: "grep -qx 43 value.txt", exitCode: 2, outputTail: "grep: value.txt: No such file or directory" } as ReviewFinding["validation"] });
+    expect(settledRuling([dismissed], changedBehavior)).toBeUndefined();
+    const staticFinding = (reproduction: string) => finding({ reproduction, validation: { status: "unverified", command: reproduction } as ReviewFinding["validation"] });
+    const unverified = settled("dismiss", staticFinding("grep -qx 43 value.txt"));
+    expect(settledRuling([unverified], staticFinding("GREP   -qx 43 value.txt"))?.ruling.decision).toBe("dismiss");
+    expect(settledRuling([unverified], staticFinding("grep -qx 44 value.txt"))).toBeUndefined();
   });
 });
 
