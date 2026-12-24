@@ -55,11 +55,46 @@ This section is current. The sections after it are history. The coordination led
   - `fusion-smoke-exchanges-<run>-<attempt>` (7 days; restricted).
 - Operator actions, in order:
   1. Claude 4 acceptance of `4543dd58`.
-  2. Only then, one `m1-live` approval, triggered by an operator push of that SHA to `claude/spec-only-smoke`.
+  2. Only then, one billable run, launched by the operator through manual dispatch (§4a), with one `m1-live` approval. The old push to `claude/spec-only-smoke` is retired once PR #135 is merged.
   3. Branch cleanup:
      - Fusion: `claude/runtime-fp2-control`, `claude/runtime-f3-trial`, `claude/runtime-n4-failfirst` and `claude/runtime-n1-failfirst` (once their evidence is no longer needed);
      - test-app: `fusion/runtime-delivery-validation-20261223T231059`.
   4. CI infrastructure: merge #117, then #121 (consider adding the Node version to the cache key and excluding `dist/.fusion-desktop-build.json`), then #120 without its `.pyc` files. Keep #118 and #123 unmerged; they are measurement-only.
+
+### 4a. Launching Fusion yourself (manual dispatch; draft PR gchalono/Fusion#135)
+**One-time setup.** Do these once, before the first run.
+1. Review and merge PR #135 into `main`. Merging runs nothing, because manual dispatch is the workflow's only trigger.
+2. Settings → Environments → `m1-live`:
+   - Deployment branches: allow `main`. Allowing only `main` is preferable.
+   - Required reviewers: yourself.
+   - Secrets: `OPENAI_API_KEY` and `TEST_APP_DELIVERY_TOKEN`. The token must read `gchalono/test-app` and must not read DealSpec or dealspec-pilot; the run checks both.
+
+**Each run:**
+1. Take the candidate's commit and tree from Claude 4's acceptance verdict on the ledger. Use only an accepted candidate.
+2. Free preflight:
+   - Go to Actions → **Spec-only live smoke (development)** → **Run workflow**, with "Use workflow from" set to `main`.
+   - Enter `candidate_commit` and `candidate_tree` as full 40-character SHAs, and set `mode` = `preflight`.
+   - This needs no approval, uses no secrets and makes no model call. It validates the identity, builds the candidate, generates the frozen spec-only scope, and runs the containment self-test.
+3. If preflight is green, dispatch again with the same SHAs and `mode` = `billable`:
+   - Preflight runs again, then the `smoke` job waits for your **m1-live** approval.
+   - Approving it is the spending authorization: a cap of `MAX_COST_USD=8` (the controller's reservation ceiling) and a 40-minute run limit inside a 75-minute job.
+   - A re-run of the same attempt is refused; dispatch a new run instead.
+
+**Evidence:**
+- **Job log:** the identity line, the outcome summary, and fn's stderr and the candidate patch. Both are printed only after the credential scan, redacted or withheld.
+- **Artifacts:**
+  - `fusion-smoke-<run>-<attempt>` (14 days);
+  - `fusion-smoke-exchanges-<run>-<attempt>` (7 days; restricted, uploaded only on a clean scan).
+- **Draft PR:** on `gchalono/test-app`.
+
+**Refusals and what they mean:**
+- An input that is not a full lowercase SHA.
+- A billable dispatch from any ref other than `main`.
+- A commit or tree mismatch, meaning the wrong candidate.
+- A failed credential check: a missing secret, or the token reaching an acceptance repository.
+- A scan that did not complete: nothing is printed or uploaded.
+
+The draft PR is the only thing the run delivers; nothing is merged.
 
 ### 5. Next integration step
 Successor-7 only if acceptance finds a defect, or for Claude 3's `b79265b8` from a hosted-green tip, keeping the `1f76ddc2` lookup. Otherwise successor-6 is the release candidate.
