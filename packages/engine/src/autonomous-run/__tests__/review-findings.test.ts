@@ -4,7 +4,7 @@
  */
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { emptyUsage, type RoleAgent } from "../agents.js";
 import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline.js";
@@ -40,9 +40,10 @@ const justifiedApprove = (reversed: number[] = [1]) =>
 const planMatrix = (planCriteria: number, unmet: number[]) => Array.from({ length: 2 * planCriteria + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
 
 /** Coder writes `values[i]` on its i-th turn; the reviewer answers with `reviews[j]` on its j-th prompt (re-checks included). */
-async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string; coderTexts?: string[] }) {
+async function run(script: { values: string[]; reviews: string[]; reviewMode?: "probe" | "static"; plan?: string; coderText?: string; coderTexts?: string[]; adjudications?: string[] }) {
   const coderPrompts: string[] = [];
   const reviewerPrompts: string[] = [];
+  const adjudicatorPrompts: string[] = [];
   const workspaceDuringCoding: string[] = [];
   const events: string[] = [];
   // The operator's behavioral criteria are the scripted plan's criteria, so criterion ids in reviews and conflict claims keep their meaning.
@@ -69,6 +70,10 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
             writeFileSync(join(options.cwd, "value.txt"), `${script.values[Math.min(turn, script.values.length - 1)]}\n`);
             return { text: script.coderTexts?.[turn] ?? script.coderText ?? "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
           }
+          if (options.systemPrompt.includes("independent adjudicator")) {
+            const turn = adjudicatorPrompts.push(text) - 1;
+            return { text: script.adjudications?.[turn] ?? "no decision", stopReason: "stop", toolCalls: 0, continuations: 0 };
+          }
           const turn = reviewerPrompts.push(text) - 1;
           return { text: script.reviews[turn] ?? verdict("approve", []), stopReason: "stop", toolCalls: 0, continuations: 0 };
         },
@@ -79,7 +84,7 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
     },
     onEvent: (e) => events.push(`${e.type}:${e.message}`),
   });
-  return { state: result.state as RunState, coderPrompts, reviewerPrompts, workspaceDuringCoding, events };
+  return { state: result.state as RunState, reportPath: result.reportPath, coderPrompts, reviewerPrompts, adjudicatorPrompts, workspaceDuringCoding, events };
 }
 
 /*
@@ -274,40 +279,85 @@ describe("evidence-backed reviewer findings", () => {
 
   /*
   FNXC:AutonomousRunReview 2026-12-24-10:16:
-  Live run 51557681503 (N1/N2): a wrong reviewer finding passed as controller-confirmed (its own reproduction failed on the candidate, but its expectation contradicted the assignment), and the coder's correct objection, reported as STATUS: BLOCKED from the redesign turn, ended the run blocked without the reviewer ever re-judging the finding.
-  A BLOCKED reply to a review-driven instruction (revision or redesign) is adjudicated once per run: the unchanged candidate returns to the reviewer with the objection, and the finding stands unless the reviewer withdraws it with a justified reversal.
+  Live run 51557681503 (N1/N2): a wrong reviewer finding passed as controller-confirmed (its own reproduction failed on the candidate, but its expectation contradicted the assignment), and the coder's correct objection, reported as STATUS: BLOCKED from the redesign turn, ended the run blocked without the finding ever being re-judged.
+
+  FNXC:AutonomousRunReview 2026-12-24-10:45:
+  Operator directive: one binding independent adjudication per disputed finding (uphold -> the coder fixes it; dismiss -> retired, normal execution resumes; unresolved -> escalate). No appeal, reopening or relabeling; decisions persist in the run state.
   */
   const WRONG = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
-  const DISPUTE = "The assignment asks for 42; finding 1 expects 43.\nSTATUS: BLOCKED: finding 1 contradicts the assignment, which requires exactly 42";
+  const DISPUTE = "The assignment asks for 42; R1-F1 expects 43.\nSTATUS: BLOCKED: dispute R1-F1: the assignment requires exactly 42";
+  const decide = (decision: string, id = "R1-F1") => json({ decisions: [{ finding: id, decision, basis: 'The assignment says "Make value.txt contain 42.", so the expected value is 42.' }] });
 
-  it("sends a coder's objection to a review finding back to the reviewer instead of ending the run blocked (live N1/N2)", async () => {
-    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["42", "42"], coderTexts: [undefined as unknown as string, DISPUTE], reviews: [verdict("revise", [WRONG]), justifiedApprove()] });
+  it("dismisses a wrong finding by one independent adjudication and resumes review instead of ending blocked (live N1/N2)", async () => {
+    const { state, reviewerPrompts, adjudicatorPrompts, events, reportPath } = await run({ values: ["42", "42"], coderTexts: [undefined as unknown as string, DISPUTE], reviews: [verdict("revise", [WRONG]), justifiedApprove()], adjudications: [decide("dismiss")] });
     expect(state.outcome).toBe("success");
-    expect(coderPrompts).toHaveLength(2);
-    expect(coderPrompts[1]).toMatch(/contradicts the assignment/i);
+    expect(adjudicatorPrompts).toHaveLength(1);
+    expect(adjudicatorPrompts[0]).toContain("Make value.txt contain 42.");
+    expect(adjudicatorPrompts[0]).toContain("R1-F1");
+    expect(adjudicatorPrompts[0]).toContain("the assignment requires exactly 42");
+    // The adjudicator is not the reviewer: the reviewer saw only its two rounds.
     expect(reviewerPrompts).toHaveLength(2);
-    expect(reviewerPrompts[1]).toContain("finding 1 contradicts the assignment, which requires exactly 42");
-    expect(reviewerPrompts[1]).toMatch(/re-judge/i);
-    expect(state.reviews[1]!.findingDispute).toEqual({ reason: "finding 1 contradicts the assignment, which requires exactly 42", outcome: "withdrawn" });
-    expect(events.some((e) => e.startsWith("finding-dispute:"))).toBe(true);
-    expect(events.some((e) => e.startsWith("finding-dispute-withdrawn:"))).toBe(true);
+    expect(reviewerPrompts[1]).toMatch(/R1-F1 "value.txt does not contain 43".*DISMISSED/);
+    expect(reviewerPrompts[1]).not.toMatch(/R1-F1 \(round 1\)/);
+    expect(state.adjudications?.map((a) => [a.findingId, a.decision])).toEqual([["R1-F1", "dismissed"]]);
+    expect(state.pendingFindingDispute).toBeUndefined();
+    // Persisted with the run, so a restart sees the settled decision.
+    const saved = JSON.parse(readFileSync(join(dirname(reportPath), "state.json"), "utf8")) as RunState;
+    expect(saved.adjudications?.map((a) => a.decision)).toEqual(["dismissed"]);
+    expect(events.some((e) => e.startsWith("finding-adjudication-decided:R1-F1 dismissed"))).toBe(true);
   });
 
-  it("ends blocked when the reviewer upholds the disputed finding and the coder objects again (one adjudication per run)", async () => {
-    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["42", "42", "42"], coderTexts: [undefined as unknown as string, DISPUTE, DISPUTE], reviews: [verdict("revise", [WRONG]), verdict("revise", [WRONG])] });
-    expect(state.outcome).toBe("blocked");
-    expect(state.approval).toBeUndefined();
-    expect(reviewerPrompts).toHaveLength(2);
+  it("returns an upheld finding to the coder as a binding correction, then delivers once it is fixed", async () => {
+    const { state, coderPrompts, adjudicatorPrompts } = await run({ values: ["40", "40", "42"], coderTexts: [undefined as unknown as string, "STATUS: BLOCKED: dispute R1-F1: I think 40 is fine"], reviews: [verdict("revise", [finding()]), verdict("approve", [])], adjudications: [decide("uphold")] });
+    expect(state.outcome).toBe("success");
+    expect(adjudicatorPrompts).toHaveLength(1);
     expect(coderPrompts).toHaveLength(3);
-    expect(coderPrompts[2]).toMatch(/upheld/i);
-    expect(state.reviews[1]!.findingDispute?.outcome).toBe("upheld");
-    expect(events.some((e) => e.startsWith("finding-dispute-upheld:"))).toBe(true);
+    expect(coderPrompts[2]).toMatch(/binding and final/);
+    expect(coderPrompts[2]).toContain("value.txt does not contain 42");
+    expect(state.adjudications?.map((a) => a.decision)).toEqual(["upheld"]);
+  });
+
+  it("does not let the reviewer withdraw an upheld finding by a reversal while its reproduction still fails", async () => {
+    const { state, events } = await run({ values: ["40", "40", "41"], coderTexts: [undefined as unknown as string, "STATUS: BLOCKED: dispute R1-F1: I think 40 is fine"], reviews: [verdict("revise", [finding()]), justifiedApprove(), justifiedApprove(), justifiedApprove()], adjudications: [decide("uphold")] });
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+    expect(events.some((e) => e.startsWith("prior-findings-binding:"))).toBe(true);
+    expect(events.some((e) => e.startsWith("prior-findings-withdrawn:"))).toBe(false);
+  });
+
+  it("does not adjudicate a settled finding again: a second dispute of an upheld finding ends the run blocked", async () => {
+    const again = "STATUS: BLOCKED: dispute R1-F1: still think 40 is fine";
+    const { state, adjudicatorPrompts, events } = await run({ values: ["40", "40", "40"], coderTexts: [undefined as unknown as string, again, again], reviews: [verdict("revise", [finding()])], adjudications: [decide("uphold"), decide("dismiss")] });
+    expect(state.outcome).toBe("blocked");
+    expect(adjudicatorPrompts).toHaveLength(1);
+    expect(state.adjudications).toHaveLength(1);
+    expect(events.some((e) => e.startsWith("finding-dispute-settled:"))).toBe(true);
+  });
+
+  it("escalates an unresolved (or unusable) adjudication instead of delivering", async () => {
+    const { state, coderPrompts, adjudicatorPrompts } = await run({ values: ["42", "42"], coderTexts: [undefined as unknown as string, DISPUTE], reviews: [verdict("revise", [WRONG]), justifiedApprove()], adjudications: ["I cannot tell."] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+    expect(adjudicatorPrompts).toHaveLength(1);
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.adjudications?.map((a) => a.decision)).toEqual(["unresolved"]);
+  });
+
+  it("does not let a later review relitigate a dismissed finding under a new id", async () => {
+    const relabeled = { ...WRONG, id: "F9", summary: "value must be 43" };
+    const { state, adjudicatorPrompts, events } = await run({ values: ["42", "42"], coderTexts: [undefined as unknown as string, DISPUTE], reviews: [verdict("revise", [WRONG]), verdict("revise", [relabeled])], adjudications: [decide("dismiss")] });
+    expect(adjudicatorPrompts).toHaveLength(1);
+    expect(events.some((e) => e.startsWith("settled-findings-retired:"))).toBe(true);
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.reviews[1]!.findings ?? []).toHaveLength(0);
   });
 
   it("keeps BLOCKED terminal on a turn that is not answering a review", async () => {
-    const { state, reviewerPrompts } = await run({ values: ["42"], coderText: "STATUS: BLOCKED: the toolchain is missing", reviews: [] });
+    const { state, reviewerPrompts, adjudicatorPrompts } = await run({ values: ["42"], coderText: "STATUS: BLOCKED: the toolchain is missing", reviews: [] });
     expect(state.outcome).toBe("blocked");
     expect(reviewerPrompts).toHaveLength(0);
+    expect(adjudicatorPrompts).toHaveLength(0);
   });
 
   /*

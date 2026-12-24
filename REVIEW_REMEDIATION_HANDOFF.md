@@ -185,18 +185,35 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 **Next action:** Claude 2 integrates the successor (or aid 2) into successor-2; Claude 4 then runs held-out acceptance on that candidate.
 - Truncation: **not a defect**. `agents.ts` continues truncated output, and exhausting the continuations is a provider error, not a malformed verdict.
 
-**N1/N2 (live run 51557681503 on `7be8f13f`, reported in ledger 8028960879), fixed on the successor after `95abff0a`.**
+**N1/N2 (live run 51557681503 on `7be8f13f`, reported in ledger 8028960879).**
 - Defect: a wrong reviewer finding was counted as "controller-confirmed". Confirmation only proves the reviewer's own reproduction fails; it does not check the finding's expectation against the assignment. The coder's correct objection then came as STATUS: BLOCKED from the redesign turn, and the run ended `blocked` without anyone re-judging the finding.
-- Fix (`MAX_FINDING_DISPUTES = 1`):
-  - A BLOCKED reply to a review-driven instruction (`revision` or `redesign`) goes back to the reviewer once, with the objection, via `findingDisputeNote`.
-  - The reviewer must re-judge the finding against the assignment. A withdrawal needs a justified `reversals` entry, the same rule as D2.
-  - If the reviewer upholds the finding, the coder gets `disputeUpheldPrompt`, and a second BLOCKED is terminal.
-  - The adjudicating round is exempt from stall detection, like a conflict-claim round.
-  - Recorded as `ReviewRecord.findingDispute {reason, outcome}`. Events: `finding-dispute`, `finding-dispute-withdrawn`, `finding-dispute-upheld`.
-  - The revision and redesign prompts now carry `FINDING_DISPUTE_GUIDE`.
-- Tests: 3 in review-findings.
-  - The first failed before the fix (outcome `blocked`).
-  - Negative controls: the reviewer upholds, then the coder objects again → `blocked`; a BLOCKED on a turn that is not answering a review stays terminal.
+- First fix, `f8c5141e`: the original reviewer re-judged the objection in its next round. **The operator superseded it with a single binding independent adjudication; that is the version that follows.**
+- Binding adjudication (operator directive, 2026-12-24 ~10:40 UTC):
+  - **Trigger.** A BLOCKED reply to a `revision` or `redesign` instruction that disputes findings not yet adjudicated.
+    - Disputed findings are the ones the reply cites by id; if it cites none, the latest revision round's blocking, non-refuted findings.
+    - The dispute is persisted as `RunState.pendingFindingDispute`.
+  - **Adjudicator.** One turn of a fresh reviewer-role session with no tools (`ADJUDICATOR_SYSTEM_PROMPT`). It is neither the reviewing session nor the coder. It receives the assignment, the criteria, each finding with the controller's reproduction output, and the coder's final message as the objection.
+  - **Decision.** `uphold`, `dismiss` or `unresolved`, each with a quoted basis of at least 40 characters. Anything missing, unparseable or unsupported counts as `unresolved` (fail closed).
+  - **Persistence.** Decisions are saved to `RunState.adjudications` before anything acts on them. A restart adjudicates the pending dispute first.
+  - **Outcomes.**
+    - Upheld: a binding correction instruction goes to the coder (`adjudicationUpheldPrompt`).
+    - Dismissed: the finding is retired, and the run continues to verification and a fresh review.
+    - Any unresolved: `review_escalated`; nothing is delivered.
+  - **No relitigation.** Finding identity is the normalized reproduction, else file plus summary, so relabeling an id does not reopen a dispute.
+    - A second dispute of a settled finding is not adjudicated; BLOCKED stays terminal.
+    - A later review's dismissed finding is discarded (`settled-findings-retired`). A rejection resting only on discarded findings escalates as unsubstantiated.
+    - The D2 re-check skips dismissed findings.
+    - An upheld finding that still fails cannot be withdrawn by a reviewer reversal (`prior-findings-binding`); only the controller's re-run passing resolves it.
+  - **Reviewer note.** Later rounds receive `settledFindingsNote`.
+  - **Limits.** No votes, no extra layers, no recursive loop: at most one adjudication per finding identity.
+- Tests: 7 in review-findings.
+  - Dismiss and resume (the live case, failing first on `95abff0a`), including a persisted `state.json` check.
+  - Uphold, correct, deliver.
+  - A second dispute of a settled finding → `blocked`, adjudicator called once.
+  - Unresolved → `review_escalated`.
+  - Relitigation under a new id → retired and escalated.
+  - Reversal of an upheld finding refused.
+  - BLOCKED on a non-review turn stays terminal.
 - Stall-count hypothesis: **confirmed by reading the code.** `reviewStalled` compares only issue counts. This is the documented Assignment 4b design (flat counts signal a wrong approach) and only triggers the one redesign, so I left it unchanged. N3's inflated issue counts feed it, so fixing N3 also reduces false redesigns.
 - N3 (reviewer-internal probe labels colliding with controller P-ids) is left with Claude 2 (probe ids).
 

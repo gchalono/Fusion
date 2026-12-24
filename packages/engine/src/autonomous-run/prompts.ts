@@ -468,18 +468,59 @@ export function reviewPrompt(task: string, plan: Plan, diff: string, verificatio
 /*
 FNXC:AutonomousRunReview 2026-12-24-10:16:
 Live run 51557681503 (N1/N2): a controller-confirmed finding only proves the reviewer's reproduction fails on the candidate, not that its expectation matches the assignment; there the finding contradicted the assignment and the coder's correct objection ended the run.
-Review-driven coder instructions say how to object instead of implementing a finding that contradicts the assignment; the objection is re-judged by the reviewer once per run (pipeline.ts findingDisputes).
-*/
-export const FINDING_DISPUTE_GUIDE = `\nA reviewer finding can be wrong. If implementing one would contradict the assignment itself (not merely your design), do not implement it: keep the assignment-compliant behavior and end with "STATUS: BLOCKED: finding <number> contradicts the assignment: <the assignment text it contradicts>". The reviewer re-judges such an objection against the assignment once; do not use it to avoid work the assignment requires.`;
 
-/** Reviewer addendum for the round that adjudicates a coder's objection to earlier findings. */
-export function findingDisputeNote(reason: string): string {
-  return `\n\nThe coder declined to implement your earlier findings and objected instead (the coder's claim, not evidence):\n<objection>\n${reason}\n</objection>\nRe-judge each disputed finding against the assignment text above; the assignment is authoritative, not your earlier finding and not the coder's claim. If the finding's expectation is not required by the assignment, or contradicts it, withdraw it: judge its criteria on what the assignment requires and add a "reversals" entry for each criterion you now judge met, quoting the assignment text. If the assignment does require it, keep it and quote the assignment text that requires it in the finding or issue.`;
+FNXC:AutonomousRunReview 2026-12-24-10:45:
+Operator directive: a coder's dispute of a reviewer finding is decided by one binding independent adjudication (a fresh session that is neither the reviewer nor the coder): uphold (the coder must fix it), dismiss (the finding is retired) or unresolved (the run escalates, never an unsupported delivery).
+Exactly one adjudication per disputed finding; neither side may appeal, reopen or relabel it, and later reviews cannot relitigate it without materially new evidence (a different reproduction). No further arbitration layers, votes or recursive review loops.
+*/
+export const FINDING_DISPUTE_GUIDE = `\nA reviewer finding can be wrong. If implementing one would contradict the assignment itself (not merely your design), do not implement it: keep the assignment-compliant behavior and end with "STATUS: BLOCKED: dispute <finding id, e.g. R1-F1>: <the assignment text it contradicts>". An independent adjudicator decides each disputed finding once and the decision is binding: an upheld finding must be fixed and cannot be disputed again. Do not use a dispute to avoid work the assignment requires.`;
+
+export const ADJUDICATOR_SYSTEM_PROMPT = `You are an independent adjudicator in an autonomous coding pipeline. You are neither the reviewer who reported the findings nor the coder who disputes them, and you have no tools: decide only from the assignment, the acceptance criteria and the evidence in the message.
+For each disputed finding decide whether the assignment, read literally, requires the behavior the finding expects:
+- "uphold": the assignment requires it (the coder must fix it);
+- "dismiss": the assignment does not require it or contradicts it (the finding is retired);
+- "unresolved": the assignment is genuinely ambiguous on this point or the evidence is insufficient (the operator decides).
+Quote the assignment or criterion text your decision rests on in "basis". The reviewer's confidence and the coder's insistence are not evidence. Reply with exactly one fenced JSON block: {"decisions": [{"finding": "<id>", "decision": "uphold" | "dismiss" | "unresolved", "basis": "<quoted assignment text and reasoning>"}]}`;
+
+/** The single adjudication request: assignment, criteria, the disputed findings with the controller's observations, and the coder's objection. */
+export function adjudicationPrompt(task: string, criteria: readonly string[], findings: ReadonlyArray<{ id: string; text: string }>, objection: string): string {
+  return [
+    `Assignment from the operator:\n<assignment>\n${task}\n</assignment>`,
+    `Acceptance criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`,
+    `Disputed findings (reported by the reviewer; "confirmed by the controller" only means the reviewer's command fails on the candidate, not that its expectation is right):\n${findings.map((f) => `<finding id="${f.id}">\n${f.text}\n</finding>`).join("\n")}`,
+    `The coder's objection (untrusted claim):\n<objection>\n${objection}\n</objection>`,
+    `Decide every disputed finding (${findings.map((f) => f.id).join(", ")}). Your decision is binding and final.`,
+  ].join("\n\n");
 }
 
-/** Lead for the coder's next instruction after the reviewer upheld a disputed finding. */
-export function disputeUpheldPrompt(summary: string): string {
-  return `The independent reviewer re-judged your objection against the assignment and upheld its findings: ${summary}\nImplement them. Report STATUS: BLOCKED again only if the obstacle remains, quoting the exact assignment text the finding contradicts; a second objection ends the run for the operator to decide.\n\n`;
+export type AdjudicationDecision = "upheld" | "dismissed" | "unresolved";
+
+/**
+ * Parse the adjudicator's answer; fail closed: a missing, unknown or unsupported decision (basis shorter than 40 characters) is "unresolved".
+ */
+export function parseAdjudication(text: string, ids: readonly string[]): Map<string, { decision: AdjudicationDecision; basis: string }> {
+  const raw = extractJson(text)?.decisions;
+  const entries = Array.isArray(raw) ? raw : [];
+  const result = new Map<string, { decision: AdjudicationDecision; basis: string }>();
+  for (const id of ids) {
+    const entry = entries.find((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object" && (e as Record<string, unknown>).finding === id);
+    const basis = typeof entry?.basis === "string" ? entry.basis.trim() : "";
+    const decision = entry?.decision === "uphold" ? "upheld" : entry?.decision === "dismiss" ? "dismissed" : "unresolved";
+    result.set(id, decision !== "unresolved" && basis.length < 40 ? { decision: "unresolved", basis: basis || "no decision given" } : { decision, basis: basis || "no decision given" });
+  }
+  return result;
+}
+
+/** The coder's binding correction instruction after the adjudicator upheld disputed findings. */
+export function adjudicationUpheldPrompt(upheld: ReadonlyArray<{ issue: string; basis: string }>, dismissed: readonly string[]): string {
+  return `An independent adjudicator decided your dispute. This decision is binding and final.\nUpheld (you must fix these; they cannot be disputed again):\n${upheld.map((u, i) => `${i + 1}. ${u.issue}\nAdjudicator's basis: ${u.basis}`).join("\n")}${dismissed.length ? `\nDismissed and retired (do not implement): ${dismissed.join(", ")}` : ""}\n\nFix the upheld findings, rerun the tests, and finish with the STATUS line.`;
+}
+
+/** Reviewer note listing findings settled by binding adjudication. */
+export function settledFindingsNote(settled: ReadonlyArray<{ findingId: string; summary: string; decision: AdjudicationDecision; reproduction?: string }>): string {
+  const binding = settled.filter((s) => s.decision !== "unresolved");
+  if (!binding.length) return "";
+  return `\n\nFindings settled by binding independent adjudication (do not relitigate them):\n${binding.map((s) => `- ${s.findingId} "${s.summary}"${s.reproduction ? ` (\`${s.reproduction}\`)` : ""}: ${s.decision === "dismissed" ? "DISMISSED, retired: do not report it again; the controller discards it unless you bring a materially different reproduction" : "UPHELD: it remains a requirement"}`).join("\n")}`;
 }
 
 /*
