@@ -9,7 +9,7 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 ~11:25 UTC: **N2 (binding coder dispute of reviewer findings) is implemented. It was green on `7be8f13f` (#134) and has been ported onto successor-3 (`claude/exec-blocked-dispute-s3` @ `575221eb`, CI 51573612652 running) with the D2 × dismissal fix. #132 is already in successor-3. #133 stays out of the release candidate.**
+Status as of 2026-12-24 ~11:50 UTC (**stopped on operator request; everything is pushed, no worktree has uncommitted changes**): **N2 is integrated in successor-4 `6c0b2496` (= `caf8685c` + `83451ddd`, which is my `575221eb` plus Claude 1's upheld-binding fix). Successor-4 qualification is running (51576830481 / 51576830595). Three further N2 fixes are on `claude/exec-blocked-dispute-s3` @ `48b779d9` for a later successor; their CI run 51577351657 was still running at the stop.**
 
 ## 1. Assignment and acceptance criteria
 
@@ -36,7 +36,10 @@ Acceptance in every task: failing-first reproduction, a general fix, hosted CI a
 | `claude/arch-qualification` | **`403eaf12`** (docs); code `a7f76f09`; based on `e6b7352f` | D1 and D2 staged fixes plus `ARCH_QUALIFICATION.md`, gchalono/Fusion#133 (draft). Opt-in path, experimental. |
 | `claude/arch-qualification-failfirst` | `a0f44286` | Tests only, no fix: failing-first evidence for D1 and D2. Do not merge. |
 | `claude/exec-blocked-dispute` | `0f3b5d05`, based on `7be8f13f` | N2 implementation, gchalono/Fusion#134 (draft, base successor). Kept for history; superseded for integration by the s3 port. |
-| `claude/exec-blocked-dispute-s3` | **`575221eb`**, based on successor-3 `bae73177` | **N2 integration tip.** #134 rebased onto successor-3, plus the D2 × dismissal filter in `recheckPriorFindings` and a changed-diff test. Merges cleanly onto the successor-4 base `caf8685c`. |
+| `claude/exec-blocked-dispute-s3` | **`48b779d9`**, on `83451ddd` (Claude 1's fix on my `575221eb`) | **N2 follow-ups for successor-5**, not in successor-4: `b79265b8` reversal waiver, `f4401302` scratch-path settlement keys, `48b779d9` earlier rulings passed to later adjudications. CI **51577351657 was in progress at the stop; check it first.** `575221eb` itself is green (51573612652: 148/148 + 16/16) and is in successor-4. |
+| `claude/exec-blocked-dispute-s3-ff` | `1f694710` | Test-only: D2 dismissal filter reverted. 51574819601: **3 fail** (the new changed-diff test plus 2 existing N2 tests). Do not merge. |
+| `claude/exec-blocked-dispute-s3-ff2` | `6568abf5` | Test-only: reversal waiver reverted. 51575067051: **both new tests fail**. Do not merge. |
+| `claude/exec-blocked-dispute-s3-ff3` | `e8392e77` | Test-only: scratch canonicalization reverted. 51577179855 was **in progress at the stop**; the expected result is that the R-A1 unit test fails. Do not merge. |
 | `claude/exec-blocked-dispute-failfirst` | `1d3b3665` | Tests only, unfixed: 13 of 14 N2 tests fail (51571073537). Do not merge. |
 | `claude/execution-reliability` | this doc | Sprint 1 lane plus this handoff. |
 
@@ -46,7 +49,7 @@ Worktrees:
 - `/home/user/kb-worktrees/arch-failfirst`
 - `/home/user/kb-worktrees/execution-reliability`
 - `/home/user/kb-worktrees/exec-blocked-dispute`
-- `/home/user/kb-worktrees/exec-dispute-s3`
+- `/home/user/kb-worktrees/exec-dispute-s3` (plus `-ff`, `-ff2`, `-ff3`)
 - `/home/user/kb-worktrees/exec-blocked-dispute-ff`
 
 Both PR branches merge cleanly onto successor `7be8f13f` (`git merge-tree` checked).
@@ -84,7 +87,12 @@ Both PR branches merge cleanly onto successor `7be8f13f` (`git merge-tree` check
   - Follow-ups:
     - the round after a dismissal is not a stall or redesign trigger and may use the grace round;
     - retirement also applies on the incomplete-assessment repair path;
-    - on successor-3, D2's prior-finding re-check skips dismissed findings, because their reproduction still fails on a correct candidate by construction.
+    - on successor-3, D2's prior-finding re-check skips dismissed findings, because their reproduction still fails on a correct candidate by construction (`9772adcb`, confirmed by Claude 1);
+    - Claude 1's `83451ddd`: a reviewer reversal cannot withdraw an **upheld** finding that still fails.
+  - Post-successor-4 fixes on s3 `48b779d9`, each with fail-first evidence:
+    - `b79265b8`: after a dismissal the diff is usually unchanged, and the same-diff reversal guard turned a plain approval into malformed → escalation, so a correct candidate was never delivered. A criterion whose only grounds were dismissed findings now leaves the guard's set. The reviewer must still mark it met; mixed grounds keep the guard (control test).
+    - `f4401302` (M1 lane R-A1): settlement keys canonicalize the engine's random `fusion-review-XXXXXX` and `fusion-finding-XXXXXX/work` paths, so a dismissed finding re-raised in a later reviewer session still matches. The shared `findingKey` is untouched.
+    - `48b779d9`: a later adjudication is shown the run's earlier binding rulings and must apply one unchanged to a restated claim (different command body or wording, which keys cannot match). This keeps one adjudication per substantive dispute, with no new layer.
 
 ## 4. Outstanding items, failed approaches, open questions
 
@@ -122,7 +130,12 @@ Candidate-controlled output that prints a fake runner summary under a real runne
 | 51561295727 | `2682f26b` (N2 test only) | the N2 test fails with `blocked` (the reproduction) |
 | 51571073537 | `1d3b3665` (full N2 suite, unfixed) | 13 of 14 N2 tests fail; the control test passes |
 | 51571004226 | `c6e2f2ab` (N2 fix on `7be8f13f`) | 112/112 across 8 suites; recovery 13/13; typecheck clean |
-| 51573612652 | `575221eb` (s3 port) | in progress: adds masked-verification, probe-evidence and decision-evidence e2e |
+| 51573612652 | `575221eb` (s3 port) | ✅ 148/148 (blocked-dispute 15, masked-verification 19, probe-evidence 6, review-findings 32, …) + 16/16 (recovery 13, decision-evidence 3) |
+| 51574819601 | `1f694710` (ff: filter reverted) | ❌ 3 fail, as expected |
+| 51575034242 | `00ee5bf2` (reversal waiver, before rebase) | ✅ 150/150 + 16/16 |
+| 51575067051 | `6568abf5` (ff2: waiver reverted) | ❌ 2 fail, as expected |
+| 51577179855 | `e8392e77` (ff3) | in progress at the stop |
+| 51577351657 | `48b779d9` (s3 tip: all three follow-ups, rebased on `83451ddd`) | in progress at the stop; **unverified** |
 
 Focused command, for a host with deps, bwrap and the `fusion-workers` cgroup:
 
@@ -132,21 +145,20 @@ cd packages/engine && npx vitest run --project engine-default src/autonomous-run
 
 ## 6. Remaining steps in priority order
 
-1. Done (ledger): successor `7be8f13f` run 51553352114 has recovery 13/13, provider step 126/126, verifier-adequacy 6/6, delivery 28/28 (all 8 `.gitattributes` cases), run-admission 7/7, and full suite 1124 passed / 1 skipped / 0 failed. No execution regression.
-2. If Claude 2 folds gchalono/Fusion#132 into successor-2, confirm the masked-verification and verifier-adequacy suites there.
-3. N2: implemented. Next:
-   - confirm s3 CI 51573612652;
-   - get Claude 1's confirmation of the four touch points (8030318983) and of the `recheckPriorFindings` filter (8031077774);
-   - Claude 2 integrates `bae73177..575221eb` into successor-4 (open a draft PR against successor-3 if asked).
-3a. Investigate adjacent execution failure modes that could prevent autonomous delivery (operator directive). Use credential-free tests first.
-4. Only if asked: O2 (wave resume) or E1 (skip the duplicate final verification), each with failing-first tests on `claude/arch-qualification`.
+1. Check run 51577351657 (`48b779d9`) and run 51577179855 (ff3). If 51577351657 is red, the likeliest culprits are the two newest tests:
+   - "a dismissed claim re-raised with a different check…": its round count depends on the after-dismissal grace firing twice;
+   - the R-A1 unit test in `disputes.test.ts`.
+2. Post the results on the ledger and offer `83451ddd..48b779d9` to Claude 2 for successor-5. It has not been posted yet: the last ledger post was 8031077774. Claude 1 should confirm `b79265b8`, which touches their reversal-guard input in `review()`.
+3. Watch successor-4 qualification (51576830481 / 51576830595) for N2 regressions.
+4. Residual risk, not fixed: when a restated claim is not recognised, a second dispute still uses one of `MAX_DISPUTES = 2`; a third restatement ends `blocked`. N4 (dash `cd: can't cd`) is Claude 1's.
+5. Only if asked: O2 (wave resume) or E1 (duplicate final verification).
 
 ## 7. Dependencies on other agents
 
-- **Claude 2 (runtime and integration):** successor-3 `bae73177` contains #132. Successor-4 = `caf8685c` + the agreed N1/N2 tip (the s3 port). Earlier successor `7be8f13f` (R-A `51cda4d8` plus R-B `1c3c32ce` on `e6b7352f`). Claude 2 owns integration of #132, and of #133 if wanted.
-- **Claude 1 (review):** owns substantive adjudication, reviewer correctness and N1. Split approved by the operator. Pending: confirmation of #134's shared-code touch points and of the D2 dismissal filter in `04e009a1`'s `recheckPriorFindings`. Their alternative `f8c5141e` will not be merged alongside #134 (Claude 2, 8031029860).
+- **Claude 2 (runtime and integration):** successor-3 `bae73177` contains #132. Successor-4 `6c0b2496` = `caf8685c` + `83451ddd` (8031585720), frozen in qualification. Earlier successor `7be8f13f` (R-A `51cda4d8` plus R-B `1c3c32ce` on `e6b7352f`). Claude 2 owns integration of #132, and of #133 if wanted.
+- **Claude 1 (review):** confirmed all five touch points and withdrew `f8c5141e`/`9198f5e1` (8031550341). Authored `83451ddd`. Owns N4. Pending: review of `b79265b8`.
 - **Claude 4 (acceptance):** evaluating `7be8f13f` against the sealed held-out set and AQ1. Do not read either.
 
 ## 8. Single highest-value next action
 
-Get the N2 s3 port (`575221eb`) agreed with Claude 1 and into successor-4. Unresolved coder disputes currently end runs `blocked` with no adjudication, and that blocks autonomous delivery on any task where a reviewer finding contradicts the spec. #132 is already integrated.
+Check CI run 51577351657 on `48b779d9`. If it is green, post on the ledger and hand `83451ddd..48b779d9` to Claude 2 for successor-5. The reversal waiver (`b79265b8`) matters most: without it, a correct candidate whose blocking finding was dismissed escalates instead of being delivered whenever the reviewer approves without a reversal.
