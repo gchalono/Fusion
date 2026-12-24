@@ -262,14 +262,23 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "resolved" }]);
   });
 
-  it("accepts the approval when the reviewer explicitly withdraws a wrong earlier finding with a justified reversal", async () => {
-    // The earlier finding expected 43 (wrong); the repaired candidate is correct (42), so its reproduction still fails and the reviewer withdraws it.
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-21:41:
+  Acceptance defect D2-R (DealSpec#23 8046586483) replaces the former "withdraws a wrong earlier finding with a justified reversal" case: a reversal no longer withdraws a finding whose controller re-run still fails, whether it arrives in the approval itself or after a re-check turn.
+  The approval becomes a revision without a re-check turn; the finding is carried on the round with the reviewer's stated reason so the coder can dispute it (blocked-dispute.test.ts covers the dismissal path that keeps a wrong finding withdrawable).
+  */
+  it("does not accept a reviewer reversal of an earlier finding whose controller re-run still fails (D2-R)", async () => {
     const wrong = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
-    const { state, reviewerPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [wrong]), verdict("approve", []), justifiedApprove()] });
-    expect(events.some((e) => e.startsWith("prior-findings-withdrawn:"))).toBe(true);
-    expect(state.outcome).toBe("success");
-    expect(reviewerPrompts).toHaveLength(3);
-    expect(state.reviews[1]!.reversals?.map((r) => r.criterion)).toEqual([1]);
+    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [wrong]), justifiedApprove()] });
+    expect(state.reviews[1]!.verdict).toBe("revise");
+    expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "still_failing" }]);
+    expect(state.reviews[1]!.findings?.map((f) => f.id)).toContain("R1-F1");
+    expect(state.approval).toBeUndefined();
+    expect(events.some((e) => e.startsWith("prior-findings-withdrawn:"))).toBe(false);
+    expect(events.some((e) => e.startsWith("prior-findings-contradicted:"))).toBe(true);
+    // No re-check turn: round 2 used exactly one reviewer prompt.
+    expect(reviewerPrompts[2]).not.toMatch(/^Your approval contradicts controller evidence/);
+    expect(coderPrompts[2]).toContain("The reviewer considers this finding wrong");
   });
 
   /*
@@ -375,9 +384,11 @@ describe("evidence-backed reviewer findings", () => {
     const tamper = finding({ reproduction: "echo 0 > value.txt; grep -qx 0 value.txt && exit 1" });
     const { state, coderPrompts, reviewerPrompts, workspaceDuringCoding } = await run({ values: ["42", "42"], reviews: [verdict("approve", [tamper]), verdict("revise", [tamper]), justifiedApprove()] });
     expect(reviewerPrompts[1]).toContain("reports 1 blocking finding(s)");
-    expect(state.outcome).toBe("success");
     expect(state.reviews[0]!.verdict).toBe("revise");
-    expect(coderPrompts).toHaveLength(2);
+    // FNXC:AutonomousRunReview 2026-12-24-21:41: D2-R. The reproduction fails on every candidate, so the controller's re-run still confirms it after the repair; the reviewer's later reversal no longer withdraws it (only a binding dismissal could), so the run never approves.
+    expect(state.reviews[1]!.verdict).toBe("revise");
+    expect(state.approval).toBeUndefined();
+    expect(coderPrompts.length).toBeGreaterThanOrEqual(2);
     expect(workspaceDuringCoding[1]).toBe("42\n");
   });
 

@@ -241,6 +241,24 @@ describe("objections and blockers that are not adjudicated", () => {
   });
 });
 
+/*
+FNXC:AutonomousRunReview 2026-12-24-21:41:
+D2-R (DealSpec#23 8046586483): a reviewer reversal no longer withdraws a finding whose controller re-run still fails. A genuinely wrong earlier finding must stay withdrawable, through the single binding adjudication: the approval becomes a revision carrying the finding and the reviewer's reason, the coder disputes it, a dismissal retires it, and the next review approves.
+*/
+describe("D2-R: a wrong earlier finding withdrawn through adjudication, not by reversal", () => {
+  it("routes the reviewer's withdrawal to the coder's dispute; the dismissal retires the finding and the run approves", async () => {
+    const reversalApprove = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [],
+      reversals: [{ criterion: 1, evidence: "R1-F1 expected 43, but the task requires exactly 42; value.txt holds 42, so the finding was wrong." }] });
+    const { state, adjudications, coderPrompts, events } = await run({ coder: [DONE, DONE, dispute()], reviews: [revise(WRONG), reversalApprove, approveAfterDismissal], rulings: [ruling("dismiss")] });
+    expect(events.some((e) => e.type === "prior-findings-withdrawn")).toBe(false);
+    expect(state.reviews[1]?.verdict).toBe("revise");
+    expect(coderPrompts[2]).toContain("The reviewer considers this finding wrong");
+    expect(adjudications).toHaveLength(1);
+    expect(state.disputes?.[0]).toMatchObject({ status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] });
+    expect(state.outcome, JSON.stringify(state.reviews.at(-1)?.escalation ?? state.failureReason)).toBe("success");
+  });
+});
+
 describe("interrupted adjudication", () => {
   it("keeps the dispute pending across the failure, and the resume adjudicates it exactly once without replaying the coder", async () => {
     const first = await run({ coder: [DONE, dispute()], reviews: [revise(WRONG)], adjudicatorError: "503 Service Unavailable: upstream overloaded" });
