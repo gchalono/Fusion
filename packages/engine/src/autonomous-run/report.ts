@@ -181,6 +181,18 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
     lines.push("");
   }
 
+  // FNXC:AutonomousRunDispute 2026-12-24-10:40: coder disputes of reviewer findings and their binding adjudications are part of the run record; an unresolved or pending one explains why nothing was delivered.
+  if (state.disputes?.length) {
+    const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+    lines.push("## Disputed findings and binding adjudications", "");
+    for (const d of state.disputes) {
+      lines.push(`- \`${d.id}\` (round ${d.round}): coder disputes ${d.findings.map((f) => `${f.id} (${oneLine(f.summary)})`).join(", ")}, citing "${oneLine(d.specQuote)}"`);
+      if (d.status === "pending") lines.push("  - adjudication: **pending** (a resume adjudicates it once)");
+      for (const r of d.rulings ?? []) lines.push(`  - ${r.findingId}: **${r.decision}**${r.basis ? ` (basis: "${oneLine(r.basis)}")` : ""}${r.rationale ? ` — ${oneLine(r.rationale)}` : ""}`);
+    }
+    lines.push("");
+  }
+
   // FNXC:AutonomousRunReasoning 2026-12-21-02:00: the report shows the reasoning policy, each escalation with its trigger and cost at that moment, and usage per level, so escalation's incremental cost can be weighed against the outcome.
   const reasoning = state.reasoning;
   if (reasoning && (reasoning.mode === "adaptive" || Object.keys(reasoning.usageByLevel).length > 1)) {
