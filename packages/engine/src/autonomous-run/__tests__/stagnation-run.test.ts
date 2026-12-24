@@ -153,6 +153,31 @@ describe("review-loop stagnation", () => {
     expect(state.approval).toBeUndefined();
   });
 
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-20:28:
+  The live 51557681503 shape: round 2 keeps the issue count flat (2 -> 2) while a criterion round 1 judged unmet is now met and none regressed.
+  That is progress: no redesign instruction and no stall escalation; at the default round limit it converges into the grace round, and the next revision delivers.
+  */
+  it("does not redesign a review that keeps its issue count while making criteria met: it converges and finishes", async () => {
+    const notForty = finding({ id: "G1", criteria: [3], summary: "value.txt still holds the placeholder 40", expected: "not 40", actual: "40", reproduction: "grep -qv 40 value.txt", acceptance: "value.txt no longer holds 40" });
+    const another = finding({ id: "F2", summary: "value.txt is not 42", reproduction: "test \"$(cat value.txt)\" = 42" });
+    const { state, events } = await run({ values: ["40", "41", "42"], reviews: [verdict("revise", [finding(), notForty], [1, 3]), verdict("revise", [finding(), another], [1]), verdict("approve", [])] });
+    expect(state.reviews.slice(0, 2).map((r) => r.issues.length)).toEqual([2, 2]);
+    expect(state.redesignRounds ?? 0).toBe(0);
+    expect(events.some((e) => e.startsWith("review-redesign:"))).toBe(false);
+    expect(events.some((e) => e.startsWith("review-grace:") && e.includes("more criteria met"))).toBe(true);
+    expect(state.outcome).toBe("success");
+  });
+
+  it("negative control: a flat count that swaps one unmet criterion for another is still a stall and gets the redesign round", async () => {
+    const notForty = finding({ id: "G1", criteria: [3], summary: "value.txt still holds the placeholder 40", expected: "not 40", actual: "40", reproduction: "grep -qv 40 value.txt", acceptance: "value.txt no longer holds 40" });
+    const notFortyOne = finding({ id: "H1", criteria: [4], summary: "value.txt now holds 41", expected: "not 41", actual: "41", reproduction: "grep -qv 41 value.txt", acceptance: "value.txt does not hold 41" });
+    const { state, events } = await run({ values: ["40", "41", "42"], reviews: [verdict("revise", [finding(), notForty], [1, 3]), verdict("revise", [finding(), notFortyOne], [1, 4]), verdict("approve", [])] });
+    expect(state.reviews.slice(0, 2).map((r) => r.issues.length)).toEqual([2, 2]);
+    expect(state.redesignRounds).toBe(1);
+    expect(events.some((e) => e.startsWith("review-redesign:"))).toBe(true);
+  });
+
   it("stops when the same confirmed finding survives two revisions", async () => {
     const { state, reviewerPrompts } = await run({ values: ["40", "41", "43"], reviews: [verdict("revise", [finding()]), verdict("revise", [finding()]), verdict("revise", [finding()])] });
     expect(state.outcome).toBe("stalled");
