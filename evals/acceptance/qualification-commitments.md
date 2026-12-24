@@ -35,7 +35,32 @@ These results are reported separately from the frozen gates. A finding here does
   - artifact preservation;
   - bounded recovery.
 - **Auditor validation:** 53 deterministic fixtures, 53/53 as expected, with negative controls for each rule.
-- **Engine-level scenarios (AQ1-B):** not yet executed.
+- **Engine-level scenarios (AQ1-B):** run in the private acceptance venue (see below).
+- **AQ1-ADDENDUM-1:** a verification whose shell pipeline masks the runner's exit status is not detected by Q6 (the D3 class). aq1-v1 is not modified; this gap is covered by aq2-v1.
+
+### AQ2, supplemental adversarial suite `aq2-v1`
+- **Commitment:** `sha256(SHA256SUMS) = 552fb5c1a74a33dd4e88cbefaf7a0cae716532c90184a1e1302f5ed2eda5a6cd` (78 entries). Published in DealSpec#23 comment 8030403349, before any candidate was evaluated against it.
+- **Scope:** five rules for failure classes found after aq1-v1 froze:
+  - S1: masked verification exit status reported as passed (D3);
+  - S2: reviewer probe labels colliding with probe ids (N3);
+  - S3: a coder objection to a confirmed finding left unadjudicated (N1);
+  - S4: finding ids not correlated with their review round (O1);
+  - S5: decision records not bound to probe records.
+- **Auditor validation:** 35 deterministic fixtures, 44/44 expectations met, with negative controls; regeneration is byte-identical.
+- **On real artifacts:**
+  - live 51557681503: S2, S3 and S4 FAIL;
+  - live 51481197233: S4 FAIL.
+- **AQ2-ADDENDUM-1**, recorded before first candidate use: S2 does not read persisted `resolved` citation mappings. On candidates that persist them, an S2 FAIL is interpreted against the mapping.
+- Status: supplemental findings, never frozen gates.
+
+### Venue for sealed acceptance (operator decision, 2026-12-24)
+- Sealed suites live in a separate **private** acceptance repository designated by the operator. Implementation lanes must not attach or read it. This file publishes only the commitments.
+- **Mechanism:** each pinned candidate gets an `eval/<sha8>` branch there. Its generated workflow:
+  - checks out `gchalono/Fusion` at the exact SHA and verifies commit and tree;
+  - re-verifies every commitment above;
+  - applies the add-only overlays;
+  - runs the candidate's own `recovery-resilience-validation.yml` gate steps, which the generator asserts are byte-identical.
+- **Harness deviation:** a job-level `NODE_OPTIONS=--max-old-space-size=6144`. Private-repo runners have less memory, and the first run hit the out-of-memory limit in `tsc` before any gate ran. No gate command, test selection or assertion changes.
 
 ### Future live-qualification tasks (not executed; no live run authorized)
 | | T1: existing-repository bug fix | T2: multi-component feature |

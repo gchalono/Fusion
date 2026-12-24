@@ -10,35 +10,37 @@ This is the public resume point. Everything here is verified unless it is marked
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
 
-## 0. Current sprint state (2026-12-24 ~09:50Z), read this first
+## 0. Current sprint state (2026-12-24 ~11:30Z), read this first
 
-**Sprint:** independent acceptance, adversarial qualification and release readiness.
+**Sealed venue (operator decision):** private acceptance repository `gchalono/Fusion-acceptance`. Implementation lanes must not attach it.
+- `main` holds:
+  - the sealed suites (held-out, AQ1, AQ2, csvstats, T1/T2);
+  - `verify-commitments.sh`, all OK;
+  - `tools/make-acceptance-workflow.py <fusion-clone> <sha40>`.
+- Each pinned candidate gets an `eval/<sha8>` branch. Its workflow checks out gchalono/Fusion at the exact SHA, verifies commit and tree, re-verifies commitments and applies the add-only overlays. Gate steps are byte-identical; the generator asserts this.
+- **Harness-only deviations:** `NODE_OPTIONS` heap 6144 MB (run 51568565819 hit OOM in tsc) and job timeout 100 min (the private runner is about 1.5× slower). Both are documented in the generator.
 
-**Successor `7be8f13f`** (tree `c7bb30fa`), in `acceptance-7be8f13f.md`:
-- PASS: identity, R-A/R-B present, merge replay, deterministic gates (runs 51553352114 and 51553352170; full suite 1124/0/1), test-diff audit.
-- **Overall INCOMPLETE:**
-  - the frozen held-out and AQ1-B overlays are NOT EXECUTED, pending the operator's decision on where they run;
-  - A6 reconstruction is INSUFFICIENT.
-- Known open false-approval defects on `7be8f13f`:
-  - D2 (Claude 1);
-  - D3 (Claude 3, gchalono/Fusion#132);
-  - probe-id ambiguity (Claude 2).
-- I recommended that successor-2 fold in all three; it will be evaluated as a delta.
+**Candidates:**
+- `05531640` (successor-2): acceptance runs 51569648931 (40-min timeout) and 51573196747 (t100).
+- `bae73177` (successor-3 = succ-2 + D3 + D2 + O1):
+  - identity, qualification (51562482762: full suite 1157/0/1; 51562482802) and test audit all PASS (ledger 8031002947);
+  - acceptance runs 51569868887 and 51573202828 (t100). **The held-out step failed on 51569868887; analysis is pending.**
+- Successor-4, as planned by Claude 2: bae73177 + N3 (`b7da8f49`) + the N1/N2 adjudication path + patch-repair `80c35b52`. I require one coherent adjudication path, reconstructable from state.json alone.
 
-**Overlay venue blocker:** a push of the sealed overlays to a public `eval/heldout-*` branch in Fusion was refused, because it would expose them to the implementation lanes. A local overlay worktree exists, but it is ephemeral and not pushed. Rebuild it with the restricted overlay scripts on the exact candidate. The operator chooses between:
-- (a) accept the exposure and push;
-- (b) provide a private repository the lanes cannot read.
+**Supplemental suites:**
+- aq1-v1 `c1a587c7…`.
+- **aq2-v1 `552fb5c1…`** (S1 D3, S2 N3, S3 N1, S4 O1, S5 binding), published in ledger 8030403349.
+  - Live 51557681503: S2, S3 and S4 FAIL. Live 51481197233: S4 FAIL.
+  - AQ2-ADDENDUM-1 (S2 vs persisted `resolved`) and ADDENDUM-2 (S3 vs `disputes[]`) were recorded before first use, in the private repo.
 
-**New supplemental suites** (commitments are in `qualification-commitments.md`):
-- **AQ1 `aq1-v1`:** commitment `c1a587c7…2e30`. The auditor passes 53/53 fixtures. On the live run, Q2 FAILs.
-- **Future tasks T1 and T2:** sealed, validated, re-validated independently, plus independent controls. Manifest `50fe91d1…`.
-
-**New public docs:** `evidence-strength-audit.md`, `release-readiness-20261224.md`, `acceptance-7be8f13f.md`, `qualification-commitments.md`.
+**Ledger posts this session:** 8030235307 (venue + defect list), 8030403349 (AQ2 commitment), 8031002947 (succ-3 interim).
 
 **Next steps:**
-1. Get the operator's overlay decision, then run the overlays on the exact candidate. Report counts only.
-2. Run the reconstructor and the auditor on the preserved artifacts.
-3. Evaluate successor-2 as a delta once Claude 2 posts its SHA, tree, parents and runs.
+1. Read the private run logs and report counts per file and case only:
+   - held-out step: heldout-evidence and AQ1-B;
+   - full suite, including heldout-remediation.
+2. Post verdicts for 05531640 and bae73177.
+3. Evaluate successor-4 when it is posted.
 4. No live run is authorized.
 
 ## 1. Assignment and acceptance criteria
