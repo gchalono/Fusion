@@ -33,7 +33,7 @@ import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
   STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
-  type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, priorFindingContradictionPrompt, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
+  type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
@@ -3224,7 +3224,7 @@ class AutonomousRun {
       // FNXC:AutonomousRunSpecFidelity 2026-12-24-20:25: an unresolved requirement contradiction (N1) cannot approve either.
       const cannotApprove = routedOnly || verdict.escalationKind === "malformed" || verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "inconsistent";
       if (probe && this.state.plan?.requirementInventory?.length && !cannotApprove) verdict = await this.requireExecutedEvidence(reviewer, verdict);
-      if (priorChecks.checks.length) verdict = await this.enforcePriorFindings(reviewer, verdict, priorChecks);
+      if (priorChecks.checks.length) verdict = await this.enforcePriorFindings(verdict, priorChecks);
       if (!browser) {
         /*
         FNXC:AutonomousRunBrowserReview 2026-12-21-02:39:
@@ -3451,11 +3451,11 @@ class AutonomousRun {
 
   /**
    * FNXC:AutonomousRunReview 2026-12-24-02:35:
-   * An approval contradicted by a still-failing earlier reproduction gets one re-check turn; it stands only when the reviewer withdraws each affected criterion with a justified reversal (the ReversalGuard rule), because the earlier expectation may itself have been wrong.
-   * Otherwise the round is a revision whose grounds are those controller-confirmed defects, and a rejection that had no other substantiated grounds (or an incomplete or malformed one) is routed to the coder instead of escalating; an operator judgment escalation still stands.
+   * An approval contradicted by a still-failing earlier reproduction is a revision (D2-R, below: a reviewer reversal no longer withdraws it; a wrong finding is disputed through binding adjudication).
+   * The round is a revision whose grounds are those controller-confirmed defects, and a rejection that had no other substantiated grounds (or an incomplete or malformed one) is routed to the coder instead of escalating; an operator judgment escalation still stands.
    * Every outcome records the checks on the round (priorFindingChecks), and repeated failure is bounded by the existing round limit and stagnation rules.
    */
-  private async enforcePriorFindings(reviewer: RoleAgent, verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding; upheld: boolean }> }): Promise<ReviewVerdict> {
+  private async enforcePriorFindings(verdict: ReviewVerdict, prior: { checks: Array<PriorFindingCheck & { finding: ReviewFinding; upheld: boolean }> }): Promise<ReviewVerdict> {
     const record = prior.checks.map(({ id, round, status }) => ({ id, round, status }));
     const failing = prior.checks.filter((c) => c.status === "still_failing").map((c) => c.finding);
     /*
@@ -3480,40 +3480,37 @@ class AutonomousRun {
     FNXC:AutonomousRunReview 2026-12-24-11:29:
     Operator directive: neither the original reviewer nor the coder may reopen a binding adjudication. A finding the adjudicator upheld cannot be withdrawn by a reviewer reversal while its controller re-run still fails; only the re-run passing resolves it.
     */
-    if (verdict.verdict === "approve" && binding.length) {
-      await this.emit("prior-findings-binding", `the approval contradicts ${binding.map((f) => f.id).join(", ")}, upheld by binding adjudication and still failing on this candidate; the round is a revision`, "reviewer");
-      return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
-    }
-    if (verdict.verdict === "approve" && affected.every((id) => verdict.reversals?.some((r) => r.criterion === id))) {
-      // The approval already withdraws every affected criterion with a justified reversal (parseReview enforced the evidence length): no re-check turn is needed.
-      await this.emit("prior-findings-withdrawn", `the approval withdraws ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");
-      return { ...verdict, priorFindingChecks: record };
-    }
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-21:41:
+    Acceptance defect D2-R (DealSpec#23 8046586483): an approval carrying a "reversals" entry for every affected criterion withdrew a still-failing controller-confirmed finding on the reviewer's word, although the controller's own re-run on the approved tree contradicted it; parseReview checks only the evidence length.
+    A reviewer reversal no longer withdraws a finding whose controller re-run still fails, and no re-check turn is spent asking for one. The approval becomes a revision whose grounds are those findings, carried on the round so the coder can dispute them.
+    A genuinely wrong earlier finding stays withdrawable through the single binding adjudication (disputes.ts): the coder disputes it with the task's own words and the reviewer's stated reason as evidence; a dismissal retires it and the re-check skips it. A repair whose re-runs pass still approves without an extra turn.
+    */
     if (verdict.verdict === "approve") {
-      await this.emit("prior-findings-contradicted", `the approval contradicts ${failing.length} still-failing earlier reproduction(s) (${failing.map((f) => f.id).join(", ")}); asking the reviewer to re-check`, "reviewer");
-      const guard: ReversalGuard = { criteria: affected, basis: "an earlier round's controller-confirmed reproduction still fails on this candidate" };
-      const retry = await this.turn(reviewer, priorFindingContradictionPrompt(failing.map((f) => ({ id: f.id, summary: f.summary, criteria: f.criteria, command: f.reproduction!, exitCode: f.validation?.exitCode, output: f.validation?.outputTail }))));
-      let parsed: ReviewVerdict | undefined;
-      try {
-        parsed = /```json|\{/.test(retry.text) ? parseReview(retry.text, this.state.plan!.acceptanceCriteria ?? [], 0, this.reviewMustInspect, guard) : undefined;
-      } catch {
-        parsed = undefined;
-      }
-      if (parsed && !parsed.malformed?.length && parsed.verdict === "approve" && affected.every((id) => parsed!.reversals?.some((r) => r.criterion === id))) {
-        await this.emit("prior-findings-withdrawn", `the reviewer withdrew ${failing.map((f) => f.id).join(", ")} with justified reversals`, "reviewer");
-        return { ...verdict, reversals: [...(verdict.reversals ?? []), ...parsed.reversals!], priorFindingChecks: record };
-      }
-      return { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)), issues: grounds, priorFindingChecks: record };
+      const reasons = new Map((verdict.reversals ?? []).map((r) => [r.criterion, r.evidence]));
+      const withReasons = failing.map((f, i) => {
+        const stated = f.criteria.map((id) => reasons.get(id)).filter((e): e is string => Boolean(e));
+        return stated.length && !binding.includes(f) ? `${grounds[i]}\nThe reviewer considers this finding wrong: ${stated.join(" | ")}. A reviewer's withdrawal does not override the controller's re-run; if the task does not require what the finding expects, dispute it.` : grounds[i]!;
+      });
+      if (binding.length) await this.emit("prior-findings-binding", `the approval contradicts ${binding.map((f) => f.id).join(", ")}, upheld by binding adjudication and still failing on this candidate; the round is a revision`, "reviewer");
+      const open = failing.filter((f) => !binding.includes(f));
+      if (open.length) await this.emit("prior-findings-contradicted", `the approval contradicts ${open.length} still-failing earlier reproduction(s) (${open.map((f) => f.id).join(", ")})${reasons.size ? "; a reviewer reversal does not withdraw a finding the controller's re-run still confirms" : ""}; the round is a revision`, "reviewer");
+      const carried = failing.filter((f) => !(verdict.findings ?? []).some((g) => g.id === f.id));
+      return {
+        ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)),
+        issues: withReasons, findings: [...(verdict.findings ?? []), ...carried], priorFindingChecks: record,
+      };
     }
     if (verdict.verdict !== "revise") return { ...verdict, priorFindingChecks: record };
     // A revision keeps its own grounds and gains the still-failing defects it did not restate (same reproduction), so a forgotten defect is not dropped.
     const restated = new Set((verdict.findings ?? []).filter((f) => f.validation?.status === "confirmed").map((f) => f.reproduction));
     const added = grounds.filter((_, i) => !restated.has(failing[i]!.reproduction));
     const reroute = verdict.escalationKind === "unsubstantiated" || verdict.escalationKind === "incomplete_assessment" || verdict.escalationKind === "malformed";
+    const carried = failing.filter((f) => !restated.has(f.reproduction) && !(verdict.findings ?? []).some((g) => g.id === f.id));
     return {
       ...verdict, ...(reroute ? { escalation: undefined, escalationKind: undefined } : {}),
       criteria: verdict.criteria.map((c) => (affected.includes(c.id) ? { ...c, met: false } : c)),
-      issues: [...verdict.issues, ...added], priorFindingChecks: record,
+      issues: [...verdict.issues, ...added], ...(carried.length || verdict.findings ? { findings: [...(verdict.findings ?? []), ...carried] } : {}), priorFindingChecks: record,
     };
   }
 
