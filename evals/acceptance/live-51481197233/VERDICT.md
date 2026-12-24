@@ -29,7 +29,7 @@
 - **Defect: the valid finding was never repaired.**
   - Two targeted completion turns left one criterion's assessment classified as incomplete. The events show criterion 11 (maintainability) on the second turn.
   - The engine then escalated: "no implementation repair was issued". So one evidence-classification gap blocked the repair of a validated, reproducible major finding.
-- **Probable contributor (inferred; unconfirmed without the artifact's probe list):**
+- **Probable contributor (inferred; the probe commands are not persisted even in the artifact):**
   - After the S1 fix, a met judgement in every category needs an `isEvidenceProbe` probe, meaning one that is not a read-only listing.
   - Before `d44c7b56`, documentation and maintainability accepted any successful candidate command that matched their file pattern, for example `cat csvstats/stats.py`.
   - Reading the source is the natural evidence for maintainability, so the stricter rule can make such criteria unsatisfiable.
@@ -38,9 +38,14 @@
 
 ## Candidate integrity and delivery
 - Candidate patch: one commit, 8 files, +303 lines. It applies cleanly to the exact base. Its scope is the task's files, matching `filesChanged`.
-- Not established: whether tree `2ac2d08c` equals `135a951a^{tree}`.
-  - Re-applying the patch gives a different commit ID (metadata).
-  - The artifact (`candidate.json`, `state.json`, `events.jsonl`) is kept on GitHub as artifact 17724829793 (51,034 bytes, 14-day retention). This session cannot download it because a proxy policy blocks the blob host.
+- **Established after the operator uploaded artifact 17724829793** (51,034 bytes, which matches GitHub's size; sha256 `0f1e9567…`; kept here as `fusion-smoke-51481197233-1.zip`):
+  - `candidate.json` `candidateTreeSha` = `2ac2d08c…`. This is exactly the tree I scored.
+  - Its `patchSha256` is `ea80043f…`, which matches `candidate.patch`.
+  - `baseCommit` is `a8257eec`, `commit` is `135a951a`, `accepted` is false, and `delivery.status` is `skipped`.
+  - The engine provenance names `e6b7352f`.
+  - `events.jsonl` matches the events printed in the log.
+  - The six candidate snapshots were preserved.
+- **The reviewer probe commands (P1–P5) are not persisted anywhere in the artifact**, neither in `state.json` nor in `events.jsonl`. So the cause of the criterion-11 gap remains inferred, not confirmed.
 - `exchanges.json` (provider request/response bodies) is recorded by `--record-exchanges` but is **not** in the workflow's upload list. That is a gap in evidence preservation.
 
 ## Cost, time, calls
@@ -61,7 +66,7 @@
 ## Actionable findings (owners)
 1. **Review lane:** an incomplete assessment of one criterion must not block repair of validated, reproducible findings on other criteria. Alternatively, the completion loop must converge.
 2. **Review lane:** met-judgement evidence for maintainability and documentation should accept successful inspection of candidate source files of the relevant kind. Keep `isEvidenceProbe` for behavior. Gap wording, failed or timed-out probes, other-tree probes, and the category check stay strict.
-3. **Runtime lane:** add `exchanges.json` to the smoke artifact upload. Surface the probe list (commands and IDs) in the printed evidence, so that a run can be analyzed without downloading the artifact.
+3. **Runtime/review lanes:** persist reviewer probe records (ID, command, exit code, timed-out flag, workspace tree) in `state.json` and print them in the evidence. Add `exchanges.json` to the smoke artifact upload. Without these, a reviewer escalation cannot be attributed.
 4. **Operator:** decide whether V2 R15–R18 test the public spec. If not, a revised evaluator needs a new version and new blob pins. The frozen score stays 16/20.
 
 No further paid runs are authorized.
