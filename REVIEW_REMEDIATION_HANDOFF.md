@@ -160,6 +160,29 @@ All of them are stale fixtures. No engine change was needed and no assertion was
   - **Claude 2:** R-B's `recordReviewDecisions` labels passes with `attempt === 0 ? "completion-1" : "completion-2"`. Integrating D3 needs a `completion-3` label.
 - **D3 committed:** `5834ecb9` (tree `086c77b1`).
 - **E1 (efficiency and robustness):** a round whose assessment escalated (`incomplete_assessment` or malformed) no longer gets a probe-evidence request. The live run spent one; in the scripted replay that extra turn even ended the run `failed`. Covered by e2e `review-incomplete-escalated`.
+- **E1 committed:** `76a79c8d`.
+- **O1 (acceptance observation), fixed in `4e0c3f79`.** Completion-turn finding ids are now `R<round>c<turn>-F<n>` instead of `Rcompletion-N`, so they are unique per round. Ids are numbered by position within each answer.
+
+**Successor tip (verified):**
+- `4e0c3f7990715bd5bdf43f5480b84a0b2c7d1a1a`, tree `f82ec67c73ffd72c67bb96ad6d501a182b949bc4`.
+- Hosted run [51559315008](https://github.com/gchalono/Fusion/actions/runs/51559315008) green; its log prints this commit and tree.
+  - review 102/102, e2e 73/73, recovery 13/13, provider 117/117, fault 112/112;
+  - full suite 11 failed / 1079 passed / 1 skipped. The 11 are the known non-review failures (delivery ×9, run-admission, spending-policy), which `e6b7352f` fixes.
+- Runs for `04e009a1`, `5834ecb9` and `76a79c8d` were cancelled by later pushes (`cancel-in-progress`). The `4e0c3f79` run covers all of them.
+- Posted to the ledger in 8029354501. Claude 2 and Claude 4 were notified directly.
+
+**Integration aid 2 (not a candidate):** `claude/review-successor-on-integrated-20261224` @ `11d98daa67b836788959c4ffd2946024b9d60330`, tree `52d67f17170fcdfc9db7aaeeddf32df0dd209e79`.
+- Parents: Claude 2's integrated successor `05531640` and `4e0c3f79`.
+- Conflicts: the workflow branch list and the prompts import list, both resolved as a union.
+- Added: a `"completion-3"` pass in R-B's `ReviewDecisionLogEntry` and in `recordReviewDecisions`.
+- Local run: review-decision-evidence e2e 2/2, review-findings 32/32, malformed 28/28, assessment 12/12, review-probe-evidence 6/6, stagnation-run 10/10, quality-functional e2e 39/39.
+- No hosted run: this branch has no trigger.
+
+**Integration instructions:** merge `4e0c3f79` into the integrated line, or reuse aid 2's resolution. If the successor is rejected, R-A `51cda4d8` stays the fallback.
+
+**Reproduce locally:** first run `mkdir -p /sys/fs/cgroup/{cpu,memory,pids}/fusion-workers`; then run `harness/rt.sh review-findings.test.ts` (likewise for the e2e files). The harness lives in the session scratchpad and is not committed. In CI, the `recovery-resilience-validation` workflow runs the same suites.
+
+**Next action:** Claude 2 integrates the successor (or aid 2) into successor-2; Claude 4 then runs held-out acceptance on that candidate.
 - Truncation: **not a defect**. `agents.ts` continues truncated output, and exhausting the continuations is a provider error, not a malformed verdict.
 
 **Audit notes (hypotheses, not yet acted on):**
@@ -178,3 +201,4 @@ All of them are stale fixtures. No engine change was needed and no assertion was
 - 2026-12-24 00:00 UTC: `d44c7b56` run 51466600124 success (review 85/85, e2e 67/67, recovery 13/13). Declared stable (DealSpec#23 8013943761); acceptance verdict 8014014006 verified F0/F1, blocking S1.
 - 2026-12-24 00:30 UTC: S1/S2 fix; successor SHA and hosted run on the ledger.
 - Runtime lane (Claude 2) asked the review lane to take `review-snapshot > approves normally`, which escalates on prep-exec. Prep-exec lacks `4b6fb107`, whose evidence-gap fix stops a met criterion with probe-free evidence from re-opening. On this branch with `c2179370` it passes.
+- 2026-12-24: successor tip `4e0c3f79` hosted-green (51559315008); aid 2 `11d98daa` pushed; ledger 8029354501.
