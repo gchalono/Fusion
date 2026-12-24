@@ -279,11 +279,20 @@ export interface ReviewProbeRecord {
 
 /** The probes one review() call's reviewer ran, and how that call ended. */
 export interface ReviewProbeLogEntry {
+  /**
+   * 1-based ordinal of this reviewer session in state.reviewProbes; probe ids (P1, P2, ...) are unique only within one session.
+   *
+   * FNXC:AutonomousRunEvidence 2026-12-24-09:16:
+   * A retried round (resume after an interruption, or a reviewer that failed and was re-run on the same candidate) starts a new reviewer session whose ids restart at P1, so round and fingerprint alone could resolve a citation to the wrong session's probe.
+   * Decisions carry the session that produced them; an evaluator resolves cited ids within that session only.
+   */
+  session: number;
   /** The review round this call produced, or would have produced (state.reviews index + 1 at the time). */
   round: number;
   /** fp2 approval fingerprint of the exact candidate the reviewer was shown; equals approval.diffSha256 when this round approved. */
   candidateFingerprint?: string;
-  status: "completed" | "failed" | "interrupted";
+  /** started: registered when the session opened and refreshed at every checkpoint; still "started" after the run stopped means the process ended abruptly mid-review (the probes are those of the last checkpoint). */
+  status: "started" | "completed" | "failed" | "interrupted";
   at: string;
   probes: ReviewProbeRecord[];
 }
@@ -310,6 +319,8 @@ export interface ReviewDecisionRecord {
 
 export interface ReviewDecisionLogEntry {
   round: number;
+  /** The reviewer session (ReviewProbeLogEntry.session) whose answers and probes this pass judged; cited probe ids resolve within it. */
+  session?: number;
   pass: "initial" | "completion-1" | "completion-2" | "evidence-check" | "evidence-retry" | "final";
   candidateFingerprint?: string;
   /** Only on "final": the round's disposition (approve, review_escalated, stalled, tradeoff_required, revise = repair issued). */
@@ -1018,6 +1029,8 @@ class AutonomousRun {
   private interrupted?: { signal: string; at: string };
   /** The reviewer of the review() call in progress, so its probes can be captured on completion, failure or interrupt (see RunState.reviewProbes). */
   private activeReview?: { reviewer: Pick<RoleAgent, "executedCommands">; entry: ReviewProbeLogEntry };
+  /** Session ordinal of the most recent reviewer session; the round's final decision is recorded after that session closed. */
+  private lastReviewSession?: number;
   private interruptCheckpoint?: Promise<void>;
   /** Bounded publication failure text, kept for the candidate manifest even when the run's failure reason is overwritten later. */
   private deliveryError?: string;
@@ -1094,6 +1107,8 @@ class AutonomousRun {
   private async save(): Promise<void> {
     this.lease.assertHeld();
     this.state.updatedAt = new Date().toISOString();
+    // FNXC:AutonomousRunEvidence 2026-12-24-09:16: every checkpoint carries the open reviewer session's probes so far, so an abrupt stop mid-review (SIGKILL, host loss) keeps them.
+    this.captureReviewProbes();
     await replaceCheckpoint(join(this.runDir, "state.json"), this.state);
     this.scheduleCandidateSnapshot();
   }
@@ -1168,7 +1183,8 @@ class AutonomousRun {
   /** Persist one review pass's per-criterion decisions (RunState.reviewDecisions) and mirror them in events.jsonl. Never throws. */
   private async recordReviewDecisions(pass: ReviewDecisionLogEntry["pass"], criteria: ReviewDecisionRecord[]): Promise<void> {
     try {
-      const entry: ReviewDecisionLogEntry = { round: this.state.reviews.length + 1, pass, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), criteria };
+      const session = this.activeReview?.entry.session ?? this.lastReviewSession;
+      const entry: ReviewDecisionLogEntry = { round: this.state.reviews.length + 1, ...(session ? { session } : {}), pass, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), criteria };
       (this.state.reviewDecisions ??= []).push(entry);
       const part = (d: ReviewDecisionRecord["decision"]) => criteria.filter((c) => c.decision === d);
       const gaps = [...part("gap"), ...part("unsupported")].map((c) => `${c.criterion} ${c.decision}${c.reason ? ` (${c.reason})` : ""}`);
@@ -1195,7 +1211,7 @@ class AutonomousRun {
       */
       const gaps = new Map((verdict.incompleteAssessment?.gaps ?? []).map((g) => [g.criterion, g.reason]));
       const routed = verdict.incompleteAssessment?.routedFindings ?? [];
-      const entry: ReviewDecisionLogEntry = { round, pass: "final", ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), outcome,
+      const entry: ReviewDecisionLogEntry = { round, ...(this.lastReviewSession ? { session: this.lastReviewSession } : {}), pass: "final", ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), at: new Date().toISOString(), outcome,
         ...(verdict.escalation && verdict.verdict === "revise" ? { escalation: verdict.escalation } : {}), ...(routed.length ? { routedFindings: routed } : {}),
         criteria: (verdict.criteria ?? []).map((c) => (gaps.has(c.id) ? this.decision(c.id, c.met, "gap", c.evidence, gaps.get(c.id)) : this.decision(c.id, c.met, "supported", c.evidence))) };
       if (index >= 0) log[index] = entry;
@@ -1216,8 +1232,8 @@ class AutonomousRun {
     });
   }
 
-  /** Record the active reviewer's probes in state.reviewProbes with the given status; a later capture of the same call replaces its entry. Never throws. */
-  private captureReviewProbes(status: ReviewProbeLogEntry["status"]): void {
+  /** Record the active reviewer's probes in state.reviewProbes, with the given status (omitted: a checkpoint refresh that keeps the current status); a later capture of the same call replaces its entry. Never throws. */
+  private captureReviewProbes(status?: ReviewProbeLogEntry["status"]): void {
     const active = this.activeReview;
     if (!active) return;
     try {
@@ -1225,7 +1241,7 @@ class AutonomousRun {
         id: p.id, command: p.command.slice(0, REVIEW_PROBE_COMMAND_CAP), exitCode: p.exitCode, timedOut: p.timedOut,
         ...(p.workspace ? { workspace: { kind: p.workspace.kind, tree: p.workspace.tree } } : {}),
       }));
-      Object.assign(active.entry, { status, at: new Date().toISOString(), probes });
+      Object.assign(active.entry, { status: status ?? active.entry.status, at: new Date().toISOString(), probes });
       const log = (this.state.reviewProbes ??= []);
       if (!log.includes(active.entry)) log.push(active.entry);
     } catch {
@@ -2985,7 +3001,11 @@ class AutonomousRun {
         ? await runBrowserReview({ frontend: frontend!, probeRoot, probeDir, runDir: this.runDir, runId: this.state.runId, round: this.state.reviews.length + 1, agentBrowser: this.options.agentBrowser, serverEnv: this.childEnv(), ...(this.runtime ? { runtime: this.runtime } : {}), emit: (type, message) => this.emit(type, message, "reviewer") })
         : undefined;
       reviewer = await this.agent("reviewer", systemPrompt, probeDir ?? ws.dir, probe ? "coding" : undefined, () => [...(probeBase ? [probeBase] : []), ...(browser?.reviewerMounts ?? [])], probeDir ? { candidateRoot: probeDir, candidateTree: view.fingerprint, referenceRoots: probeBase ? [probeBase] : [] } : undefined);
-      this.activeReview = { reviewer, entry: { round: this.state.reviews.length + 1, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), status: "failed", at: new Date().toISOString(), probes: [] } };
+      const session = (this.state.reviewProbes?.length ?? 0) + 1;
+      this.activeReview = { reviewer, entry: { session, round: this.state.reviews.length + 1, ...(this.reviewedFingerprint ? { candidateFingerprint: this.reviewedFingerprint } : {}), status: "started", at: new Date().toISOString(), probes: [] } };
+      this.lastReviewSession = session;
+      // Registered when the session opens, so every later checkpoint (and a decision recorded in it) refers to a session that is already in state.
+      (this.state.reviewProbes ??= []).push(this.activeReview.entry);
       const prior = this.state.reviews.slice(this.state.reviewBase ?? 0).filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues }));
       const assessment = claim ? conflictAssessmentRequest(claim, this.state.plan!.acceptanceCriteria) : "";
       const browserText = browser ? browserReviewAddendumFor(browser, frontend!) : "";

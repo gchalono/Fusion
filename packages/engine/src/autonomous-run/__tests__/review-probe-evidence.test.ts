@@ -39,7 +39,7 @@ const PROBES: ScriptedProbe[] = [
 ];
 
 /** Each reviewer session runs PROBES (recorded with the controller's evidence binding), then answers with `answer`. */
-function factory(answer: () => Promise<string>): RoleAgentFactory {
+function factory(answer: () => Promise<string>, probes: ScriptedProbe[] = PROBES): RoleAgentFactory {
   return async (options) => {
     const executed: Array<{ id: string; command: string; exitCode: number | null; timedOut: boolean; workspace?: { kind: "candidate"; root: string; tree: string } }> = [];
     const agent = {
@@ -52,7 +52,7 @@ function factory(answer: () => Promise<string>): RoleAgentFactory {
         }
         if (!executed.length) {
           const binding = options.reviewerEvidence;
-          PROBES.forEach((p, i) => executed.push({
+          probes.forEach((p, i) => executed.push({
             id: `P${i + 1}`, command: p.command, exitCode: p.exitCode, timedOut: p.timedOut === true,
             ...(binding ? { workspace: { kind: "candidate" as const, root: binding.candidateRoot, tree: binding.candidateTree } } : {}),
           }));
@@ -67,8 +67,9 @@ function factory(answer: () => Promise<string>): RoleAgentFactory {
   };
 }
 
-async function run(agentFactory: RoleAgentFactory, extra: Partial<AutonomousRunOptions> = {}) {
-  const fx = valueFixture({ criteria: ["value.txt contains exactly 42"] });
+const newFixture = () => valueFixture({ criteria: ["value.txt contains exactly 42"] });
+
+async function run(agentFactory: RoleAgentFactory, extra: Partial<AutonomousRunOptions> = {}, fx = newFixture()) {
   const result = await runAutonomousTask({
     repo: fx.remote, task: VALUE_TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-probe-evidence-runs-")),
     isolatePython: false, repoMap: false, browserReview: false, differential: false, reviewMode: "probe", agentFactory, ...extra,
@@ -85,8 +86,12 @@ const persisted = (state: RunState): RunState => JSON.parse(readFileSync(join(st
  */
 function reconstruct(state: RunState) {
   return state.reviews.map((round) => {
-    const entry = state.reviewProbes?.find((e) => e.round === round.round);
+    // Cited ids resolve within the reviewer session named by the round's final decision (ids restart at P1 in every session).
+    const session = state.reviewDecisions?.find((d) => d.round === round.round && d.pass === "final")?.session;
+    expect(session, `round ${round.round} has no final decision naming its reviewer session`).toBeDefined();
+    const entry = state.reviewProbes?.find((e) => e.session === session);
     expect(entry, `round ${round.round} has no probe log entry`).toBeDefined();
+    expect(entry!.round).toBe(round.round);
     expect(entry!.status).toBe("completed");
     expect(entry!.candidateFingerprint).toMatch(/^fp2:sha256:[0-9a-f]{64}$/);
     const texts = [...(round.criteria ?? []).map((c) => c.evidence), ...(round.findings ?? []).map((f) => f.evidence ?? "")];
@@ -219,5 +224,38 @@ describe("reviewer probe evidence survives every review outcome", () => {
     expect(atCheckpoint!.approval).toBeUndefined();
     // The run's final state keeps the same interrupted record.
     if (final) expect(persisted(final).reviewProbes?.at(-1)).toMatchObject({ round: 1, status: "interrupted" });
+  });
+
+  /*
+  FNXC:AutonomousRunEvidence 2026-12-24-09:16:
+  A review interrupted and resumed on the same candidate runs two reviewer sessions for one round, and both number their probes from P1.
+  Each decision names its session, so an evaluator resolves "P1" to the probe the deciding session ran, never to the interrupted session's probe of the same id.
+  */
+  it("binds every decision to the reviewer session that produced it when an interrupted review is resumed on the same candidate", async () => {
+    const fx = newFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-probe-evidence-resume-"));
+    const runId = "probe-evidence-resume";
+    const controller = new AbortController();
+    let checkpointed!: () => void;
+    const checkpointWritten = new Promise<void>((resolve) => { checkpointed = resolve; });
+    // The interrupted session's P1 failed: a different probe under the same id as the resumed session's passing P1.
+    const interruptedProbes: ScriptedProbe[] = [{ command: "grep -qx 41 value.txt", exitCode: 1 }];
+    await run(factory(async () => {
+      controller.abort("SIGTERM");
+      await checkpointWritten;
+      throw new Error("reviewer session aborted");
+    }, interruptedProbes), { runsRoot, runId, cancellation: { signal: controller.signal, onCheckpoint: () => checkpointed() } }, fx).catch(() => undefined);
+
+    const state = persisted(await run(factory(async () => APPROVE), { runsRoot, runId }, fx));
+    expect(state.outcome, state.failureReason).toBe("success");
+    const fp = state.approval!.diffSha256;
+    expect(state.reviewProbes!.map((e) => [e.session, e.round, e.status, e.candidateFingerprint])).toEqual([[1, 1, "interrupted", fp], [2, 1, "completed", fp]]);
+    expect(state.reviewProbes![0]!.probes.map((p) => [p.id, p.exitCode])).toEqual([["P1", 1]]);
+    // Every decision of the approving round names the resumed session.
+    expect(state.reviewDecisions!.length).toBeGreaterThan(0);
+    expect(new Set(state.reviewDecisions!.map((d) => d.session))).toEqual(new Set([2]));
+    const [round] = reconstruct(state);
+    expect(round!.entry.session).toBe(2);
+    expect(round!.resolved.find((p) => p.id === "P1")).toMatchObject({ command: "grep -qx 42 value.txt", exitCode: 0 });
   });
 });

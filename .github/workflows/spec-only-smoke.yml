@@ -138,11 +138,11 @@ jobs:
                          "unmet": [c.get("id") for c in (r.get("criteria") or []) if c.get("met") is not True],
                          "findings": [{"id": f.get("id"), "severity": f.get("severity"), "criteria": f.get("criteria"), "validation": (f.get("validation") or {}).get("status")} for f in (r.get("findings") or [])]}
                         for r in st.get("reviews", [])],
-            "reviewProbes": [{"round": e.get("round"), "status": e.get("status"), "candidateFingerprint": e.get("candidateFingerprint"),
+            "reviewProbes": [{"session": e.get("session"), "round": e.get("round"), "status": e.get("status"), "candidateFingerprint": e.get("candidateFingerprint"),
                               "probes": [{"id": p.get("id"), "command": p.get("command"), "exitCode": p.get("exitCode"), "timedOut": p.get("timedOut"),
                                           "workspace": (p.get("workspace") or {}).get("kind"), "tree": (p.get("workspace") or {}).get("tree")} for p in (e.get("probes") or [])]}
                              for e in st.get("reviewProbes", [])],
-            "reviewDecisions": [{"round": e.get("round"), "pass": e.get("pass"), "candidateFingerprint": e.get("candidateFingerprint"),
+            "reviewDecisions": [{"session": e.get("session"), "round": e.get("round"), "pass": e.get("pass"), "candidateFingerprint": e.get("candidateFingerprint"),
                                  "criteria": e.get("criteria")} for e in st.get("reviewDecisions", [])],
             "approval": st.get("approval"),
             "repairIterations": st.get("repairIterations"), "commit": st.get("commit"), "pushed": st.get("pushed"), "branch": st.get("branch"),
