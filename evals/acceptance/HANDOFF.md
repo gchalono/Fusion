@@ -4,7 +4,7 @@ Durable handoff for the independent acceptance lane so a replacement evaluator c
 -->
 # Acceptance lane handoff
 
-Last update: 2026-12-23 23:31 UTC. Ledger: DealSpec#23 (comments 8011961203 takeover, 8012067812 classification, 8012161926 environment, 8012870459 lane read).
+Last update: 2026-12-24 00:20 UTC. Latest verdict: review-d44c7b56.md (ledger 8014014006). Ledger: DealSpec#23 (comments 8011961203 takeover, 8012067812 classification, 8012161926 environment, 8012870459 lane read).
 
 ## Status
 - **No candidate is acceptance-ready.** No hosted evidence exists yet for deterministic E2E, defect repair through review, interrupted-run recovery or delivery.
@@ -20,6 +20,7 @@ Last update: 2026-12-23 23:31 UTC. Ledger: DealSpec#23 (comments 8011961203 take
 | Review remediation | `claude/fusion-review-remediation-20261223` | `7a9b43cf9cfb16706a9fed58098da482c43d2274` | run 51459485906 failed (review 8/85, E2E 1/67, recovery 13/13, full 47F) |
 | Execution reliability | `claude/execution-reliability` | `4a2ad3cd` (F2/F3 fixes `c2179370`, accepted as fixture intent) | combined run 51460481910 cancelled, not evidence |
 | Runtime + exec prep | `claude/runtime-integ-prep-exec` | `e7f84a176fc9944d08e2cab89d1b6d86f40c5a11` | run 51462098392 green 31/31 (runtime/CLI/seam only) |
+| Review remediation (accepted w/ S1) | `claude/fusion-review-remediation-20261223` | `d44c7b566d4c197a444765811a9abf7e214ae853` | run 51466600124: E2E 67/67, recovery 13/13, review gate 85/85, full 11F (none review-owned); S1 blocking |
 | Integrated candidate | `claude/fusion-integrated-candidate-20261223` | not yet published | awaiting review stable SHA |
 
 ## Compatibility (review 5d2e × runtime 1df369c4)
@@ -35,6 +36,10 @@ Last update: 2026-12-23 23:31 UTC. Ledger: DealSpec#23 (comments 8011961203 take
 ## Environment notes
 - This container lacks cgroup v2 delegation. bwrap/apt and registry.npmjs.org are blocked. Local runs cannot substitute for the hosted lane.
 - Sealed checkers live only in an evaluator-private directory outside Fusion checkouts. Re-extract from the DealSpec refs in README §1 and verify blobs.
+
+## Paused state
+- Lane paused by operator after the d44c7b56 review, until `claude/fusion-integrated-candidate-20261223` is published. No recurring monitoring and no paid inference.
+- Live authorization (one csvstats run, $8, m1-live) is recorded in ledger 8012896841. It is held until the integrated SHA passes D1–D6 and S1 is resolved.
 
 ## Next actions
 1. Wait for the review fix (F0 revert + F1) and the recovery fix (F2/F3). Do not re-run known-broken SHAs.
