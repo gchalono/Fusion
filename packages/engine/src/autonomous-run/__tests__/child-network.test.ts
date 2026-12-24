@@ -211,7 +211,12 @@ describe("untrustedChildEnv", () => {
 describe("pipeline: untrusted commands run restricted", () => {
   const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
   const CRITERIA = ["value.txt contains 42", ...STANDARD_CRITERIA];
-  const approve = json({ verdict: "approve", summary: "ok", criteria: CRITERIA.map((_, i) => ({ id: i + 1, met: true, evidence: "e" })), findings: [] });
+  /*
+  FNXC:AutonomousRunReview 2026-12-23-22:59:
+  The reviewed plan is the operator check fixed at the front, the planner's obligation (here the same text), then the standard criteria (pipeline.ts since 0f42b1b0); a scripted approval must assess all of them or it is malformed and escalates.
+  */
+  const PLAN_CRITERIA = [CRITERIA[0], ...CRITERIA];
+  const approve = json({ verdict: "approve", summary: "ok", criteria: PLAN_CRITERIA.map((_, i) => ({ id: i + 1, met: true, evidence: "e" })), findings: [] });
   /*
    * FNXC:AutonomousRunIsolation 2026-12-22-00:43:
    * Since F6 the verify command runs in the OS sandbox, not on the host behind the provider-refusing proxy: it receives no credential variable at all, a per-command scratch HOME, no proxy variable, and no route out.

@@ -15,7 +15,12 @@ import { SpendingPolicyError } from "../spending-policy.js";
 import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
-const CRITERIA = 1 + STANDARD_CRITERIA.length;
+/*
+FNXC:AutonomousRunReview 2026-12-23-22:59:
+Scripted verdicts assess every plan criterion: the operator check the controller fixes at the front, the planner's one obligation, then the standard criteria (pipeline.ts since 0f42b1b0).
+The former 1 + standard count left the last criterion unassessed, so every scripted approval was malformed and escalated (baseline failures in hosted runs 51417769358 and 51444374564).
+*/
+const CRITERIA = 2 + STANDARD_CRITERIA.length;
 /*
 FNXC:AutonomousRunRecovery 2026-12-23-23:04:
 The first attempt must fail recoverably. A missing credential used to stand in for that, but b9f66f1e made credential failures need an explicit operator correction (provider-errors.test.ts "ends a missing credential as an auth failure"), so every resume here was refused. A transient upstream error is the recoverable provider failure this suite means.

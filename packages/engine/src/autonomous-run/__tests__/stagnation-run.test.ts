@@ -17,7 +17,12 @@ import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
-const CRITERIA = 1 + STANDARD_CRITERIA.length;
+/*
+FNXC:AutonomousRunReview 2026-12-23-22:59:
+Scripted verdicts assess every plan criterion: the operator check the controller fixes at the front, the planner's one obligation, then the standard criteria (pipeline.ts since 0f42b1b0).
+The former 1 + standard count left the last criterion unassessed, so every scripted approval was malformed and escalated (baseline failures in hosted runs 51417769358 and 51444374564).
+*/
+const CRITERIA = 2 + STANDARD_CRITERIA.length;
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const plan = (verifyCommand: string | null, criteria = ["value.txt contains exactly 42"]) => json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: criteria, verifyCommand, installCommand: null, differential: null });
@@ -158,10 +163,11 @@ describe("review-loop stagnation", () => {
   it("lets the coder answer a refuted conflict claim even when it left the patch unchanged while claiming", async () => {
     const criteria = ["value.txt contains exactly 42", "value.txt stays 1"];
     const claim = json({ conflict: { conflictingCriteria: [1, 2], description: "42 and 1 cannot both hold", evidence: ["cat value.txt"], alternatives: [{ id: "A", description: "write 42", satisfies: [1], violates: [2] }, { id: "B", description: "keep 1", satisfies: [2], violates: [1] }], recommendation: { alternative: "A", rationale: "task" }, implemented: "A" } }) + "\nSTATUS: CONFLICT: 42 vs 1";
-    const all = (unmet: number[]) => Array.from({ length: 2 + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
+    // FNXC:AutonomousRunReview 2026-12-23-23:48: the plan matrix is the two operator checks, the planner's two matching obligations, then the standard criteria; the wrong value leaves operator check 1 and its restating obligation 3 unmet.
+    const all = (unmet: number[]) => Array.from({ length: 2 * criteria.length + STANDARD_CRITERIA.length }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
     // Round 1 has two grounds and round 2 one, so no redesign is due: only the claim rule keeps round 2 from being a stall.
-    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding(), finding({ id: "F2", summary: "app.py prints no usage line", file: "app.py", expected: "a usage line", actual: "none", reproduction: "grep -q usage app.py", acceptance: "app.py prints a usage line" })] });
-    const refuted = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1]), issues: [], findings: [finding()], conflictGenuine: false, conflictAssessment: "Criterion 2 is about the original file; both hold." });
+    const revise = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1, 3]), issues: [], findings: [finding({ criteria: [1, 3] }), finding({ id: "F2", criteria: [1, 3], summary: "app.py prints no usage line", file: "app.py", expected: "a usage line", actual: "none", reproduction: "grep -q usage app.py", acceptance: "app.py prints a usage line" })] });
+    const refuted = json({ verdict: "revise", summary: "Wrong value.", criteria: all([1, 3]), issues: [], findings: [finding({ criteria: [1, 3] })], conflictGenuine: false, conflictAssessment: "Criterion 2 is about the original file; both hold." });
     const approve = json({ verdict: "approve", summary: "Correct.", criteria: all([]), issues: [], findings: [] });
     const { state, coderPrompts } = await run({ values: ["40", "40", "42"], criteria, coderTexts: ["Done.\nSTATUS: DONE", claim], reviews: [revise, refuted, approve] });
     expect(coderPrompts).toHaveLength(3);
