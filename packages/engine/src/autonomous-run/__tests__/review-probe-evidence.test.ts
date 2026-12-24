@@ -16,8 +16,11 @@ import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 const CRITERIA = 2 + STANDARD_CRITERIA.length;
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const PLAN = json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: ["value.txt contains exactly 42"], verifyCommand: null, installCommand: null, notes: "" });
-/** Every criterion cites a probe: P1 for the first, P2 for the rest. */
-const cited = (met: boolean) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met, evidence: i === 0 ? "P1 exited 0: value.txt holds exactly 42" : "P2 printed 84 for app.py 2" }));
+/**
+ * The behavioral criterion cites both behavior probes; the other criteria give prose evidence.
+ * Probe relevance per criterion category is review-lane policy (criterionProbeEvidenceProblem) and not under test here: citing a behavior probe for a maintainability criterion is classified as incomplete.
+ */
+const cited = (met: boolean) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met, evidence: i === 0 ? "P1 exited 0 and P2 printed 84: value.txt holds exactly 42" : "checked" }));
 const APPROVE = json({ verdict: "approve", summary: "Correct.", criteria: cited(true), issues: [], findings: [] });
 const JUDGMENT = json({
   verdict: "revise", summary: "Needs an operator decision.", criteria: cited(true).map((c, i) => (i === 0 ? { ...c, met: false } : c)), issues: [],
