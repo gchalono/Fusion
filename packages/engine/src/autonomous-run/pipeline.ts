@@ -12,7 +12,7 @@
 import { prepareNodeRuntime, type SandboxRuntime } from "./runtimes.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { credentialValues, openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
@@ -79,7 +79,7 @@ export const MAX_VERIFIER_REPLACEMENTS = 2;
 export const MAX_CODER_SESSION_RECOVERIES = 2;
 import { createRequirements, assertRequirementMapping, withReviewAssessments, withOperatorProof, type RequirementRecord } from "./requirement-trace.js";
 import { assertOperationalSpace, validateRepositorySpec } from "./operational-preflight.js";
-import { replaceCheckpoint } from "./checkpoint-store.js";
+import { appendEventLine, replaceCheckpoint } from "./checkpoint-store.js";
 import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
@@ -942,7 +942,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   }
   if (decision) {
     await replaceCheckpoint(join(runDir, "state.json"), state);
-    await appendFile(join(runDir, "events.jsonl"), `${JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` })}\n`).catch(() => {});
+    await appendEventLine(join(runDir, "events.jsonl"), JSON.stringify({ at: decision.decidedAt, phase: state.phase, type: "decision", message: `${decision.interruptId}: ${decision.choice}` }), new Set());
     if (decision.choice === "reject") {
       const reportPath = join(runDir, "report.md");
       await writeFile(reportPath, renderReport(state));
@@ -1029,6 +1029,8 @@ class AutonomousRun {
   private interrupted?: { signal: string; at: string };
   /** The reviewer of the review() call in progress, so its probes can be captured on completion, failure or interrupt (see RunState.reviewProbes). */
   private activeReview?: { reviewer: Pick<RoleAgent, "executedCommands">; entry: ReviewProbeLogEntry };
+  /** Event logs whose tail this process already checked for a torn line (appendEventLine). */
+  private readonly eventLogsChecked = new Set<string>();
   /** Session ordinal of the most recent reviewer session; the round's final decision is recorded after that session closed. */
   private lastReviewSession?: number;
   private interruptCheckpoint?: Promise<void>;
@@ -1270,7 +1272,7 @@ class AutonomousRun {
   private async emit(type: string, message: string, role?: AgentRole): Promise<void> {
     const event: RunEvent = { at: new Date().toISOString(), phase: this.state.phase, type, message, ...(role ? { role } : {}) };
     this.options.onEvent?.(event);
-    await appendFile(join(this.runDir, "events.jsonl"), `${JSON.stringify(event)}\n`).catch(() => {});
+    await appendEventLine(join(this.runDir, "events.jsonl"), JSON.stringify(event), this.eventLogsChecked);
   }
 
   private async enter(phase: RunPhase): Promise<void> {

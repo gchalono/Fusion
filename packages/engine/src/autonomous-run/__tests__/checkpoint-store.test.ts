@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { replaceCheckpoint } from "../checkpoint-store.js";
+import { appendEventLine, replaceCheckpoint } from "../checkpoint-store.js";
 
 const roots: string[] = [];
 function fixture() {
@@ -67,5 +67,35 @@ describe("durable run state replacement", () => {
     } finally {
       child.kill("SIGKILL");
     }
+  });
+});
+
+/*
+FNXC:AutonomousRunEvidence 2026-12-24-09:19:
+A hard stop mid-append leaves a torn final line; the next process's first event must start on its own line, so a line-based evaluator loses only the torn line.
+*/
+describe("append-only event log after an abrupt stop", () => {
+  const lines = (path: string) => readFileSync(path, "utf8").split("\n").filter(Boolean);
+
+  it("closes a torn final line before the first append of a new process, and only once", async () => {
+    const { root } = fixture();
+    const path = join(root, "events.jsonl");
+    writeFileSync(path, `${JSON.stringify({ type: "phase", message: "coding" })}\n{"type":"turn","mess`);
+    const checked = new Set<string>();
+    await appendEventLine(path, JSON.stringify({ type: "resumed", message: "after restart" }), checked);
+    await appendEventLine(path, JSON.stringify({ type: "phase", message: "reviewing" }), checked);
+    const parsed = lines(path).map((line) => { try { return JSON.parse(line) as { type: string }; } catch { return "torn"; } });
+    expect(parsed).toEqual([{ type: "phase", message: "coding" }, "torn", { type: "resumed", message: "after restart" }, { type: "phase", message: "reviewing" }]);
+  });
+
+  it("adds nothing to an intact log and creates a missing one", async () => {
+    const { root } = fixture();
+    const intact = join(root, "intact.jsonl");
+    writeFileSync(intact, `${JSON.stringify({ type: "a" })}\n`);
+    await appendEventLine(intact, JSON.stringify({ type: "b" }), new Set());
+    expect(readFileSync(intact, "utf8")).toBe(`${JSON.stringify({ type: "a" })}\n${JSON.stringify({ type: "b" })}\n`);
+    const fresh = join(root, "fresh.jsonl");
+    await appendEventLine(fresh, JSON.stringify({ type: "c" }), new Set());
+    expect(readFileSync(fresh, "utf8")).toBe(`${JSON.stringify({ type: "c" })}\n`);
   });
 });
