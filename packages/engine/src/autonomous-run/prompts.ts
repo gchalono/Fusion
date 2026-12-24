@@ -12,6 +12,7 @@ import { citedRequirements, formatInventory, inventoryPlanningSection, isTraced,
 import { FINDINGS_GUIDE, isBlocking, parseFindings, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
 import { formatTasks, type PlanTask } from "./task-graph.js";
+import type { RequirementConsistency } from "./spec-fidelity.js";
 
 export interface Plan {
   title: string;
@@ -102,7 +103,7 @@ export interface ReviewVerdict {
   /** Set by the controller when the operator must decide (see AutonomousRun.substantiateFindings). */
   escalation?: string;
   /** judgment: escalated judgment findings (always stop the run); unsubstantiated: a rejection without grounds (controller-observed grounds such as a failing differential override it); malformed: no usable verdict after at most one format repair. */
-  escalationKind?: "judgment" | "unsubstantiated" | "malformed" | "incomplete_assessment";
+  escalationKind?: "judgment" | "unsubstantiated" | "malformed" | "incomplete_assessment" | "inconsistent";
   /** Why the reviewer's answer is not a usable verdict (empty or absent when it is); such a verdict is never an approval. */
   malformed?: string[];
   /** The answer held no JSON object at all (possibly a refusal): it is escalated, never re-requested. */
@@ -121,6 +122,8 @@ export interface ReviewVerdict {
   priorFindingChecks?: PriorFindingCheck[];
   /** Set by the controller when a verdict that stayed malformed still carried controller-confirmed findings, which were routed to the coder (see AutonomousRun.routeConfirmedFindings). */
   malformedRepair?: { problems: string[]; routedFindings: string[] };
+  /** Set by the controller when the verdict judged one inventory requirement both met and unmet (spec-fidelity.ts); "inconsistent" when that stayed unresolved. */
+  requirementConsistency?: RequirementConsistency;
   raw: string;
 }
 

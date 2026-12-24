@@ -16,6 +16,7 @@ import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { credentialValues, openExchangeRecorder, type ExchangeRecorder } from "./exchange-recorder.js";
+import type { RequirementConsistency } from "./spec-fidelity.js";
 import { createRoleAgent, emptyUsage, type AgentRole, type AgentTurnResult, type ModelRef, type RoleAgent, type RoleAgentFactory, type UsageTotals } from "./agents.js";
 import { BUDGET_OVERRUN, BUDGET_REFUSAL, BudgetGuard, type BudgetOptions, type BudgetSnapshot } from "./budget.js";
 import { matchesPullRepository, createPullRequest, fetchPullRequest, findOpenPullRequest, pullRequestMismatch } from "./github.js";
@@ -268,6 +269,8 @@ export interface ReviewRecord {
   incompleteAssessment?: IncompleteAssessment;
   /** A verdict that stayed malformed after its restate, whose controller-confirmed findings were routed to the coder instead of escalating. */
   malformedRepair?: { problems: string[]; routedFindings: string[] };
+  /** Type only on this fail-first branch: N1 behaviour is reverted. */
+  requirementConsistency?: RequirementConsistency;
   /** Controller re-runs of earlier confirmed reproductions on this round's candidate. */
   priorFindingChecks?: PriorFindingCheck[];
 }
