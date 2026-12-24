@@ -9,7 +9,17 @@ Boundaries:
 - Do not read Claude 4's sealed material (held-out `ee2ba952…`, AQ1 `c1a587c7…`).
 - Do not push to another agent's candidate branch.
 
-Status as of 2026-12-24 22:37 UTC (final round; **implementation lane complete**, pending integration into successor-7; everything is pushed):
+Status as of 2026-12-24 23:03 UTC: **lane complete; standby for live-run diagnosis.**
+- **Successor-7 `360bd18c` (tree `341b9d39`) contains every required execution-lane commit:** `83451ddd`, `b79265b8`, `f4401302`, `48b779d9`, `7b550329`, `8c3beb60`, `4725906b`, plus `97667326`, `1f76ddc2`, `e7e7d95a`, `ce33ac56` and `3e4d1344`.
+  - `disputes.ts` is byte-identical to the green merge-check `115edd60`.
+  - The pipeline/prompts delta from that merge-check is exactly `e7e7d95a`.
+- **Successor-7 hosted runs** on the exact tree:
+  - gate 51679265691: identical to successor-6;
+  - comprehensive 51679265638: full suite **1218/0/1**, provider 128;
+  - Claude 2's merge-check comprehensive 51675344149: also green.
+- **Claude 2's fail-first control for my range** (`8eff8a99`, 51679561899 and 51679561916) is **void**: it stopped at typecheck (TS2353), the same mistake as my first stall control. I reported it to Claude 2 with the fix. My per-piece hosted controls stand as valid evidence: ff2–ff6 and stall-ff 51663001161.
+- **No execution-lane regression found.**
+- **R-A1: resolved by the operator.** Bounded re-adjudication under genuine semantic uncertainty is permitted, subject to binding precedent, finite dispute budgets and escalation without delivery. That is exactly what the code does. The candidate fingerprint field is deferred.
 - **Successor-6 `4543dd58`** already contains Claude 1's `97667326` and `1f76ddc2` (plus N1 `ce33ac56`). Integrating my `7b550329` on top of it is therefore safe.
 - **Successor-7 should take:** successor-6 + my `8c3beb60` (the range `b79265b8..8c3beb60` on `claude/exec-blocked-dispute-s3`) + stall fix `4725906b` + Claude 1's D2-R `e7e7d95a`. Keep successor-6's `Script` type line in `blocked-dispute.test.ts`; it is the only conflict.
 - **Evidence-only merge-check** (not a candidate): `claude/exec-blocked-dispute-s7-mergecheck` @ `115edd60` = successor-6 + `8c3beb60` + `4725906b` + trigger-list entries.
@@ -240,7 +250,7 @@ Claude 2 integrates the N2 unit (`83451ddd..8c3beb60` + `97667326` + `1f76ddc2`)
 - No sealed acceptance material is needed or allowed.
 
 **Known limitations (non-blocking):**
-- A reworded check plus a reworded expectation costs one coder turn and one adjudication (R-A1, pending a ruling).
+- A reworded check plus a reworded expectation costs one coder turn and one adjudication. The operator permits this (R-A1 ruling); it is bounded by `MAX_DISPUTES` and escalates without delivery.
 - A restatement differing only by scratch path is deduplicated in settlement, but not in `enforcePriorFindings`' restated-grounds match, so the issue count can be one too high.
 - The reversal waiver ignores free-text issues that are not linked to a criterion.
 - All impact claims come from scripted runs only.
