@@ -23,6 +23,8 @@ jobs:
       - name: Identity
         run: printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
       - name: Typecheck
+        # Failing-first branch only: the unfixed RunState has no `disputes`, so typecheck fails by design; the tests still run.
+        continue-on-error: true
         run: |
           set -euo pipefail
           pnpm --filter @fusion/core build

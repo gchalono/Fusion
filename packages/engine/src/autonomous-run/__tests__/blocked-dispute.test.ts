@@ -117,6 +117,48 @@ describe("a valid objection to a reviewer finding (N2)", () => {
   });
 });
 
+describe("execution after a dismissal", () => {
+  it("a genuinely new defect found on the deliberately unchanged diff goes to the coder as an ordinary revision: no stall, no redesign replaying the dismissed finding", async () => {
+    const { state, coderPrompts, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42 extra", "42"], coder: [DONE, dispute(VALUE_TASK), DONE], reviews: [revise(WRONG), revise(REAL), approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(state.stagnation).toBeUndefined();
+    expect(state.redesignRounds ?? 0).toBe(0);
+    expect(events.some((e) => e.type === "stalled")).toBe(false);
+    // The default two review rounds: the dismissed finding's round does not starve the coder of a round for the new defect.
+    expect(events.some((e) => e.type === "review-grace" && e.message.includes("dismissed"))).toBe(true);
+    expect(coderPrompts).toHaveLength(3);
+    expect(coderPrompts[2]).toContain("value.txt has text after 42");
+    expect(coderPrompts[2]).not.toContain("value.txt must contain 43");
+    expect(state.outcome).toBe("success");
+  });
+});
+
+describe("the live N2 path: findings routed by the incomplete-assessment repair", () => {
+  // A round whose final verdict leaves the last criterion unassessed, answered three times (first verdict and two targeted completions): its confirmed finding is routed to the coder anyway.
+  const incomplete = (finding: unknown) => json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1]).slice(0, CRITERIA - 1), issues: [], findings: [finding] });
+  const reversals = [1, CRITERIA].map((criterion) => ({ criterion, evidence: "Adjudication D1 dismissed R1-F1 as not required by the task; cat value.txt prints exactly 42 and every criterion now holds." }));
+  const approveAll = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [], reversals });
+
+  it("a dispute of a routed finding is adjudicated, and the dismissal lets the correct candidate pass a fresh review", async () => {
+    const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [incomplete(WRONG), incomplete(WRONG), incomplete(WRONG), approveAll], rulings: [ruling("dismiss")] });
+    expect(events.some((e) => e.type === "review-incomplete-repair")).toBe(true);
+    expect(adjudications).toHaveLength(1);
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.outcome).toBe("success");
+  });
+
+  it("the dismissed finding re-raised in a later incomplete round is retired there too and never reaches the coder again", async () => {
+    const relabelled = { ...WRONG, id: "F4", summary: "forty-three expected", reproduction: "test \"$(cat value.txt)\" = 43" };
+    const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, dispute()], reviews: [incomplete(WRONG), incomplete(WRONG), incomplete(WRONG), incomplete(relabelled), incomplete(relabelled), incomplete(relabelled)], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    expect(events.some((e) => e.type === "finding-retired")).toBe(true);
+    expect(coderPrompts).toHaveLength(2);
+    // The reviewer still could not complete its assessment: that escalates; nothing is approved or delivered.
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+  });
+});
+
 describe("rulings that do not clear the finding", () => {
   it("upheld: the coder must correct the finding, and the corrected candidate passes", async () => {
     const { state, coderPrompts, adjudications } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42 extra", "42"], coder: [DONE, dispute(VALUE_TASK), DONE], reviews: [revise(REAL), approve], rulings: [ruling("uphold")] });
