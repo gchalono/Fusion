@@ -52,11 +52,13 @@ jobs:
             src/autonomous-run/__tests__/autonomous-run.test.ts \
             src/autonomous-run/__tests__/verifier-adequacy.test.ts \
             src/autonomous-run/__tests__/stagnation-run.test.ts \
-            src/autonomous-run/__tests__/rejected-operation-recovery.test.ts
+            src/autonomous-run/__tests__/rejected-operation-recovery.test.ts \
+            src/autonomous-run/__tests__/masked-verification.test.ts \
+            src/autonomous-run/__tests__/review-probe-evidence.test.ts
       - name: Interrupted-run recovery scenarios (sandbox)
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
-          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-recovery.e2e.slow.test.ts
+          npx vitest run --project engine-slow src/autonomous-run/__tests__/autonomous-run-recovery.e2e.slow.test.ts src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts
