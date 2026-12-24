@@ -100,20 +100,9 @@ export function quotesSpecification(quote: string | undefined, specification: re
   return q.length >= 8 && specification.some((s) => norm(s).includes(q));
 }
 
-/*
- * FNXC:AutonomousRunDispute 2026-12-24-11:38:
- * Settlement identity must survive reviewer sessions (M1 lane R-A1, live run 51557681503): each session's reproductions run under a fresh random probe directory (`fusion-review-XXXXXX`), and the controller re-runs each one in a fresh copy (`fusion-finding-XXXXXX/work`) whose path can appear in the output.
- * Those engine-chosen paths are replaced by one placeholder (and a leading `cd <scratch> &&` dropped) before keying, so the same claim re-raised in a later session still matches its binding ruling.
- * A reproduction whose command body differs is a different check and is not matched here; the expected-value key and the settled-findings note in the review prompt cover restatements.
- */
-const SCRATCH = /(?:\/[\w.-]+)*\/fusion-(?:review|finding)-[A-Za-z0-9]{6}(?:\/work)?/g;
-const canonicalScratch = (text: string | undefined) => text?.replace(SCRATCH, "<scratch>").replace(/^\s*cd\s+["']?<scratch>["']?\s*&&\s*/, "");
-
 export function settlementKeys(finding: Pick<ReviewFinding, "kind" | "reproduction" | "file" | "summary" | "validation" | "expected">): string[] {
   const keys: string[] = [];
-  const v = finding.validation;
-  const key = findingKey({ ...finding, reproduction: canonicalScratch(finding.reproduction),
-    validation: v ? { ...v, command: canonicalScratch(v.command), outputTail: canonicalScratch(v.outputTail) } : v });
+  const key = findingKey(finding);
   if (key) keys.push(key);
   if (finding.expected) keys.push(`expect:${norm(finding.file ?? "")}:${norm(finding.expected)}`);
   return keys;
