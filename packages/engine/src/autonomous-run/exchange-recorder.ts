@@ -137,16 +137,30 @@ export function openExchangeRecorder(options: { path: string; stored?: string; m
   };
   write();
 
+  /*
+  FNXC:AutonomousRunEvidence 2026-12-24-09:19:
+  A refused or failed write removes the entry it tried to add: the in-memory recording always equals the last file written.
+  Before, the refused entry stayed in memory, so every later write of the run re-contained the credential and was refused as well.
+  */
+  const commit = (list: unknown[]) => {
+    try {
+      write();
+    } catch (error) {
+      list.pop();
+      throw error;
+    }
+  };
+
   return {
     path: file,
     model: options.model,
     exchange(requestBody, status, responseBody, response) {
       doc.exchanges.push({ requestSha256: sha256(requestBody), requestBody, status, responseSha256: sha256(responseBody), responseBody, response, at: new Date().toISOString() });
-      write();
+      commit(doc.exchanges);
     },
     failure(requestBody, status, responseBody) {
       doc.failures.push({ requestSha256: sha256(requestBody), status, responseBytes: responseBody === undefined ? 0 : Buffer.byteLength(responseBody), responseSha256: responseBody === undefined ? null : sha256(responseBody), at: new Date().toISOString() });
-      write();
+      commit(doc.failures);
     },
   };
 }
