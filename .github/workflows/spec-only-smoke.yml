@@ -121,6 +121,25 @@ jobs:
           echo "RUN_DIR=$RUNS/$id" >> "$GITHUB_ENV"
           echo "$rc" > "$EV/fn-exit-code"
           exit 0
+      # FNXC:SpecOnlySmoke 2026-12-24-11:00: operator directive after live run 51557681503 (DealSpec#23 comment 8030217447): its exchanges artifact was uploaded under the recorder's guard alone and had to be deleted unscanned. Subsequent runs carry the M1 workflow's pre-upload scan.
+      # Every file the two uploads below can publish (ev/ and the RUNS_ROOT upload paths) is scanned for the exact OPENAI_API_KEY and TEST_APP_DELIVERY_TOKEN values and for credential-shaped strings, before the evidence is printed or uploaded.
+      # Any hit deletes exchanges.json and fails this step; the exchanges upload runs only when this step succeeded. Other files: an exact secret deletes the file, a credential-shaped string is redacted in place with its pre-redaction sha256 in ev/REDACTIONS.json. Names and counts are logged, never matched text.
+      - name: Refuse to publish evidence containing a credential
+        id: credential-scan
+        if: ${{ always() && env.RUNS_ROOT != '' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ secrets.TEST_APP_DELIVERY_TOKEN }}
+        run: |
+          set -uo pipefail
+          umask 077
+          EV="$RUNNER_TEMP/ev"; mkdir -p "$EV"
+          pats="$RUNNER_TEMP/.credential-values"
+          { [[ -n "${OPENAI_API_KEY:-}" ]] && printf '%s\n' "$OPENAI_API_KEY"; [[ -n "${GH_TOKEN:-}" ]] && printf '%s\n' "$GH_TOKEN"; } > "$pats" || true
+          unset OPENAI_API_KEY GH_TOKEN
+          rc=0; python3 -I .github/smoke/scan-evidence.py "$pats" "$EV" "$RUNS_ROOT" || rc=$?
+          rm -f "$pats"
+          exit $rc
       - name: Smoke evidence (printed into the log)
         if: ${{ always() }}
         run: |
@@ -178,11 +197,13 @@ jobs:
             ${{ runner.temp }}/ev/run.json
             ${{ runner.temp }}/ev/run.stderr
             ${{ runner.temp }}/ev/fn-exit-code
+            ${{ runner.temp }}/ev/REDACTIONS.json
+            ${{ runner.temp }}/ev/WITHHELD
           if-no-files-found: warn
           retention-days: 14
       # Provider recordings are kept apart from the candidate artifact so they can be expired or deleted on their own; the recorder stores bodies only, never headers, refuses any write containing a provided secret, and keeps only length and sha256 of non-2xx bodies.
       - name: Preserve provider exchange recordings (restricted diagnostics)
-        if: ${{ always() && env.RUNS_ROOT != '' }}
+        if: ${{ always() && env.RUNS_ROOT != '' && steps.credential-scan.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fusion-smoke-exchanges-${{ github.run_id }}-${{ github.run_attempt }}
