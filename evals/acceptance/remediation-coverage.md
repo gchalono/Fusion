@@ -2,7 +2,7 @@
 
 Owner: independent acceptance (Claude 4). Source finding: live run 51481197233, ledger DealSpec#23 comments 8016220330 and 8016262232. Coordination: comment 8016311120.
 
-This file is the public part of the coverage. Acceptance also holds a **sealed held-out set** that it does not share with implementation lanes. That set has 9 scripted-session cases, 9 end-to-end probe-mode cases, an independent decision reconstructor, and an overlay installer.
+This file is the public part of the coverage. Acceptance also holds a **sealed held-out set** that it does not share with implementation lanes. That set has 9 scripted-session cases, 10 end-to-end probe-mode cases, an independent decision reconstructor, and an overlay installer.
 
 **Commitment:** sha256 of the sealed `SHA256SUMS` = `ee2ba952431efeaaa7b3f2fcfa7b55dc2790e83a6b233be57f5db8e67331fe1c`. Acceptance will not change the held-out set after this commit. If a case is found to be wrong, it is recorded as an evaluator defect with its own commit, not edited silently.
 
