@@ -3384,7 +3384,7 @@ class AutonomousRun {
    * A failed reproduction shows the candidate fails that check, not that the check is a requirement; only the adjudication decides the latter. Upheld findings stay in the re-check: the coder must correct them.
    */
   private async recheckPriorFindings(ws: Workspace): Promise<{ checks: Array<PriorFindingCheck & { finding: ReviewFinding }> }> {
-    const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed" && settledRuling(this.state.disputes, f)?.ruling.decision !== "dismiss").map((f) => ({ round: r.round, finding: f })));
+    const earlier = this.state.reviews.slice(this.state.reviewBase ?? 0).flatMap((r) => (r.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.reproduction && f.validation?.status === "confirmed").map((f) => ({ round: r.round, finding: f })));
     const latest = earlier.filter((e, i) => !earlier.slice(i + 1).some((later) => later.finding.reproduction === e.finding.reproduction));
     if (!latest.length) return { checks: [] };
     const rerun = await validateFindings(latest.map((e) => e.finding), { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
