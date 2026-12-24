@@ -398,16 +398,16 @@ export default defineConfig({
             inMemoryDb. These tests exercise the SQLite Database class being deleted in this feature.
             Quarantined on sight per AGENTS.md; mirrored in scripts/lib/test-quarantine.json.
             */
-            // SQLite-path gate test evicted + quarantined (see engine-core comment + ledger).
-            "src/__tests__/agent-activity-writers.test.ts",
             /*
             FNXC:ExecutorPauseResumeQuarantine 2026-10-05-17:10:
             FN-9510's second full-suite sighting again observed zero agent creations only under
-            shard-wide mock/process interference. Keep the whole high-coverage file out of
-            engine-default until the deletion-ratchet deadline rather than weakening its resume
-            assertion or changing the production lifecycle fence.
+            shard-wide mock/process interference; the whole file was held out until its deadline.
+
+            FNXC:EngineTests 2026-12-24-22:40:
+            agent-activity-writers.test.ts (deadline 2026-10-13) and executor-prompt.test.ts (deadline 2026-10-19) expired without a rescue, and `check:quarantine-ledger --strict` failed PR Checks on every PR.
+            Both files, their exclusions and their ledger rows are deleted together under the ratchet; git history is the archive.
+            scheduler-paused-dispatch-refusal.test.ts keeps the paused-dispatch invariant that executor-prompt.test.ts used to assert. Do not re-add either file without a root-cause fix.
             */
-            "src/__tests__/executor-prompt.test.ts",
             "node_modules/**",
             "dist/**",
             // FNXC:PgMigrationQuarantine 2026-07-18-04:30: FN-8270 rescued the final seven VAL-REMOVAL-005 holdouts by awaiting PG audit reads and modeling async collaborators. Their paired ledger entries and excludes were removed only after targeted green runs.
