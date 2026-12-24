@@ -131,6 +131,19 @@ describe("execution after a dismissal", () => {
     expect(coderPrompts[2]).not.toContain("value.txt must contain 43");
     expect(state.outcome).toBe("success");
   });
+
+  it("the controller's re-check of earlier confirmed reproductions skips a dismissed finding: its reproduction still fails on the correct, changed candidate, which does not relitigate the ruling", async () => {
+    // Round 1 raises the contradictory F1 and the genuine F2; the coder fixes F2 (the diff changes) and disputes F1 alone, which is dismissed.
+    const real2 = { ...REAL, id: "F2" };
+    const { state, coderPrompts, reviewerPrompts, adjudications, events } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42"], coder: [DONE, dispute()], reviews: [revise(WRONG, real2), approve], rulings: [ruling("dismiss")] });
+    expect(adjudications).toHaveLength(1);
+    // Only F2 is re-checked, and it is resolved; the dismissed F1 (grep -qx 43 still fails) never becomes grounds again.
+    expect(events.find((e) => e.type === "prior-findings-recheck")?.message).toMatch(/^0 of 1 /);
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(coderPrompts).toHaveLength(2);
+    expect(state.approval?.round).toBe(2);
+    expect(state.outcome).toBe("success");
+  });
 });
 
 describe("the live N2 path: findings routed by the incomplete-assessment repair", () => {
