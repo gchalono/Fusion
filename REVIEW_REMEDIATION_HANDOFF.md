@@ -151,6 +151,15 @@ All of them are stale fixtures. No engine change was needed and no assertion was
   - Recorded as `ReviewRecord.priorFindingChecks [{id, round, status}]`.
   - Tests: 3 in review-findings; the first one fails on the pre-D2 engine.
 
+- **D2 committed:** `04e009a1` (tree `1ce49276`).
+  - Local results: quality-functional e2e 37/37, autonomous-run e2e 34/34, review-findings 29/29, malformed 28, stagnation-run 10, clean-verify 6.
+- **D3 (live mechanism of 51481197233), fixed in the commit after `04e009a1`.**
+  - Defect: the second completion turn closed the last gap, but the two-turn loop ended before the reviewer was asked for its final verdict.
+  - Fix: exactly one extra turn, and only in that state ("completion 3/3"). The prompt already had the wording for it.
+  - Tests: 2 in review-findings, plus e2e `review-final-verdict`. The R-A replay `review-incomplete-repair` now also answers the third turn partially, so it still tests the routing path.
+  - **Claude 2:** R-B's `recordReviewDecisions` labels passes with `attempt === 0 ? "completion-1" : "completion-2"`. Integrating D3 needs a `completion-3` label.
+- Truncation: **not a defect**. `agents.ts` continues truncated output, and exhausting the continuations is a provider error, not a malformed verdict.
+
 **Audit notes (hypotheses, not yet acted on):**
 - Repeatedly incomplete assessments after a successful repair still escalate. There is no evidence yet that a fresh-session retry would help; deferred.
 - On a revise verdict, an invalid finding beside valid ones is NOT malformed. It goes through the re-check and is forwarded labelled unvalidated (existing design). No defect.

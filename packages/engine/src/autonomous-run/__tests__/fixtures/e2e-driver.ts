@@ -615,7 +615,19 @@ const scenarios: Record<string, Scenario> = {
     scripts: {
       planner: [plan("python3 -m unittest discover -v")],
       coder: [writeFile("calc.py", CALC_ZERO_BUG), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("subtract(a, 0) now returns a.\nSTATUS: DONE")],
-      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), ...CRITERION_PROBES, CITED_APPROVAL],
+      // FNXC:AutonomousRunReview 2026-12-24-03:00: since successor D3 a closed matrix earns one final-verdict request; this replay's reviewer answers it with the partial shape again, so the round still ends without a final verdict and exercises the routing of the confirmed finding.
+      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), ...CRITERION_PROBES, CITED_APPROVAL],
+    },
+    scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
+    options: { push: true },
+  },
+  // FNXC:AutonomousRunReview 2026-12-24-03:00: successor D3. The same live shape, but the reviewer answers the final-verdict request with a complete revision, so the confirmed finding takes the ordinary substantiation path instead of an escalation or a routed repair.
+  "review-final-verdict": {
+    seed: SEED, task: TRACE_TASK,
+    scripts: {
+      planner: [plan("python3 -m unittest discover -v")],
+      coder: [writeFile("calc.py", CALC_ZERO_BUG), writeFile("test_calc.py", TEST), writeFile("README.md", "# Calculator\n\nsubtract(5,3) returns 2\n"), say("STATUS: DONE"), writeFile("calc.py", CALC_FIXED), say("subtract(a, 0) now returns a.\nSTATUS: DONE")],
+      reviewer: [...CRITERION_PROBES, INCOMPLETE_REJECTION, partialCompletion("P1 printed 2; subtract sits beside add"), worker("cat calc.py"), partialCompletion("P5 read calc.py: subtract sits beside add with conventional formatting"), { text: INCOMPLETE_REJECTION.text.replace("P1 printed 2; subtract sits beside add", "P5 read calc.py: subtract sits beside add with conventional formatting") }, ...CRITERION_PROBES, CITED_APPROVAL],
     },
     scopeFor: (baseCommit, baseFiles, task) => calcScope(baseCommit, baseFiles, task),
     options: { push: true },

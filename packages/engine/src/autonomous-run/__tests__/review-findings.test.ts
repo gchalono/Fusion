@@ -270,6 +270,31 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.reviews[1]!.reversals?.map((r) => r.criterion)).toEqual([1]);
   });
 
+  /*
+  FNXC:AutonomousRunReview 2026-12-24-03:00:
+  Successor audit D3, the live mechanism of run 51481197233: the second completion turn closed the last gap, so every criterion was assessed, but the two-turn loop ended before the reviewer was asked for its final verdict ("no complete final reviewer verdict was obtained").
+  One more turn is spent only in exactly that state, asking for the final verdict against the now complete matrix; it can approve only as a complete, evidence-backed verdict that preserves every recorded assessment.
+  */
+  it("asks once for the final verdict when the second completion closed the last gap, instead of escalating", async () => {
+    const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
+    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts, coderPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("success");
+    expect(reviewerPrompts).toHaveLength(4);
+    expect(reviewerPrompts[3]).toContain("No criterion remains missing; state your final verdict against the complete matrix.");
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.reviews[0]!.incompleteAssessment).toBeUndefined();
+  });
+
+  it("escalates when the final-verdict turn is still unusable, and never spends more than three completion turns", async () => {
+    const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
+    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
+    expect(state.outcome).toBe("review_escalated");
+    expect(reviewerPrompts).toHaveLength(4);
+    expect(state.reviews[0]!.incompleteAssessment?.noFinalVerdict).toBe(true);
+  });
+
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {
     const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
     const reversed = json({ verdict: "revise", summary: "Changed my mind.", criteria: allMet([1]), issues: [], findings: [] });

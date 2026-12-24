@@ -2702,8 +2702,14 @@ class AutonomousRun {
     // only a recovery path for actual gaps; forcing it for a complete matrix
     // adds an unnecessary reviewer turn and can exhaust bounded sessions.
     let completedVerdict: ReviewVerdict | undefined = missing.length === 0 ? initial : undefined;
-    for (let attempt = 0; attempt < 2 && (missing.length || !completedVerdict); attempt++) {
-      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/2`, "reviewer");
+    /*
+    FNXC:AutonomousRunReview 2026-12-24-03:00:
+    Successor audit D3, the live mechanism of run 51481197233: when the second completion turn closed the last gap, the loop ended before the reviewer was asked for its final verdict, and the round escalated with every criterion assessed.
+    A third turn is spent only in exactly that state (no gap left, no complete final verdict yet); it asks for the final verdict against the complete matrix and is accepted only under the same rules (complete, evidence-backed, preserving every recorded assessment).
+    */
+    const finalVerdictDue = (attempt: number) => attempt === 2 && !missing.length && !completedVerdict;
+    for (let attempt = 0; (attempt < 2 && (missing.length || !completedVerdict)) || finalVerdictDue(attempt); attempt++) {
+      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/${attempt === 2 ? 3 : 2}`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
       const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved);
       const response = await this.turn(reviewer, prompt);
@@ -2741,7 +2747,7 @@ class AutonomousRun {
       The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (routeConfirmedFindings).
       The event names each unresolved criterion with the controller's reason (acceptance finding 3: reconstruct the gap decision without the transcript).
       */
-      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")})` : "no complete final reviewer verdict was obtained"} after two targeted completion turns; approval is blocked`, "reviewer");
+      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns` : "no complete final reviewer verdict was obtained after the targeted completion turns and one final-verdict request"}; approval is blocked`, "reviewer");
       // Unresolved criteria are preserved explicitly as unmet (an absent row would read as "not assessed" in one place and be skipped in another).
       const gapIds = new Set(gaps.map((g) => g.criterion));
       const preservedCriteria = criteria.map((_, index) => {
