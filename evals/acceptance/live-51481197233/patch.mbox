@@ -1,0 +1,402 @@
+From 135a951a3f758caac440800d151206dba47adaa5 Mon Sep 17 00:00:00 2001
+From: Fusion <fusion@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:30:59 +0000
+Subject: [PATCH] Implement csvstats CLI tool
+
+Autonomous Fusion run 20261224-012908-build-csvstats-a-small-p-473e.
+
+Assignment:
+Build `csvstats`, a small Python 3 command-line tool (standard library only) that summarizes a CSV file.
+
+Requirements:
+- `python3 -m csvstats PATH` reads the CSV file at PATH (first row is the header) and prints one summary block per column, in header order.
+- A column is numeric when every non-missing value parses as a number (int or float). A value is missing when it is empty or only whitespace.
+- For a numeric column print: count of non-missing values, missing count, min, max and mean (mean rounded to 2 decimals).
+- For a text column print: count of non-missing values, missing count, number of distinct values and the most frequent value (ties broken by the value that appears first in the file).
+- `--columns a,b` restricts the output to the named columns, in the order given; an unknown column name prints an error to stderr and exits with status 2.
+- `--json` prints the same summary as a single JSON object keyed by column name instead of text.
+- A missing file, or a file with no header row, prints a clear error to stderr and exits with status 2. A header-only file prints counts of 0 and no min/max/mean (null in JSON).
+- Quoted fields containing commas and newlines must be handled correctly.
+- Put the logic in an importable module (`csvstats/stats.py`, with a `summarize(rows, header)`-style function) separate from argument parsing (`csvstats/cli.py`), with `csvstats/__main__.py` as the entry point.
+- Add unittest tests under `tests/` (runnable with `python3 -m unittest discover -v`) covering numeric and text columns, missing values, ties, `--columns`, `--json`, quoted fields and the error cases.
+- Document installation-free usage with examples in `README.md`.
+
+Fusion-Run-ID: 20261224-012908-build-csvstats-a-small-p-473e
+Fusion-Task-SHA256: 7e0307ad64c3a4b72681e9c0f9baa6c3cef100c15ac7f8055a9089e3b7124e71
+Fusion-Engine-Version: 0.78.0-beta.9
+Fusion-Engine-Commit: e6b7352f65654c3e12adb085854c7ea47ccfc65d
+Fusion-Config-SHA256: b6f004d405a4b495bef56967fda8a1ac98b3c46bd8323b91a47c992656bc96e4
+Fusion-Authored-By: fn-run
+---
+ README.md            | 39 ++++++++++++++++++
+ csvstats/__init__.py |  1 +
+ csvstats/__main__.py |  3 ++
+ csvstats/cli.py      | 63 ++++++++++++++++++++++++++++
+ csvstats/stats.py    | 67 ++++++++++++++++++++++++++++++
+ tests/__init__.py    |  1 +
+ tests/test_cli.py    | 97 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/test_stats.py  | 32 +++++++++++++++
+ 8 files changed, 303 insertions(+)
+ create mode 100644 README.md
+ create mode 100644 csvstats/__init__.py
+ create mode 100644 csvstats/__main__.py
+ create mode 100644 csvstats/cli.py
+ create mode 100644 csvstats/stats.py
+ create mode 100644 tests/__init__.py
+ create mode 100644 tests/test_cli.py
+ create mode 100644 tests/test_stats.py
+
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..57e8e2d
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,39 @@
++# csvstats
++
++A small standard-library-only CSV summary tool.
++
++## Usage
++
++Run it directly with Python:
++
++```bash
++python3 -m csvstats path/to/file.csv
++```
++
++Show only selected columns in a specific order:
++
++```bash
++python3 -m csvstats --columns name,age path/to/file.csv
++```
++
++Emit JSON:
++
++```bash
++python3 -m csvstats --json path/to/file.csv
++```
++
++## Example
++
++```csv
++name,age
++Alice,30
++Bob,31
++```
++
++```bash
++python3 -m csvstats example.csv
++```
++
++## Errors
++
++If the file is missing, empty, or has an unknown column request, the tool prints a clear error message and exits with status 2.
+diff --git a/csvstats/__init__.py b/csvstats/__init__.py
+new file mode 100644
+index 0000000..453af73
+--- /dev/null
++++ b/csvstats/__init__.py
+@@ -0,0 +1 @@
++"""csvstats package."""
+diff --git a/csvstats/__main__.py b/csvstats/__main__.py
+new file mode 100644
+index 0000000..eb53e2f
+--- /dev/null
++++ b/csvstats/__main__.py
+@@ -0,0 +1,3 @@
++from .cli import main
++
++raise SystemExit(main())
+diff --git a/csvstats/cli.py b/csvstats/cli.py
+new file mode 100644
+index 0000000..7fb4b05
+--- /dev/null
++++ b/csvstats/cli.py
+@@ -0,0 +1,63 @@
++import argparse
++import csv
++import json
++import sys
++
++from .stats import select_columns, summarize
++
++
++def _format_text(summary):
++    lines = []
++    for name, info in summary:
++        lines.append(name)
++        lines.append(f"  count: {info['count']}")
++        lines.append(f"  missing: {info['missing']}")
++        if info['type'] == 'numeric':
++            lines.append(f"  min: {info['min']}")
++            lines.append(f"  max: {info['max']}")
++            lines.append(f"  mean: {info['mean']:.2f}" if info['mean'] is not None else '  mean: None')
++        else:
++            lines.append(f"  distinct: {info['distinct']}")
++            lines.append(f"  most frequent: {info['most_frequent']}")
++    return '\n'.join(lines)
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(prog='csvstats')
++    parser.add_argument('path')
++    parser.add_argument('--columns')
++    parser.add_argument('--json', action='store_true')
++    args = parser.parse_args(argv)
++    try:
++        with open(args.path, newline='') as f:
++            reader = csv.reader(f)
++            try:
++                header = next(reader)
++            except StopIteration:
++                print('csvstats: input file has no header row', file=sys.stderr)
++                return 2
++            rows = list(reader)
++    except FileNotFoundError:
++        print(f'csvstats: file not found: {args.path}', file=sys.stderr)
++        return 2
++    requested = header
++    if args.columns:
++        requested = args.columns.split(',')
++        try:
++            indices = select_columns(header, requested)
++        except KeyError as exc:
++            print(f'csvstats: unknown column: {exc.args[0]}', file=sys.stderr)
++            return 2
++        header = [header[i] for i in indices]
++        rows = [[row[i] if i < len(row) else '' for i in indices] for row in rows]
++    summary = summarize(rows, header)
++    if args.json:
++        output = {}
++        for name, info in summary:
++            payload = dict(info)
++            payload.pop('type', None)
++            output[name] = payload
++        print(json.dumps(output))
++    else:
++        print(_format_text(summary))
++    return 0
+diff --git a/csvstats/stats.py b/csvstats/stats.py
+new file mode 100644
+index 0000000..69d99bb
+--- /dev/null
++++ b/csvstats/stats.py
+@@ -0,0 +1,67 @@
++from collections import Counter
++
++
++def _is_missing(value):
++    return value is None or value.strip() == ''
++
++
++def _parse_number(value):
++    try:
++        return int(value)
++    except ValueError:
++        return float(value)
++
++
++def summarize(rows, header):
++    columns = []
++    for index, name in enumerate(header):
++        values = []
++        for row in rows:
++            value = row[index] if index < len(row) else ''
++            values.append(value)
++        non_missing = [value for value in values if not _is_missing(value)]
++        missing_count = len(values) - len(non_missing)
++        numeric_values = []
++        is_numeric = True
++        for value in non_missing:
++            try:
++                numeric_values.append(_parse_number(value))
++            except ValueError:
++                is_numeric = False
++                break
++        if is_numeric:
++            summary = {
++                'type': 'numeric',
++                'count': len(non_missing),
++                'missing': missing_count,
++                'min': min(numeric_values) if numeric_values else None,
++                'max': max(numeric_values) if numeric_values else None,
++                'mean': round(sum(numeric_values) / len(numeric_values), 2) if numeric_values else None,
++            }
++        else:
++            counts = Counter()
++            first_seen = {}
++            for position, value in enumerate(non_missing):
++                counts[value] += 1
++                first_seen.setdefault(value, position)
++            most_frequent = None
++            if counts:
++                most_frequent = min(counts, key=lambda item: (-counts[item], first_seen[item]))
++            summary = {
++                'type': 'text',
++                'count': len(non_missing),
++                'missing': missing_count,
++                'distinct': len(counts),
++                'most_frequent': most_frequent,
++            }
++        columns.append((name, summary))
++    return columns
++
++
++def select_columns(header, requested):
++    indices = []
++    for name in requested:
++        if name not in header:
++            raise KeyError(name)
++        indices.append(header.index(name))
++    return indices
+diff --git a/tests/__init__.py b/tests/__init__.py
+new file mode 100644
+index 0000000..83c4ce2
+--- /dev/null
++++ b/tests/__init__.py
+@@ -0,0 +1 @@
++"""Test package for csvstats."""
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+new file mode 100644
+index 0000000..fb44f7a
+--- /dev/null
++++ b/tests/test_cli.py
+@@ -0,0 +1,97 @@
++import csv
++import json
++import os
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++class CliTests(unittest.TestCase):
++    def run_csvstats(self, rows, *args):
++        with tempfile.NamedTemporaryFile('w+', delete=False, suffix='.csv', newline='') as f:
++            path = f.name
++            writer = csv.writer(f)
++            writer.writerows(rows)
++        proc = subprocess.run([sys.executable, '-m', 'csvstats', *args, path], text=True, capture_output=True)
++        return proc, path
++
++    def tearDown(self):
++        for path in getattr(self, '_paths', []):
++            if os.path.exists(path):
++                os.unlink(path)
++        self._paths = []
++
++    def track(self, path):
++        self._paths = getattr(self, '_paths', [])
++        self._paths.append(path)
++        return path
++
++    def test_text_output(self):
++        proc, path = self.run_csvstats([['a', 'b'], ['1', 'x'], ['2', 'x']])
++        self.track(path)
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn('a', proc.stdout)
++        self.assertIn('mean: 1.50', proc.stdout)
++        self.assertIn('most frequent: x', proc.stdout)
++
++    def test_json_output(self):
++        proc, path = self.run_csvstats([['a', 'b'], ['1', 'x'], ['2', 'x']], '--json')
++        self.track(path)
++        self.assertEqual(proc.returncode, 0)
++        data = json.loads(proc.stdout)
++        self.assertEqual(data['a']['mean'], 1.5)
++        self.assertEqual(data['b']['most_frequent'], 'x')
++
++    def test_columns_filter_and_order(self):
++        proc, path = self.run_csvstats([['a', 'b', 'c'], ['1', 'x', '9'], ['2', 'y', '8']], '--columns', 'c,a')
++        self.track(path)
++        self.assertEqual(proc.returncode, 0)
++        self.assertTrue(proc.stdout.splitlines()[0] == 'c')
++        self.assertIn('a', proc.stdout)
++
++    def test_unknown_column(self):
++        proc, path = self.run_csvstats([['a', 'b'], ['1', 'x']], '--columns', 'z')
++        self.track(path)
++        self.assertEqual(proc.returncode, 2)
++        self.assertIn('unknown column', proc.stderr)
++
++    def test_missing_file(self):
++        proc = subprocess.run([sys.executable, '-m', 'csvstats', 'does-not-exist.csv'], text=True, capture_output=True)
++        self.assertEqual(proc.returncode, 2)
++        self.assertIn('file not found', proc.stderr)
++
++    def test_no_header(self):
++        with tempfile.NamedTemporaryFile('w+', delete=False, suffix='.csv', newline='') as f:
++            path = f.name
++        try:
++            proc = subprocess.run([sys.executable, '-m', 'csvstats', path], text=True, capture_output=True)
++            self.assertEqual(proc.returncode, 2)
++            self.assertIn('no header row', proc.stderr)
++        finally:
++            os.unlink(path)
++
++    def test_quoted_fields_and_newlines(self):
++        proc, path = self.run_csvstats([
++            ['a', 'b'],
++            ['1', 'hello, world'],
++            ['2', 'multi\nline'],
++        ])
++        self.track(path)
++        with open(path, newline='') as f:
++            content = f.read()
++        self.assertIn('"multi\nline"', content)
++        self.assertEqual(proc.returncode, 0)
++        self.assertIn('hello, world', proc.stdout)
++
++    def test_header_only(self):
++        proc, path = self.run_csvstats([['a', 'b']], '--json')
++        self.track(path)
++        self.assertEqual(proc.returncode, 0)
++        data = json.loads(proc.stdout)
++        self.assertIsNone(data['a']['min'])
++        self.assertEqual(data['a']['count'], 0)
++        self.assertEqual(data['b']['count'], 0)
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_stats.py b/tests/test_stats.py
+new file mode 100644
+index 0000000..eff379b
+--- /dev/null
++++ b/tests/test_stats.py
+@@ -0,0 +1,32 @@
++import unittest
++
++from csvstats.stats import summarize
++
++
++class SummarizeTests(unittest.TestCase):
++    def test_numeric_and_text_detection_with_missing(self):
++        rows = [['1', 'a'], [' ', 'b'], ['3', 'a']]
++        result = summarize(rows, ['num', 'txt'])
++        self.assertEqual(result[0][1]['type'], 'numeric')
++        self.assertEqual(result[0][1]['count'], 2)
++        self.assertEqual(result[0][1]['missing'], 1)
++        self.assertEqual(result[0][1]['min'], 1)
++        self.assertEqual(result[0][1]['max'], 3)
++        self.assertEqual(result[0][1]['mean'], 2.0)
++        self.assertEqual(result[1][1]['type'], 'text')
++        self.assertEqual(result[1][1]['count'], 3)
++        self.assertEqual(result[1][1]['distinct'], 2)
++        self.assertEqual(result[1][1]['most_frequent'], 'a')
++
++    def test_tie_breaking_uses_first_appearance(self):
++        rows = [['b'], ['a'], ['b'], ['a']]
++        result = summarize(rows, ['txt'])
++        self.assertEqual(result[0][1]['most_frequent'], 'b')
++
++    def test_header_only(self):
++        result = summarize([], ['col'])
++        self.assertEqual(result[0][1]['count'], 0)
++        self.assertEqual(result[0][1]['missing'], 0)
++        self.assertEqual(result[0][1]['min'], None)
++        self.assertEqual(result[0][1]['max'], None)
++        self.assertEqual(result[0][1]['mean'], None)
+-- 
+2.56.1
+
