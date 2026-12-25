@@ -265,6 +265,16 @@ class DispatchGuards(unittest.TestCase):
         for fixed in ("  REVIEWER_MODEL: openai/", '  REVIEWER_PRICE_INPUT: "', '  REVIEWER_PRICE_OUTPUT: "'):
             self.assertIn(fixed, self.text)
 
+    def test_no_request_is_priced_below_its_long_context_rate(self) -> None:
+        # Long-context billing (above 272K input tokens): 2x input, 1.5x output. The reviewer schedule has no tier in fn, so it is fixed at the long rates; the coder uses fn's tier.
+        env = dict(re.findall(r'^  ([A-Z_]+): "?([^"\n]+)"?$', self.text, re.M))
+        self.assertEqual(env["LONG_CONTEXT_THRESHOLD"], "272000")
+        self.assertAlmostEqual(float(env["PRICE_LONG_INPUT"]), 2 * float(env["PRICE_INPUT"]))
+        self.assertAlmostEqual(float(env["PRICE_LONG_OUTPUT"]), 1.5 * float(env["PRICE_OUTPUT"]))
+        self.assertEqual((env["REVIEWER_PRICE_INPUT"], env["REVIEWER_PRICE_CACHED"], env["REVIEWER_PRICE_OUTPUT"]), ("5.00", "0.50", "22.50"))
+        run = steps()["Run fn (billable, spec-only)"]["run"]
+        self.assertIn('--long-context-threshold "$LONG_CONTEXT_THRESHOLD" --price-long-input "$PRICE_LONG_INPUT" --price-long-output "$PRICE_LONG_OUTPUT"', run)
+
     def test_the_reviewer_model_is_verified_and_passed_with_its_own_prices(self) -> None:
         st = steps()
         self.assertIn('for m in "$MODEL" ${REVIEWER_MODEL:+"$REVIEWER_MODEL"}; do', st["Verify credentials without exposing them"]["run"])
@@ -393,7 +403,17 @@ class DispatchGuards(unittest.TestCase):
 
 
 class DeliveryCredentialScope(unittest.TestCase):
-    """Exercise the real credential preflight with a synthetic curl executable."""
+    """Exercise the real credential preflight with a synthetic curl executable.
+
+    FNXC:SpecOnlySmoke 2026-12-25-22:37:
+    Operator directive: retain the exact HTTP 404 denial for every acceptance repository and fail closed on any other response or a transport failure.
+    Operator review of the first version: the mock call log persisted between subtests and responses were matched by call order, so a negative case could fail for an incidental reason.
+    Each invocation now starts with an empty log, responses are keyed by URL (an unexpected URL is itself a failure), the step runs under the runner's bash flags, and every negative case asserts the exact rejection and where the step stopped.
+    """
+
+    TEST_APP = "gchalono/test-app"
+    MODEL = "openai/synthetic-coder"
+    REVIEWER = "openai/synthetic-reviewer"
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -412,11 +432,13 @@ import sys
 
 sys.stdin.read()
 url = sys.argv[-1]
-calls = pathlib.Path(os.environ["CURL_CALLS"])
-with calls.open("a") as stream:
+with pathlib.Path(os.environ["CURL_CALLS"]).open("a") as stream:
     stream.write(url + "\\n")
 responses = json.loads(pathlib.Path(os.environ["CURL_RESPONSES"]).read_text())
-response = responses[len(calls.read_text().splitlines()) - 1]
+if url not in responses:
+    print("synthetic curl: unexpected URL " + url, file=sys.stderr)
+    raise SystemExit(99)
+response = responses[url]
 if isinstance(response, dict):
     print("synthetic curl transport failure", file=sys.stderr)
     raise SystemExit(response["exit"])
@@ -424,65 +446,91 @@ sys.stdout.write(response)
 """
         )
         fake_curl.chmod(0o755)
+        self.acceptance = re.search(r"^  ACCEPTANCE_REPOS: (.+)$", ROOT.joinpath(".github/workflows/spec-only-smoke.yml").read_text(), re.M).group(1).split()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_preflight(self, *, app_status: str = "200", acceptance_status: str | dict = "404",
-                      other_acceptance_status: str = "404") -> subprocess.CompletedProcess:
-        self.responses.write_text(
-            json.dumps(["200", app_status, other_acceptance_status, "404", acceptance_status])
-        )
+    @staticmethod
+    def gh(repo: str) -> str:
+        return f"https://api.github.com/repos/{repo}"
+
+    @staticmethod
+    def oa(model: str) -> str:
+        return f"https://api.openai.com/v1/models/{model.removeprefix('openai/')}"
+
+    def expected_urls(self) -> list[str]:
+        return [self.oa(self.MODEL), self.oa(self.REVIEWER), self.gh(self.TEST_APP), *(self.gh(r) for r in self.acceptance)]
+
+    def run_preflight(self, overrides: dict | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+        responses = {self.oa(self.MODEL): "200", self.oa(self.REVIEWER): "200", self.gh(self.TEST_APP): "200", **{self.gh(r): "404" for r in self.acceptance}, **(overrides or {})}
+        self.responses.write_text(json.dumps(responses))
+        self.calls.write_text("")  # a fresh log for every invocation, subtests included
         env = {
             "PATH": f"{self.fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "HOME": str(self.root),
             "OPENAI_API_KEY": FAKE_OPENAI,
             "GH_TOKEN": FAKE_DELIVERY,
-            "MODEL": "openai/synthetic-model",
-            "TEST_APP": "gchalono/test-app",
-            "ACCEPTANCE_REPOS": "gchalono/dealspec-pilot gchalono/DealSpec gchalono/Fusion-acceptance",
+            "MODEL": self.MODEL,
+            "REVIEWER_MODEL": self.REVIEWER,
+            "TEST_APP": self.TEST_APP,
+            "ACCEPTANCE_REPOS": " ".join(self.acceptance),
             "CURL_CALLS": str(self.calls),
             "CURL_RESPONSES": str(self.responses),
         }
-        return subprocess.run(
-            ["bash", "-c", steps()["Verify credentials without exposing them"]["run"]],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        # The runner's default shell for run steps: bash --noprofile --norc -eo pipefail.
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps()["Verify credentials without exposing them"]["run"]],
+                                cwd=ROOT, env=env, capture_output=True, text=True)
+        return result, self.calls.read_text().splitlines()
+
+    def assertRejected(self, result: subprocess.CompletedProcess, calls: list[str], message: str, stopped_at: str) -> None:
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn(message, out)
+        self.assertNotIn("credentials ok", out)
+        self.assertNotIn("unexpected URL", out)
+        self.assertNotIn(FAKE_OPENAI, out)
+        self.assertNotIn(FAKE_DELIVERY, out)
+        expected = self.expected_urls()
+        self.assertEqual(calls, expected[: expected.index(stopped_at) + 1], "the step must stop at the rejected request and make no later one")
+
+    def test_the_acceptance_repository_list_is_complete(self) -> None:
+        self.assertTrue({"gchalono/DealSpec", "gchalono/dealspec-pilot", "gchalono/Fusion-acceptance"} <= set(self.acceptance), self.acceptance)
 
     def test_permitted_test_app_access_and_denied_acceptance_access_pass(self) -> None:
-        result = self.run_preflight()
+        result, calls = self.run_preflight()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("credentials ok", result.stdout)
-        calls = self.calls.read_text().splitlines()
-        self.assertIn("https://api.github.com/repos/gchalono/test-app", calls)
-        self.assertIn("https://api.github.com/repos/gchalono/Fusion-acceptance", calls)
+        self.assertEqual(calls, self.expected_urls())
+        self.assertNotIn(FAKE_OPENAI, result.stdout + result.stderr)
+        self.assertNotIn(FAKE_DELIVERY, result.stdout + result.stderr)
 
-    def test_acceptance_access_or_ambiguous_forbidden_responses_fail_closed(self) -> None:
-        for response in ("200", "403", "401"):
+    def test_any_response_but_404_from_any_acceptance_repository_fails_closed(self) -> None:
+        for repo in self.acceptance:
+            for response in ("200", "301", "403", "401", "429", "500", "000", "404unexpected", ""):
+                with self.subTest(repo=repo, response=response):
+                    result, calls = self.run_preflight({self.gh(repo): response})
+                    self.assertRejected(result, calls, f"did not receive the expected HTTP 404 denial for {repo} (got {response})", self.gh(repo))
+
+    def test_a_transport_failure_on_any_acceptance_repository_fails_closed(self) -> None:
+        for repo in self.acceptance:
+            with self.subTest(repo=repo):
+                result, calls = self.run_preflight({self.gh(repo): {"exit": 7}})
+                self.assertRejected(result, calls, "synthetic curl transport failure", self.gh(repo))
+                self.assertEqual(result.returncode, 7, "set -e must stop the step at the failed request itself")
+                self.assertNotIn("did not receive", result.stdout + result.stderr)
+
+    def test_the_permitted_repository_must_return_exactly_200(self) -> None:
+        for response in ("404", "403", "301", "000", {"exit": 7}):
             with self.subTest(response=response):
-                result = self.run_preflight(acceptance_status=response)
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertNotIn("credentials ok", result.stdout)
+                result, calls = self.run_preflight({self.gh(self.TEST_APP): response})
+                self.assertRejected(result, calls, f"delivery token cannot read {self.TEST_APP}", self.gh(self.TEST_APP))
 
-    def test_malformed_http_statuses_fail_closed(self) -> None:
-        for response in ("404unexpected", "000"):
-            with self.subTest(response=response):
-                result = self.run_preflight(acceptance_status=response)
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertNotIn("credentials ok", result.stdout)
-
-    def test_transport_failure_fails_closed(self) -> None:
-        result = self.run_preflight(acceptance_status={"exit": 7})
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("credentials ok", result.stdout)
-
-    def test_permitted_repository_must_return_exactly_200(self) -> None:
-        result = self.run_preflight(app_status="404")
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("credentials ok", result.stdout)
+    def test_both_models_must_be_visible_before_any_github_request(self) -> None:
+        for model in (self.MODEL, self.REVIEWER):
+            with self.subTest(model=model):
+                result, calls = self.run_preflight({self.oa(model): "404"})
+                self.assertRejected(result, calls, f"OpenAI model metadata request for {model} returned HTTP 404", self.oa(model))
 
 
 RESOLVER = ROOT / ".github/smoke/resolve-assignment.py"

@@ -61,9 +61,16 @@ env:
   THINKING: "off"
   # Reviewer and adjudicator model with its own price schedule (USD per 1M tokens), confirmed by the operator. Planner and coder use MODEL.
   REVIEWER_MODEL: openai/gpt-5.4-2026-03-05
-  REVIEWER_PRICE_INPUT: "2.50"
-  REVIEWER_PRICE_CACHED: "0.25"
-  REVIEWER_PRICE_OUTPUT: "15.00"
+  # FNXC:SpecOnlySmoke 2026-12-25-22:38:
+  # Operator (official OpenAI pricing): gpt-5.4 is $2.50 input / $0.25 cached / $15.00 output per 1M, and a request above 272K input tokens is billed at 2x input and 1.5x output for the whole request. Spending accounting must be correct across that threshold, or requests must not cross it.
+  # RC2 (frozen) applies a long-context tier only to the primary schedule; a reviewer schedule has none. The reviewer is therefore billed at its long-context rates for every request: the guard can over-count a short request but never under-count a long one, so the $8 cap holds at any size. The exact cost at the correct tier is recomputable from each request's recorded usage.
+  # The coder schedule uses fn's own long-context tier at the same 2x/1.5x rule (threshold 272K).
+  REVIEWER_PRICE_INPUT: "5.00"
+  REVIEWER_PRICE_CACHED: "0.50"
+  REVIEWER_PRICE_OUTPUT: "22.50"
+  LONG_CONTEXT_THRESHOLD: "272000"
+  PRICE_LONG_INPUT: "1.50"
+  PRICE_LONG_OUTPUT: "6.75"
   MAX_DURATION_MINUTES: "40"
   ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
   # Inputs reach scripts only through these variables, never as ${{ }} text inside a run script.
@@ -274,6 +281,7 @@ jobs:
                 --model "$MODEL" --thinking "$THINKING"
                 --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS"
+                --long-context-threshold "$LONG_CONTEXT_THRESHOLD" --price-long-input "$PRICE_LONG_INPUT" --price-long-output "$PRICE_LONG_OUTPUT"
                 --no-browser-review --record-exchanges "$EV/exchanges.json" --max-duration-minutes "$MAX_DURATION_MINUTES"
                 --pr --draft --runs-dir "$RUNS" --json)
           if [[ -n "$REVIEWER_MODEL" ]]; then
