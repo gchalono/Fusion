@@ -19,6 +19,7 @@ The reviewer runs on a separately priced model fixed in the workflow (not an inp
 
 Run: python3 -I .github/smoke/test_smoke_evidence.py
 """
+import json
 import os
 import pathlib
 import re
@@ -282,6 +283,11 @@ class DispatchGuards(unittest.TestCase):
             r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp), "REVIEWER_MODEL": "openai/x"}, capture_output=True, text=True)
             self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
 
+    def test_credential_scope_is_checked_before_paid_execution(self) -> None:
+        names = list(steps())
+        self.assertLess(names.index("Verify credentials without exposing them"), names.index("Run fn (billable, spec-only)"))
+        self.assertIn("gchalono/Fusion-acceptance", self.text)
+
     def test_the_billable_job_repeats_the_preflight_checks_verbatim(self) -> None:
         st = steps()
         for pre, bill in (("Validate the dispatch inputs", "Re-validate the dispatch inputs"), ("Verify the candidate identity", "Re-verify the candidate identity"),
@@ -384,6 +390,99 @@ class DispatchGuards(unittest.TestCase):
         self.assertIn(steps_text.rstrip("\n"), layout, "smoke-workflow-check preflight-layout must run exactly the dispatch preflight steps")
         self.assertNotIn("secrets.", check)
         self.assertNotIn("environment:", check)
+
+
+class DeliveryCredentialScope(unittest.TestCase):
+    """Exercise the real credential preflight with a synthetic curl executable."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.fake_bin = self.root / "bin"
+        self.fake_bin.mkdir()
+        self.calls = self.root / "calls"
+        self.responses = self.root / "responses.json"
+        fake_curl = self.fake_bin / "curl"
+        fake_curl.write_text(
+            """#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+sys.stdin.read()
+url = sys.argv[-1]
+calls = pathlib.Path(os.environ["CURL_CALLS"])
+with calls.open("a") as stream:
+    stream.write(url + "\\n")
+responses = json.loads(pathlib.Path(os.environ["CURL_RESPONSES"]).read_text())
+response = responses[len(calls.read_text().splitlines()) - 1]
+if isinstance(response, dict):
+    print("synthetic curl transport failure", file=sys.stderr)
+    raise SystemExit(response["exit"])
+sys.stdout.write(response)
+"""
+        )
+        fake_curl.chmod(0o755)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_preflight(self, *, app_status: str = "200", acceptance_status: str | dict = "404",
+                      other_acceptance_status: str = "404") -> subprocess.CompletedProcess:
+        self.responses.write_text(
+            json.dumps(["200", app_status, other_acceptance_status, "404", acceptance_status])
+        )
+        env = {
+            "PATH": f"{self.fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "HOME": str(self.root),
+            "OPENAI_API_KEY": FAKE_OPENAI,
+            "GH_TOKEN": FAKE_DELIVERY,
+            "MODEL": "openai/synthetic-model",
+            "TEST_APP": "gchalono/test-app",
+            "ACCEPTANCE_REPOS": "gchalono/dealspec-pilot gchalono/DealSpec gchalono/Fusion-acceptance",
+            "CURL_CALLS": str(self.calls),
+            "CURL_RESPONSES": str(self.responses),
+        }
+        return subprocess.run(
+            ["bash", "-c", steps()["Verify credentials without exposing them"]["run"]],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_permitted_test_app_access_and_denied_acceptance_access_pass(self) -> None:
+        result = self.run_preflight()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("credentials ok", result.stdout)
+        calls = self.calls.read_text().splitlines()
+        self.assertIn("https://api.github.com/repos/gchalono/test-app", calls)
+        self.assertIn("https://api.github.com/repos/gchalono/Fusion-acceptance", calls)
+
+    def test_acceptance_access_or_ambiguous_forbidden_responses_fail_closed(self) -> None:
+        for response in ("200", "403", "401"):
+            with self.subTest(response=response):
+                result = self.run_preflight(acceptance_status=response)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("credentials ok", result.stdout)
+
+    def test_malformed_http_statuses_fail_closed(self) -> None:
+        for response in ("404unexpected", "000"):
+            with self.subTest(response=response):
+                result = self.run_preflight(acceptance_status=response)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("credentials ok", result.stdout)
+
+    def test_transport_failure_fails_closed(self) -> None:
+        result = self.run_preflight(acceptance_status={"exit": 7})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("credentials ok", result.stdout)
+
+    def test_permitted_repository_must_return_exactly_200(self) -> None:
+        result = self.run_preflight(app_status="404")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("credentials ok", result.stdout)
 
 
 RESOLVER = ROOT / ".github/smoke/resolve-assignment.py"
