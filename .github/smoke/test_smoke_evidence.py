@@ -13,6 +13,10 @@ FNXC:SpecOnlySmoke 2026-12-25-06:15:
 Operator directive (successor-9 delivery contract): the smoke job result follows the candidate's delivery status. DeliveryOutcome below runs the workflow's own "Smoke evidence" step against fake run states:
 verified delivery passes; an unverified draft delivery passes with a warning and its outstanding items and is never shown as approved; an execution failure or a run that delivered nothing fails; a state without "status" keeps the former outcome-success rule; a status that claims more than the state's own delivery fields fails.
 
+FNXC:SpecOnlySmoke 2026-12-25-22:09:
+Operator directive (Artifex release): smoke plus three demonstrations with the same controls. Assignments below runs resolve-assignment.py: only a registered, spec-only, exactly matching control-owned assignment resolves, and nothing comes from the candidate.
+The reviewer runs on a separately priced model fixed in the workflow (not an input). Every provider recording is withheld on any credential hit. A verified result needs verification passed and review approved.
+
 Run: python3 -I .github/smoke/test_smoke_evidence.py
 """
 import os
@@ -187,6 +191,29 @@ class SmokeLogContainment(unittest.TestCase):
         self.assertNoSecret(log)
         self.assertIn("the credential scan did not complete", log)
 
+    # FNXC:SpecOnlySmoke 2026-12-25-22:09: ported from the final successor's own copy: a reviewer on another model writes ev/exchanges.<model>.json; it is restricted exactly like exchanges.json.
+    def test_every_provider_recording_is_withheld_on_any_hit(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text(f'{{"requestBody": "{SHAPED}"}}\n')
+        self.candidate("ok\n")
+        log, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertNoSecret(log)
+        self.assertFalse((ev / "exchanges.strong-model.json").exists())
+        self.assertFalse((ev / "exchanges.json").exists())
+        uploads = WORKFLOW.read_text()
+        self.assertIn("path: ${{ runner.temp }}/ev/exchanges*.json", uploads)
+
+    def test_a_clean_second_recording_is_kept_for_the_restricted_upload(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text('{"exchanges": []}\n')
+        self.candidate("ok\n")
+        _, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertTrue((ev / "exchanges.strong-model.json").exists())
+
 
 def section(text: str, start: str, stop: str) -> str:
     """The workflow text from the line `start` up to the next line `stop` (both matched exactly at line start)."""
@@ -232,8 +259,28 @@ class DispatchGuards(unittest.TestCase):
 
     def test_spending_controls_are_fixed_not_inputs(self) -> None:
         inputs = section(self.text, "on:", "permissions:")
-        self.assertNotRegex(inputs.lower(), r"cost|budget|model|price|token|duration")
+        self.assertNotRegex(inputs.lower(), r"cost|budget|model|price|token|duration|reviewer")
         self.assertIn('  MAX_COST_USD: "8"', self.text)
+        for fixed in ("  REVIEWER_MODEL: openai/", '  REVIEWER_PRICE_INPUT: "', '  REVIEWER_PRICE_OUTPUT: "'):
+            self.assertIn(fixed, self.text)
+
+    def test_the_reviewer_model_is_verified_and_passed_with_its_own_prices(self) -> None:
+        st = steps()
+        self.assertIn('for m in "$MODEL" ${REVIEWER_MODEL:+"$REVIEWER_MODEL"}; do', st["Verify credentials without exposing them"]["run"])
+        run = st["Run fn (billable, spec-only)"]["run"]
+        self.assertIn('--reviewer-model "$REVIEWER_MODEL" --reviewer-price-input "$REVIEWER_PRICE_INPUT" --reviewer-price-output "$REVIEWER_PRICE_OUTPUT"', run)
+        self.assertIn('--max-cost-usd "$MAX_COST_USD"', run)
+        self.assertIn("path: ${{ runner.temp }}/ev/exchanges*.json", self.text)
+
+    def test_the_preflight_refuses_a_candidate_without_reviewer_pricing(self) -> None:
+        build = steps()["Build and confirm spec-only support (no secrets)"]["run"]
+        script = build.split("pnpm build\n", 1)[1].replace("node packages/cli/bin.mjs run --help > \"$RUNNER_TEMP/run-help.txt\"\n", "")
+        tmp = pathlib.Path(self.tmp.name)
+        help_text = "behavioral checks (cases plus a trusted reference property) are optional\n"
+        for extra, expected in (("  --reviewer-price-input/--reviewer-price-output\n", 0), ("", 1)):
+            (tmp / "run-help.txt").write_text(help_text + extra)
+            r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp), "REVIEWER_MODEL": "openai/x"}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
 
     def test_the_billable_job_repeats_the_preflight_checks_verbatim(self) -> None:
         st = steps()
@@ -250,15 +297,18 @@ class DispatchGuards(unittest.TestCase):
     def test_control_files_come_from_the_dispatching_commit(self) -> None:
         for name, step in steps().items():
             self.assertNotRegex(step.get("run", ""), r"(?<![\w/\"])\.github/smoke/", f"step {name!r} reads a smoke control file from the candidate checkout")
-        self.assertIn('--task-file "$SMOKE_CONTROL/task.md"', steps()["Run fn (billable, spec-only)"]["run"])
+        # Task, scope and base are what resolve-assignment.py (a control file) wrote in this job's scope step.
+        self.assertIn('--base "$BASE_BRANCH" --base-commit "$BASE_COMMIT" --task-file "$TASK_FILE" --source-scope "$RUNNER_TEMP/in/scope.json"', steps()["Run fn (billable, spec-only)"]["run"])
+        self.assertIn('python3 -I "$SMOKE_CONTROL/resolve-assignment.py" "$SMOKE_CONTROL" "$ASSIGNMENT"', steps()["Spec-only source scope"]["run"])
 
     def test_dispatch_inputs_are_validated(self) -> None:
-        good = {"CANDIDATE_COMMIT": self.commit, "CANDIDATE_TREE": self.tree, "SMOKE_MODE": "billable", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "0" * 40}
+        good = {"CANDIDATE_COMMIT": self.commit, "CANDIDATE_TREE": self.tree, "SMOKE_MODE": "billable", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "0" * 40, "ASSIGNMENT": "smoke"}
         self.assertEqual(self.run_step("Validate the dispatch inputs", **good).returncode, 0)
         self.assertEqual(self.run_step("Validate the dispatch inputs", **{**good, "SMOKE_MODE": "preflight", "GITHUB_REF": "refs/heads/feature"}).returncode, 0)
         marker = pathlib.Path(self.tmp.name) / "injected"
         for bad in ({"CANDIDATE_COMMIT": self.commit[:12]}, {"CANDIDATE_COMMIT": self.commit.upper()}, {"CANDIDATE_TREE": ""},
-                    {"CANDIDATE_COMMIT": f"$(touch {marker})"}, {"GITHUB_REF": "refs/heads/feature"}):
+                    {"CANDIDATE_COMMIT": f"$(touch {marker})"}, {"GITHUB_REF": "refs/heads/feature"},
+                    {"ASSIGNMENT": "D"}, {"ASSIGNMENT": ""}, {"ASSIGNMENT": f"A$(touch {marker})"}, {"ASSIGNMENT": "../A"}):
             self.assertNotEqual(self.run_step("Validate the dispatch inputs", **{**good, **bad}).returncode, 0, bad)
         self.assertFalse(marker.exists())
         self.assertEqual(steps()["Re-validate the dispatch inputs"]["run"], steps()["Validate the dispatch inputs"]["run"])
@@ -334,6 +384,79 @@ class DispatchGuards(unittest.TestCase):
         self.assertIn(steps_text.rstrip("\n"), layout, "smoke-workflow-check preflight-layout must run exactly the dispatch preflight steps")
         self.assertNotIn("secrets.", check)
         self.assertNotIn("environment:", check)
+
+
+RESOLVER = ROOT / ".github/smoke/resolve-assignment.py"
+BASE_A = "1" * 40
+
+
+class Assignments(unittest.TestCase):
+    """resolve-assignment.py, run against the real control directory and against temporary copies with registered assignments."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.ctl = self.root / "control"
+        import shutil
+        shutil.copytree(ROOT / ".github/smoke", self.ctl)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def resolve(self, assignment: str, ctl: pathlib.Path | None = None) -> tuple[subprocess.CompletedProcess, pathlib.Path]:
+        out = self.root / f"in-{assignment}"
+        r = subprocess.run([sys.executable, "-I", str(RESOLVER), str(ctl or self.ctl), assignment, "a" * 40, str(out)], capture_output=True, text=True)
+        return r, out
+
+    def register(self, ident: str, task: str = "Fix the parser.", scope: dict | None = None, target: dict | None = None) -> None:
+        import json
+        d = self.ctl / "assignments" / ident
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "task.md").write_text(task + "\n")
+        base = (target or {}).get("base_commit", BASE_A)
+        (d / "scope.json").write_text(json.dumps(scope if scope is not None else {"task": task, "baseCommit": base, "baseFiles": ["lib/p.py"], "changes": {"lib/p.py": "M"}}))
+        (d / "target.json").write_text(json.dumps(target or {"base_branch": "artifex/B-base", "base_commit": BASE_A}))
+
+    def test_smoke_resolves_to_the_original_task_scope_and_base(self) -> None:
+        import json
+        r, out = self.resolve("smoke")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = dict(line.split("=", 1) for line in r.stdout.splitlines())
+        self.assertEqual((env["BASE_BRANCH"], env["BASE_COMMIT"]), ("main", "a" * 40))
+        self.assertEqual(pathlib.Path(env["TASK_FILE"]).read_text(), (ROOT / ".github/smoke/task.md").read_text())
+        expected = self.root / "expected.json"
+        subprocess.run([sys.executable, "-I", str(ROOT / ".github/smoke/make-scope.py"), str(ROOT / ".github/smoke/task.md"), "a" * 40, str(expected)], check=True, capture_output=True)
+        self.assertEqual(json.loads((out / "scope.json").read_text()), json.loads(expected.read_text()))
+
+    def test_a_registered_assignment_resolves_from_the_control_directory(self) -> None:
+        import json
+        self.register("B")
+        r, out = self.resolve("B")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = dict(line.split("=", 1) for line in r.stdout.splitlines())
+        self.assertEqual((env["BASE_BRANCH"], env["BASE_COMMIT"]), ("artifex/B-base", BASE_A))
+        self.assertEqual(json.loads((out / "scope.json").read_text())["changes"], {"lib/p.py": "M"})
+        self.assertEqual(pathlib.Path(env["TASK_FILE"]).read_text(), "Fix the parser.\n")
+
+    def test_unregistered_unknown_or_inconsistent_assignments_are_refused(self) -> None:
+        for ident in ("A", "C", "D", "../smoke", ""):
+            self.assertNotEqual(self.resolve(ident)[0].returncode, 0, ident)
+        good = {"task": "Fix the parser.", "baseCommit": BASE_A, "baseFiles": [], "changes": {"x.py": "A"}}
+        for bad_scope in ({**good, "checks": []}, {**good, "task": "Fix the parser"}, {**good, "baseCommit": "2" * 40}, {**good, "changes": {}}, {k: v for k, v in good.items() if k != "baseFiles"}):
+            self.register("B", scope=bad_scope)
+            r, _ = self.resolve("B")
+            self.assertNotEqual(r.returncode, 0, bad_scope)
+            self.assertIn("Assignment refused", r.stderr)
+        for bad_target in ({"base_branch": "main; rm -rf /", "base_commit": BASE_A}, {"base_branch": "a/../b", "base_commit": BASE_A}, {"base_branch": "main", "base_commit": "abc"}):
+            self.register("B", scope=good, target=bad_target)
+            self.assertNotEqual(self.resolve("B")[0].returncode, 0, bad_target)
+
+    def test_the_repository_registers_only_well_formed_assignments(self) -> None:
+        registered = ROOT / ".github/smoke/assignments"
+        for ident in ("A", "B", "C"):
+            if (registered / ident).exists():
+                r, _ = self.resolve(ident, ROOT / ".github/smoke")
+                self.assertEqual(r.returncode, 0, f"assignment {ident}: {r.stderr}")
 
 
 EVIDENCE_STEP = "Smoke evidence (printed into the log)"
@@ -429,6 +552,14 @@ class DeliveryOutcome(unittest.TestCase):
                 r = self.run_state(state)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("::error", r.stdout)
+
+    def test_verified_needs_verification_passed_and_review_approved(self) -> None:
+        # Artifex claims review: the engine labels an approved run verified even when no verification ran or review was skipped.
+        base = {"outcome": "success", "approval": APPROVAL, "deliveredAs": "verified", "pushed": True, "prUrl": PR}
+        for st in (status("verified_delivery", "approved", "verified", verification="not_run"), status("verified_delivery", "skipped", "verified")):
+            r = self.run_state({**base, "status": st})
+            self.assertNotEqual(r.returncode, 0, st)
+            self.assertIn("Inconsistent delivery record", r.stdout + r.stderr)
 
     def test_a_missing_state_fails(self) -> None:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "RUNNER_TEMP": str(self.root), "RUN_DIR": str(self.root / "absent"),

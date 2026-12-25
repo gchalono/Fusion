@@ -14,6 +14,11 @@
 # FNXC:SpecOnlySmoke 2026-12-24-22:55:
 # Independent operator-launch audit (AltCodex, PR #135 review 6501791175): both jobs ran the setup composite action from the candidate checkout, after the identity check and before the secret-bearing steps. The setup action now comes from the dispatching commit (.smoke-control), like every other control file.
 # Identity (commit, tree, and tracked files unchanged) is re-verified after setup and build, before scope generation, the sandbox and any secret. The candidate's own code still runs by design: its build here, and fn itself with the credentials in the billable step.
+# FNXC:SpecOnlySmoke 2026-12-25-22:09:
+# Operator directive (Artifex release): one live smoke on the final successor, then three demonstrations (A, B, C), all with the same controls.
+# The only new input is the assignment (smoke, A, B or C). It selects a control-owned task, scope and target base (resolve-assignment.py); the candidate cannot change any of it, and held-out checks never enter this repository.
+# The reviewer and adjudicator run on a stronger model with its own explicit price schedule. Like every spending control, that model and its prices are fixed here, not inputs; changing them is a reviewed commit to main.
+# A run is judged verified only when its status records verification passed and review approved (delivery-outcome.py), matching the independent scoring rule.
 name: Spec-only live smoke (development)
 run-name: "Spec-only smoke ${{ inputs.mode }} ${{ inputs.candidate_commit }}"
 on:
@@ -33,6 +38,12 @@ on:
         type: choice
         options: [preflight, billable]
         default: preflight
+      assignment:
+        description: "smoke: the original spec-only task. A, B, C: a registered demonstration from .github/smoke/assignments on this commit"
+        required: true
+        type: choice
+        options: [smoke, A, B, C]
+        default: smoke
 permissions: {}
 concurrency:
   group: spec-only-smoke
@@ -48,12 +59,18 @@ env:
   MAX_COST_USD: "8"
   MAX_OUTPUT_TOKENS: "32000"
   THINKING: "off"
+  # Reviewer and adjudicator model with its own price schedule (USD per 1M tokens), confirmed by the operator. Planner and coder use MODEL.
+  REVIEWER_MODEL: openai/gpt-5.4-2026-03-05
+  REVIEWER_PRICE_INPUT: "2.50"
+  REVIEWER_PRICE_CACHED: "0.25"
+  REVIEWER_PRICE_OUTPUT: "15.00"
   MAX_DURATION_MINUTES: "40"
   ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
   # Inputs reach scripts only through these variables, never as ${{ }} text inside a run script.
   CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
   CANDIDATE_TREE: ${{ inputs.candidate_tree }}
   SMOKE_MODE: ${{ inputs.mode }}
+  ASSIGNMENT: ${{ inputs.assignment }}
   SMOKE_CONTROL: ${{ github.workspace }}/.smoke-control/.github/smoke
 jobs:
   preflight:
@@ -68,7 +85,8 @@ jobs:
           [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character lowercase commit SHA"; exit 1; }
           [[ "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be a full 40-character lowercase tree SHA"; exit 1; }
           if [[ "$SMOKE_MODE" == billable && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::billable runs must be dispatched from main (got $GITHUB_REF)"; exit 1; fi
-          echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
+          [[ "$ASSIGNMENT" =~ ^(smoke|A|B|C)$ ]] || { echo "::error::assignment must be smoke, A, B or C"; exit 1; }
+          echo "mode=$SMOKE_MODE assignment=$ASSIGNMENT candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_COMMIT }}
@@ -106,6 +124,7 @@ jobs:
           pnpm build
           node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
           grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+          if [[ -n "${REVIEWER_MODEL:-}" ]]; then grep -q -- "--reviewer-price-input" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks a separately priced reviewer model"; exit 1; }; fi
       - name: Re-verify the candidate identity after setup and build
         run: |
           set -euo pipefail
@@ -123,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in"
-          python3 -I "$SMOKE_CONTROL/make-scope.py" "$SMOKE_CONTROL/task.md" "$TEST_APP_BASE" "$RUNNER_TEMP/in/scope.json"
+          python3 -I "$SMOKE_CONTROL/resolve-assignment.py" "$SMOKE_CONTROL" "$ASSIGNMENT" "$TEST_APP_BASE" "$RUNNER_TEMP/in" >> "$GITHUB_ENV"
           python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "checks" not in s, "smoke scope must be spec-only"' "$RUNNER_TEMP/in/scope.json"
       - name: Preflight result
         run: |
@@ -147,7 +166,8 @@ jobs:
           [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character lowercase commit SHA"; exit 1; }
           [[ "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be a full 40-character lowercase tree SHA"; exit 1; }
           if [[ "$SMOKE_MODE" == billable && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::billable runs must be dispatched from main (got $GITHUB_REF)"; exit 1; fi
-          echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
+          [[ "$ASSIGNMENT" =~ ^(smoke|A|B|C)$ ]] || { echo "::error::assignment must be smoke, A, B or C"; exit 1; }
+          echo "mode=$SMOKE_MODE assignment=$ASSIGNMENT candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_COMMIT }}
@@ -183,6 +203,7 @@ jobs:
           pnpm build
           node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
           grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+          if [[ -n "${REVIEWER_MODEL:-}" ]]; then grep -q -- "--reviewer-price-input" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks a separately priced reviewer model"; exit 1; }; fi
       - name: Re-verify the candidate identity after setup and build (billable)
         run: |
           set -euo pipefail
@@ -200,7 +221,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in"
-          python3 -I "$SMOKE_CONTROL/make-scope.py" "$SMOKE_CONTROL/task.md" "$TEST_APP_BASE" "$RUNNER_TEMP/in/scope.json"
+          python3 -I "$SMOKE_CONTROL/resolve-assignment.py" "$SMOKE_CONTROL" "$ASSIGNMENT" "$TEST_APP_BASE" "$RUNNER_TEMP/in" >> "$GITHUB_ENV"
           python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "checks" not in s, "smoke scope must be spec-only"' "$RUNNER_TEMP/in/scope.json"
       - name: Provision the OS sandbox (same configuration as the M1 live workflow)
         run: |
@@ -221,8 +242,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "${OPENAI_API_KEY:-}" && -n "${GH_TOKEN:-}" ]] || { echo "::error::OPENAI_API_KEY or TEST_APP_DELIVERY_TOKEN missing from environment m1-live"; exit 1; }
-          code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o /dev/null -w '%{http_code}' "https://api.openai.com/v1/models/${MODEL#openai/}")"
-          [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
+          for m in "$MODEL" ${REVIEWER_MODEL:+"$REVIEWER_MODEL"}; do
+            code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o /dev/null -w '%{http_code}' "https://api.openai.com/v1/models/${m#openai/}")"
+            [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request for $m returned HTTP $code"; exit 1; }
+          done
           gh_code() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
           [[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::delivery token cannot read $TEST_APP"; exit 1; }
           for repo in $ACCEPTANCE_REPOS; do c="$(gh_code "repos/$repo")"; [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::delivery token can read $repo; it must be scoped to $TEST_APP"; exit 1; }; done
@@ -245,12 +268,16 @@ jobs:
           git config --global --add credential.https://github.com.helper '!gh auth git-credential'
           FN="$GITHUB_WORKSPACE/packages/cli/bin.mjs"
           # FNXC:AutonomousRunDelivery 2026-12-23-22:55: the run starts from the exact pinned base, not whatever main points at when the job runs; a moved main can no longer change the candidate's base.
-          args=(run --repo "$TEST_APP" --base main --base-commit "$TEST_APP_BASE" --task-file "$SMOKE_CONTROL/task.md" --source-scope "$RUNNER_TEMP/in/scope.json"
+          # FNXC:SpecOnlySmoke 2026-12-25-22:09: task, scope and base are the control-owned values resolve-assignment.py wrote in the scope step of this job.
+          args=(run --repo "$TEST_APP" --base "$BASE_BRANCH" --base-commit "$BASE_COMMIT" --task-file "$TASK_FILE" --source-scope "$RUNNER_TEMP/in/scope.json"
                 --model "$MODEL" --thinking "$THINKING"
                 --max-cost-usd "$MAX_COST_USD" --budget-ceiling "$MAX_COST_USD" --budget-ledger "$LEDGER"
                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS"
                 --no-browser-review --record-exchanges "$EV/exchanges.json" --max-duration-minutes "$MAX_DURATION_MINUTES"
                 --pr --draft --runs-dir "$RUNS" --json)
+          if [[ -n "$REVIEWER_MODEL" ]]; then
+            args+=(--reviewer-model "$REVIEWER_MODEL" --reviewer-price-input "$REVIEWER_PRICE_INPUT" --reviewer-price-output "$REVIEWER_PRICE_OUTPUT" ${REVIEWER_PRICE_CACHED:+--reviewer-price-cached "$REVIEWER_PRICE_CACHED"})
+          fi
           printf '%q ' fn "${args[@]}"; echo
           # Allowlisted controller environment: no secret in argv; only PATH, HOME, LANG and the two credentials pass through.
           rc=0
@@ -375,6 +402,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fusion-smoke-exchanges-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ev/exchanges.json
+          path: ${{ runner.temp }}/ev/exchanges*.json
           if-no-files-found: warn
           retention-days: 7
