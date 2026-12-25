@@ -370,6 +370,35 @@ describe("Merge gate (.github/workflows/pr-checks.yml)", () => {
     expect(buildSteps.indexOf(buildStep)).toBeGreaterThan(buildSteps.indexOf(restoreStep));
   });
 
+  it("build job caches desktop runtime dist keyed by its source hash, separate from gate dist", () => {
+    const buildSteps = workflow.jobs?.build?.steps ?? [];
+    const hashStep = buildSteps.find((step: any) => step.id === "desktop-hash");
+    expect(hashStep).toBeDefined();
+    expect(hashStep.run).toContain("scripts/lib/desktop-runtime-stamp.mjs --print-source-hash");
+
+    const desktopCache = buildSteps.find(
+      (step: any) =>
+        typeof step.uses === "string" &&
+        step.uses.startsWith("actions/cache@") &&
+        String(step.with?.key ?? "").startsWith("desktop-dist-"),
+    );
+    expect(desktopCache).toBeDefined();
+    expect(String(desktopCache.with.path).trim()).toBe("packages/desktop/dist");
+    expect(desktopCache.with.key).toContain("steps.desktop-hash.outputs.hash");
+
+    const buildStep = buildSteps.find((step: any) => step.name === "Build");
+    expect(buildSteps.indexOf(desktopCache)).toBeGreaterThan(buildSteps.indexOf(hashStep));
+    expect(buildSteps.indexOf(buildStep)).toBeGreaterThan(buildSteps.indexOf(desktopCache));
+
+    for (const job of Object.values(workflow.jobs ?? {}) as any[]) {
+      for (const step of job.steps ?? []) {
+        if (typeof step.uses === "string" && String(step.with?.key ?? "").includes("gate-dist-")) {
+          expect(String(step.with?.path ?? "")).not.toContain("packages/desktop/dist");
+        }
+      }
+    }
+  });
+
   /*
   FNXC:CIGateSpeed 2026-07-23-00:05:
   Typecheck caches tsc incremental buildinfo. Restored buildinfo is self-validating (tsc

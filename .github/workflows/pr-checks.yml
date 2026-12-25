@@ -182,6 +182,22 @@ jobs:
           restore-keys: |
             gate-dist-${{ runner.os }}-
 
+      # FNXC:DesktopPackaging 2026-12-23-09:48:
+      # Full CLI packaging rebuilt the desktop runtime on every run (about 140 s warm) because packages/desktop/dist was reused without a hash check and so could not be cached.
+      # The CLI build now reuses it only when its build stamp matches the desktop source hash (scripts/lib/desktop-runtime-stamp.mjs), so a stale or prefix-matched restore is removed and rebuilt.
+      # Separate cache from gate-dist: this job is the only one that builds desktop, so it saves here without touching the Gate's canonical fast-CLI cache.
+      - name: Compute desktop runtime source hash
+        id: desktop-hash
+        run: echo "hash=$(node scripts/lib/desktop-runtime-stamp.mjs --print-source-hash)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache desktop runtime dist (stamp-verified)
+        uses: actions/cache@v6
+        with:
+          path: packages/desktop/dist
+          key: desktop-dist-${{ runner.os }}-${{ steps.desktop-hash.outputs.hash }}
+          restore-keys: |
+            desktop-dist-${{ runner.os }}-
+
       - name: Build
         run: pnpm build
 
