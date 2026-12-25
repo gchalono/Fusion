@@ -87,11 +87,16 @@ jobs:
       - name: Verify the candidate identity
         run: |
           set -euo pipefail
+          # FNXC:SmokeDispatch 2026-12-25-01:45: the control checkout sits inside the candidate checkout; exclude it locally (never committed) so the engine provenance stamp does not call the candidate dirty (live run 51699466332).
+          exclude="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$exclude")"; grep -qxF '/.smoke-control/' "$exclude" 2>/dev/null || printf '/.smoke-control/\n' >> "$exclude"
           commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
           git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
+          # Untracked, non-ignored files are what the engine provenance stamp counts as dirty; report them (informational, not a refusal).
+          printf 'untracked, not ignored entries in the candidate checkout: %s\n' "$(git status --porcelain --untracked-files=normal | grep -c '^??' || true)"
+          git status --porcelain --untracked-files=normal | grep '^??' | head -n 20 || true
       - name: Smoke workflow containment self-test (synthetic credentials)
         run: python3 -I "$SMOKE_CONTROL/test_smoke_evidence.py"
       - uses: ./.smoke-control/.github/actions/setup-node-pnpm
@@ -104,11 +109,16 @@ jobs:
       - name: Re-verify the candidate identity after setup and build
         run: |
           set -euo pipefail
+          # FNXC:SmokeDispatch 2026-12-25-01:45: the control checkout sits inside the candidate checkout; exclude it locally (never committed) so the engine provenance stamp does not call the candidate dirty (live run 51699466332).
+          exclude="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$exclude")"; grep -qxF '/.smoke-control/' "$exclude" 2>/dev/null || printf '/.smoke-control/\n' >> "$exclude"
           commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
           git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
+          # Untracked, non-ignored files are what the engine provenance stamp counts as dirty; report them (informational, not a refusal).
+          printf 'untracked, not ignored entries in the candidate checkout: %s\n' "$(git status --porcelain --untracked-files=normal | grep -c '^??' || true)"
+          git status --porcelain --untracked-files=normal | grep '^??' | head -n 20 || true
       - name: Generate the spec-only source scope
         run: |
           set -euo pipefail
@@ -156,11 +166,16 @@ jobs:
       - name: Re-verify the candidate identity
         run: |
           set -euo pipefail
+          # FNXC:SmokeDispatch 2026-12-25-01:45: the control checkout sits inside the candidate checkout; exclude it locally (never committed) so the engine provenance stamp does not call the candidate dirty (live run 51699466332).
+          exclude="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$exclude")"; grep -qxF '/.smoke-control/' "$exclude" 2>/dev/null || printf '/.smoke-control/\n' >> "$exclude"
           commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
           git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
+          # Untracked, non-ignored files are what the engine provenance stamp counts as dirty; report them (informational, not a refusal).
+          printf 'untracked, not ignored entries in the candidate checkout: %s\n' "$(git status --porcelain --untracked-files=normal | grep -c '^??' || true)"
+          git status --porcelain --untracked-files=normal | grep '^??' | head -n 20 || true
       - uses: ./.smoke-control/.github/actions/setup-node-pnpm
       - name: Identity and build (no secrets in this step)
         run: |
@@ -171,11 +186,16 @@ jobs:
       - name: Re-verify the candidate identity after setup and build (billable)
         run: |
           set -euo pipefail
+          # FNXC:SmokeDispatch 2026-12-25-01:45: the control checkout sits inside the candidate checkout; exclude it locally (never committed) so the engine provenance stamp does not call the candidate dirty (live run 51699466332).
+          exclude="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$exclude")"; grep -qxF '/.smoke-control/' "$exclude" 2>/dev/null || printf '/.smoke-control/\n' >> "$exclude"
           commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
           printf 'candidate commit=%s tree=%s\n' "$commit" "$tree"
           [[ "$commit" == "$CANDIDATE_COMMIT" ]] || { echo "::error::checked-out commit $commit is not the requested $CANDIDATE_COMMIT"; exit 1; }
           [[ "$tree" == "$CANDIDATE_TREE" ]] || { echo "::error::candidate tree $tree does not match the accepted tree $CANDIDATE_TREE; refusing"; exit 1; }
           git diff --quiet HEAD -- || { echo "::error::tracked files differ from the accepted tree; refusing"; git diff --stat HEAD -- | tail -n 20; exit 1; }
+          # Untracked, non-ignored files are what the engine provenance stamp counts as dirty; report them (informational, not a refusal).
+          printf 'untracked, not ignored entries in the candidate checkout: %s\n' "$(git status --porcelain --untracked-files=normal | grep -c '^??' || true)"
+          git status --porcelain --untracked-files=normal | grep '^??' | head -n 20 || true
       - name: Spec-only source scope
         run: |
           set -euo pipefail

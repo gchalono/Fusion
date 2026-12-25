@@ -304,6 +304,24 @@ class DispatchGuards(unittest.TestCase):
         (self.repo / "dist.js").write_text("built\n")
         self.assertEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree).returncode, 0)
 
+    def test_the_control_checkout_does_not_make_the_candidate_look_dirty(self) -> None:
+        # Live run 51699466332 stamped its engine "-dirty" only because the untracked control checkout sat inside the candidate checkout.
+        (self.repo / ".smoke-control" / ".github").mkdir(parents=True)
+        (self.repo / ".smoke-control" / ".github" / "x").write_text("control\n")
+        self.assertEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree).returncode, 0)
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=normal"), "")
+        # Running the step again (the billable job repeats it) does not duplicate the exclude.
+        self.assertEqual(self.run_step("Verify the candidate identity", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree).returncode, 0)
+        exclude = self.repo / git(self.repo, "rev-parse", "--git-path", "info/exclude")
+        self.assertEqual(exclude.read_text().splitlines().count("/.smoke-control/"), 1)
+        # Genuine untracked candidate files are still visible to provenance and reported after the build.
+        (self.repo / "authored.py").write_text("x = 1\n")
+        self.assertIn("authored.py", git(self.repo, "status", "--porcelain", "--untracked-files=normal"))
+        after = self.run_step("Re-verify the candidate identity after setup and build", CANDIDATE_COMMIT=self.commit, CANDIDATE_TREE=self.tree)
+        self.assertEqual(after.returncode, 0)
+        self.assertIn("candidate checkout: 1", after.stdout)
+        self.assertIn("authored.py", after.stdout)
+
     def test_the_hosted_layout_check_runs_the_preflight_steps_verbatim(self) -> None:
         check = CHECK_WORKFLOW.read_text()
         preflight = section(self.text, "  preflight:", "  smoke:")
