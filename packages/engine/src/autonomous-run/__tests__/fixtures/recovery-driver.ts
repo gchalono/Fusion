@@ -6,13 +6,14 @@
  * Usage: tsx recovery-driver.ts <scenario> <scratchDir> <first|resume>; phase `resume` prints one line `E2E_RESULT <json>`.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startFakeOpenAIServer, type FakeRequest, type FakeTurn } from "../../fake-openai-server.js";
+import { startFakeOpenAIServer, type FakeTurn } from "../../fake-openai-server.js";
 import { createRoleAgent } from "../../agents.js";
 import { runAutonomousTask, type AutonomousRunOptions } from "../../pipeline.js";
+import { CALC, CALC_CRITERIA as LEGACY_CALC_CRITERIA, CALC_FIXED, CALC_README, CALC_SEED, CALC_TASK, CALC_TEST, OFFLINE_MODELS, OFFLINE_PRICING, calcScope, roleOf, routeControllerToFake, say, worker, writeFile, type ScenarioRole as Role } from "./scenario-kit.js";
 
-type Role = "planner" | "coder" | "reviewer" | "summarizer";
 type Step = FakeTurn | "CRASH";
 type Scripts = Partial<Record<Role, Step[]>>;
 const [scenario, scratch, phase] = process.argv.slice(2) as [string, string, "first" | "resume"];
@@ -20,28 +21,19 @@ const [scenario, scratch, phase] = process.argv.slice(2) as [string, string, "fi
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.com", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.com" } }).trim();
 
-function roleOf(request: FakeRequest): Role {
-  const system = JSON.stringify(request.messages.find((m) => m.role === "system" || m.role === "developer") ?? "");
-  if (system.includes("planning agent")) return "planner";
-  if (system.includes("review agent")) return "reviewer";
-  if (system.includes("context summarization assistant")) return "summarizer";
-  return "coder";
-}
 
-const CALC = "def add(a, b):\n    return a + b\n";
-const CALC_FIXED = `${CALC}\n\ndef subtract(a, b):\n    return a - b\n`;
-const TEST = "import unittest\nfrom calc import add, subtract\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_subtract(self):\n        self.assertEqual(subtract(5, 3), 2)\n";
-const README = "# Calculator\n\n```python\nfrom calc import subtract\nsubtract(5, 3)  # 2\n```\n";
-const TASK = "Add a subtract(a, b) function to the calculator with unit tests, and document usage in README.md.";
+// One planner-derived obligation is reviewed in addition to the unchanged operator
+// criterion and mandatory standard criteria. The release-owned driver is untouched.
+const CALC_CRITERIA = LEGACY_CALC_CRITERIA + 1;
+const TEST = CALC_TEST;
+const README = CALC_README;
+const TASK = CALC_TASK;
 const FINDING = "README.md does not document subtract usage";
-const write = (path: string, content: string): FakeTurn => ({ toolCalls: [{ name: "write", arguments: { path, content } }] });
-const bash = (command: string): FakeTurn => ({ toolCalls: [{ name: "bash", arguments: { command } }] });
-const say = (text: string): FakeTurn => ({ text });
 const done = say("Implemented subtract with tests and docs.\nSTATUS: DONE");
-const plan = (verifyCommand: string): FakeTurn => say("```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract", "Add tests", "Document usage"], files: ["calc.py", "test_calc.py", "README.md"], verifyCommand, installCommand: null, differential: null }) + "\n```");
-const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => say("```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```");
+const plan = (verifyCommand: string): FakeTurn => say("```json\n" + JSON.stringify({ title: "Add subtract to calculator", summary: "Add subtract() with tests and docs.", steps: ["Implement subtract", "Add tests", "Document usage"], files: ["calc.py", "test_calc.py", "README.md"], acceptanceCriteria: ["Preserve add and implement subtract with tests and README documentation"], verifyCommand, installCommand: null, differential: null }) + "\n```");
+const verdict = (v: "approve" | "revise", issues: string[] = []): FakeTurn => say("```json\n" + JSON.stringify({ verdict: v, summary: v === "approve" ? "Implements the assignment with tests." : "Missing documentation.", criteria: Array.from({ length: CALC_CRITERIA }, (_, i) => ({ id: i + 1, met: v === "approve", evidence: "checked" })), issues }) + "\n```");
 const UNITTEST = "python3 -m unittest discover -v";
-const writeAll = [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), write("README.md", README)];
+const writeAll = [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), writeFile("README.md", README)];
 
 interface RecoveryScenario {
   first: Scripts;
@@ -50,6 +42,8 @@ interface RecoveryScenario {
   resumeOptions?: Partial<AutonomousRunOptions>;
   /** Kill the first phase when an emitted event (`type:message`) starts with this. */
   crashOnEvent?: string;
+  /** Which occurrence of `crashOnEvent` kills the phase (default 1). */
+  crashOnEventNth?: number;
   /** Edit the workspace by hand between the crash and the resume. */
   tamper?: boolean;
   /** The first coder turn ends with a provider error (as after Pi's retries gave up); the first phase then finishes on its own instead of crashing. */
@@ -58,23 +52,46 @@ interface RecoveryScenario {
   mutateCrashed?: (state: Record<string, unknown>) => void;
 }
 
-// Kills the driver from inside the verification command, once (the marker lives outside the workspace so it cannot dirty the diff).
-const crashingVerify = `test -e "${join(scratch, "verify-crashed")}" || { touch "${join(scratch, "verify-crashed")}"; kill -9 ${process.pid}; sleep 2; }; ${UNITTEST}`;
+const CALC_BUGGY = `${CALC}\n\ndef subtract(a, b):\n    return b - a\n`;
 
 const scenarios: Record<string, RecoveryScenario> = {
+  // FNXC:AutonomousRunStagnation 2026-12-21-10:09: repair attempts survive a crash: a coder that never changes the failing patch stalls after the same number of repairs as without the crash.
+  "repair-stall": {
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), done, say("Looks fine to me.\nSTATUS: DONE")] },
+    resume: { coder: [say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE"), say("Still fine.\nSTATUS: DONE")] },
+    options: { maxRepairIterations: 3 },
+    /*
+    FNXC:AutonomousRunRecovery 2026-12-22-01:05:
+    Verification now runs in the command sandbox's own PID namespace, so a verify command can no longer signal the controller; the crash is the controller's own kill at the start of the second verification (after the first repair), which leaves the same durable state: one failed verification recorded and a repair in flight.
+    */
+    crashOnEvent: "phase:verifying",
+    crashOnEventNth: 2,
+  },
   // Killed mid coder turn: calc.py is on disk, the rest is not.
   coding: {
-    first: { planner: [plan(UNITTEST)], coder: [write("calc.py", CALC_FIXED), "CRASH"] },
-    resume: { coder: [write("test_calc.py", TEST), write("README.md", README), done], reviewer: [verdict("approve")] },
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), "CRASH"] },
+    resume: { coder: [writeFile("test_calc.py", TEST), writeFile("README.md", README), done], reviewer: [verdict("approve")] },
+  },
+  "completed-coder-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+  },
+  "completed-repair-checkpoint": {
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), writeFile("README.md", README), done, writeFile("calc.py", CALC_FIXED), done] },
+    resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "coder-turn-checkpointed:",
+    crashOnEventNth: 2,
   },
   // Killed while the verification command runs, after the coder finished.
   verification: {
-    first: { planner: [plan(crashingVerify)], coder: [...writeAll, done] },
+    first: { planner: [plan(UNITTEST)], coder: [...writeAll, done] },
     resume: { reviewer: [verdict("approve")] },
+    crashOnEvent: "phase:verifying",
   },
   // Killed during the round-2 review: round 1 asked for docs and the coder added them.
   review: {
-    first: { planner: [plan(UNITTEST)], coder: [write("calc.py", CALC_FIXED), write("test_calc.py", TEST), done, write("README.md", README), done], reviewer: [verdict("revise", [FINDING]), "CRASH"] },
+    first: { planner: [plan(UNITTEST)], coder: [writeFile("calc.py", CALC_FIXED), writeFile("test_calc.py", TEST), done, writeFile("README.md", README), done], reviewer: [verdict("revise", [FINDING]), "CRASH"] },
     resume: { reviewer: [verdict("approve")] },
     options: { maxReviewRounds: 2 },
     resumeOptions: { thinkingLevel: "high" },
@@ -85,14 +102,15 @@ const scenarios: Record<string, RecoveryScenario> = {
     resume: { reviewer: [verdict("revise", [FINDING])] },
     options: { maxReviewRounds: 1 },
   },
-  // Killed during Pi's context-compaction summary request inside a coder turn.
+  // Killed during the controller's context-compaction summary request.
+  // FNXC:AutonomousRunRecovery 2026-12-22-01:47: the controller compacts at the start of a prompt once history passes 128 KB, so the first coder turn grows the history and leaves calc.py failing; the repair prompt starts with the summary request that is killed. The resumed coder turn replays the repair.
   compaction: {
     first: {
       planner: [plan(UNITTEST)],
-      coder: [...writeAll, ..."abcdef".split("").map((c) => bash(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), { text: "Implemented subtract with tests and docs.\nSTATUS: DONE", usage: { prompt_tokens: 120000, completion_tokens: 20 } }],
+      coder: [writeFile("calc.py", CALC_BUGGY), writeFile("test_calc.py", TEST), writeFile("README.md", README), ..."abcdef".split("").map((c) => worker(`python3 -c "print(chr(10).join(['${c}' * 30] * 1400))"`)), done],
       summarizer: ["CRASH"],
     },
-    resume: { coder: [say("Everything is in place.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
+    resume: { coder: [writeFile("calc.py", CALC_FIXED), say("Fixed subtract.\nSTATUS: DONE")], reviewer: [verdict("approve")] },
   },
   // Killed between `git commit` and saving the commit to state.
   commit: {
@@ -144,8 +162,7 @@ if (phase === "first") {
   const seed = join(scratch, "seed");
   mkdirSync(seed, { recursive: true });
   git(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "calc.py"), CALC);
-  writeFileSync(join(seed, "test_calc.py"), "import unittest\nfrom calc import add\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n");
+  for (const [file, content] of Object.entries(CALC_SEED)) writeFileSync(join(seed, file), content);
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", remote, "main");
@@ -161,20 +178,19 @@ const server = await startFakeOpenAIServer((request) => {
   if (step === "CRASH") process.kill(process.pid, "SIGKILL");
   return step === "CRASH" ? undefined : step;
 });
-mkdirSync(join(process.env.HOME!, ".fusion"), { recursive: true });
-writeFileSync(join(process.env.HOME!, ".fusion", "settings.json"), JSON.stringify({
-  customProviders: [{ id: "fake", name: "fake", apiType: "openai-compatible", baseUrl: server.baseUrl, apiKey: "offline", models: [{ id: "scripted", name: "scripted", contextWindow: 64000, maxTokens: 4096 }] }],
-}));
+routeControllerToFake(server.baseUrl);
 
 const events: string[] = [];
+let crashSightings = 0;
 const common: AutonomousRunOptions = {
   repo: remote,
   task: TASK,
   runsRoot,
-  models: { planner: { provider: "fake", modelId: "scripted" }, coder: { provider: "fake", modelId: "scripted" }, reviewer: { provider: "fake", modelId: "scripted" } },
+  models: OFFLINE_MODELS,
+  sourceScope: calcScope(git(remote, "rev-parse", "main"), Object.keys(CALC_SEED)),
   plannerTurnTimeoutMs: 60_000,
   coderTurnTimeoutMs: 60_000,
-  budget: { maxCostUsd: 1, pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 }, maxOutputTokensPerCall: 4000, ledgerPath, ledgerCeilingUsd: 2 },
+  budget: { maxCostUsd: 1, pricing: OFFLINE_PRICING, maxOutputTokensPerCall: 4000, ledgerPath, ledgerCeilingUsd: 2 },
   ...selected.options,
   ...(selected.providerErrorOnce && phase === "first"
     ? {
@@ -188,7 +204,7 @@ const common: AutonomousRunOptions = {
   onEvent: (event) => {
     const line = `${event.type}:${event.message}`;
     events.push(line);
-    if (phase === "first" && selected.crashOnEvent && line.startsWith(selected.crashOnEvent)) process.kill(process.pid, "SIGKILL");
+    if (phase === "first" && selected.crashOnEvent && line.startsWith(selected.crashOnEvent) && ++crashSightings === (selected.crashOnEventNth ?? 1)) process.kill(process.pid, "SIGKILL");
   },
 };
 
@@ -200,8 +216,19 @@ if (phase === "first") {
   process.exit(1);
 }
 
-const runId = readdirSync(runsRoot)[0]!;
+// Controller-private stores (the post-freeze challenge store) are dot-directories beside the runs.
+const runId = readdirSync(runsRoot).filter((name) => !name.startsWith("."))[0]!;
 const crashed = JSON.parse(readFileSync(join(runsRoot, runId, "state.json"), "utf8"));
+// FNXC:AutonomousRunRecovery 2026-12-23-22:59: candidate snapshots must survive the crash without claiming a disposition the run never reached, and the resumed run's final snapshot must describe exactly the delivered tree.
+const readCandidate = () => {
+  const path = join(runsRoot, runId, "candidate.json");
+  if (!existsSync(path)) return null;
+  const snapshot = JSON.parse(readFileSync(path, "utf8"));
+  const patchPath = join(runsRoot, runId, "candidate.patch");
+  const patch = existsSync(patchPath) ? readFileSync(patchPath) : null;
+  return { disposition: snapshot.disposition, accepted: snapshot.accepted, baseCommit: snapshot.baseCommit, candidateTreeSha: snapshot.candidateTreeSha, patchSha256: snapshot.patchSha256, patchMatches: patch ? createHash("sha256").update(patch).digest("hex") === snapshot.patchSha256 : snapshot.patchSha256 === null };
+};
+const candidateCrashed = readCandidate();
 if (selected.mutateCrashed) {
   selected.mutateCrashed(crashed);
   writeFileSync(join(runsRoot, runId, "state.json"), JSON.stringify(crashed, null, 2));
@@ -215,7 +242,7 @@ const requests = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON
 const ws = state.workspace?.dir;
 const ledger = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, "utf8")) : null;
 console.log(`E2E_RESULT ${JSON.stringify({
-  crashed: { phase: crashed.phase, outcome: crashed.outcome ?? null, cursor: crashed.cursor ?? null, completedPhases: crashed.completedPhases, verifications: crashed.verifications.length, reviews: crashed.reviews.length, reasoning: crashed.reasoning ?? null },
+  crashed: { phase: crashed.phase, outcome: crashed.outcome ?? null, cursor: crashed.cursor ?? null, completedPhases: crashed.completedPhases, verifications: crashed.verifications.length, reviews: crashed.reviews.length, reasoning: crashed.reasoning ?? null, requirements: crashed.requirements ?? null, verifySource: crashed.verifySource ?? null },
   state,
   events,
   again,
@@ -228,5 +255,8 @@ console.log(`E2E_RESULT ${JSON.stringify({
   budgetRecord: existsSync(join(runsRoot, runId, "budget.json")) ? JSON.parse(readFileSync(join(runsRoot, runId, "budget.json"), "utf8")) : null,
   remoteCommits: state.workspace && git(remote, "branch", "--list", state.workspace.branch) ? Number(git(remote, "rev-list", "--count", `main..${state.workspace.branch}`)) : 0,
   localCommits: ws ? Number(git(ws, "rev-list", "--count", `${state.workspace!.baseCommit}..HEAD`)) : 0,
+  candidateCrashed,
+  candidateFinal: readCandidate(),
+  commitTree: ws && state.commit ? git(ws, "rev-parse", `${state.commit}^{tree}`) : null,
 })}`);
 process.exit(0);

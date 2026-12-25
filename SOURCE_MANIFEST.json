@@ -1,6 +1,7 @@
 {
   "source_repository": "gchalono/Fusion",
-  "source_commit": "fcbaebe8fe94e84f68227d0e6b7b826265ab7245",
+  "source_commit": "adddb68a8d4fc68fa7915fef911a96eeb3e6e1ab",
+  "source_tree": "adf495e1b8a88946bb0551a07dd0bd1756ed1f4e",
   "kind": "curated-source-snapshot",
   "standalone_build_verified": false,
   "files": [
@@ -9,36 +10,96 @@
       "git_blob_sha": "2725bd5cea92fcd35ee7e343e5df3a241c65f1de"
     },
     {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "git_blob_sha": "cf458c58555a370d416f5b56370b8d267919cdd9"
+    },
+    {
       "path": "licenses/aider-LICENSE.txt",
       "git_blob_sha": "d645695673349e3947e8e5ae42332d0ac3164cd7"
     },
     {
       "path": "packages/cli/src/commands/__tests__/run.test.ts",
-      "git_blob_sha": "73621ba99328d93517d4e1ddc8dbb23a20ed3eea"
+      "git_blob_sha": "3d1dce2a584d2cab50e9bb13fb7f681b1009babd"
     },
     {
       "path": "packages/cli/src/commands/run.ts",
-      "git_blob_sha": "be61404eaa5e4e1dc00f7192aba52bed12c8ac77"
+      "git_blob_sha": "48dd4e38338e208ffbab6ee86cf4aec75b782d23"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/approval-fingerprint.test.ts",
+      "git_blob_sha": "bfcffc313b00799981d6bc62aa6467e7406c2f63"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/autonomous-run-browser.e2e.slow.test.ts",
-      "git_blob_sha": "a7a37b95240fb74b0561ae981c1aa72ee2606763"
+      "git_blob_sha": "3c85258db6fcb6106ef8964fb46151bcc934ed72"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/autonomous-run-recovery.e2e.slow.test.ts",
-      "git_blob_sha": "a104a4c0c786b0f871a6aabd2c261d3e6a8348ad"
+      "git_blob_sha": "86f4778c8ab4da5e5ea0e2a2b2762d81159d3c9e"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/autonomous-run.e2e.slow.test.ts",
-      "git_blob_sha": "e08dc448ec9212eac7f4c4a181bb3b2260db448e"
+      "git_blob_sha": "19307196adb1d3e70e9df3d8f071007b04c277fe"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/autonomous-run.test.ts",
-      "git_blob_sha": "258accc297efa3f4bffd6e7d088dd295cf35771c"
+      "git_blob_sha": "1bbba377c0a8e7ea6853111a69e25059763310a9"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-challenge.test.ts",
+      "git_blob_sha": "61dccce30c85bee875aff8f8b28a951c8d9cfd7a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-probe.test.ts",
+      "git_blob_sha": "b632807b51e90d0f0eecdca320e4eeff91fdf6c3"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-property.test.ts",
+      "git_blob_sha": "18526345377e825847930f74977d682f145e6aca"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-runtime-http.test.ts",
+      "git_blob_sha": "0171a4b618cba08306c19b4e5f23fd848dea79ae"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-runtime.slow.test.ts",
+      "git_blob_sha": "d86ff8d5b04f097b3e5cd2140df6877e416cc90e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/behavior-runtime.test.ts",
+      "git_blob_sha": "25c93180f864e1cb6e3c02df64d2891a87bd688b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/blocked-dispute.test.ts",
+      "git_blob_sha": "5217dddebc56b1bd57f86168754eb4c22a4d11bc"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/browser-evidence-integrity.slow.test.ts",
+      "git_blob_sha": "18ed88fcd1a5b9eb7efe0f4f8e42714de0b79fd9"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/browser-network-isolation.slow.test.ts",
+      "git_blob_sha": "bb94cb60f1dc61a83c4fc473fe62f7c96a4c9e07"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/browser-sandbox.slow.test.ts",
+      "git_blob_sha": "cf022cb87acd60232967c7554f9c035b371256a6"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/browser.test.ts",
-      "git_blob_sha": "8cf4aec9a662dbe7a6c5be1a73482ea525520a90"
+      "git_blob_sha": "0f3054f90a71a1e7ae9339d4badda872ad6053a2"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/budget-concurrency.slow.test.ts",
+      "git_blob_sha": "eecbddaf79b74a905101bd2d3758cf9a99c5eea4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/budget-lease.test.ts",
+      "git_blob_sha": "b0f165d5c9ded28001fc6408c164da8e1b62f6a3"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/budget-ledger-lock.test.ts",
+      "git_blob_sha": "3fc4239ebf7ceff4e46f3f5e03ef1919c3bb1077"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/budget-refusal-retry.test.ts",
@@ -46,23 +107,195 @@
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/budget.test.ts",
-      "git_blob_sha": "57432b6d03f4dcd78392c3d0eb820e9c2f2962e6"
+      "git_blob_sha": "08f2d83857d7c3c6350ddc398f4fab21f711c9ca"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/candidate-checkpoint-seam.test.ts",
+      "git_blob_sha": "86f5be953c799ab63a1d18898b6b8010f0cd4c2b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/candidate-publication-rejection.test.ts",
+      "git_blob_sha": "66a014b6c8c71026f41ff43f8a5a89b436a85f52"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/candidate-store-roundtrip.test.ts",
+      "git_blob_sha": "702cfc093cd147405dcff98bea601e33ec5712ac"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/candidate-store.test.ts",
+      "git_blob_sha": "1499493da921a0faaaf8089b638610d65148d127"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/checkout-network-env.test.ts",
+      "git_blob_sha": "6fe0fa7705b4c0c5306c4e5be4e3c272c81d991a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/checkpoint-store.test.ts",
+      "git_blob_sha": "e6760a6b114b71bf806f73fd2b74d8288e4030ec"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/child-network.test.ts",
+      "git_blob_sha": "d7fba9b9e44c305010933faf01f11c91ae7b113a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/clean-verify.test.ts",
+      "git_blob_sha": "ba0ac9cbac6d0576bed60322ff9c8fb63984dec7"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/compaction.test.ts",
-      "git_blob_sha": "94e40215e9e767375591eed80872d74b893c2b2f"
+      "git_blob_sha": "12b0399202c31bdaa614ba4b4157cd4ce482447b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/context-dedupe-realistic.test.ts",
+      "git_blob_sha": "d3bcc589da2213bc9b77d33ed9688d119f69e343"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/context-dedupe.test.ts",
+      "git_blob_sha": "69fdd18c454cd1259fcea583b987bcda59773fca"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/controller-test-state.ts",
+      "git_blob_sha": "8e0779e2493b826d87cd36ef0f51973ef8fbad7a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/controller-transport.test.ts",
+      "git_blob_sha": "cff9f226186d5d4bfd541bc48f0dcc8c00562407"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/delivery-contract.test.ts",
+      "git_blob_sha": "3edd9625ab7d4d32941a29a9dfc0cb35f85e16cf"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/delivery-fixture.ts",
+      "git_blob_sha": "8c3be9164933c3cc16ff2eba3c6bd7b05335dfea"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/delivery-isolation.test.ts",
+      "git_blob_sha": "233f9609f206e773725e4812fda0ebce4f77aeb9"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/delivery-resume-drift.test.ts",
+      "git_blob_sha": "ae801e2da4f17acfdd9f6cf2c1152a96783bbbfb"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/delivery.test.ts",
+      "git_blob_sha": "f11295b2591c4c524ce3cfe8c4eff0a885bab5d7"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/differential.slow.test.ts",
-      "git_blob_sha": "72d8ca85937455c60804accb9c6d872885401905"
+      "git_blob_sha": "ba2b52ebf5a2ccf1bccf9088cf4883ca98812e28"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/disputes.test.ts",
+      "git_blob_sha": "ac7fac55089031a2402e07244f9179771630cf22"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/exchange-recorder.test.ts",
+      "git_blob_sha": "1f83ee43d413564c315b0f2afe44e2fe43964e9c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/execution-metrics.test.ts",
+      "git_blob_sha": "9fa35eb18868c72e32a7f4fed22aa23bc8b985c5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/findings.test.ts",
+      "git_blob_sha": "93d54e7f8880581db1fbe8eb347d43ed43ef3447"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/budget-lease.ts",
+      "git_blob_sha": "4b005ead8728592913b46be1a44ba5e2edc2d782"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/budget-worker.ts",
+      "git_blob_sha": "7fd966f545c16e215c1f8493e063f58f5f7aad8d"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/counting-provider.ts",
+      "git_blob_sha": "8213cafa61adade367dce1249996fee87b27faea"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/e2e-driver.ts",
-      "git_blob_sha": "19219521c1394758638f5fb41fffb0c728de3f92"
+      "git_blob_sha": "de502128a3dcf2a349876a852f30838aaaba043c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/hostile-app/app.py",
+      "git_blob_sha": "6a161e52da7bd61ecbd817981a08268e8fc6e566"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/hostile-app/clean.html",
+      "git_blob_sha": "4008a4688f5ebc951b04070c6c22ef2631cb6d45"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/hostile-app/index.html",
+      "git_blob_sha": "3335b0a91a29012395c524e033c86b9d7a855aba"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/hostile-app/marker.txt",
+      "git_blob_sha": "9a504b2b1effb05cfc713f0ced0c339f31b860e4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/hostile-app/navigate.html",
+      "git_blob_sha": "a15f9da9cd3d56b18b33e43f92de9b158b9960fe"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/ledgerline-execution-task.md",
+      "git_blob_sha": "d5c9a3eb1ef1b23f5b900b0ee21df2cfdb7871b8"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1-recorded-plans-2.json",
+      "git_blob_sha": "de088b2cbd73866cdb094d9aaa6a421f8cdc21dd"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1-recorded-plans.json",
+      "git_blob_sha": "89ae3679e2ba276fa19b853a905a3a8045ca5ceb"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1-recorded-scope-run.json",
+      "git_blob_sha": "f6812ce5572bcc70f9f239b6888a4aa1dc6d074e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1-scope.ts",
+      "git_blob_sha": "4f1a1996e9a5e580f342180142259bf2e29243c4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1a-delivered-tests/api.test.js",
+      "git_blob_sha": "edad978279dc5af6ec638d3d6b64c287f6788e50"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1a-delivered-tests/store.test.js",
+      "git_blob_sha": "0d16de4676c4cad9bca36c4d49f37376411e2ab3"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/m1b-invalid-worker-call.json",
+      "git_blob_sha": "0ca39e4712a1bf1fc67fd67bb2237f223759bd38"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/offline-eval/cases.ts",
+      "git_blob_sha": "c8daa8556440b259e845b55fdcb082d558bb3636"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/offline-eval/driver.ts",
+      "git_blob_sha": "92e112028858d830d5fd9a2afee1b0ae4e002144"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/offline-eval/grade.ts",
+      "git_blob_sha": "56de52cf563e311cbd64f5bb3f3e8052ae863a23"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/offline-eval/run-suite.ts",
+      "git_blob_sha": "2773b727378710d30d219a54762709508a4149a9"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/.gitignore",
       "git_blob_sha": "7a60b85e148f80966a550e5ab6a762a907c69ca6"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/LICENSE",
+      "git_blob_sha": "6c73b16ceb61bbd19c24ee70684bf28092517c9e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/README.md",
+      "git_blob_sha": "2ed8f58896fd21d6ea770ffb8d5ab282b006fb52"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/base/parse/__init__.py",
@@ -85,52 +318,360 @@
       "git_blob_sha": "7412bc47cbee5abc14ca5bdb8b4139d1dbc16254"
     },
     {
-      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/LICENSE",
-      "git_blob_sha": "6c73b16ceb61bbd19c24ee70684bf28092517c9e"
-    },
-    {
-      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/README.md",
-      "git_blob_sha": "2ed8f58896fd21d6ea770ffb8d5ab282b006fb52"
-    },
-    {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/parse-benchmark/spec.json",
       "git_blob_sha": "0427d933ba697f1b5a8de01343c317f8fe323e89"
     },
     {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/plan-capacity.ts",
+      "git_blob_sha": "16d6a611ecfda5dbc31d984633cff194e735281b"
+    },
+    {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/recovery-driver.ts",
-      "git_blob_sha": "967199fd02afe488716abe55de6ac56fdab414cf"
+      "git_blob_sha": "cab525d6678f6876e1f14e7b2751080390de75b5"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/fixtures/run-scenario.ts",
-      "git_blob_sha": "7cba79e1d45174e29aaaca71e63f8d04ba347866"
+      "git_blob_sha": "b211f85e05ac364c898d353ec07bfc0f9e50c176"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/scenario-kit.ts",
+      "git_blob_sha": "717a4928ed1360bf4c35ef9ea69262d5fe9ed05b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/spec-check.ts",
+      "git_blob_sha": "d5cbbde31f37f82ea90195ca430bb64457fee55f"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/fixtures/supervised-demo.sh",
+      "git_blob_sha": "14aa1751c391b8979c01663a359d84ba2e2bb6ad"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/github-pr.test.ts",
+      "git_blob_sha": "0958b8335c80b9c6ddce125bee6606cda4c55071"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/inherit.test.ts",
+      "git_blob_sha": "b02a7702be1a8be4dd8cd76276f00aa223aabf36"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/inspect-priority.test.ts",
+      "git_blob_sha": "bf3095cb13a854fc2708b71c3246c7860950f627"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/interface-coverage.test.ts",
+      "git_blob_sha": "c5fc12b0e542cae60ab02fd1f4bb52e50a199e07"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/live-mixed-escalation.test.ts",
+      "git_blob_sha": "f1070c3187db0c66cbb8ded31f80b9860ab1e411"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/masked-verification.test.ts",
+      "git_blob_sha": "fc7ed2bc261688c61cfec3f31bdfd0282986321b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/model-authorization.test.ts",
+      "git_blob_sha": "1b3c9b53c0e1e720d41ae43a85de0431c52353c0"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/network.test.ts",
       "git_blob_sha": "b40815612556d5e91cd737a6f5a1578bff91e06b"
     },
     {
+      "path": "packages/engine/src/autonomous-run/__tests__/offline-eval-grade.test.ts",
+      "git_blob_sha": "b67857f4036b263bf55c46aa53594f3e4630b828"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/offline-eval.slow.test.ts",
+      "git_blob_sha": "7dcde06a9d685187cc54e9d2394bccb93ebb8415"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/operational-preflight.test.ts",
+      "git_blob_sha": "d91285d3c0f68e6744c1655b0a7d8c7bd2dd7265"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/operator-env-runtime.test.ts",
+      "git_blob_sha": "9ef446aecd1df67a163573659f98a8a04f39b960"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/operator-env.slow.test.ts",
+      "git_blob_sha": "61ccca42059b8ea8f39739799948faf7a616ba54"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/parallel-waves.test.ts",
+      "git_blob_sha": "23e133a775e7c0b53a58f941320c644443873b7a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/plan-capacity.test.ts",
+      "git_blob_sha": "6db35a6505a3313c1b89ac8991c4b4cd3da27913"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/plan-correction-frontend.test.ts",
+      "git_blob_sha": "68735caf120d440ed59e1bca006fc1a66ac2e4b8"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/plan-quality.test.ts",
+      "git_blob_sha": "7929261a845371d098057143e25e457bb8ca9573"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/private-git.test.ts",
+      "git_blob_sha": "a5a27091dbc01b9d0aae5c6c40c2c70908935161"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/probes.test.ts",
+      "git_blob_sha": "cd1a215c8899bee41328dbb99c334b4b97d3496e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/progress.test.ts",
+      "git_blob_sha": "64abd315cde95924b4fc7ea31fc3717563f671f4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/provenance.test.ts",
+      "git_blob_sha": "cfba183c3175cff4ff9e72c74e7913db6ff6d994"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/provider-errors.test.ts",
+      "git_blob_sha": "2385fa05720e0973b8665c2f97ab657640cc7065"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/provider-recovery.test.ts",
+      "git_blob_sha": "323c8aa0d2440253fe49ca4d71f9af14a6e3bff0"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/provider-refusal-runtime.test.ts",
+      "git_blob_sha": "b47866578ded150b50e920a9ea4495a4c3bb62b0"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/quality-functional.e2e.slow.test.ts",
+      "git_blob_sha": "44b57e764f871c0eff5bfc54f1b3af25fb046de7"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/recorded-m1-plans.test.ts",
+      "git_blob_sha": "c83cac5087aceb474d3516dc268316514b398592"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/recorded-provider.test.ts",
+      "git_blob_sha": "9ad025e634a0935b8b3289146456aacf98f15b6a"
+    },
+    {
       "path": "packages/engine/src/autonomous-run/__tests__/recovery.test.ts",
-      "git_blob_sha": "efd841e5fca8779e6466ded211239b0d7c687b67"
+      "git_blob_sha": "38c8f8cd6b68c08a4b7bcd74167ebd67d610b5df"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/redundant-repair.test.ts",
+      "git_blob_sha": "ea553bee14fac50782f81d593dfa8e151e827a5e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/rejected-operation-recovery.test.ts",
+      "git_blob_sha": "9e6996a0ab198016aab9515d58aa929f2698975a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/replan.test.ts",
+      "git_blob_sha": "80164eb7dfe21fe46fc2e7d8e12f18be589f3867"
     },
     {
       "path": "packages/engine/src/autonomous-run/__tests__/repomap.test.ts",
       "git_blob_sha": "db528987182c49f12dde0158c33d243b0dfa9603"
     },
     {
+      "path": "packages/engine/src/autonomous-run/__tests__/requirement-inventory-review.test.ts",
+      "git_blob_sha": "0866cb764162881f6a20848deb9e8b0cd7b6ebdc"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/requirement-report.test.ts",
+      "git_blob_sha": "ea1b7f0a1979fbdba22bce82df9a89b6c2e30401"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/requirement-trace.test.ts",
+      "git_blob_sha": "e17b1f745f5da6eebc21f96530e02ea9971e6eb5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/resume-inheritance.test.ts",
+      "git_blob_sha": "932e27e950d47bb124bbc6a25e806b46296fa03c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-assessment.test.ts",
+      "git_blob_sha": "67e87955ce33847bb4d03398ba582544614bfee4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-convergence.test.ts",
+      "git_blob_sha": "f0eaebd0e0807d3b65f35c7f7cc7f20d9b00bc09"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-decision-evidence.e2e.slow.test.ts",
+      "git_blob_sha": "e50773ea28d3b6f06b704b42a53688b4013dca59"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-diff.test.ts",
+      "git_blob_sha": "20d1ef7dd12aada8d18be3d1479421f80480d67d"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-findings.test.ts",
+      "git_blob_sha": "27c2ef8c60127698c3c0df5fa0451aa1127263c2"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-malformed.test.ts",
+      "git_blob_sha": "c637be16dc9806f942e877f2a74874c4ae003fcc"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-probe-evidence.test.ts",
+      "git_blob_sha": "2601ba14c6495bf3250bc5d90bda0d8468f3fc86"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-reversal.test.ts",
+      "git_blob_sha": "21781fbfc621453818bcc8f8ab60e03621d5f630"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-snapshot.test.ts",
+      "git_blob_sha": "cf3347c883dd90ea45c5a02d5f179807a3ef6698"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/review-traceability.test.ts",
+      "git_blob_sha": "52dccc6dce9267b6e18c5953a4ceb62555d76783"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/reviewer-capacity.test.ts",
+      "git_blob_sha": "09630cd8ea16c5c631fb7dfc6d0132b32e9d342b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/run-admission.test.ts",
+      "git_blob_sha": "17b82dd7a7b3d52f8fbe025df4ffd557edfc5b73"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/run-lease.test.ts",
+      "git_blob_sha": "900c54457356a6310487076e6b8a261fbcefd5a5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/sandbox-network.test.ts",
+      "git_blob_sha": "4a770056d80f3566839efa54ca25da236947fcb9"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/sandbox-runtime.test.ts",
+      "git_blob_sha": "74700018ac2dbe493ba0a3d1b1d3afacca95dcda"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/sandbox.test.ts",
+      "git_blob_sha": "b12445fb490076666607d5085bbff6d1817a62ad"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/scope-expansion-eval.test.ts",
+      "git_blob_sha": "9202bd2b5bcefda61e9debc6a2066be400de566b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/scope-policy.test.ts",
+      "git_blob_sha": "923fc0bc9eb0f10474a35b784214f4b2a8bb19f2"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/source-scope-gate.test.ts",
+      "git_blob_sha": "ec14ce3d8f634528da53dd6bcbdc6544c12050f6"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/spec-check.test.ts",
+      "git_blob_sha": "a5de2ecb4efd70a5ff86292d03d34fc7c4bac0fb"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/spec-fidelity.test.ts",
+      "git_blob_sha": "444f822ef943e9f09a9ea545de1b6157f6641b49"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/spending-policy.test.ts",
+      "git_blob_sha": "ec2289ab1e5f3b2899a193e5996a351104ff6ea7"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/staged-tasks.test.ts",
+      "git_blob_sha": "06a9a976c295de7b67f091ef577aac97163308bd"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/stagnation-run.test.ts",
+      "git_blob_sha": "1c32892dc720be577159c09126adffd4e9cb967b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/stagnation.test.ts",
+      "git_blob_sha": "e4d9ac9855dcb621e84daff7658733712cf2083b"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/task-graph-eval.test.ts",
+      "git_blob_sha": "be60c2f2fb3200c4312f98205edab1a63ff48525"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/task-graph.test.ts",
+      "git_blob_sha": "e4a3aeb2b8c81564a86da2f1d40a3e2abec97b2c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/value-cli-fixture.ts",
+      "git_blob_sha": "f6e12634e0abd306011b2b09bf5b32bcf62914d4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/verification-evidence.test.ts",
+      "git_blob_sha": "9e6720f9742765f9038e991e1b509950124f53a8"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/verifier-adequacy.test.ts",
+      "git_blob_sha": "fc5f9f2fab34b28b1bb797d77235e73d795d9fdd"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/worker-call-contract.test.ts",
+      "git_blob_sha": "329aa6331ab9d323ddf0f95323ff1ccc497ad171"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/worker-limits-required.test.ts",
+      "git_blob_sha": "c40d7204dd19f4687e0e42a900de9e845dc99420"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/worker-limits.test.ts",
+      "git_blob_sha": "624141a707cef396b23697afad6a53acb84e15e4"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/workspace-base-commit.test.ts",
+      "git_blob_sha": "9064c524a1c2639d42a9e772f0bceeacfaf1f526"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/__tests__/workspace-diff.test.ts",
+      "git_blob_sha": "c6abb06e200f3af9d60b696169a58536b3229027"
+    },
+    {
       "path": "packages/engine/src/autonomous-run/agents.ts",
-      "git_blob_sha": "9e4270c419099d6395073d6fac901cf613d65cb8"
+      "git_blob_sha": "1e2410b34b0908b634c0e093e88e4054dfadd840"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/behavior-challenge.ts",
+      "git_blob_sha": "eac3e30d10229abba8b8ddbf0f59652520b85317"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/behavior-evidence.ts",
+      "git_blob_sha": "5fbca85364ac986fc9122040a8c5ed4999195747"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/behavior-runtime.ts",
+      "git_blob_sha": "02bf7cc9bc02b4c9a270c6f2e2c0486a774592ab"
     },
     {
       "path": "packages/engine/src/autonomous-run/browser-review.ts",
-      "git_blob_sha": "6d8506c165764a04faf54527652aa0445c7b0d5a"
+      "git_blob_sha": "eac0536401d057eb7279e1adff4e90275429d3a2"
     },
     {
       "path": "packages/engine/src/autonomous-run/browser.ts",
-      "git_blob_sha": "de901ec32404ac31332feb77c6efa36e1bbc1bda"
+      "git_blob_sha": "854c097326358b105a2689b86759bbab1d4ac8be"
     },
     {
       "path": "packages/engine/src/autonomous-run/budget.ts",
-      "git_blob_sha": "8f3228afe024d1626ee2879d9e7f3c267875655d"
+      "git_blob_sha": "a70e9be56b55b96b208405c94b32d9f28a957303"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/candidate-store.ts",
+      "git_blob_sha": "0fe3e900f596bc238dbc55c4b0c142b6096d4ead"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/checkpoint-store.ts",
+      "git_blob_sha": "4eb8a7048fea1d2027cdd3a602ae5261fcf95724"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/child-network.ts",
+      "git_blob_sha": "d74734816c3ecefe690a32f68600ed136f9e2db2"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/context-dedupe.ts",
+      "git_blob_sha": "d74b4164508b2350a772c8ed26962486a80858f2"
     },
     {
       "path": "packages/engine/src/autonomous-run/differential/driver-source.ts",
@@ -138,67 +679,215 @@
     },
     {
       "path": "packages/engine/src/autonomous-run/differential/runner.ts",
-      "git_blob_sha": "331ea29e976ebad716a1dcfd764304da04bf57f3"
+      "git_blob_sha": "16459af34ca71a70784a3478b7f1b8082aacbf30"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/disputes.ts",
+      "git_blob_sha": "8f7c20dd3b65325c507239642c39afa1548e4800"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/exchange-recorder.ts",
+      "git_blob_sha": "ed258a2f1f81f6f9f2a7019ff185f13ff4bd7e4e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/execution-metrics.ts",
+      "git_blob_sha": "4df4051d2699030231a8fbf7edd6f68cc111b10a"
     },
     {
       "path": "packages/engine/src/autonomous-run/fake-openai-server.ts",
-      "git_blob_sha": "715e98e4f35a1eab7379fdbc9afbfef96e649059"
+      "git_blob_sha": "4bc7f5fa02305ade9d9285e4dc97bc2f2ddf6935"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/findings.ts",
+      "git_blob_sha": "b9ea3bec237f40efa514214e2353b4675f4fe3e6"
     },
     {
       "path": "packages/engine/src/autonomous-run/github.ts",
-      "git_blob_sha": "4721438706501ccacbc66be8eccbf15eb1da3395"
+      "git_blob_sha": "eb758abd0bac92322002354f3a451b5f39b78110"
     },
     {
       "path": "packages/engine/src/autonomous-run/index.ts",
-      "git_blob_sha": "1319c071fbdf86971772bcd8963494bd9c3fb490"
+      "git_blob_sha": "7bbaf384e51046115cd1878a9422b178d79cd87c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/inherit.ts",
+      "git_blob_sha": "fe010e0b1fbcb14ff211fd6424819a54370f0737"
     },
     {
       "path": "packages/engine/src/autonomous-run/inspect.ts",
-      "git_blob_sha": "f25b8c92318c57ab4111f5b694bdcf4f7f0372f8"
+      "git_blob_sha": "b8e607677b8879dab1e008fa2199f92a3f68797c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/interface-coverage.ts",
+      "git_blob_sha": "0271607a7ce09dac8497f07c9ca3d227d5c2b2ed"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/model-authorization.ts",
+      "git_blob_sha": "ce978ca12b1354007af2816a292de6836949dc90"
     },
     {
       "path": "packages/engine/src/autonomous-run/network.ts",
       "git_blob_sha": "8c5276b3b236f7c064871534a08e2d3cdc1b3eb5"
     },
     {
+      "path": "packages/engine/src/autonomous-run/operational-preflight.ts",
+      "git_blob_sha": "8a69717a6e6c8fbcdbcb303dd8e5fe26fb29c9d0"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/operator-env.ts",
+      "git_blob_sha": "337ee838072a149ef33c0d24d8009fb816082491"
+    },
+    {
       "path": "packages/engine/src/autonomous-run/pipeline.ts",
-      "git_blob_sha": "7ee13ff79af819c4debeb9e7be3dfb6b53155f57"
+      "git_blob_sha": "cf5eca3ac11ec467490dbf54282369c3fa0e2489"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/plan-quality.ts",
+      "git_blob_sha": "5afce15a80a0294d1165345b901ababcd2e11a4a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/probes.ts",
+      "git_blob_sha": "a377ab9155429a018b69646a8da0183bceb8dfaf"
     },
     {
       "path": "packages/engine/src/autonomous-run/process.ts",
-      "git_blob_sha": "022c49504b98cb3ced27ed01674e5790418043c8"
+      "git_blob_sha": "eabbac49d993137daae0e2ca91baee828f733793"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/progress.ts",
+      "git_blob_sha": "f819fd1b8addf5e52c301c0f5f4b714b0919782c"
     },
     {
       "path": "packages/engine/src/autonomous-run/prompts.ts",
-      "git_blob_sha": "f70a4372cbdc6e98d5a443de53289bef36818f43"
+      "git_blob_sha": "c16e889cde08f65788c060f6cb35f6dcf9b8f3e3"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/provenance.ts",
+      "git_blob_sha": "3cc2648574b286f4733151f80224786c2c1d8bd0"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/provider-errors.ts",
+      "git_blob_sha": "572158c320c5684259da790d9e928ed67c0bba28"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/provider-retry.ts",
+      "git_blob_sha": "78c1cb1ad0e7fc6fd155fbd3c60375f65b213ba5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/publication-credentials.ts",
+      "git_blob_sha": "7736c0ab32e6442d874d1fdae49f30dad82bdb55"
     },
     {
       "path": "packages/engine/src/autonomous-run/python-env.ts",
-      "git_blob_sha": "375b95f5785a1bd918aab010eebfeeb26af6a9fe"
+      "git_blob_sha": "f072832178f7c9a944512c733175c180e1c977fb"
     },
     {
       "path": "packages/engine/src/autonomous-run/reasoning.ts",
       "git_blob_sha": "5bc2af993277ad528f38bf20532bf0c33e54d8cd"
     },
     {
+      "path": "packages/engine/src/autonomous-run/recorded-provider.ts",
+      "git_blob_sha": "d6458f5833d3ddded1467e098763d5293ab9662f"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/redundant-repair.ts",
+      "git_blob_sha": "e63bbebb91d9e1fdd38caa6ddcb4f98944fedc1c"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/replan.ts",
+      "git_blob_sha": "bf30107cb83d868694bb37c906eb47f9886fcd4c"
+    },
+    {
       "path": "packages/engine/src/autonomous-run/repomap.ts",
-      "git_blob_sha": "e70ad8e8f3cd51c77dc9ccb921fd780d740fd1c7"
+      "git_blob_sha": "f11dd4e16646752ddeedeb75331e54e12d1d0eb9"
     },
     {
       "path": "packages/engine/src/autonomous-run/report.ts",
-      "git_blob_sha": "f5c22c0023aaaf8e9ec9a8d58d19706bbe058b44"
+      "git_blob_sha": "0ed2cc65f734da482e417074ca6ead7d6b45aa96"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/requirement-inventory.ts",
+      "git_blob_sha": "36c8910ff8383c390c8b49c18c81bdc99408fe56"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/requirement-trace.ts",
+      "git_blob_sha": "0bfbf148b61da553b7ff1ad1741ea9751186be08"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/review-assessment.ts",
+      "git_blob_sha": "3e9d8924a6966b1ef7347bc5fa2a50887f59a471"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/review-capacity.ts",
+      "git_blob_sha": "6b1e359fb42305cfba48d64522e73651f22e9b17"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/review-diff.ts",
+      "git_blob_sha": "2071c28ae0d1cd70a2573f79693c310cbc8a2e74"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/run-lease.ts",
+      "git_blob_sha": "76329114f7fe4661a4b2cd3eb82baf66e5a07b6e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/run-status.ts",
+      "git_blob_sha": "c3ff748404e24d8015d69eea9d22dbd9cfa8d32f"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/runtimes.ts",
+      "git_blob_sha": "1daace515e714851bd6e8ca0f7083b9ed8be39b5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/sandbox.ts",
+      "git_blob_sha": "e7d202206fc99ac8405e741463c0dc35887d14fe"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/scope-policy.ts",
+      "git_blob_sha": "e09e6b9180f00a83d8c47a78400d21963bfa042e"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/source-scope.ts",
+      "git_blob_sha": "e9cf6713433a54ec08f26b0dbd0d3ecf0025d994"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/spec-fidelity.ts",
+      "git_blob_sha": "78a55ea795962a3a26012b5ee0213eccbc1f425a"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/spending-policy.ts",
+      "git_blob_sha": "11ea131d24149eec48a6c8f21f4e6ec1fdc226c5"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/staged-tasks.ts",
+      "git_blob_sha": "c180fc671530030d8f72ed4aa9f5ca9aff5868e0"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/stagnation.ts",
+      "git_blob_sha": "adecc2b3dbe064a6b014997dfac593e5b9a6ff84"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/task-graph.ts",
+      "git_blob_sha": "178b218c72ef855712df0270102b0c8670cedcdc"
     },
     {
       "path": "packages/engine/src/autonomous-run/tradeoff.ts",
       "git_blob_sha": "54900e0863cc176f2b255097ea1cce6b9a7bb8cf"
     },
     {
-      "path": "packages/engine/src/autonomous-run/workspace.ts",
-      "git_blob_sha": "bdb4b1f08ffd50331537a27664ab45299ed9b1d8"
+      "path": "packages/engine/src/autonomous-run/wire-provider.ts",
+      "git_blob_sha": "87e243b5cf905a78cfd198c090595aeb31e683ad"
     },
     {
-      "path": "THIRD_PARTY_NOTICES.md",
-      "git_blob_sha": "cf458c58555a370d416f5b56370b8d267919cdd9"
+      "path": "packages/engine/src/autonomous-run/worker-limits.ts",
+      "git_blob_sha": "523796c96a72b6dac8faa2fa5f20669dc6be40ad"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/worker-policy.ts",
+      "git_blob_sha": "6367bb68d43ebc754051a8f615f1a328eb8abae6"
+    },
+    {
+      "path": "packages/engine/src/autonomous-run/workspace.ts",
+      "git_blob_sha": "678def1e1c4a4d6894e62be99d34faed835ccfc9"
     }
   ]
 }

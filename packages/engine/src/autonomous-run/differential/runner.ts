@@ -5,15 +5,15 @@ Motivation (Assignment 4b, parse): three candidates passed the full suite and th
 
 Design:
 - The spec comes from the operator (--differential) or the planner, never from the coder, so the coder cannot permit its own regressions.
-- Hypothesis generates and shrinks inputs (deterministic seed, no example database); it is installed into a run-local tool venv, never the host or the project venv.
+- Hypothesis generates and shrinks inputs (deterministic seed, no example database) when the caller supplies an interpreter that has it; nothing is installed (see ensureDriverPython).
 - Each revision runs in its own worker process using the project's interpreter; a call over the timeout becomes a "timeout" outcome.
 - Explicit examples always run and every difference is reported; fuzzing reports the minimal (shrunk) counterexample.
 - Python only for now; the worker protocol (JSON lines) is language-neutral so other workers can be added.
 */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { runProcess } from "../process.js";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { commandSandbox, runSandboxed } from "../sandbox.js";
 import { DIFFERENTIAL_DRIVER_SOURCE } from "./driver-source.js";
 
 /** Declarative input generator; one key per node (see build_strategy in the driver). */
@@ -190,31 +190,48 @@ export async function writeDriver(workDir: string): Promise<string> {
   return path;
 }
 
-/**
- * The driver needs Hypothesis only when the spec has generators. It is installed into <workDir>/venv,
- * a tool environment separate from the host and from the project venv the coder controls.
- */
-export async function ensureDriverPython(spec: DifferentialSpec, workDir: string, projectPython: string, hostPython = "python3"): Promise<{ python: string; installLog?: string }> {
+/*
+FNXC:AutonomousRunDifferential 2026-12-22-02:30:
+Release requirement: the differential driver executes candidate code, so it runs only inside the verified OS sandbox with its per-command cgroup (sandbox.ts), never on the host.
+Example-only specs need nothing beyond the worker system interpreter.
+Generated inputs need Hypothesis, and the sandbox has no network to install it: such a spec is refused unless the caller names an interpreter that already has Hypothesis, which is then mounted read-only.
+*/
+export async function ensureDriverPython(spec: DifferentialSpec, _workDir: string, projectPython: string, driverPython?: string): Promise<{ python: string }> {
   if (Object.keys(spec.inputs ?? {}).length === 0) return { python: projectPython };
-  const venv = join(workDir, "venv");
-  const python = join(venv, "bin", "python");
-  if (existsSync(python) && (await runProcess(python, ["-c", "import hypothesis"], { cwd: workDir, timeoutMs: 60_000 })).exitCode === 0) return { python };
-  const created = await runProcess(hostPython, ["-m", "venv", venv], { cwd: workDir, timeoutMs: 120_000 });
-  if (created.exitCode !== 0) throw new Error(`could not create the differential tool venv: ${created.output.slice(-1000)}`);
-  const install = await runProcess(python, ["-m", "pip", "install", "--quiet", "--disable-pip-version-check", HYPOTHESIS_REQUIREMENT], { cwd: workDir, timeoutMs: 10 * 60_000 });
-  if (install.exitCode !== 0) throw new Error(`could not install ${HYPOTHESIS_REQUIREMENT} for differential testing: ${install.output.slice(-1500)}`);
-  return { python, installLog: install.output };
+  if (driverPython) return { python: driverPython };
+  throw new Error(`generated differential inputs need ${HYPOTHESIS_REQUIREMENT}, which the isolated driver cannot install (no network); use explicit examples only`);
 }
 
-/** Run base vs candidate. Never throws for behavioral failures; infrastructure errors come back as report.error. */
+/**
+ * FNXC:AutonomousRunDifferential 2026-12-22-03:04:
+ * A system interpreter needs no mount; any other interpreter must live in a virtual environment (`<venv>/bin/python`, with `<venv>/pyvenv.cfg`), and only that venv is mounted read-only.
+ * Mounting an arbitrary parent directory would expose unrelated host files (an interpreter placed directly under /tmp would otherwise mount all of /tmp).
+ */
+function interpreterMount(python: string): string | undefined {
+  if (!isAbsolute(python) && !python.includes("/")) return undefined;
+  if (/^\/(usr|bin)\//.test(python)) return undefined;
+  const venv = resolve(dirname(dirname(python)));
+  if (!isAbsolute(python) || !existsSync(join(venv, "pyvenv.cfg"))) throw new Error(`differential interpreter ${python} is neither a system interpreter nor inside a virtual environment`);
+  return realpathSync(venv);
+}
+
+/** Run base vs candidate inside the OS sandbox. Never throws for behavioral failures; infrastructure errors come back as report.error. */
 export async function runDifferential(options: DifferentialRunOptions): Promise<DifferentialReport> {
-  const driver = await writeDriver(options.workDir);
-  const specPath = join(options.workDir, "spec.json");
+  const sandbox = await commandSandbox();
+  if (sandbox.kind === "none") return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver refused: no verified OS sandbox (${sandbox.reason ?? "unavailable"})` };
+  const workDir = realpathSync(resolve(await mkdir(options.workDir, { recursive: true }).then(() => options.workDir)));
+  const driverPython = (await ensureDriverPython(options.spec, workDir, options.projectPython, options.driverPython)).python;
+  const driver = await writeDriver(workDir);
+  const specPath = join(workDir, "spec.json");
   await writeFile(specPath, `${JSON.stringify(options.spec, null, 2)}\n`);
-  const reportPath = join(options.workDir, options.reportName ?? "report.json");
-  const driverPython = options.driverPython ?? options.projectPython;
-  const result = await runProcess(driverPython, [driver, "run", "--spec", specPath, "--base", options.baseDir, "--candidate", options.candidateDir, "--out", reportPath, "--python", options.projectPython], {
-    cwd: options.workDir, timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000,
+  const reportPath = join(workDir, options.reportName ?? "report.json");
+  const baseDir = realpathSync(options.baseDir);
+  const candidateDir = realpathSync(options.candidateDir);
+  const interpreters = [options.projectPython, driverPython].map(interpreterMount).filter((p): p is string => Boolean(p));
+  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const command = ["exec", driverPython, driver, "run", "--spec", specPath, "--base", baseDir, "--candidate", candidateDir, "--out", reportPath, "--python", options.projectPython].map((a, i) => (i ? quote(a) : a)).join(" ");
+  const result = await runSandboxed(sandbox, command, { cwd: workDir, writable: [workDir], readOnly: [...new Set([baseDir, candidateDir, ...interpreters])] }, {
+    timeoutMs: options.timeoutMs ?? 15 * 60_000, maxOutputChars: 8000,
   });
   if (!existsSync(reportPath)) {
     return { passed: false, seed: options.spec.seed ?? 0, error: `differential driver produced no report (exit ${result.exitCode}${result.timedOut ? ", timed out" : ""}): ${result.output.slice(-2000)}` };

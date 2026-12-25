@@ -1,24 +1,23 @@
 # Source provenance
 
-This repository is a curated research snapshot, not a replacement for the full Runfusion/Fusion fork.
+This repository is a curated source snapshot. It does not replace the full development workspace.
 
-- Development repository: [gchalono/Fusion](https://github.com/gchalono/Fusion)
-- Pinned source: [fcbaebe8fe94e84f68227d0e6b7b826265ab7245](https://github.com/gchalono/Fusion/tree/fcbaebe8fe94e84f68227d0e6b7b826265ab7245)
-- Comparison baseline: [main at eb7eef49](https://github.com/gchalono/Fusion/tree/eb7eef49d5a0fe3e84e99be30e8ed9622a694e35). This is a comparison point, not a verified merge base.
-- Original upstream: [Runfusion/Fusion](https://github.com/Runfusion/Fusion), MIT, copyright 2026 Runfusion.
-- Project lead: Gillan Chalono; AI-assisted implementation and review through Codex and Claude Code. The live target application outputs are distinct from infrastructure developed by supervising agents.
+- **Development repository:** [gchalono/Fusion](https://github.com/gchalono/Fusion), a fork of [Runfusion/Fusion](https://github.com/Runfusion/Fusion) (MIT, copyright 2026 Runfusion).
+- **Pinned source:** the `source_commit` and `source_tree` in [SOURCE_MANIFEST.json](SOURCE_MANIFEST.json). Every file keeps its original path and Git blob hash, so it can be checked against Fusion with `git cat-file`.
+- **Previous snapshot:** Fusion `fcbaebe8fe94e84f68227d0e6b7b826265ab7245` (December 2026 research preview).
 
 | Area | Origin |
 | --- | --- |
-| Agent providers, tools, Pi session runtime, dashboard and upstream orchestrator | Inherited, not a new Artifex invention; full workspace is not distributed here. |
-| Standalone CLI and pipeline | Project extension integrating inherited runtime; see the pinned source paths. |
-| Behavioral verification | [PR 1](https://github.com/gchalono/Fusion/pull/1); Python differential checks, third-party parse fixture and Hypothesis. |
-| Operator tradeoffs | [PR 2](https://github.com/gchalono/Fusion/pull/2); LangGraph-inspired control pattern. |
-| Adaptive reasoning | [PR 3](https://github.com/gchalono/Fusion/pull/3). |
-| Browser review | [PR 4](https://github.com/gchalono/Fusion/pull/4); existing agent-browser/Chromium, OpenHands-inspired pattern. |
-| Repository map | [PR 5](https://github.com/gchalono/Fusion/pull/5); Aider Apache-2.0 port, with project-specific adaptation. |
-| Compaction integration | [PR 6](https://github.com/gchalono/Fusion/pull/6); leverages Pi's existing compactor. |
-| Crash recovery | [PR 7](https://github.com/gchalono/Fusion/pull/7); step replay and spending state. |
-| Budget refusal retry | [PR 8](https://github.com/gchalono/Fusion/pull/8); classifier compatibility fix. |
+| Monorepo, CLI shell, packaging, dashboard and long-lived task orchestrator | Inherited from Runfusion/Fusion. Not distributed here except the `fn run` command file. |
+| Pi coding-agent packages (`@earendil-works/pi-coding-agent`, `pi-ai`) | Third-party dependencies of Fusion's agent integration. The `fn run` path imports Pi only for shared types and runs its own agent loop. |
+| `packages/engine/src/autonomous-run/` and `packages/cli/src/commands/run.ts` | Project work: the controller, roles, finding validation and adjudication, verification, delivery contract, spending policy, sandboxing, recovery and their tests. |
+| Repository map (`repomap.ts`) | Adapted from Aider (Apache-2.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). |
+| Operator decision pause (`tradeoff.ts`) | Follows LangGraph's interrupt/resume pattern (MIT); no code copied. |
 
-The selected source and tests retain original Git blob hashes and paths. See [snapshot manifest](SOURCE_MANIFEST.json). Original authorship and commit history remain available in Fusion. This repository deliberately excludes full upstream history, unrelated services and packaging, raw run logs, credentials, and experimental ledger artifacts. The selection has not been validated as a standalone build closure. The root MIT and third-party notices are preserved from the pinned source; the parse fixture license remains with the fixture. Full release-specific dependency/license and historic secret audits remain pending.
+**Authorship.** Project direction and operator decisions: Gillan Chalono. Implementation, regression engineering and integration were carried out by AI coding agents (Codex and Claude Code) under that direction. A separate agent with no implementation role did the independent acceptance.
+
+**Not included:** full upstream history, unrelated services and packaging, raw run logs, model exchange recordings, credentials, private coordination records, held-out evaluation material and evaluation harnesses.
+
+**Internal references in source comments:** some source comments cite issue and comment numbers from the project's private coordination tracker, and the labels of held-out evaluation suites. They are identifiers only. The records and test contents are not public and are not needed to read the code. They are kept verbatim so that every file still matches its Fusion blob hash.
+
+**Not verified:** this selection has not been validated as a standalone build closure. Build it from Fusion at the pinned commit; see the [quickstart](docs/quickstart.md).

@@ -1,9 +1,28 @@
-# Security policy and limitations
+# Security model and limitations
 
-**Experimental research preview, not a sandbox or production service.** Do not execute untrusted repositories with personal, production or broad GitHub credentials present. Source files and planner-supplied commands may lead to shell execution with host permissions. Browser localhost restrictions and virtualenvs are not host isolation. Use a disposable low-privilege VM/container, narrow scoped credentials, no personal home mounts, and explicit remote-delivery opt-in.
+**Experimental research preview. Not a production service.**
 
-Guarded cost reservations depend on caller-supplied price assumptions and provider usage. They are not a provider-enforced billing ceiling. Agent approval is not a security or correctness guarantee.
+## What the engine enforces
 
-The snapshot intentionally excludes private run directories, ledger artifacts, raw logs, screenshots and inherited automated release workflows. Selected public source files were checked for common credential patterns before export. This limited pattern check is not a comprehensive secret scan, vulnerability audit, or third-party license certification. Full-history scanning, build closure verification and offline CI are gates for a future installable release.
+- **Commands in the OS sandbox.** Model-chosen commands, tests and finding reproductions run in a Linux OS sandbox (bubblewrap or unshare) with only loopback networking. Per-command and per-run cgroup limits cap memory, PIDs and CPU. The run refuses to start if the sandbox or cgroup self-test fails.
+- **No credentials for child processes.** They run with credential-named variables blanked, a scratch home directory, and proxies pointed at an egress filter that refuses provider hosts. The filter is defence in depth, not a sandbox.
+- **Credential scan before publishing.** Before every push and PR, the controller scans every blob of every outgoing commit, plus the commit messages and identities and the PR title and body.
+  - It looks for the values of configured credential variables and common token formats.
+  - A hit stops publication, and the diagnostic names only the variable.
+  - It covers the outgoing commits, not pre-existing repository history.
+- **Spending ceilings.** Paid runs need an explicit ceiling and explicit prices for every model used. Each request reserves its worst-case cost before it is sent. These are engine-side reservations at operator-supplied prices, **not** a provider billing cap.
+- **Bounded delivery.**
+  - Pushes are never forced.
+  - Delivery targets the operator-specified repository and base.
+  - Unverified work is published only as a draft PR.
+  - Nothing is ever merged.
 
-For suspected security issues, use GitHub's private vulnerability reporting if enabled or contact the project maintainer privately via a channel listed on their GitHub profile. Do not post credentials or exploitation details publicly. Rotate exposed credentials promptly.
+## What it does not guarantee
+
+- Model review is fallible and is not adversarially tamper-proof. Approval is not a correctness or security guarantee.
+- The sandbox depends on the host kernel and configuration. Run on a disposable, low-privilege machine with narrowly scoped tokens: for example, a fine-grained GitHub token limited to the one target repository.
+- This snapshot passed a pattern-based secret scan before export. That is not a full secret, vulnerability or licence audit.
+
+## Reporting
+
+Use GitHub private vulnerability reporting, if it is enabled, or contact the maintainer privately through their GitHub profile. Do not post credentials or exploitation details publicly. Rotate any exposed credential promptly.

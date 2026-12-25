@@ -1,32 +1,3 @@
 # Evaluation and benchmarks
 
-All numbers below are reported historical results in the pinned Fusion development reports and pull requests. They were not independently rerun for this curated snapshot.
-
-## Live cases
-
-| Task | Attempts | Pipeline outcome | Successful run duration | Estimated cost of successful run |
-| --- | ---: | --- | ---: | ---: |
-| Greenfield expense tracker CLI | 2 | 1 approved | 44.1 s | $0.0045 |
-| Brownfield expense tracker extension | 5 | 3 approved | 133 s (final attempt) | $0.0188 |
-| SQLite web application | 1 | 1 approved | 170 s | $0.0255 |
-| humanize upstream bug | 1 | 1 approved to local fork | 66 s | $0.0106 |
-| parse backtracking bug: original attempts | 3 | 0 approved | — | — |
-| parse PR1: planner vs operator specification | 2 | 1 approved, 1 failed | — | — |
-
-Seven of these 14 runs were pipeline successes, not seven independently verified correct solutions. They used different orchestrator revisions. In particular, the brownfield review initially missed behavior, the web app had UX limitations, and the planner-spec parse run approved despite 259 observed differences vs original (upstream had 21 on 3,600 inputs). A later PR3 parse sample is excluded from this denominator; it reported three differences beyond upstream and no escalation. No claim of superiority over commercial systems.
-
-Historical costs describe those particular runs and rate assumptions, not current provider bills or promised prices. Failed attempts also consume time and cost.
-
-## Deterministic verification
-
-[PR8](https://github.com/gchalono/Fusion/pull/8) reports 211/211 autonomous-run tests and passing static checks. Scripted-model E2E verifies orchestration plumbing, not model intelligence. One browser-E2E scenario is quarantined. No CI check runs were recorded on the snapshot tip during the release-planning audit; this is not an independently certified result.
-
-## Context ranking proxy
-
-[PR5](https://github.com/gchalono/Fusion/pull/5) reports a retrospective 61-task offline repository-map experiment. Median first gold-file rank: alphabetical overview 103, faithful Aider port 10, adapted ranking 7. The adapted ranking had 8/61 first-place and 18/61 top-three hits, with ~1,002 median extra prompt tokens. Raw experiment scripts were not committed at the snapshot; task completion was not measured. This is not a full-product comparison with Aider.
-
-## Future evaluation protocol
-
-Freeze target and agent commit hashes, task briefs, held-out tests, model and effective reasoning, budgets, environment, and sample count. Compare configurations on identical tasks and external tests. Report all attempts, acceptance, external correctness, false acceptances, costs, latency and failure classes. Use frozen checks that the coder cannot modify. Reproduce offline tests first; live comparisons require explicit inference authorization.
-
-[Historical evidence in Fusion](https://github.com/gchalono/Fusion/tree/fcbaebe8fe94e84f68227d0e6b7b826265ab7245/docs/live-runs) · [Source handoff](https://github.com/gchalono/Fusion/blob/fcbaebe8fe94e84f68227d0e6b7b826265ab7245/AUTONOMOUS_RUN_HANDOFF.md)
+This page moved to [evaluation.md](evaluation.md). The historical runs it listed are kept there, labelled as earlier engine revisions.

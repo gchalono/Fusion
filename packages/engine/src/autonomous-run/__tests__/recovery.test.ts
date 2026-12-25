@@ -10,6 +10,7 @@ import { emptyUsage } from "../agents.js";
 import { BudgetGuard } from "../budget.js";
 import { resumeDisposition, type RunState } from "../pipeline.js";
 import { recoveryPrompt } from "../prompts.js";
+import { simulateCrash } from "./fixtures/budget-lease.js";
 import { renderReport } from "../report.js";
 
 const pricing = { inputPer1M: 0.1, outputPer1M: 0.5 };
@@ -50,6 +51,7 @@ describe("spending guard across an interruption", () => {
     const settledCost = first.settle({ input: 1000, output: 100 }, first.reserve(1000, 1000).id);
     const open = first.reserve(2000, 1000);
     // The process dies here with `open` in flight.
+    simulateCrash(runRecordPath);
     const resumed = new BudgetGuard(options, "r1");
     expect(resumed.snapshot()).toMatchObject({ reservations: 2, settled: 2, pendingUsd: 0, abandoned: 1 });
     expect(resumed.snapshot().abandonedUsd).toBeCloseTo(open.usd, 12);
@@ -63,7 +65,9 @@ describe("spending guard across an interruption", () => {
     const runRecordPath = recordPath();
     const options = { maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1000, runRecordPath };
     const open = new BudgetGuard(options, "r1").reserve(2000, 1000);
+    simulateCrash(runRecordPath);
     new BudgetGuard(options, "r1");
+    simulateCrash(runRecordPath);
     const third = new BudgetGuard(options, "r1");
     expect(third.snapshot()).toMatchObject({ reservations: 1, settled: 1, abandoned: 1 });
     expect(third.snapshot().committedUsd).toBeCloseTo(open.usd, 12);
@@ -74,11 +78,13 @@ describe("spending guard across an interruption", () => {
     const runRecordPath = recordPath();
     const options = { maxCostUsd: 0.01, pricing, maxOutputTokensPerCall: 1000, runRecordPath };
     const first = new BudgetGuard(options, "r1");
-    first.settle({ input: 60_000, output: 4000 }, first.reserve(1000, 1000).id); // $0.008
+    first.settle({ input: 60_000, output: 4000 }, first.reserve(60_000, 4000).id); // $0.008 actual against a $0.0095 reservation
+    simulateCrash(runRecordPath);
     const resumed = new BudgetGuard(options, "r1");
     expect(resumed.remainingUsd()).toBeCloseTo(0.002, 12);
     expect(() => resumed.reserve(30_000, 1000)).toThrow(/exceeds remaining budget/);
     // Raising the cap is the operator's explicit way to continue.
+    resumed.close();
     expect(new BudgetGuard({ ...options, maxCostUsd: 0.05 }, "r1").remainingUsd()).toBeCloseTo(0.042, 12);
   });
 
@@ -87,6 +93,8 @@ describe("spending guard across an interruption", () => {
     const ledgerPath = join(mkdtempSync(join(tmpdir(), "fusion-recovery-ledger-")), "ledger.json");
     const options = { maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1000, runRecordPath, ledgerPath, ledgerCeilingUsd: 2 };
     const open = new BudgetGuard(options, "r1").reserve(2000, 1000);
+    simulateCrash(ledgerPath, "r1");
+    simulateCrash(runRecordPath);
     const resumed = new BudgetGuard(options, "r1");
     const ledger = JSON.parse(readFileSync(ledgerPath, "utf8")).runs.r1;
     expect(ledger.pendingUsd).toBe(0);

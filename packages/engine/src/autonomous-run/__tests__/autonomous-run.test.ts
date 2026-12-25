@@ -10,7 +10,7 @@ import { parseModelRef, wrapSession } from "../agents.js";
 import { detectCommands } from "../inspect.js";
 import { DIFFERENTIAL_CRITERION, extractJson, parsePlan, parseReview, parseStatus, redesignPrompt, revisionPrompt, STANDARD_CRITERIA } from "../prompts.js";
 import { normalizeDifferentialSpec } from "../differential/runner.js";
-import { applyOperatorDecision, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
+import { applyOperatorDecision, criteriaProgress, DecisionError, grantGraceRound, MAX_GRACE_REVIEW_ROUNDS, reviewStalled, type RunState } from "../pipeline.js";
 import { parseTradeoffClaim, validateDecision, type PendingInterrupt } from "../tradeoff.js";
 import { isPythonProject } from "../python-env.js";
 import { closePendingEscalations, currentLevel, effectiveEscalations, escalationIsNoop, initialReasoningState, nextRung, normalizeLadder, normalizeThinkingFlag, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type ReasoningEscalation } from "../reasoning.js";
@@ -190,6 +190,26 @@ describe("stalled review redesign", () => {
     expect(reviewStalled([round(4), round(3)])).toBe(false);
     expect(reviewStalled([round(3), round(0, "approve")])).toBe(false);
     expect(reviewStalled([round(3)])).toBe(false);
+  });
+
+  // FNXC:AutonomousRunReview 2026-12-24-20:28: live run 51557681503 kept 3 -> 3 issues while criteria 2 and 8 became met; that is progress, not a stall.
+  it("treats a flat or growing count as progress when criteria became met and none became unmet, but not a swap", () => {
+    const assessed = (n: number, met: number[]) => ({ ...round(n), criteria: [1, 2, 3, 4].map((id) => ({ id, met: met.includes(id) })) });
+    expect(reviewStalled([assessed(3, [1]), assessed(3, [1, 2])])).toBe(false);
+    expect(reviewStalled([assessed(3, [1]), assessed(4, [1, 2])])).toBe(false);
+    // A swap: criterion 2 fixed, criterion 1 broken.
+    expect(reviewStalled([assessed(3, [1]), assessed(3, [2])])).toBe(true);
+    // Nothing newly met.
+    expect(reviewStalled([assessed(3, [1, 2]), assessed(3, [1, 2])])).toBe(true);
+    // Without a recorded assessment the count rule applies unchanged.
+    expect(reviewStalled([round(3), { ...round(3), criteria: [{ id: 1, met: true }] }])).toBe(true);
+    expect(criteriaProgress(assessed(2, []), assessed(2, [3]))).toBe(true);
+    // Progress converges for the grace rule, within the same cap; a swap does not.
+    expect(grantGraceRound([assessed(3, [1]), assessed(3, [1, 2])], 2)).toBe(true);
+    expect(grantGraceRound([assessed(3, [1]), assessed(3, [2])], 2)).toBe(false);
+    // A growing count earns no grace round even with progress (it is still exempt from the redesign above).
+    expect(grantGraceRound([assessed(3, [1]), assessed(4, [1, 2])], 2)).toBe(false);
+    expect(grantGraceRound([assessed(3, []), assessed(3, [1]), assessed(3, [1, 2]), assessed(3, [1, 2, 3])], 2)).toBe(false);
   });
 
   it("hands the coder every finding from every round, the base commit and the reference checkout", () => {

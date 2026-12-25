@@ -39,6 +39,16 @@ function expectSpendingIntact(r: any, abandoned: number): void {
 
 const roles = (requests: Array<{ role: string }>) => requests.map((req) => req.role);
 
+/*
+FNXC:AutonomousRunRecovery 2026-12-23-22:59:
+Recovery must cooperate with candidate persistence: a snapshot left by the killed process never claims success, and after the resume the final snapshot records the run's real outcome, a patch whose bytes match its recorded hash, the exact base, and (when committed) the committed tree.
+*/
+function expectCandidateIntact(r: any, { committedTree = true } = {}): void {
+  if (r.candidateCrashed) expect(r.candidateCrashed).toMatchObject({ disposition: "in_progress", accepted: false });
+  expect(r.candidateFinal).toMatchObject({ disposition: r.state.outcome, accepted: r.state.outcome === "success", baseCommit: r.state.workspace.baseCommit, patchMatches: true });
+  if (committedTree && r.commitTree) expect(r.candidateFinal.candidateTreeSha).toBe(r.commitTree);
+}
+
 describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", () => {
   it("replays an interrupted coder turn with the assignment and criteria, keeping the files it wrote and skipping planning", () => {
     const { result: r } = recover("coding");
@@ -56,6 +66,40 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.leftover).toEqual({ planner: 0, coder: 0, reviewer: 0, summarizer: 0 });
     expect(r.again).toMatch(/^ResumeRefusedError: .*already succeeded/);
     expectSpendingIntact(r, 1);
+    expectCandidateIntact(r);
+  });
+
+  it("remembers repair attempts across a crash, so stagnation detection does not restart", () => {
+    const { result: r } = recover("repair-stall");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
+    expect(r.crashed.cursor.attempts).toHaveLength(1);
+    expect(r.state.outcome).toBe("stalled");
+    expect(r.state.stagnation).toMatchObject({ kind: "unchanged_patch", phase: "repair" });
+    // S-01: the existing redundant-repair guard detects an unchanged patch
+    // immediately from the persisted first attempt. On resume, doing another
+    // coder turn would waste budget and is *not* required to detect the stall.
+    // Claude-2 independently reproduced this behavior on PR #59 before P-05.
+    expect(roles(r.resumed)).toEqual([]);
+    expectSpendingIntact(r, 0);
+  });
+
+  it("does not dispatch a completed initial coder turn after its atomic checkpoint", () => {
+    const { result: r } = recover("completed-coder-checkpoint");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify" });
+    expect(r.crashed.verifications).toBe(0);
+    expect(roles(r.resumed)).toEqual(["reviewer"]);
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.verifications.at(-1).passed).toBe(true);
+    expectSpendingIntact(r, 0);
+  });
+
+  it("does not dispatch a completed repair and preserves attempt provenance", () => {
+    const { result: r } = recover("completed-repair-checkpoint");
+    expect(r.crashed.cursor).toMatchObject({ step: "verify", repairs: 1 });
+    expect(r.crashed.cursor.attempts).toHaveLength(1);
+    expect(roles(r.resumed)).toEqual(["reviewer"]);
+    expect(r.state.outcome).toBe("success");
+    expectSpendingIntact(r, 0);
   });
 
   it("runs an interrupted verification again from scratch without replaying the finished coder turn", () => {
@@ -67,6 +111,7 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.state.verifications[0].passed).toBe(true);
     expect(r.state.outcome).toBe("success");
     expectSpendingIntact(r, 0);
+    expectCandidateIntact(r);
   });
 
   it("re-verifies and re-runs an interrupted review in the same round with the earlier findings, and keeps the reasoning policy", () => {
@@ -100,11 +145,13 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
   it("charges a compaction summary interrupted in flight at its worst case and replays the coder turn", () => {
     const { result: r } = recover("compaction");
     expect(roles(r.first).at(-1)).toBe("summarizer");
-    expect(r.crashed.cursor).toMatchObject({ step: "code" });
+    // The controller compacts at the start of the repair prompt, so the interrupted step is the first repair.
+    expect(r.crashed.cursor).toMatchObject({ step: "code", kind: "repair", repairs: 1 });
     expect(r.resumed[0]).toMatchObject({ role: "coder", recovery: true, assignment: true });
     expect(r.state.compactions).toBeUndefined();
     expect(r.state.outcome).toBe("success");
     expectSpendingIntact(r, 1);
+    expectCandidateIntact(r);
   });
 
   it("adopts a commit made just before the interruption instead of committing twice", () => {
@@ -117,6 +164,7 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.state.verifications).toHaveLength(r.crashed.verifications);
     expect(r.state.outcome).toBe("success");
     expectSpendingIntact(r, 0);
+    expectCandidateIntact(r);
   });
 
   it("delivers the approved commit after an interruption immediately before delivery, running nothing else again", () => {
@@ -130,6 +178,7 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.remoteCommits).toBe(1);
     expect(r.state.outcome).toBe("success");
     expectSpendingIntact(r, 0);
+    expectCandidateIntact(r);
   });
 
   it("refuses to deliver a workspace edited after approval, as a terminal failure", () => {
@@ -140,6 +189,8 @@ describe("fn run crash recovery (scripted model, real runtime, real SIGKILL)", (
     expect(r.state.pushed).toBeFalsy();
     expect(r.remoteCommits).toBe(0);
     expect(r.again).toMatch(/^ResumeRefusedError: .*terminal failure/);
+    // The hand edit is what the workspace now holds; the snapshot preserves it rather than the approved commit.
+    expectCandidateIntact(r, { committedTree: false });
   });
 
   it("treats a provider error that outlasted Pi's retries as recoverable and resumes the coder turn with the assignment", () => {
