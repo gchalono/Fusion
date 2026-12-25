@@ -4,11 +4,19 @@ Durable public handoff for the independent acceptance lane. Sealed evaluator con
 -->
 # Independent acceptance lane: rolling handoff
 
-Last update: 2026-12-24 ~23:50Z (§F supersedes §R6 and all older status lines).
+Last update: 2026-12-25 ~02:00Z (§L supersedes §F for live-run status).
 
 This is the public resume point. Everything here is verified unless it is marked **HYPOTHESIS** or **UNVERIFIED**.
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
+
+## L. Live run 51699466332 (2026-12-25), read this first
+- **Context:** the authorized csvstats run on successor-7, scored per `live-run-scoring-protocol.md` with no criterion changed. Verdict: `live-run-51699466332-verdict.md`.
+- **Verdict: PRODUCT FAILURE (safe, fail-closed, autonomous, not assisted).** The run was `review_escalated` in round 1 with 0 repairs. A judgment-only finding ended the run, and a confirmed finding never reached the coder (L1).
+- **Scores:** sealed V1 16/16, V2 16/20 (known V2 defect), V3 20/20, the same as the baseline. Acceptance found a defect outside the checkers: header-only text output prints `null` for min/max/mean.
+- **Cost and time:** $0.0668; 52 s.
+- **Evidence limitation:** the artifacts are not downloadable from this environment (blob host blocked). Scoring used the scanned log copies. Private scores are on the private repo's `main` @ `4b3bca4`.
+- **Next for acceptance:** qualify an L1 fix when one is posted (failing-before evidence plus a pre-registered case). Acceptance does not request a re-run.
 
 ## F. Final state (2026-12-24 ~23:50Z), read this first
 **Verdicts**
