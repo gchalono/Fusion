@@ -2986,7 +2986,8 @@ class AutonomousRun {
         const criteria = verdict.criteria.map((c) => (heldCriteria.has(c.id) ? { ...c, met: false } : c));
         const openConfirmed = differentialFailing || (verdict.findings ?? []).some((f) => isBlocking(f) && !f.escalate && f.validation?.status === "confirmed");
         const pending = [...held, ...(verdict.pendingJudgments ?? []).filter((j) => !held.some((h) => h.id === j.id))];
-        const named = `judgment finding(s) ${pending.map((j) => `${j.id} (round ${j.round}: ${j.summary})`).join(", ")} need an operator decision`;
+        // Ids and rounds only (A6): the findings' text is on the rounds that recorded them.
+        const named = `judgment finding(s) ${pending.map((j) => `${j.id} (round ${j.round})`).join(", ")} need an operator decision`;
         verdict = verdict.verdict === "approve" || verdict.escalation || !openConfirmed
           ? { ...verdict, verdict: "revise", criteria, pendingJudgments: undefined, escalation: verdict.escalation ? `${verdict.escalation}; ${named}` : `${named}; the confirmed defects were corrected first`, escalationKind: verdict.escalationKind ?? "judgment" }
           : { ...verdict, criteria, pendingJudgments: pending };
