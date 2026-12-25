@@ -239,3 +239,27 @@ describe("isResolvableJudgment (L1)", () => {
     expect(FINDINGS_GUIDE).toContain("Missing or insufficient tests, coverage gaps and unverified behavior are never operator decisions");
   });
 });
+
+/*
+FNXC:AutonomousRunReviewFindings 2026-12-25-02:00:
+L3 (DealSpec#23 8052296740): a reviewer's executable check establishes observed behavior, not that the behavior violates the specification. The reviewer states the verbatim requirement its expectation rests on ("basis"); the coder is told which findings quote one and which do not, and that a reading the task does not settle is disputed, not coded.
+*/
+describe("normative basis of a confirmed finding (L3)", () => {
+  const confirmed = (over: Partial<ReviewFinding> = {}): ReviewFinding => ({ id: "R1-F1", severity: "major", kind: "reproducible", criteria: [1], file: "m.py", summary: "mean not rounded", expected: "1.50", actual: "1.5", reproduction: "false", acceptance: "two decimals", escalate: false, problems: [], validation: { status: "confirmed", command: "false", exitCode: 1, outputTail: "" }, ...over });
+  it("parses the reviewer's verbatim basis", () => {
+    const [f] = parseFindings([{ ...full(), basis: "Print the mean rounded to two decimals." }], 1, 3) ?? [];
+    expect(f!.basis).toBe("Print the mean rounded to two decimals.");
+  });
+  it("tells the coder a confirmed finding without a quoted requirement is reproduced behavior, not an established violation", () => {
+    const issue = formatFindingIssue(confirmed({ normative: "unestablished" }));
+    expect(issue).toContain("Reproducibility is not normative correctness");
+    expect(issue).toContain("quotes no requirement text");
+    expect(issue).toContain("dispute it");
+  });
+  it("shows the quoted requirement as the reviewer's reading, still disputable", () => {
+    const issue = formatFindingIssue(confirmed({ basis: "Print the mean rounded to two decimals.", normative: "quoted" }));
+    expect(issue).toContain('Requirement it rests on (verbatim): "Print the mean rounded to two decimals."');
+    expect(issue).not.toContain("quotes no requirement text");
+  });
+  it("asks the reviewer for the basis", () => expect(FINDINGS_GUIDE).toContain('"basis"'));
+});

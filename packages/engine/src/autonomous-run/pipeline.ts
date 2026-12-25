@@ -83,7 +83,7 @@ import { appendEventLine, replaceCheckpoint } from "./checkpoint-store.js";
 import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
-import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, type DisputeRecord } from "./disputes.js";
+import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, quotesSpecification, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, type DisputeRecord } from "./disputes.js";
 import { consistencyNote, contestedCriteria, isDistinguished, parseDistinctions, reconciliationRequest, requirementConflicts, settledJudgements, type RequirementConsistency } from "./spec-fidelity.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { detectUnchangedFailingRepair } from "./redundant-repair.js";
@@ -2253,6 +2253,16 @@ class AutonomousRun {
     return [this.state.task, ...(this.state.plan?.acceptanceCriteria ?? [])];
   }
 
+  /**
+   * FNXC:AutonomousRunReviewFindings 2026-12-25-02:02:
+   * L3 (DealSpec#23 8052296740): reproducibility and normative correctness are recorded apart. A blocking reproducible finding whose "basis" is verbatim task or criterion text (the dispute rule's quotesSpecification) is "quoted"; any other is "unestablished".
+   * Neither changes routing or D2-R: confirmed findings still reach the coder and still bind until corrected or dismissed. The label tells the coder and the adjudicator that an unquoted expectation is a reading, so material ambiguity is resolved by the existing single binding adjudication rather than coded on the reviewer's word.
+   */
+  private withNormativeBasis(findings: ReviewFinding[]): ReviewFinding[] {
+    const specification = this.specification();
+    return findings.map((f) => (isBlocking(f) && f.kind === "reproducible" ? { ...f, normative: f.basis && quotesSpecification(f.basis, specification) ? "quoted" : "unestablished" } : f));
+  }
+
   /** Blocking, non-refuted findings of the latest review when the current coder turn answers them (a revision or redesign); otherwise none. */
   private answeredFindings(): ReviewFinding[] {
     const cursor = this.state.cursor;
@@ -3616,7 +3626,7 @@ class AutonomousRun {
     if (!verdict.findings?.length) return verdict;
     const validated = await validateFindings(verdict.findings, { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
       sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
-    const findings = await this.retireDismissed(validated);
+    const findings = this.withNormativeBasis(await this.retireDismissed(validated));
     /*
     FNXC:AutonomousRunSpecFidelity 2026-12-24-20:25:
     A finding on a criterion whose requirement judgement contradicts itself rests on that contradiction (N1: the finding behind criterion 4 demanded what no requirement text states), so it is not routed even when its reproduction fails; independently confirmed findings elsewhere still are.
@@ -3665,7 +3675,7 @@ class AutonomousRun {
       // The deadline is re-read before every reproduction; --static-review never executes reviewer commands.
       const findings = await validateFindings(v.findings ?? [], { workspaceDir: ws.dir, timeoutMs: () => this.clampToDeadline(60_000), execute: (this.options.reviewMode ?? "probe") === "probe", env: this.childEnv(),
         sandbox: this.sandbox, hide: [this.runDir], readOnly: this.state.pythonEnv ? [this.state.pythonEnv] : [], ...(this.runtime ? { runtime: this.runtime } : {}) });
-      const kept = await this.retireDismissed(findings);
+      const kept = this.withNormativeBasis(await this.retireDismissed(findings));
       return { verdict: { ...v, findings: kept }, assessment: assessFindings(kept, unmetOf(v)) };
     };
     let { verdict, assessment } = await check(first);
