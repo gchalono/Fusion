@@ -38,7 +38,7 @@ Every live run is listed, including unsuccessful ones. Runs on different engine 
 | Task category | Greenfield CLI built from a written specification. |
 | Target repository / base | `gchalono/test-app` @ `a8257eec7f306e452f62bc7308f5143e72ab4f46` |
 | Engine | successor-10 `114a7edc` |
-| Models | All roles: `openai/gpt-5.4-mini-2026-03-17`, reasoning off |
+| Models | All roles: `openai/gpt-5.4-mini-2026-03-17`; reasoning `off` per the workflow configuration |
 | Limits | $8 internal spending ceiling, 40-minute duration limit |
 | Workflow run | [Actions run 51752158510](https://github.com/gchalono/Fusion/actions/runs/51752158510) |
 | Engine execution time | about 217 s (3 min 37 s) |
@@ -48,12 +48,14 @@ Every live run is listed, including unsuccessful ones. Runs on different engine 
 | Verification | The repository's test command passed in all 4 verification runs. |
 | Review | 4 review rounds, 2 of them grace rounds. Approval was **withheld**: one acceptance criterion was still unassessed. |
 | Delivery | **Unverified delivery**: draft [test-app#8](https://github.com/gchalono/test-app/pull/8), explicitly marked not approved and not verified, with 7 outstanding items listed. Not merged. |
-| Independent correctness | 19 of 20 held-out behavioral checks passed. The one failure is an edge-case output defect. |
+| Independent correctness | 19 of 20 held-out behavioral checks passed. The one failure: for a header-only CSV, `--json` output did not report the specified zero counts with null min/max/mean. (This task is retired from evaluation; the checker stays sealed.) |
 | Verification quality | Withholding approval was correct. The review **missed** the genuine defect. |
 | Autonomous repair | **Misdirected.** The controller confirmed a reviewer finding that was reproducible but contradicted the written specification. The coder "fixed" it, and that change most likely introduced the edge-case defect. |
 | Classification | **Autonomous unverified delivery.** Not verified success. |
 
-This run led to the remediation in the final successor. Before a reproducible finding is routed to the coder, it is checked against the verbatim specification.
+This run led to the remediation in the final successor. In the final successor, a reproducible finding whose expectation quotes no task text is checked against the verbatim specification before any coding. A finding that quotes the task but misreads it is still routed directly (see Known limitations).
+
+Independent regression controls later showed that successor-10 could also route and apply a specification-contradicting finding and then approve the result. The final successor's specification check addresses this case.
 
 ### Demonstration campaign (final successor): PENDING
 
@@ -84,6 +86,7 @@ These came before the current engine, used different orchestrator revisions, and
 
 ## Known limitations
 
+- **Approval is only as reliable as the reviewer model.** In a regression control, a reviewer that quoted a requirement verbatim but misread it had its finding applied and then approved the result. The run was delivered as verified although an independent check failed it. The controller checks that findings are reproducible and grounded in quoted text; it cannot check that the quoted text was read correctly.
 - **Review is fallible in both directions.** It has missed genuine defects (L1, and historical runs). It has also produced findings that contradicted the specification.
 - **Autonomous repair has not yet been shown reliably.** In L1 the only corrective change was misdirected.
 - **Abstention is common on harder assignments.** The engine prefers an unverified draft over an unsupported approval. That is the designed behavior, not a success.

@@ -27,7 +27,7 @@ flowchart TD
     V -->|fail, repair budget left| C
     V -->|pass| R[Fresh reviewer: assess each criterion, report findings]
     R --> F{Controller: reproduce findings<br/>check against task text}
-    F -->|confirmed + grounded in spec| C
+    F -->|confirmed + quotes the task text| C
     F -->|reproducible but no spec basis| A[Adjudicator: uphold / dismiss / unresolved]
     A -->|uphold| C
     F -->|all criteria met, no blocking findings| D[Verified PR]
@@ -71,6 +71,7 @@ See the [evaluation report](docs/evaluation.md). In summary:
 
 ## Known limitations
 
+- **Approval is only as reliable as the reviewer model.** In a regression control, a reviewer that quoted a requirement verbatim but misread it had its finding applied and then approved the result. The run was delivered as verified although an independent check failed it. The controller checks that findings are reproducible and grounded in quoted text; it cannot check that the quoted text was read correctly.
 - **Review is fallible.** It has missed genuine defects and has raised findings that contradicted the spec. Autonomous repair has not yet been reliably demonstrated.
 - **A "verified" label means the run's own checks passed, not independent correctness.** It also depends on configuration:
   - if no verify command exists or can be detected, an approved run can be delivered as verified without the controller running any tests;
