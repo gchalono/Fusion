@@ -108,11 +108,11 @@ const quarantinedCliTests: string[] = [
   */
   /*
   FNXC:CliTests 2026-09-29-17:01:
-  FN-9425 quarantines skills-get.test.ts after two independent non-blocking Full Suite timeouts.
-  Keep the 14-day deletion ratchet and direct-file diagnostic bypass; do not appease this with timeout,
-  retry, or assertion changes. This is not an engine-core merge-gate eviction.
+  FN-9425 quarantined skills-get.test.ts after two independent non-blocking Full Suite timeouts.
+
+  FNXC:CliTests 2026-12-24-22:40:
+  Its 14-day deletion deadline (2026-10-13) passed without a rescue, and `check:quarantine-ledger --strict` failed PR Checks on every PR. The file, this exclusion and its ledger row are deleted together under the ratchet; git history is the archive. Do not re-add it without a root-cause fix.
   */
-  "src/commands/__tests__/skills-get.test.ts",
 ];
 
 /*
