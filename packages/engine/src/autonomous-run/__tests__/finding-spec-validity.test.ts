@@ -44,7 +44,7 @@ const TRAILING_TEXT = (criteria: number[]) => finding({ criteria, summary: "valu
   reproduction: "grep -qx 42 value.txt", acceptance: "value.txt holds the number 42" });
 /** A genuine defect introduced by a repair: the newline requirement. */
 const MISSING_NEWLINE = (criteria: number[]) => finding({ criteria, summary: "value.txt does not end with a newline", expected: "42 followed by one newline", actual: "42 with no newline",
-  reproduction: "test \"$(tail -c 1 value.txt | wc -l | tr -d ' ')\" = 1", acceptance: "value.txt ends with exactly one newline" });
+  reproduction: "python3 -c \"import sys; sys.exit(0 if open('value.txt').read().endswith(chr(10)) else 1)\"", acceptance: "value.txt ends with exactly one newline" });
 /** Neither stated nor contradicted by any requirement: the number written zero-padded. */
 const ZERO_PADDED = (criteria: number[]) => finding({ criteria, summary: "value.txt must be zero-padded to three digits", expected: "042", actual: "42",
   reproduction: "grep -qx 042 value.txt", acceptance: "value.txt holds 042" });
