@@ -474,6 +474,11 @@ export async function binaryDiffAgainstBase(ws: Workspace): Promise<Buffer> {
 }
 
 /** Versioned fingerprint of the exact diff bytes between the base commit and `rev`, rendered like `diffFingerprint`: equal exactly when the commit holds the approved change. */
+/** The exact delivered diff as text, for the publication credential gate (publication-credentials.ts). */
+export async function commitDiffText(dir: string, baseCommit: string, rev: string): Promise<string> {
+  return (await commitDiffBytes(dir, baseCommit, rev)).toString("utf8");
+}
+
 export async function commitFingerprint(dir: string, baseCommit: string, rev: string): Promise<string> {
   return approvalFingerprint(await commitDiffBytes(dir, baseCommit, rev));
 }

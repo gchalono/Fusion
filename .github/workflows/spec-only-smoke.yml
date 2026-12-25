@@ -167,7 +167,7 @@ jobs:
           st = json.load(open(sys.argv[1]))
           u = st.get("usage", {})
           print(json.dumps({
-            "outcome": st.get("outcome"), "phase": st.get("phase"), "failureReason": st.get("failureReason"), "failureClass": st.get("failureClass"),
+            "outcome": st.get("outcome"), "status": st.get("status"), "phase": st.get("phase"), "failureReason": st.get("failureReason"), "failureClass": st.get("failureClass"),
             "filesChanged": st.get("filesChanged"), "verifications": [{"passed": v.get("passed"), "command": v.get("command")} for v in st.get("verifications", [])],
             "reviews": [{"round": r.get("round"), "verdict": r.get("verdict"), "escalation": r.get("escalation"),
                          "unmet": [c.get("id") for c in (r.get("criteria") or []) if c.get("met") is not True],
@@ -193,7 +193,25 @@ jobs:
           echo "::group::candidate patch (base..HEAD, scanned)"
           if [[ -f "$EV/candidate-format.patch" ]]; then cat "$EV/candidate-format.patch"; else echo "candidate patch withheld: the credential scan removed it (see ev/WITHHELD); the candidate remains in the uploaded artifact only if its own copy was clean"; fi
           echo "::endgroup::"
-          python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+          # FNXC:AutonomousRunDeliveryContract 2026-12-25-03:53: the job follows the delivery contract. Verified delivery passes; an unverified draft delivery also passes, with a warning and the outstanding items in the step summary, because it is a valid product outcome but not a verified implementation; an execution failure or a run that delivered nothing fails. A state without "status" (engine before the contract) keeps the former rule: only outcome success passes.
+          python3 -I - "$s" <<'PY'
+          import json, os, sys
+          st = json.load(open(sys.argv[1]))
+          status = st.get("status")
+          if not status:
+              sys.exit(0 if st.get("outcome") == "success" else 1)
+          outcome = status.get("outcome")
+          line = f"delivery outcome {outcome}: execution {status.get('execution')}, verification {status.get('verification')}, review {status.get('review')}, delivery {status.get('delivery')}"
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as f:
+                  f.write(f"### Fusion run\n\n{line}\n\n" + "".join(f"- {item}\n" for item in (status.get("outstanding") or [])[:40]))
+          if outcome == "verified_delivery":
+              print(line); sys.exit(0)
+          if outcome == "unverified_delivery":
+              print(f"::warning title=Unverified draft delivery::{line} (not approved; see the outstanding items)"); sys.exit(0)
+          print(f"::error title=Not delivered::{line}"); sys.exit(1)
+          PY
       - name: Refuse to authorise publication without a completed credential scan
         if: ${{ always() && steps.credential-scan.outputs.scanned != 'true' }}
         run: |

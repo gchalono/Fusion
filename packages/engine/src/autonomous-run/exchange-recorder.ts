@@ -67,7 +67,12 @@ const CREDENTIAL_NAME = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|TOKEN|SECRET|PASSWORD|PA
  * Every credential-named variable's value is refused, so a token that reaches a provider request body (a tool output, a git error, a remote URL) can never be persisted into the recording.
  */
 export function credentialValues(env: NodeJS.ProcessEnv = process.env): string[] {
-  return Object.entries(env).filter(([name, value]) => CREDENTIAL_NAME.test(name) && typeof value === "string" && value.length >= 8).map(([, value]) => value!);
+  return credentialEntries(env).map(([, value]) => value);
+}
+
+/** Credential-named variables and their values (names only ever reach reports; values never do). */
+export function credentialEntries(env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  return Object.entries(env).filter((entry): entry is [string, string] => CREDENTIAL_NAME.test(entry[0]) && typeof entry[1] === "string" && entry[1].length >= 8);
 }
 
 function inside(path: string, root: string): boolean {

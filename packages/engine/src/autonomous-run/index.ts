@@ -11,6 +11,7 @@ export { STANDARD_CRITERIA, formatCriteria } from "./prompts.js";
 export { parseModelRef, createRoleAgent, wrapSession } from "./agents.js";
 export type { AgentRole, ModelRef, RoleAgent, RoleAgentFactory, CreateRoleAgentOptions, AgentTurnResult, UsageTotals } from "./agents.js";
 export { renderReport } from "./report.js";
+export { runStatus, unverifiedDeliveryEligibility, type RunStatus, type DeliveryOutcome, type ExecutionStatus, type VerificationStatus, type ReviewStatus, type DeliveryStatus } from "./run-status.js";
 export { DEFAULT_THINKING_LADDER, THINKING_LEVELS, normalizeLadder, normalizeThinkingFlag, policyDiffers, pendingEscalation, escalationIsNoop, noteEscalationOutcomes, closePendingEscalations, effectiveEscalations, persistentRegression, initialReasoningState, nextRung, currentLevel } from "./reasoning.js";
 export type { ReasoningState, ReasoningEscalation, EscalationTrigger, LevelUsage } from "./reasoning.js";
 export { startFakeOpenAIServer, lastMessageText } from "./fake-openai-server.js";

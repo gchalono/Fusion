@@ -37,7 +37,7 @@ From a source checkout without a global install, use `node packages/cli/bin.mjs 
 | verify | controller | Runs the verification command **itself** — the coder's claims are not trusted. Failure output goes back to the coder (`--max-repairs`, default 3). If no command is known, test detection is re-run after coding. A planner-proposed or detected command that only sets an exit status (`true`, `exit 0`, `echo ok`) is dropped (`verify-rejected` event); an operator `--verify` is used as given. A run that exits 0 but reports zero tests collected or run (`collected 0 items`, `Ran 0 tests`, `No test files found`, …), with no nonzero count anywhere in the output (so `cargo test`'s empty doc-test pass or one test-less package in a monorepo does not count), is a **failed** verification, not a pass. The markers are a heuristic over common runners' wording; an unfamiliar runner's empty run is not recognized. When a [behavioral differential](#behavioral-differential) is configured, it runs after the tests pass and its counterexamples drive repairs the same way. |
 | review | fresh reviewer agent per round (can be a different model) | Works in a **disposable copy** of the workspace with shell access and must probe runtime behavior itself (`--static-review` gives a read-only reviewer instead). A second disposable checkout of the base commit lets it diff-test behavior that must be preserved. It judges every acceptance criterion with evidence; an approval with any unmet or unassessed criterion is a contradictory, unusable verdict (see [Unusable reviewer verdicts](#unusable-reviewer-verdicts)). The prompt always lists every changed file (status, line counts, binary flag); the diff is partitioned by whole files up to 60k characters, and files left out (too large, or binary) are named: an approval must list each of them in `"inspected"`, or it is a malformed verdict. Later rounds see earlier findings and verify them first. Revisions ask for invariant-level fixes across every code path. Round limit `--max-review-rounds` (default 2), plus up to 2 grace rounds: one per round while the finding count strictly decreases, and one **redesign** round when it stalls (flat or growing), in which the coder gets every finding from every round and must redesign from the root cause. |
 | commit | controller | One commit on the run branch. Generated artifacts (`__pycache__`, `node_modules`, …) are excluded via `.git/info/exclude`. |
-| deliver | controller | Only with `--push`/`--pr`, and only if the last verification passed and the reviewer approved. Never force-pushes. After pushing, the remote branch must point at the delivered commit. A created or reused pull request is reported only if GitHub says its head is the delivered commit on this repository's run branch, its base is the run's base branch, and its draft state is the one requested (`--draft`); otherwise the run fails, naming the pull request URL for the operator to inspect. |
+| deliver | controller | Only with `--push`/`--pr`. Verified delivery needs the last verification passed and the reviewer's approval; otherwise the candidate is delivered as an **unverified draft** (see [Delivery contract](#delivery-contract)) unless `--verified-only`. Never force-pushes, never merges. After pushing, the remote branch must point at the delivered commit. A created or reused pull request is reported only if GitHub says its head is the delivered commit on this repository's run branch, its base is the run's base branch, and its draft state is the one requested (`--draft`); otherwise the run fails, naming the pull request URL for the operator to inspect. |
 
 Reliability built into every agent turn: automatic continuation when output is truncated (`stopReason: length`, up to 3 times), a wall-clock deadline per turn, a tool-call cap per turn, Pi's own transient-error retry and budget-guarded context compaction, and provider-reported token/cost accounting per role.
 
@@ -54,7 +54,8 @@ Reliability built into every agent turn: automatic continuation when output is t
 --branch / --base         Branch to create / base branch to clone and target
 --max-repairs <n>         Verify→repair iterations (default 3)
 --max-review-rounds <n>   Review rounds (default 2); --no-review skips review
---push | --pr [--draft]   Deliver verified+approved work
+--push | --pr [--draft]   Deliver verified+approved work; anything else eligible goes out as an UNVERIFIED draft
+--verified-only           With --push/--pr: publish only verified, approved work
 --runs-dir <dir>          Run state location (default ~/.fusion/runs or $FUSION_RUNS_DIR)
 --resume <run-id|dir>     Continue an interrupted run at the step that stopped (see Interrupted runs)
 --decision <json> | --decision-file <path>   With --resume: answer a pending requirement-conflict decision
@@ -368,6 +369,29 @@ Limitations:
 - Text in the page reaches the reviewer unchanged, including text that tries to instruct it (prompt injection, assessment finding F4). The controller does not detect evidence that contradicts itself, such as a reviewer citing an observation that its own record contradicts (finding F5).
 - The two-sandbox layout has been validated with the `unshare` backend and cgroup v1 only, on a host without IPv6. It has not been validated with bubblewrap.
 - The sandbox runs `/usr/bin/python3` for its session relay, so that path must resolve to a system interpreter inside the sandbox.
+
+## Delivery contract
+
+Every run reports four separate statuses, in `state.json` (`status`), the report, the pull-request body and the CLI:
+
+| Status | Values |
+|---|---|
+| execution | `completed`, `limit_reached`, `blocked`, `awaiting_operator`, `interrupted` (resumable), `failed`, `in_progress` |
+| verification | `passed`, `failed`, `not_run` (last controller verification) |
+| review | `approved`, `changes_requested`, `incomplete`, `disputed`, `skipped`, `not_reached` (the reviewer's own result, never inferred from delivery) |
+| delivery | `verified`, `unverified_draft_pr`, `unverified_branch`, `refused`, `withheld`, `deferred`, `local_only`, `not_requested` |
+
+and ends in one delivery outcome:
+
+- **Verified delivery** (`verified_delivery`, exit 0): approved by the independent reviewer and verified by the controller; the pull request is opened as requested (`--draft` optional).
+- **Unverified delivery** (`unverified_delivery`, exit 4): after the bounded corrective loop the review stayed incomplete, disputed or negative, or verification still failed. The best candidate is pushed and opened as a **draft** pull request whose body starts with the unverified notice and lists everything outstanding (failed verification, unmet or unassessed criteria, open findings, unresolved disputes). It is never marked approved, never marked ready and never merged. This is the default with `--push`/`--pr`; `--verified-only` withholds it.
+- **Execution failure** (`execution_failure`, exit 1): infrastructure, credential, containment or repository-integrity failures, including a resumable interruption. Nothing is published; the candidate patch and diagnostics stay in the run directory.
+
+Eligibility for unverified delivery is a fixed rule (`unverifiedDeliveryEligibility`): `unapproved`, `review_escalated`, `stalled` (not a scope refusal), `blocked`, a non-resumable `budget_exhausted`/`timed_out`, and `failed` only when verification or the differential still failed after the repair budget. A provider policy refusal, any other failure, a scope (containment) stall, a resumable run and a pending trade-off decision publish nothing.
+
+Every publication, verified or not, first scans the exact delivered diff: an added line holding the value of any credential-named variable in the controller's environment, or a high-confidence token format (GitHub, AWS, private-key blocks, provider secret keys), refuses publication as an execution failure, naming the file and kind but never the text. Source-scope, protected-blob, browser-authorization, remote read-back and pull-request checks apply to both kinds of delivery unchanged.
+
+Exit status: 0 verified (delivered or local), 4 unverified draft delivered, 3 operator decision required, 1 not delivered or execution failure, 2 refused before running. A state written before this contract is classified from its own fields and never upgraded: an unverified delivery is never reported as verified.
 
 ## Evidence-backed review findings (`review_escalated`)
 

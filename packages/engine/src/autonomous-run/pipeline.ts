@@ -38,6 +38,8 @@ import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatD
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
+import { runStatus, unverifiedDeliveryEligibility, type RunStatus } from "./run-status.js";
+import { credentialExposures } from "./publication-credentials.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt, planDiagnostics } from "./plan-quality.js";
@@ -97,7 +99,7 @@ import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavio
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { classifyViolations, describeExpansion, effectiveChanges, isProtectedPath, type ScopeGrant } from "./scope-policy.js";
-import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitDiffText, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -467,9 +469,15 @@ export interface RunState {
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
   /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
-  delivery?: { push: boolean; pr: boolean; draftPr: boolean };
+  delivery?: { push: boolean; pr: boolean; draftPr: boolean; deliverUnverified?: boolean };
   /** How the delivered commit relates to acceptance: "verified" (approved and verified) or "unverified" (--deliver-unverified; outcome is not success). */
   deliveredAs?: "verified" | "unverified";
+  /** "candidate" when the run failed on candidate quality (verification or the differential still failing after the repair budget), which keeps it eligible for unverified draft delivery; absent for every other failure, which is an execution failure (run-status.ts). */
+  failureKind?: "candidate";
+  /** Why a publication (verified or unverified) was refused by a delivery protection: credential material, source scope, protected blobs, browser authorization, remote or pull-request integrity. A refused publication is an execution failure (run-status.ts). */
+  deliveryRefused?: string;
+  /** Execution, verification, review and delivery status and the delivery outcome, derived from this state at the end of each process (run-status.ts). Absent on states written before the delivery contract. */
+  status?: RunStatus;
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
@@ -603,6 +611,9 @@ class RunFailure extends Error {
   }
 }
 
+/** FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: a failure of the candidate itself after the bounded repair loop, not of the execution; the run stays eligible for unverified draft delivery (run-status.ts). */
+class CandidateFailure extends RunFailure {}
+
 /**
  * FNXC:AutonomousRunProviderFailures 2026-12-21-06:03:
  * State files written before provider failures were classified store a refusal as a recoverable "<role> model error: …"; classify that text so such a run (DealSpec DS-00 attempt ac01) cannot be resumed either.
@@ -640,6 +651,8 @@ export function inheritResumeOptions(options: AutonomousRunOptions, prior: Pick<
     ...options,
     ...(Object.keys(models).length ? { models } : {}),
     ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || (delivery.pr && delivery.draftPr)) } : {}),
+    // The unverified-delivery policy is inherited like the delivery target; an explicit choice on the resume (true, or false for --verified-only) wins.
+    ...(delivery?.deliverUnverified !== undefined && options.deliverUnverified === undefined ? { deliverUnverified: delivery.deliverUnverified } : {}),
   };
 }
 
@@ -943,7 +956,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   await mkdir(runDir, { recursive: true });
   assertOperationalSpace(runDir);
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
-  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
+  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr), ...(options.deliverUnverified !== undefined && (options.push || options.pr) ? { deliverUnverified: options.deliverUnverified } : {}) };
   const state: RunState = decided ?? prior
     ?? {
       version: 1, runId, runDir, task: options.task, operatorTask: options.task, repo: options.repo, createdAt: now, updatedAt: now,
@@ -976,6 +989,8 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     state.failureReason = undefined;
     state.failureRecoverable = undefined;
     state.failureClass = undefined;
+    state.failureKind = undefined;
+    state.deliveryRefused = undefined;
     state.failureEvidence = undefined;
     const invalidatedRound = invalidateLegacyApproval(state);
     if (invalidatedRound !== undefined) {
@@ -1551,6 +1566,7 @@ class AutonomousRun {
       this.state.failureReason = failure.message;
       if (failure.outcome === "failed") this.state.failureRecoverable = failure.recoverable;
       if (failure.failureClass) this.state.failureClass = failure.failureClass;
+      if (failure instanceof CandidateFailure) this.state.failureKind = "candidate";
       await this.emit("failed", failure.message);
       // Preserve whatever the coder produced so the operator can inspect it.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
@@ -1586,6 +1602,7 @@ class AutonomousRun {
       }
       await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
+      this.state.status = runStatus(this.state);
       await this.save();
       // The last snapshot carries the terminal disposition; it completes before the caller can release the run lease or remove the workspace.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
@@ -2672,7 +2689,7 @@ class AutonomousRun {
       if (stall && escalationDue) await this.emit("stall-deferred", `${stall.kind}: ${stall.message}; one escalated repair is still due before the loop is declared stalled`, "coder");
       else if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
-        throw new RunFailure(record && !record.passed
+        throw new CandidateFailure(record && !record.passed
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
@@ -3930,11 +3947,13 @@ class AutonomousRun {
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
     if (this.state.outcome === "unapproved" || !this.state.approval || (lastVerification && !lastVerification.passed)) {
-      if (this.options.deliverUnverified && this.state.commit) {
+      const eligibility = unverifiedDeliveryEligibility(this.state);
+      if (this.options.deliverUnverified && this.state.commit && eligibility.eligible) {
         await this.pushAndOpenPr(ws, "unverified");
+        await this.emit("delivered-unverified", `${this.state.commit.slice(0, 12)} pushed to ${ws.branch}${this.state.prUrl ? ` as draft ${this.state.prUrl}` : ""}; not approved: outcome stays ${this.state.outcome ?? "unapproved"}`);
         return;
       }
-      await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
+      await this.emit("delivery-skipped", `not pushing: work is not verified and approved${this.options.deliverUnverified ? ` (${eligibility.reason})` : ""}`);
       return;
     }
     await this.assertApproved(ws, "deliver");
@@ -3964,6 +3983,7 @@ class AutonomousRun {
       this.deliveryError = undefined;
     } catch (error) {
       this.deliveryError = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      this.state.deliveryRefused = this.deliveryError;
       throw error;
     }
   }
@@ -3978,6 +3998,11 @@ class AutonomousRun {
     }
     const commit = this.state.commit;
     if (!commit) throw new RunFailure("refusing to deliver: the run has no commit", this.state.outcome ?? "failed", false);
+    // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: every publication, verified or unverified, first scans the exact delivered diff for credentials (publication-credentials.ts); a hit is an execution failure and nothing is pushed.
+    if (!this.state.pushed) {
+      const exposures = credentialExposures(await commitDiffText(delivery.dir, ws.baseCommit, commit));
+      if (exposures.length) throw new RunFailure(`refusing to publish: the candidate adds credential material (${exposures.map((e) => `${e.kind} in ${e.path}`).join("; ")}); nothing was pushed, the candidate stays in the run directory`, "failed", false);
+    }
     this.state.deliveredAs = kind;
     await this.releaseWorkers();
     if (!this.state.pushed) {
@@ -4022,10 +4047,16 @@ class AutonomousRun {
    */
   private async deliverUnverified(ws: Workspace, reason: string): Promise<void> {
     if (!this.options.deliverUnverified || (!this.options.push && !this.options.pr)) return;
-    if (this.state.outcome === "success" || this.state.failureClass === "policy_refusal") return;
+    if (this.state.outcome === "success") return;
     // A resumable interruption (deadline, budget, transient provider or infrastructure failure) keeps its candidate for --resume instead: committing now would freeze the work at this point.
     if (resumeDisposition(this.state).resumable) {
       await this.emit("unverified-delivery-deferred", "the run is resumable; the candidate is preserved for --resume instead of being delivered now");
+      return;
+    }
+    // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: only candidate-quality results publish; an execution failure (infrastructure, credentials, containment, integrity, delivery checks) or a policy refusal keeps its candidate and diagnostics local.
+    const eligibility = unverifiedDeliveryEligibility(this.state);
+    if (!eligibility.eligible) {
+      await this.emit("unverified-delivery-withheld", eligibility.reason);
       return;
     }
     try {
@@ -4033,7 +4064,9 @@ class AutonomousRun {
       await this.pushAndOpenPr(ws, "unverified");
       await this.emit("delivered-unverified", `${this.state.commit?.slice(0, 12)} pushed to ${ws.branch}${this.state.prUrl ? ` as draft ${this.state.prUrl}` : ""}; outcome stays ${this.state.outcome}: ${reason.slice(0, 200)}`);
     } catch (error) {
-      await this.emit("unverified-delivery-refused", error instanceof Error ? error.message : String(error)).catch(() => {});
+      const message = error instanceof Error ? error.message : String(error);
+      this.state.deliveryRefused ??= message.slice(0, 500);
+      await this.emit("unverified-delivery-refused", message).catch(() => {});
     }
   }
 }

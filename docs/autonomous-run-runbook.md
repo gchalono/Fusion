@@ -40,7 +40,7 @@ fn run \
   --runs-dir "$PERSISTENT_RUNS_DIR"
 ```
 
-The exact commit is fetched and checked before Fusion creates the candidate branch. If it cannot be acquired, the run stops. A resume remains bound to the recorded base commit. Review and verification must pass before normal PR delivery. To preserve but not publish a rejected or incomplete candidate, omit `--deliver-unverified`; unapproved work is never merged or called accepted.
+The exact commit is fetched and checked before Fusion creates the candidate branch. If it cannot be acquired, the run stops. A resume remains bound to the recorded base commit. Review and verification must pass for verified delivery. Otherwise, with `--pr`, the best candidate is opened as an UNVERIFIED draft pull request that lists everything outstanding (exit 4); add `--verified-only` to keep such a candidate local instead. Execution failures (credentials, containment, integrity, infrastructure) publish nothing. Unapproved work is never merged or called accepted.
 
 ## Evidence and recovery
 

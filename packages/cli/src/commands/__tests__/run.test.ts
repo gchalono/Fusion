@@ -335,6 +335,36 @@ describe("runRunCommand exit codes", () => {
     log.mockRestore();
   });
 
+  /*
+  FNXC:AutonomousRunDeliveryContract 2026-12-25-03:53:
+  Delivery contract: with --push/--pr a candidate the review did not approve is delivered as an unverified draft unless --verified-only; exit 4 reports that draft (a valid outcome, not a verified implementation), 1 everything not delivered.
+  */
+  it("defaults to unverified draft delivery with --push/--pr, and --verified-only turns it off", () => {
+    const base = ["--repo", "x", "--task", "y"];
+    expect(parseRunArgs([...base, "--pr"]).options?.deliverUnverified).toBe(true);
+    expect(parseRunArgs([...base, "--push"]).options?.deliverUnverified).toBe(true);
+    expect(parseRunArgs([...base, "--pr", "--deliver-unverified"]).options?.deliverUnverified).toBe(true);
+    expect(parseRunArgs([...base, "--pr", "--verified-only"]).options?.deliverUnverified).toBe(false);
+    expect(parseRunArgs(base).options?.deliverUnverified).toBeUndefined();
+  });
+
+  it("returns 4 for a delivered unverified draft, labels it unverified, and 1 when nothing was delivered", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const status = { execution: "completed", verification: "passed", review: "incomplete", delivery: "unverified_draft_pr", outcome: "unverified_delivery", outstanding: ["criterion 7 not assessed by the reviewer (the criterion was not assessed): Maintainability"] };
+      engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("review_escalated"), deliveredAs: "unverified", pushed: true, prUrl: "https://github.com/example/repo/pull/9", status }, reportPath: "/tmp/runs/r/report.md" });
+      expect(await runRunCommand(quiet)).toBe(4);
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain("Draft pull request (UNVERIFIED, not approved): https://github.com/example/repo/pull/9");
+      expect(output).toContain("Delivery: unverified_delivery (execution completed; verification passed; review incomplete; delivery unverified_draft_pr)");
+      expect(output).toContain("criterion 7 not assessed by the reviewer");
+      engine.runAutonomousTask.mockResolvedValueOnce({ state: { ...state("failed"), status: { ...status, execution: "failed", delivery: "refused", outcome: "execution_failure" } }, reportPath: "/tmp/runs/r/report.md" });
+      expect(await runRunCommand(quiet)).toBe(1);
+      engine.runAutonomousTask.mockResolvedValueOnce({ state: state("review_escalated"), reportPath: "/tmp/runs/r/report.md" });
+      expect(await runRunCommand(quiet)).toBe(1);
+    } finally { log.mockRestore(); }
+  });
+
   it("prints both candidate commit and pull request for successful authorized delivery", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
