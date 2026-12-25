@@ -3647,27 +3647,16 @@ class AutonomousRun {
     L4 (live run 51713246416, DealSpec#23 8054485216): a two-clause requirement cited by a met and an unmet criterion made those criteria contested, so both controller-confirmed findings were withheld and the round escalated with no corrective coding.
     A confirmed finding on a contested criterion now reaches the coder like any other: its criteria stay unmet (no approval), and its normative label (withNormativeBasis, L3) tells the coder to dispute it if the verbatim requirement text does not demand it, which the single binding adjudication then decides. Withholding it left only an escalation.
     */
-    /*
-    FNXC:AutonomousRunReviewConvergence 2026-12-25-06:15:
-    Successor-9 regression R9-N1 (DealSpec#23 8058100372, frozen aq1b-v4 N1x): routing every confirmed finding on a contested criterion also routed the finding behind a contradiction the reviewer insisted on after the reconciliation request, every round, until the run stalled.
-    The exception is narrow and rests only on the controller's own consistency check: a finding is withheld when one of its criteria belongs to a requirement contradiction that check still holds unresolved after the reviewer restated its verdict (insisted). A contradiction no consistency check examined, one the reconciliation answer did not restate, or one resolved by a stated distinction withholds nothing.
-    */
-    const consistency = verdict.requirementConsistency;
-    const insisted = consistency?.restated ? contestedCriteria(consistency.unresolved) : new Set<number>();
-    const reproduced = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
-    const confirmed = reproduced.filter((f) => !f.criteria.some((id) => insisted.has(id)));
-    const withheld = reproduced.filter((f) => !confirmed.includes(f)).map((f) => f.id);
-    if (withheld.length) await this.emit("review-inconsistent-withheld", `not routing controller-confirmed finding(s) ${withheld.join(", ")}: they rest on requirement judgement(s) ${consistency!.unresolved.map((c) => c.requirement).join(", ")} the reviewer still holds both met and unmet after the reconciliation request, with no stated distinguishing condition`, "reviewer");
+    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
-    const consistencyRecord = consistency && withheld.length ? { requirementConsistency: { ...consistency, withheldFindings: withheld } } : {};
-    if (!confirmed.length) return { ...verdict, findings, ...consistencyRecord };
+    if (!confirmed.length) return { ...verdict, findings };
     const routed = confirmed.map((f) => f.id);
     const affected = new Set(confirmed.flatMap((f) => f.criteria));
     const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
     if (verdict.escalationKind === "inconsistent") {
       await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} to the coder (disputable against the verbatim requirement text); criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
-      return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), requirementConsistency: { ...verdict.requirementConsistency!, routedFindings: routed, ...(withheld.length ? { withheldFindings: withheld } : {}) } };
+      return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), requirementConsistency: { ...verdict.requirementConsistency!, routedFindings: routed } };
     }
     if (verdict.escalationKind === "malformed") {
       // The unusable answer's criterion judgements are not trusted beyond what the confirmed findings show: their criteria are unmet, and nothing in this round can approve.
