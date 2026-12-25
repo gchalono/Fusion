@@ -3389,7 +3389,8 @@ class AutonomousRun {
     for (let attempt = 0; (attempt < 2 && (missing.length || !completedVerdict)) || finalVerdictDue(attempt); attempt++) {
       await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/${attempt === 2 ? 3 : 2}`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
-      const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved);
+      const reasons = new Map(reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "").map((g) => [g.criterion, g.reason] as const));
+      const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons);
       const response = await this.turn(reviewer, prompt);
       const raw = extractJson(response.text);
       const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];

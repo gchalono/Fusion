@@ -547,4 +547,44 @@ describe("evidence-backed reviewer findings", () => {
       expect(state.reviews[1]!.criteria?.find((c) => c.id === 3)?.met).toBe(false);
     });
   });
+
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-25-01:49:
+  L2 regression through the real pipeline: an approval whose evidence covers only the qualified mode of a multi-mode requirement is sent back for targeted completion (the existing mechanism), the reviewer's completed assessment finds the defect in the other mode, and the controller-confirmed finding is repaired before approval.
+  Synthetic value task; nothing here is specific to any evaluation application.
+  */
+  describe("multi-mode requirement evidence (L2)", () => {
+    const MODE_CRITERION = "value.txt contains exactly 42 (the number 42 in JSON)";
+    const MODE_PLAN = json({ title: "Set value to 42", summary: "Write 42.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [MODE_CRITERION], verifyCommand: null, installCommand: null, differential: null });
+    const BOTH = "Default text output: value.txt reads 42; JSON view reports the number 42.";
+    const ONLY_JSON = "JSON view reports the number 42.";
+    const matrix = (ev: string, unmet: number[] = []) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: i < 2 ? ev : "checked" }));
+    const modeVerdict = (v: "approve" | "revise", ev: string, findings: unknown[] = [], unmet: number[] = [], reversed: number[] = []) =>
+      json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: matrix(ev, unmet), issues: [], findings, ...(reversed.length ? { reversals: reversed.map((criterion) => ({ criterion, evidence: REVERSAL })) } : {}) });
+
+    it("replays the live-run shape: a JSON-only approval is completed, the text-mode defect is confirmed and repaired, then approved", async () => {
+      const { state, coderPrompts, reviewerPrompts } = await run({ plan: MODE_PLAN, values: ["40", "42"], reviews: [
+        modeVerdict("approve", ONLY_JSON),
+        modeVerdict("revise", "Default text output: value.txt reads 40, not 42; JSON view reports the number 42.", [finding({ criteria: [1, 2] })], [1, 2]),
+        modeVerdict("approve", BOTH, [], [], [1, 2]),
+      ] });
+      expect(reviewerPrompts[1]).toContain("Complete these missing or unsupported assessments");
+      expect(reviewerPrompts[1]).toMatch(/output mode/);
+      expect(coderPrompts).toHaveLength(2);
+      expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+      expect(state.outcome).toBe("success");
+    });
+
+    it("never approves on evidence from one mode: a reviewer that keeps citing only JSON does not deliver", async () => {
+      const { state } = await run({ plan: MODE_PLAN, values: ["42"], reviews: [modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON)] });
+      expect(state.approval).toBeUndefined();
+      expect(state.outcome).not.toBe("success");
+    });
+
+    it("control: evidence covering every mode approves in one reviewer turn", async () => {
+      const { state, reviewerPrompts } = await run({ plan: MODE_PLAN, values: ["42"], reviews: [modeVerdict("approve", BOTH)] });
+      expect(state.outcome).toBe("success");
+      expect(reviewerPrompts).toHaveLength(1);
+    });
+  });
 });

@@ -291,9 +291,14 @@ describe("pipeline: the live 51557681503 shape (criteria 3 and 4, header-only in
   ];
   // Plan criteria: 1 operator check, then obligations 2-5; the live criteria 3 and 4 are 3 and 4 here, criterion 7 is 5.
   const criteriaOf = [OPERATOR_CHECK, ...obligations, ...STANDARD_CRITERIA];
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-25-01:53:
+  L2: criterion 3 qualifies JSON in a parenthetical, so a met judgement must cover the default output too; the former shared evidence ("prints counts 0 and nulls") named neither mode and is now an evidence gap (outputModeCoverageGap).
+  The scripted reviewer states both modes, as a compliant reviewer must; the N1 reconciliation under test is unchanged.
+  */
   const liveVerdict = (kind: "approve" | "revise", errUnder4: boolean, extra: Record<string, unknown> = {}) => json({
     verdict: kind, summary: kind === "approve" ? "ok" : "text header-only semantics not met", issues: [],
-    criteria: criteriaOf.map((_, i) => ({ id: i + 1, met: kind === "approve" || i + 1 !== 4, evidence: "header-only file prints counts 0 and nulls",
+    criteria: criteriaOf.map((_, i) => ({ id: i + 1, met: kind === "approve" || i + 1 !== 4, evidence: "header-only file: the default text output prints counts 0 and no min/max/mean; JSON prints nulls",
       ...(i + 1 === 2 ? { requirements: { [INTRO]: true, [TYPE]: true } } : i + 1 === 3 ? { requirements: { [NUM]: true, [ERR]: true } } : i + 1 === 4 ? { requirements: { [TEXT]: true, [ERR]: errUnder4 } } : i + 1 === 5 ? { requirements: { [ERR]: true } } : {}) })),
     findings: [], ...extra,
   });

@@ -711,8 +711,9 @@ export function reviewAssessmentCompletionPrompt(criteria: readonly string[], mi
 }
 
 /** Final completion request; the reviewer must return the whole matrix so approval remains an explicit reviewer decision. */
-export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[]): string {
-  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
+export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[], reasons: ReadonlyMap<number, string> = new Map()): string {
+  // FNXC:AutonomousRunReviewEvidence 2026-12-25-01:51: each criterion carries the controller's reason, so a multi-mode gap (L2) tells the reviewer which mode still needs evidence.
+  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}${reasons.get(id) ? ` [controller: ${reasons.get(id)}]` : ""}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
   const prior = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}: ${entry.evidence}`).join("\n") || "(none)";
   return [
     `Complete these missing or unsupported assessments: ${target}`,
