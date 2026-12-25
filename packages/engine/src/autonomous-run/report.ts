@@ -7,7 +7,6 @@ import { resumeDisposition, type RunState } from "./pipeline.js";
 import type { ReviewFinding } from "./findings.js";
 import { effectiveEscalations } from "./reasoning.js";
 import { executionMetrics } from "./execution-metrics.js";
-import { runStatus } from "./run-status.js";
 
 function usd(value: number): string {
   return value === 0 ? "$0 (not reported or free)" : `$${value.toFixed(4)}`;
@@ -35,19 +34,6 @@ export function renderReport(state: RunState, options: { forPullRequest?: boolea
   // FNXC:AutonomousRunDelivery 2026-12-23-18:07: an unverified delivery says so before anything else, so a reader of the draft PR cannot mistake it for accepted work.
   if (state.deliveredAs === "unverified") {
     lines.push(`> **UNVERIFIED DELIVERY: not accepted.** Fusion did not complete verified, approved delivery (outcome: ${outcome}). This draft contains the candidate as it stood. Read the verification and review sections below for failed and unverified requirements. No independent acceptance has taken place. Do not merge without human review.`, "");
-  }
-  /*
-  FNXC:AutonomousRunDeliveryContract 2026-12-25-03:48:
-  Four independent statuses and the delivery outcome lead the report and the pull-request body; an unverified delivery lists everything outstanding before any other detail.
-  The review status is the reviewer's, never inferred from delivery: a delivered draft with open findings reads "review: changes_requested" (or incomplete, disputed), never approved.
-  */
-  const status = runStatus(state);
-  lines.push(
-    `- **Delivery outcome:** ${status.outcome}`,
-    `- **Status:** execution ${status.execution}; verification ${status.verification}; review ${status.review}; delivery ${status.delivery}`,
-  );
-  if (status.outcome !== "verified_delivery" && status.outstanding.length && state.outcome !== undefined) {
-    lines.push("", "### Outstanding (not resolved by this run)", "", ...status.outstanding.map((item) => `- ${item.replace(/\s+/g, " ")}`), "");
   }
   lines.push(
     `- **Execution outcome:** ${executionOutcome(state)}`,

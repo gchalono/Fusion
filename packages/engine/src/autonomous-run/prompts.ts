@@ -583,19 +583,6 @@ function verdictObjects(text: string): Record<string, unknown>[] {
 const VERDICTS = new Set(["approve", "approved", "revise", "tradeoff"]);
 
 /**
- * FNXC:AutonomousRunReviewConvergence 2026-12-25-03:42:
- * The reviewer's own approve/revise word, read from the answer's JSON before parseReview's fail-closed rules: a completion answer lists only the requested criteria, so parseReview necessarily reads its approval as "revise" (criteria not assessed).
- * The controller assembles the final verdict from this word plus the recorded matrix; undefined when the answer states none or its verdict blocks disagree.
- */
-export function explicitReviewerVerdict(text: string): "approve" | "revise" | undefined {
-  const fenced = verdictObjects(text).map((o) => String(o.verdict).toLowerCase());
-  const values = new Set((fenced.length ? fenced : [String(extractJson(text)?.verdict ?? "").toLowerCase()]).map((v) => v.replace(/^approved$/, "approve")));
-  if (values.size !== 1) return undefined;
-  const [value] = [...values];
-  return value === "approve" || value === "revise" ? value : undefined;
-}
-
-/**
  * Parse the reviewer verdict. With `criteria` (the plan's acceptance criteria), every criterion must be reported as met;
  * an unmet or missing criterion turns any verdict into a revision whose issues name the criterion.
  */
@@ -723,21 +710,18 @@ export function reviewAssessmentCompletionPrompt(criteria: readonly string[], mi
   return `The controller found criteria that your review did not assess, or that you supported with evidence unrelated to the criterion. Complete only these criteria: ${missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join("\n")}\n\nInspect the candidate files in your current workspace that are relevant to these criteria${files.length ? `: ${files.join(", ")}` : ". Use the diff to identify relevant files"}. The controller's verification evidence is:\n<verification>\n${verification}\n</verification>\n\nKeep every assessment already recorded for other criteria unchanged. For each requested criterion, return one explicit boolean assessment and criterion-specific evidence. If you judge it unmet, include an actionable structured finding with the affected criterion and concrete expected versus observed behavior (or an explicit maintainability/test-quality defect). Do not mark it unmet merely because evidence is incomplete: say what additional probe or file inspection is needed. Do not infer a defect from output that does not assess this criterion. Return one JSON verdict block with "verdict": "revise", a "criteria" array containing the requested ids, and "findings" for any actual defects. Do not ask the coder to make changes in this response.`;
 }
 
-/*
-FNXC:AutonomousRunReviewConvergence 2026-12-25-03:25:
-Live run 51713246416: the completion request asked for "one complete JSON review" restating every criterion and preserving each prior assessment exactly; three answers in a row were not accepted as that restatement although each closed every gap.
-The reviewer now assesses only the listed criteria (with the controller's reason for each) and may add findings; the controller keeps every recorded assessment and assembles the final verdict itself.
-*/
+/** Final completion request; the reviewer must return the whole matrix so approval remains an explicit reviewer decision. */
 export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[], reasons: ReadonlyMap<number, string> = new Map()): string {
-  const target = missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}${reasons.get(id) ? ` [controller: ${reasons.get(id)}]` : ""}`).join("\n");
-  const recorded = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}`).join(", ") || "(none)";
+  // FNXC:AutonomousRunReviewEvidence 2026-12-25-01:51: each criterion carries the controller's reason, so a multi-mode gap (L2) tells the reviewer which mode still needs evidence.
+  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}${reasons.get(id) ? ` [controller: ${reasons.get(id)}]` : ""}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
+  const prior = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}: ${entry.evidence}`).join("\n") || "(none)";
   return [
     `Complete these missing or unsupported assessments: ${target}`,
     "",
-    `The controller has recorded your other assessments (${recorded}) and keeps them; do not restate them.`,
+    "Preserve these prior assessments exactly; do not reverse them:", `<preserved>\n${prior}\n</preserved>`,
     `Inspect relevant candidate files in your current workspace: ${files.join(", ") || "identify them from the diff"}.`,
     "Controller verification evidence:", `<verification>\n${verification}\n</verification>`,
-    `Reply with one JSON block: {"verdict": "approve" | "revise", "criteria": [one {"id", "met", "evidence"} entry for each criterion listed above], "findings": [any blocking defect you found]}. "verdict" is your overall verdict on the change. If you judge a listed criterion unmet, add an actionable finding with concrete expected versus observed behavior or a specific test-quality/maintainability defect. An evidence gap alone is not an implementation defect: run the probe that settles it. Do not infer a documentation defect from unrelated program output. Do not ask the coder to edit files in this response.`,
+    "Return one complete JSON review with an explicit approve or revise verdict and one evidence-bearing assessment for every criterion. If unmet, include an actionable finding with concrete expected versus observed behavior or a specific test-quality/maintainability defect. An evidence gap alone is not an implementation defect; ask for a targeted probe. Do not infer a documentation defect from unrelated program output. Do not ask the coder to edit files in this response.",
   ].join("\n");
 }
 

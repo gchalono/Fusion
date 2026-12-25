@@ -58,10 +58,7 @@ Options:
   --push                    Push the branch when verified and approved
   --pr                      Push and open a GitHub pull request (implies --push)
   --draft                   Open the pull request as a draft
-  --verified-only           With --push/--pr: publish only verified, approved work (by default a candidate the review did not approve,
-                            or whose verification still fails after the corrective loop, is delivered as an UNVERIFIED DRAFT pull request
-                            that lists everything outstanding; execution failures never publish; nothing is ever merged)
-  --deliver-unverified      Accepted for compatibility: unverified draft delivery is now the default with --push/--pr
+  --deliver-unverified      With --push/--pr: also deliver a non-accepted candidate as an UNVERIFIED draft (outcome unchanged; never merged)
   --max-cost-usd <usd>      Required spending cap with explicit input and output prices
   --price-input <usd>       USD per 1M input tokens (guard pricing)
   --price-output <usd>      USD per 1M output tokens (guard pricing)
@@ -94,7 +91,7 @@ export interface ParsedRunArgs {
 }
 
 const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--base-commit", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
-const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--deliver-unverified", "--verified-only", "--json", "--quiet", "--help", "-h"]);
+const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--deliver-unverified", "--json", "--quiet", "--help", "-h"]);
 
 /**
  * FNXC:AutonomousRunPlanning 2026-12-23-18:05: `--strategy` is a preset over the existing flags so an operator picks one word instead of four.
@@ -293,8 +290,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       push: flags.has("--push") || flags.has("--pr"),
       pr: flags.has("--pr"),
       draftPr: flags.has("--draft"),
-      // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:48: review failure alone no longer withholds delivery; with --push/--pr a candidate-quality failure is delivered as an unverified draft unless --verified-only.
-      deliverUnverified: flags.has("--verified-only") ? false : flags.has("--push") || flags.has("--pr") ? true : undefined,
+      deliverUnverified: flags.has("--deliver-unverified") || undefined,
       runsRoot: values.get("--runs-dir"),
       parentRunId: values.get("--parent-run-id"),
       inheritFromParent: inheritFromParent(flags.has("--inherit-from-parent"), values.get("--parent-run-id")),
@@ -530,30 +526,12 @@ export async function runRunCommand(argv: string[]): Promise<number> {
     console.log(`Outcome: ${state.outcome}${state.failureReason ? ` — ${state.failureReason}` : ""}`);
     if (state.workspace) console.log(`Workspace: ${state.workspace.dir} (branch ${state.workspace.branch})`);
     if (state.commit) console.log(`Commit: ${state.commit}`);
-    if (state.prUrl) console.log(state.deliveredAs === "unverified" ? `Draft pull request (UNVERIFIED, not approved): ${state.prUrl}` : `Pull request: ${state.prUrl}`);
-    if (state.status) {
-      console.log(`Delivery: ${state.status.outcome} (execution ${state.status.execution}; verification ${state.status.verification}; review ${state.status.review}; delivery ${state.status.delivery})`);
-      if (state.status.outcome !== "verified_delivery" && state.status.outstanding.length) {
-        console.log("Outstanding:");
-        for (const item of state.status.outstanding.slice(0, 20)) console.log(`  - ${item.replace(/\s+/g, " ").slice(0, 300)}`);
-        if (state.status.outstanding.length > 20) console.log(`  - … ${state.status.outstanding.length - 20} more in the report`);
-      }
-    }
+    if (state.prUrl) console.log(`Pull request: ${state.prUrl}`);
     if (state.outcome === "tradeoff_required") console.log(`Decision required: ${join(state.runDir, "tradeoff.md")}`);
     // FNXC:AutonomousRunRecovery 2026-12-21-13:54: the CLI walkthrough found that a failed but resumable run gave no hint how to continue; print the resume command (budget_exhausted also needs a raised cap, which the reason names).
     for (const line of resumeHint(state) ?? []) console.log(line);
     console.log(`Report: ${result.reportPath}`);
   }
-  return runExitCode(state);
-}
-
-/**
- * FNXC:AutonomousRunDeliveryContract 2026-12-25-03:48:
- * Exit status follows the delivery contract: 0 verified success (delivered or local), 4 unverified draft delivered (a valid product outcome, but not a verified implementation), 3 operator decision required, 1 not delivered or execution failure; 2 stays the refusal-before-running code.
- */
-export function runExitCode(state: Pick<RunState, "outcome" | "deliveredAs" | "pushed" | "prUrl" | "status">): number {
   if (state.outcome === "tradeoff_required") return 3;
-  if (state.outcome === "success") return 0;
-  const unverified = state.status ? state.status.outcome === "unverified_delivery" : state.deliveredAs === "unverified" && Boolean(state.pushed || state.prUrl);
-  return unverified ? 4 : 1;
+  return state.outcome === "success" ? 0 : 1;
 }

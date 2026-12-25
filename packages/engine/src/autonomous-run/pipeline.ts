@@ -31,15 +31,13 @@ import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, adm
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
-  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, explicitReviewerVerdict, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
 import { createPythonEnv, isPythonProject } from "./python-env.js";
 import { browserReviewAddendumFor, browserToolingProblem, evidenceRequest, frontendRefusal, mergeEvidenceRetry, runBrowserReview, frontendCriteriaGuide, setupFrontend, type BrowserReviewRecord, type FrontendState } from "./browser-review.js";
 import { renderReport } from "./report.js";
-import { runStatus, unverifiedDeliveryEligibility, type RunStatus } from "./run-status.js";
-import { credentialExposures } from "./publication-credentials.js";
 import { executionMetrics, observeTurn, usageDelta, type TurnMetric } from "./execution-metrics.js";
 import { usageProgress } from "./progress.js";
 import { planCorrectionPrompt, planDiagnostics } from "./plan-quality.js";
@@ -99,7 +97,7 @@ import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavio
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { classifyViolations, describeExpansion, effectiveChanges, isProtectedPath, type ScopeGrant } from "./scope-policy.js";
-import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, outgoingContent, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -469,15 +467,9 @@ export interface RunState {
   /** One entry per resume of this run, in order. */
   resumes?: ResumeRecord[];
   /** Delivery the operator asked for when the run started; a resume inherits it (see `inheritResumeOptions`). Absent on state files written before 2026-12-21. */
-  delivery?: { push: boolean; pr: boolean; draftPr: boolean; deliverUnverified?: boolean };
+  delivery?: { push: boolean; pr: boolean; draftPr: boolean };
   /** How the delivered commit relates to acceptance: "verified" (approved and verified) or "unverified" (--deliver-unverified; outcome is not success). */
   deliveredAs?: "verified" | "unverified";
-  /** "candidate" when the run failed on candidate quality (verification or the differential still failing after the repair budget), which keeps it eligible for unverified draft delivery; absent for every other failure, which is an execution failure (run-status.ts). */
-  failureKind?: "candidate";
-  /** Why a publication (verified or unverified) was refused by a delivery protection: credential material, source scope, protected blobs, browser authorization, remote or pull-request integrity. A refused publication is an execution failure (run-status.ts). */
-  deliveryRefused?: string;
-  /** Execution, verification, review and delivery status and the delivery outcome, derived from this state at the end of each process (run-status.ts). Absent on states written before the delivery contract. */
-  status?: RunStatus;
   /** OS sandbox used for reviewer reproductions on the latest start or resume, and whether the operator allowed running them without one. */
   commandSandbox?: { kind: SandboxCapability["kind"]; reason?: string; allowUnsandboxed: boolean; limits?: { cgroup: "v1" | "v2" } & WorkerLimits & { run?: WorkerLimits; maxConcurrentRuns?: number } };
   /** Fingerprint of the change the reviewer approved (or, with review disabled, that verification passed); commit and delivery refuse a workspace that no longer matches it. */
@@ -611,9 +603,6 @@ class RunFailure extends Error {
   }
 }
 
-/** FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: a failure of the candidate itself after the bounded repair loop, not of the execution; the run stays eligible for unverified draft delivery (run-status.ts). */
-class CandidateFailure extends RunFailure {}
-
 /**
  * FNXC:AutonomousRunProviderFailures 2026-12-21-06:03:
  * State files written before provider failures were classified store a refusal as a recoverable "<role> model error: …"; classify that text so such a run (DealSpec DS-00 attempt ac01) cannot be resumed either.
@@ -651,8 +640,6 @@ export function inheritResumeOptions(options: AutonomousRunOptions, prior: Pick<
     ...options,
     ...(Object.keys(models).length ? { models } : {}),
     ...(delivery ? { push: Boolean(options.push || delivery.push || delivery.pr), pr: Boolean(options.pr || delivery.pr), draftPr: Boolean(options.draftPr || (delivery.pr && delivery.draftPr)) } : {}),
-    // The unverified-delivery policy is inherited like the delivery target; an explicit choice on the resume (true, or false for --verified-only) wins.
-    ...(delivery?.deliverUnverified !== undefined && options.deliverUnverified === undefined ? { deliverUnverified: delivery.deliverUnverified } : {}),
   };
 }
 
@@ -956,7 +943,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   await mkdir(runDir, { recursive: true });
   assertOperationalSpace(runDir);
   const recordedModels = Object.fromEntries(Object.entries(options.models ?? {}).map(([role, ref]) => [role, ref ? `${ref.provider}/${ref.modelId}` : "default"]));
-  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr), ...(options.deliverUnverified !== undefined && (options.push || options.pr) ? { deliverUnverified: options.deliverUnverified } : {}) };
+  const recordedDelivery = { push: Boolean(options.push || options.pr), pr: Boolean(options.pr), draftPr: Boolean(options.pr && options.draftPr) };
   const state: RunState = decided ?? prior
     ?? {
       version: 1, runId, runDir, task: options.task, operatorTask: options.task, repo: options.repo, createdAt: now, updatedAt: now,
@@ -989,8 +976,6 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
     state.failureReason = undefined;
     state.failureRecoverable = undefined;
     state.failureClass = undefined;
-    state.failureKind = undefined;
-    state.deliveryRefused = undefined;
     state.failureEvidence = undefined;
     const invalidatedRound = invalidateLegacyApproval(state);
     if (invalidatedRound !== undefined) {
@@ -1566,7 +1551,6 @@ class AutonomousRun {
       this.state.failureReason = failure.message;
       if (failure.outcome === "failed") this.state.failureRecoverable = failure.recoverable;
       if (failure.failureClass) this.state.failureClass = failure.failureClass;
-      if (failure instanceof CandidateFailure) this.state.failureKind = "candidate";
       await this.emit("failed", failure.message);
       // Preserve whatever the coder produced so the operator can inspect it.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
@@ -1602,7 +1586,6 @@ class AutonomousRun {
       }
       await this.egress?.close().catch(() => {});
       this.state.durationMs = (this.state.durationMs ?? 0) + (Date.now() - this.started);
-      this.state.status = runStatus(this.state);
       await this.save();
       // The last snapshot carries the terminal disposition; it completes before the caller can release the run lease or remove the workspace.
       if (this.state.workspace && existsSync(this.state.workspace.dir)) {
@@ -2689,7 +2672,7 @@ class AutonomousRun {
       if (stall && escalationDue) await this.emit("stall-deferred", `${stall.kind}: ${stall.message}; one escalated repair is still due before the loop is declared stalled`, "coder");
       else if (stall) await this.stall(stall);
       if (iteration >= maxRepairs) {
-        throw new CandidateFailure(record && !record.passed
+        throw new RunFailure(record && !record.passed
           ? `verification still failing after ${maxRepairs} repair attempts: ${record.command}`
           : `behavioral differential still failing after ${maxRepairs} repair attempts`);
       }
@@ -3400,40 +3383,52 @@ class AutonomousRun {
     const assessmentMap = new Map(initial.criteria.map((entry) => [entry.id, entry]));
     const findings = [...(initial.findings ?? [])];
     let structuredFindings = initial.findings !== undefined;
-    const gapsNow = () => reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
-    let missing = gapsNow().map((g) => g.criterion);
+    const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
+    let missing = missingNow();
     await this.recordReviewDecisions("initial", this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, reviewer.executedCommands?.() ?? []));
-    // A complete initial matrix is already the final verdict: no completion turn is spent.
-    if (!missing.length) return initial;
+    // The initial response is already the final verdict when it explicitly
+    // assesses every criterion with usable evidence. Targeted completion is
+    // only a recovery path for actual gaps; forcing it for a complete matrix
+    // adds an unnecessary reviewer turn and can exhaust bounded sessions.
+    let completedVerdict: ReviewVerdict | undefined = missing.length === 0 ? initial : undefined;
     /*
-    FNXC:AutonomousRunReviewConvergence 2026-12-25-03:24:
-    Live run 51713246416 (DealSpec#23 8054485216): the first completion turn closed every gap (the controller recorded all criteria supported), yet the controller then demanded a restated complete final verdict that preserved every prior assessment exactly, spent two more turns (context 107k -> 171k tokens) and escalated; the explicit "revise" and two confirmed findings never reached the coder.
-    The reviewer now assesses only what is missing, and the controller assembles the final verdict deterministically from the recorded matrix: "approve" only when the reviewer's last explicit verdict approves, every criterion is assessed met with supported evidence and no blocking finding stands; otherwise "revise".
-    Approval stays an explicit reviewer decision over an explicitly assessed matrix; nothing the reviewer did not assess is assumed, and assessments already recorded are kept by the controller instead of being restated (a completion answer cannot silently reverse them).
-    Supersedes the D3 final-verdict turn (2026-12-24-03:00): that turn existed only to obtain a restatement the controller can compute.
+    FNXC:AutonomousRunReview 2026-12-24-03:00:
+    Successor audit D3, the live mechanism of run 51481197233: when the second completion turn closed the last gap, the loop ended before the reviewer was asked for its final verdict, and the round escalated with every criterion assessed.
+    A third turn is spent only in exactly that state (no gap left, no complete final verdict yet); it asks for the final verdict against the complete matrix and is accepted only under the same rules (complete, evidence-backed, preserving every recorded assessment).
     */
-    // The reviewer's own word, not parseReview's fail-closed reading of a partial matrix; a later answer's word replaces it, and an answer that states none cannot approve.
-    let reviewerVerdict: ReviewVerdict["verdict"] = initial.verdict === "tradeoff" ? "tradeoff" : explicitReviewerVerdict(initial.raw ?? "") ?? initial.verdict;
-    for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
-      await this.emit("review-assessment-incomplete", `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment; asking for targeted completion ${attempt + 1}/2`, "reviewer");
+    const finalVerdictDue = (attempt: number) => attempt === 2 && !missing.length && !completedVerdict;
+    for (let attempt = 0; (attempt < 2 && (missing.length || !completedVerdict)) || finalVerdictDue(attempt); attempt++) {
+      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/${attempt === 2 ? 3 : 2}`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
-      const reasons = new Map(gapsNow().map((g) => [g.criterion, g.reason] as const));
-      const response = await this.turn(reviewer, completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons));
+      const reasons = new Map(reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "").map((g) => [g.criterion, g.reason] as const));
+      const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons);
+      const response = await this.turn(reviewer, prompt);
+      const raw = extractJson(response.text);
+      const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];
       const commands = reviewer.executedCommands?.() ?? [];
-      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`), so records and D2's prior-finding checks can tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
+      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`); the former `Rcompletion-<turn>-F<n>` repeated in every round, so records and D2's prior-finding checks could not tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
       const parsed = parseReview(response.text, criteria, `${this.state.reviews.length + 1}c${attempt + 1}`, this.reviewMustInspect);
       const parsedById = new Map(parsed.criteria.map((entry) => [entry.id, entry]));
-      // Only the requested criteria are taken from the answer, each only with evidence the shared rule accepts.
-      for (const id of missing) {
+      const preservedIntact = preserved.every((entry) => {
+        const returned = parsedById.get(entry.id);
+        return returned?.met === entry.met;
+      });
+      if (!parsed.malformed?.length && preservedIntact && reviewAssessmentGaps(criteria, parsed.criteria, commands, this.reviewedFingerprint ?? "").length === 0) completedVerdict = parsed;
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const item = entry as Record<string, unknown>;
+        const id = typeof item.id === "number" ? item.id : Number(item.id);
+        if (!missing.includes(id) || typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) continue;
+        if (assessmentEvidenceGap(criteria[id - 1]!, { id, met: item.met, evidence: item.evidence }, commands, this.reviewedFingerprint ?? "")) continue;
         const assessment = parsedById.get(id);
-        if (assessment && !assessmentEvidenceGap(criteria[id - 1]!, assessment, commands, this.reviewedFingerprint ?? "")) assessmentMap.set(id, assessment);
+        if (assessment) assessmentMap.set(id, assessment);
       }
-      if (reviewerVerdict !== "tradeoff") reviewerVerdict = explicitReviewerVerdict(response.text) ?? "revise";
       if (parsed.findings !== undefined) structuredFindings = true;
-      // FNXC:AutonomousRunReview 2026-12-24-01:40: a completion answer that restates an earlier finding (same summary and reproduction under its own completion id) is the same defect; keeping both would hand the coder duplicate repair instructions.
-      for (const finding of parsed.findings ?? []) if (!findings.some((existing) => (existing.id === finding.id || (existing.reproduction ?? "") === (finding.reproduction ?? "")) && existing.summary === finding.summary)) findings.push(finding);
+      const completedFindings = parsed.findings ?? [];
+      // FNXC:AutonomousRunReview 2026-12-24-01:40: a completion answer that restates an earlier finding (same summary and reproduction under its own completion id) is the same defect; keeping both would hand the coder duplicate repair instructions now that confirmed findings of an incomplete round reach the coder.
+      for (const finding of completedFindings) if (!findings.some((existing) => (existing.id === finding.id || (existing.reproduction ?? "") === (finding.reproduction ?? "")) && existing.summary === finding.summary)) findings.push(finding);
       const asked = missing;
-      missing = gapsNow().map((g) => g.criterion);
+      missing = missingNow();
       // A returned assessment the rule rejected is reported with its own reason; an asked criterion with no usable answer keeps the reason of the assessment it still has.
       const answered = this.assessmentDecisions(asked, parsedById, commands);
       const standing = this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, commands);
@@ -3443,16 +3438,16 @@ class AutonomousRun {
         return { ...(missing.includes(d.criterion) && answered[i]!.decision === "gap" && parsedById.has(d.criterion) ? answered[i]! : d), asked: true };
       }));
     }
-    const matrix = criteria.map((_, index) => assessmentMap.get(index + 1)).filter((entry): entry is CriterionResult => Boolean(entry));
-    if (missing.length) {
-      const gaps = gapsNow();
-      const issues = initial.issues.filter((issue) => !missing.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
+    if (missing.length || !completedVerdict) {
+      const unresolved = missing.length ? missing : criteria.map((_, index) => index + 1);
+      const issues = initial.issues.filter((issue) => !unresolved.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
+      const gaps = reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
       /*
       FNXC:AutonomousRunReview 2026-12-24-01:40:
       The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (routeConfirmedFindings).
       The event names each unresolved criterion with the controller's reason (acceptance finding 3: reconstruct the gap decision without the transcript).
       */
-      await this.emit("review-assessment-escalated", `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns; approval is blocked`, "reviewer");
+      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns` : "no complete final reviewer verdict was obtained after the targeted completion turns and one final-verdict request"}; approval is blocked`, "reviewer");
       // Unresolved criteria are preserved explicitly as unmet (an absent row would read as "not assessed" in one place and be skipped in another).
       const gapIds = new Set(gaps.map((g) => g.criterion));
       const preservedCriteria = criteria.map((_, index) => {
@@ -3463,16 +3458,12 @@ class AutonomousRun {
       return {
         ...initial, criteria: preservedCriteria, findings: structuredFindings ? findings : undefined,
         verdict: "revise", issues, escalationKind: "incomplete_assessment",
-        escalation: `the reviewer did not provide a usable, criterion-specific assessment for ${missing.join(", ")} after two targeted completion turns`,
-        incompleteAssessment: { gaps, noFinalVerdict: false, routedFindings: [] },
+        escalation: `the reviewer did not provide a usable, criterion-specific final assessment${missing.length ? ` for ${missing.join(", ")}` : ""} after two targeted completion attempts`,
+        incompleteAssessment: { gaps, noFinalVerdict: !missing.length, routedFindings: [] },
       };
     }
-    const approves = reviewerVerdict === "approve" && matrix.every((c) => c.met) && !findings.some(isBlocking);
-    await this.emit("review-verdict-assembled", `every criterion is assessed; the controller assembled the final verdict "${reviewerVerdict === "tradeoff" ? "tradeoff" : approves ? "approve" : "revise"}" from the recorded matrix (reviewer's explicit verdict: ${reviewerVerdict})`, "reviewer");
-    const verdict = reviewerVerdict === "tradeoff" ? "tradeoff" : approves ? "approve" : "revise";
-    return { ...initial, verdict, issues: approves ? [] : initial.issues, criteria: matrix, findings: structuredFindings ? findings : undefined, malformed: undefined };
+    return { ...initial, ...completedVerdict, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings: structuredFindings ? findings : undefined };
   }
-
 
   /**
    * FNXC:AutonomousRunReview 2026-12-24-02:35:
@@ -3642,12 +3633,7 @@ class AutonomousRun {
     A finding on a criterion whose requirement judgement contradicts itself rests on that contradiction (N1: the finding behind criterion 4 demanded what no requirement text states), so it is not routed even when its reproduction fails; independently confirmed findings elsewhere still are.
     */
     const contested = contestedCriteria(verdict.requirementConsistency?.unresolved ?? requirementConflicts(verdict.criteria));
-    /*
-    FNXC:AutonomousRunReviewConvergence 2026-12-25-03:25:
-    L4 (live run 51713246416, DealSpec#23 8054485216): a two-clause requirement cited by a met and an unmet criterion made those criteria contested, so both controller-confirmed findings were withheld and the round escalated with no corrective coding.
-    A confirmed finding on a contested criterion now reaches the coder like any other: its criteria stay unmet (no approval), and its normative label (withNormativeBasis, L3) tells the coder to dispute it if the verbatim requirement text does not demand it, which the single binding adjudication then decides. Withholding it left only an escalation.
-    */
-    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
+    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable && !f.criteria.some((id) => contested.has(id)));
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
     if (!confirmed.length) return { ...verdict, findings };
@@ -3655,7 +3641,7 @@ class AutonomousRun {
     const affected = new Set(confirmed.flatMap((f) => f.criteria));
     const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
     if (verdict.escalationKind === "inconsistent") {
-      await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} to the coder (disputable against the verbatim requirement text); criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
+      await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} outside the contradictory requirement judgements to the coder; criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
       return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), requirementConsistency: { ...verdict.requirementConsistency!, routedFindings: routed } };
     }
     if (verdict.escalationKind === "malformed") {
@@ -3947,13 +3933,11 @@ class AutonomousRun {
     await this.enter("delivering");
     const lastVerification = this.state.verifications[this.state.verifications.length - 1];
     if (this.state.outcome === "unapproved" || !this.state.approval || (lastVerification && !lastVerification.passed)) {
-      const eligibility = unverifiedDeliveryEligibility(this.state);
-      if (this.options.deliverUnverified && this.state.commit && eligibility.eligible) {
+      if (this.options.deliverUnverified && this.state.commit) {
         await this.pushAndOpenPr(ws, "unverified");
-        await this.emit("delivered-unverified", `${this.state.commit.slice(0, 12)} pushed to ${ws.branch}${this.state.prUrl ? ` as draft ${this.state.prUrl}` : ""}; not approved: outcome stays ${this.state.outcome ?? "unapproved"}`);
         return;
       }
-      await this.emit("delivery-skipped", `not pushing: work is not verified and approved${this.options.deliverUnverified ? ` (${eligibility.reason})` : ""}`);
+      await this.emit("delivery-skipped", "not pushing: work is not verified and approved");
       return;
     }
     await this.assertApproved(ws, "deliver");
@@ -3983,7 +3967,6 @@ class AutonomousRun {
       this.deliveryError = undefined;
     } catch (error) {
       this.deliveryError = (error instanceof Error ? error.message : String(error)).slice(0, 500);
-      this.state.deliveryRefused = this.deliveryError;
       throw error;
     }
   }
@@ -3998,14 +3981,6 @@ class AutonomousRun {
     }
     const commit = this.state.commit;
     if (!commit) throw new RunFailure("refusing to deliver: the run has no commit", this.state.outcome ?? "failed", false);
-    // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: every publication, verified or unverified, first scans the exact delivered diff for credentials (publication-credentials.ts); a hit is an execution failure and nothing is pushed.
-    // D1-CRED ruling: the scan covers every outgoing commit, blob, message and identity, and the pull-request title and body, before anything is pushed; the PR text is checked again right before it is sent (also on resume).
-    const prTitle = this.state.plan?.title ?? "Fusion autonomous change";
-    const refuse = (exposures: ReturnType<typeof credentialExposures>) => {
-      if (exposures.length) throw new RunFailure(`refusing to publish: the candidate adds credential material (${exposures.map((e) => `${e.kind} in ${e.path}`).join("; ")}); nothing was published, the candidate stays in the run directory`, "failed", false);
-    };
-    const prText = () => [{ where: "pull request title", bytes: prTitle }, { where: "pull request body", bytes: renderReport({ ...this.state, deliveredAs: kind, pushed: true }, { forPullRequest: true }) }];
-    if (!this.state.pushed) refuse(credentialExposures([...await outgoingContent(delivery.dir, ws.baseCommit, commit, ws.remoteWasEmpty), ...(this.options.pr ? prText() : [])]));
     this.state.deliveredAs = kind;
     await this.releaseWorkers();
     if (!this.state.pushed) {
@@ -4031,9 +4006,10 @@ class AutonomousRun {
       const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
       this.lease.assertHeld();
-      const body = renderReport(this.state, { forPullRequest: true });
-      if (!existingPr) refuse(credentialExposures([{ where: "pull request title", bytes: prTitle }, { where: "pull request body", bytes: body }]));
-      const pr = existingPr ?? await createPullRequest({ ...gh, head: ws.branch, base: ws.baseBranch, title: prTitle, body, draft }, delivery.dir);
+      const pr = existingPr ?? await createPullRequest({
+        ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
+        body: renderReport(this.state, { forPullRequest: true }), draft,
+      }, delivery.dir);
       // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. The run reports a pull request only when GitHub says it is exactly the delivered commit, from this repository's run branch, into the run's base, with the requested draft state; anything else fails closed and names the URL for the operator to inspect.
       const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit, draft });
       if (problems.length > 0) throw new RunFailure(`refusing to report pull request ${pr.url}: ${problems.join("; ")}`);
@@ -4049,16 +4025,10 @@ class AutonomousRun {
    */
   private async deliverUnverified(ws: Workspace, reason: string): Promise<void> {
     if (!this.options.deliverUnverified || (!this.options.push && !this.options.pr)) return;
-    if (this.state.outcome === "success") return;
+    if (this.state.outcome === "success" || this.state.failureClass === "policy_refusal") return;
     // A resumable interruption (deadline, budget, transient provider or infrastructure failure) keeps its candidate for --resume instead: committing now would freeze the work at this point.
     if (resumeDisposition(this.state).resumable) {
       await this.emit("unverified-delivery-deferred", "the run is resumable; the candidate is preserved for --resume instead of being delivered now");
-      return;
-    }
-    // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: only candidate-quality results publish; an execution failure (infrastructure, credentials, containment, integrity, delivery checks) or a policy refusal keeps its candidate and diagnostics local.
-    const eligibility = unverifiedDeliveryEligibility(this.state);
-    if (!eligibility.eligible) {
-      await this.emit("unverified-delivery-withheld", eligibility.reason);
       return;
     }
     try {
@@ -4066,9 +4036,7 @@ class AutonomousRun {
       await this.pushAndOpenPr(ws, "unverified");
       await this.emit("delivered-unverified", `${this.state.commit?.slice(0, 12)} pushed to ${ws.branch}${this.state.prUrl ? ` as draft ${this.state.prUrl}` : ""}; outcome stays ${this.state.outcome}: ${reason.slice(0, 200)}`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.state.deliveryRefused ??= message.slice(0, 500);
-      await this.emit("unverified-delivery-refused", message).catch(() => {});
+      await this.emit("unverified-delivery-refused", error instanceof Error ? error.message : String(error)).catch(() => {});
     }
   }
 }
