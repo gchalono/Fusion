@@ -348,6 +348,12 @@ export interface ReviewDecisionLogEntry {
 }
 
 export interface RunState {
+  /** Fail-first-only compatibility shape for successor-9 delivery tests. */
+  status?: { outcome?: string; review?: string; verification?: string; execution?: string; delivery?: string; outstanding: string[] };
+  /** Fail-first-only compatibility shape for successor-9 delivery tests. */
+  deliveryRefused?: string;
+  /** Fail-first-only compatibility shape for successor-9 delivery tests. */
+  failureKind?: string;
   version: 1;
   /**
    * FNXC:AutonomousRunEvidence 2026-12-24-01:37:

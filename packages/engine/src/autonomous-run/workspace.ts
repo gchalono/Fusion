@@ -615,3 +615,13 @@ export async function remoteBranchHead(delivery: Workspace): Promise<string> {
   return withDeliveryGit(delivery.dir, (g) => lsRemoteHead(g, delivery));
 }
 
+/** Inert fail-first compatibility stub. The candidate's outgoing-content scan is absent. */
+export async function outgoingContent(
+  _repo: string,
+  _base: string,
+  _head: string,
+  _remoteWasEmpty: boolean,
+): Promise<Array<{ where: string; bytes: Buffer | string }>> {
+  return [];
+}
+
