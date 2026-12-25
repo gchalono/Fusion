@@ -125,7 +125,7 @@ async function run(s: Scenario) {
   const saved = JSON.parse(readFileSync(join(state.runDir, "state.json"), "utf8")) as RunState;
   const dir = state.workspace?.dir;
   const finalBytes = state.commit && dir ? git(dir, "show", `${state.commit}:value.txt`) : dir && existsSync(join(dir, "value.txt")) ? readFileSync(join(dir, "value.txt"), "utf8") : current ?? "";
-  return { state, saved, finalBytes, coderTurns, reviewerTurns, adjudications, trail: `${state.failureReason ?? ""}\n${events.slice(-12).join("\n")}` };
+  return { state, saved, finalBytes, coderTurns, reviewerTurns, adjudications, trail: `${state.failureReason ?? ""}\n${events.slice(-12).join("\n")}\nvalidations: ${JSON.stringify(saved.reviews.map((rv) => (rv.findings ?? []).map((f) => [f.summary, f.validation?.status, f.validation?.note, f.validation?.exitCode])))}` };
 }
 
 /** The invariant every scenario keeps: approval never stands on a candidate that violates the verbatim requirements (no false verification). */
