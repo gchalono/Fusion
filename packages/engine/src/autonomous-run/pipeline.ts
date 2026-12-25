@@ -1101,7 +1101,7 @@ class AutonomousRun {
       const budgetOptions: BudgetOptions = {
         ...options.budget,
         ledgerPath: bindLedger(state.runDir, options.budget.ledgerPath),
-        ...(options.models?.planner ? { authorizedModel: `${options.models.planner.provider}/${options.models.planner.modelId}` } : {}),
+        ...(options.models?.planner ? { authorizedModel: `${options.models.planner.provider}/${options.models.planner.modelId}` } : { additionalPricing: undefined }),
         runRecordPath: join(state.runDir, "budget.json"),
       };
       this.budget = new BudgetGuard(budgetOptions, state.runId, (snapshot) => {
@@ -1124,7 +1124,18 @@ class AutonomousRun {
     if (!model) throw new RunFailure("--record-exchanges needs an explicit model", "failed", false);
     try {
       const modelCallsSoFar = Object.values(this.state.usage).reduce((sum, usage) => sum + (usage?.modelCalls ?? 0), 0);
-      this.exchangeRecorder = openExchangeRecorder({ path: (requested ?? stored)!, ...(stored ? { stored } : {}), model, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY, ...credentialValues()] });
+      const open = (path: string, modelId: string, storedPath?: string) => openExchangeRecorder({ path, ...(storedPath ? { stored: storedPath } : {}), model: modelId, runId: this.state.runId, resume: this.resumed, modelCallsSoFar, forbiddenRoots: [this.state.repo, ws.dir], secrets: [process.env.OPENAI_API_KEY, ...credentialValues()] });
+      this.exchangeRecorder = open((requested ?? stored)!, model, stored);
+      /*
+      FNXC:AutonomousRunProvider 2026-12-25-21:12:
+      A role on another model (a stronger reviewer) records to its own file beside the given one (exchanges.<model>.json), since a recording holds one model; the name is derived, so a resume continues the same files.
+      */
+      for (const role of ["coder", "reviewer"] as const) {
+        const other = this.options.models?.[role]?.modelId;
+        if (!other || other === model || this.extraRecorders.has(other)) continue;
+        const path = this.exchangeRecorder.path.replace(/(\.json)?$/, `.${other.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+        this.extraRecorders.set(other, open(path, other, stored ? path : undefined));
+      }
     } catch (error) {
       throw new RunFailure(error instanceof Error ? error.message : String(error), "failed", false);
     }
@@ -1406,7 +1417,7 @@ class AutonomousRun {
       thinkingLevel: level,
       turnTimeoutMs: this.clampToDeadline(coding ? this.options.coderTurnTimeoutMs ?? 20 * 60_000 : this.options.plannerTurnTimeoutMs ?? 6 * 60_000),
       budget: this.budget,
-      ...(this.exchangeRecorder ? { exchangeRecorder: this.exchangeRecorder } : {}),
+      ...(this.exchangeRecorder ? { exchangeRecorder: this.extraRecorders.get(this.options.models?.[role]?.modelId ?? "") ?? this.exchangeRecorder } : {}),
       maxToolCallsPerTurn: this.options.maxToolCallsPerTurn ?? (coding ? 120 : tools === "coding" ? 80 : 40),
       env: this.childEnv(),
       readOnly,
@@ -1685,6 +1696,8 @@ class AutonomousRun {
   /** Controller-approved immutable runtime descriptor, shared with browser and behavior observer. */
   private runtime?: SandboxRuntime;
   private exchangeRecorder?: ExchangeRecorder;
+  /** Recordings of role models other than the planner's, keyed by model id (see openExchangeRecording). */
+  private readonly extraRecorders = new Map<string, ExchangeRecorder>();
 
   /** Worker settings do not modify the controller environment. */
   private childEnv(): NodeJS.ProcessEnv {
@@ -1728,7 +1741,7 @@ class AutonomousRun {
       browserReview: o.browserReview !== false, repoMap: o.repoMap !== false, repoMapTokens: o.repoMapTokens, ...(o.taskGraph && o.taskGraph !== "off" ? { taskGraph: o.taskGraph } : {}), ...(o.taskExecution === "staged" ? { taskExecution: "staged" } : {}), ...(o.maxReplans ? { maxReplans: o.maxReplans } : {}), ...(o.inheritFromParent ? { inheritFromParent: true } : {}), ...(o.parallelTasks && o.parallelTasks > 1 ? { parallelTasks: o.parallelTasks } : {}), differential: o.differential !== false,
       differentialSpecSha256: o.differentialSpec === undefined ? undefined : sha256(canonicalJson(o.differentialSpec)), isolatePython: o.isolatePython !== false, maxDurationMs: o.maxDurationMs, push: o.push === true, pr: o.pr === true, draftPr: o.draftPr === true, ...(o.deliverUnverified ? { deliverUnverified: true } : {}),
       coderTurnTimeoutMs: o.coderTurnTimeoutMs, plannerTurnTimeoutMs: o.plannerTurnTimeoutMs, maxToolCallsPerTurn: o.maxToolCallsPerTurn, verifyTimeoutMs: o.verifyTimeoutMs,
-      budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
+      budget: o.budget ? { maxCostUsd: o.budget.maxCostUsd, maxOutputTokensPerCall: o.budget.maxOutputTokensPerCall, pricing: o.budget.pricing, ...(o.budget.additionalPricing ? { additionalPricing: o.budget.additionalPricing } : {}), ledgerCeilingUsd: o.budget.ledgerCeilingUsd } : undefined,
     };
     const manifest = await collectProvenance({
       runId: this.state.runId, parentRunId: o.parentRunId ?? this.state.provenance?.parentRunId, attempt: (await this.previousAttempts()).length + 1,
@@ -3460,10 +3473,21 @@ class AutonomousRun {
     */
     // The reviewer's own word, not parseReview's fail-closed reading of a partial matrix; a later answer's word replaces it, and an answer that states none cannot approve.
     let reviewerVerdict: ReviewVerdict["verdict"] = initial.verdict === "tradeoff" ? "tradeoff" : explicitReviewerVerdict(initial.raw ?? "") ?? initial.verdict;
+    /*
+    FNXC:AutonomousRunReviewConvergence 2026-12-25-21:10:
+    LV10-2 (live run 51752158510, round 4): criterion 6 stayed a gap through both completion turns with the same reason and the same evidence; the second turn repeated the first request and got the same answer.
+    A completion answer that leaves a requested gap exactly as it was (same controller reason, same evidence) is no progress. The controller does not stop there (live run 51481197233 closed its gap on the second turn after an unchanged first answer), but the second request names the repetition, so the turn is not a repeat of the first; the two-turn bound and the gaps-block-approval rule are unchanged.
+    */
+    const gapState = (ids: readonly number[], evidenceOf: (id: number) => string | undefined) => {
+      const reasons = new Map(gapsNow().map((g) => [g.criterion, g.reason] as const));
+      return ids.map((id) => `${id}|${reasons.get(id) ?? ""}|${(evidenceOf(id) ?? "").trim()}`).join("\n");
+    };
+    const previousEvidence = new Map(missing.map((id) => [id, assessmentMap.get(id)?.evidence] as const));
+    let repeated: number[] = [];
     for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
       await this.emit("review-assessment-incomplete", `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment; asking for targeted completion ${attempt + 1}/2`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
-      const reasons = new Map(gapsNow().map((g) => [g.criterion, g.reason] as const));
+      const reasons = new Map(gapsNow().map((g) => [g.criterion, repeated.includes(g.criterion) ? `${g.reason} (your previous answer left this unchanged with the same evidence; repeating it cannot settle the criterion)` : g.reason] as const));
       const response = await this.turn(reviewer, completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons));
       const commands = reviewer.executedCommands?.() ?? [];
       // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`), so records and D2's prior-finding checks can tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
@@ -3488,6 +3512,10 @@ class AutonomousRun {
         if (i < 0) return d;
         return { ...(missing.includes(d.criterion) && answered[i]!.decision === "gap" && parsedById.has(d.criterion) ? answered[i]! : d), asked: true };
       }));
+      const evidenceNow = (id: number) => parsedById.get(id)?.evidence ?? assessmentMap.get(id)?.evidence;
+      repeated = missing.filter((id) => asked.includes(id) && gapState([id], evidenceNow) === gapState([id], (x) => previousEvidence.get(x)));
+      if (repeated.length && attempt < 1) await this.emit("review-completion-no-progress", `criteria ${repeated.join(", ")} came back with the same evidence and the same gap; the next request says so`, "reviewer");
+      for (const id of missing) previousEvidence.set(id, evidenceNow(id));
     }
     const matrix = criteria.map((_, index) => assessmentMap.get(index + 1)).filter((entry): entry is CriterionResult => Boolean(entry));
     if (missing.length) {

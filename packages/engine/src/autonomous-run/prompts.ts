@@ -728,8 +728,26 @@ FNXC:AutonomousRunReviewConvergence 2026-12-25-03:25:
 Live run 51713246416: the completion request asked for "one complete JSON review" restating every criterion and preserving each prior assessment exactly; three answers in a row were not accepted as that restatement although each closed every gap.
 The reviewer now assesses only the listed criteria (with the controller's reason for each) and may add findings; the controller keeps every recorded assessment and assembles the final verdict itself.
 */
+/*
+FNXC:AutonomousRunReviewConvergence 2026-12-25-21:01:
+LV10-2 (live run 51752158510): the controller's gap reason named the missing evidence category ("the cited probe does not assess the criterion's tests evidence") but not what would settle it, and the reviewer cited the same probe again; a fresh session also cited probe ids from an earlier session.
+Each gap now says which probe would settle it, in the controller's own terms (CATEGORY_PROBES in probes.ts).
+*/
+const EVIDENCE_HINTS: Array<[RegExp, string]> = [
+  [/not recorded by this reviewer/, "probe ids from earlier rounds or sessions do not count: run the probe yourself in this turn and cite the id it gets"],
+  [/criterion's [^]*\btests\b[^]*evidence/, "run the test suite (for example python3 -m unittest -v, pytest or npm test) or inspect the test files, and cite that probe"],
+  [/criterion's [^]*\bdocumentation\b[^]*evidence/, "read the documentation file (for example cat README.md) and cite that probe"],
+  [/criterion's [^]*\bmaintainability\b[^]*evidence/, "read the changed source files (for example cat path/to/module.py) or run a linter, and cite that probe"],
+  [/criterion's [^]*\bbehavior\b[^]*evidence|no cited probe is a successful, non-trivial probe/, "run the program on an input that exercises exactly this requirement and cite that probe"],
+];
+const evidenceHint = (reason: string) => EVIDENCE_HINTS.filter(([pattern]) => pattern.test(reason)).map(([, hint]) => hint).join("; ");
+
 export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[], reasons: ReadonlyMap<number, string> = new Map()): string {
-  const target = missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}${reasons.get(id) ? ` [controller: ${reasons.get(id)}]` : ""}`).join("\n");
+  const target = missing.map((id) => {
+    const reason = reasons.get(id);
+    const hint = reason ? evidenceHint(reason) : "";
+    return `${id}. ${criteria[id - 1] ?? "?"}${reason ? ` [controller: ${reason}${hint ? `; to settle it: ${hint}` : ""}]` : ""}`;
+  }).join("\n");
   const recorded = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}`).join(", ") || "(none)";
   return [
     `Complete these missing or unsupported assessments: ${target}`,

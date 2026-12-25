@@ -389,6 +389,37 @@ describe("run-level exchange recording", () => {
     }
   });
 
+  // FNXC:AutonomousRunProvider 2026-12-25-21:13: a reviewer on another model records to its own derived file (a recording holds one model); the planner's recording keeps the given path.
+  it("opens one recording per model when the reviewer uses a different, separately priced model", async () => {
+    const fixture = valueFixture();
+    const runsRoot = mkdtempSync(join(tmpdir(), "controller-record-"));
+    const out = mkdtempSync(join(tmpdir(), "controller-record-out-"));
+    const file = join(out, "exchanges.json");
+    respond = () => completion({ role: "assistant", content: "{}" }, "length");
+    try {
+      const strong = { provider: "openai", modelId: "strong-fixture" };
+      const recorders: Array<[string, string | undefined]> = [];
+      const { state } = await runAutonomousTask({
+        repo: fixture.remote, task: VALUE_TASK, runsRoot, sourceScope: fixture.scope,
+        isolatePython: false, repoMap: false, browserReview: false, differential: false,
+        models: { planner: model, coder: model, reviewer: strong },
+        budget: { ...limits, additionalPricing: { "openai/strong-fixture": { inputPer1M: 4, outputPer1M: 8 } } }, recordExchanges: file,
+        agentFactory: async options => { recorders.push([options.role, options.exchangeRecorder?.model]); active = options.budget!; return agent(options); },
+      });
+      assert.equal(state.recordExchanges, file);
+      assert.deepEqual(recorders, [["planner", model.modelId]]);
+      assert.equal(JSON.parse(readFileSync(file, "utf8")).model, model.modelId);
+      const second = join(out, "exchanges.strong-fixture.json");
+      assert.equal(statSync(second).mode & 0o777, 0o600);
+      const recording = JSON.parse(readFileSync(second, "utf8"));
+      assert.equal(recording.model, "strong-fixture");
+      assert.equal(recording.runId, state.runId);
+      assert.equal(recording.exchanges.length, 0);
+    } finally {
+      for (const path of [runsRoot, out, fixture.remote]) rmSync(path, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a recording path inside the repository before any provider request", async () => {
     const fixture = valueFixture();
     const runsRoot = mkdtempSync(join(tmpdir(), "controller-record-"));

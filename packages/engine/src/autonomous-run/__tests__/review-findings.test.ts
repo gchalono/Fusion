@@ -131,6 +131,18 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.reviews[0]!.escalation).toContain(`criterion-specific assessment for ${CRITERIA} after two targeted completion turns`);
   });
 
+  // FNXC:AutonomousRunReviewConvergence 2026-12-25-21:11: LV10-2 — an unchanged completion answer is named in the second request, so that turn is not a verbatim repeat; the bound (two turns) and the escalation are unchanged.
+  it("names an unchanged completion answer in the second request instead of repeating the first", async () => {
+    const omitted = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 1), issues: [], findings: [] });
+    const { state, reviewerPrompts, events } = await run({ values: ["42"], reviews: [omitted, omitted, omitted], reviewMode: "static" });
+    expect(state.outcome).toBe("review_escalated");
+    expect(reviewerPrompts).toHaveLength(3);
+    expect(reviewerPrompts[1]).not.toContain("your previous answer left this unchanged");
+    expect(reviewerPrompts[2]).toContain(`${CRITERIA}. `);
+    expect(reviewerPrompts[2]).toContain("your previous answer left this unchanged with the same evidence; repeating it cannot settle the criterion");
+    expect(events.filter((e) => e.startsWith("review-completion-no-progress:"))).toEqual([`review-completion-no-progress:criteria ${CRITERIA} came back with the same evidence and the same gap; the next request says so`]);
+  });
+
   /*
   FNXC:AutonomousRunReview 2026-12-24-01:40:
   Scripted replay of live run 51481197233 (DealSpec#23 comment 8016220330): the reviewer reported a correct, reproducible defect while one unrelated criterion stayed without a usable assessment through both completion turns, and the run escalated with the defect unrepaired.

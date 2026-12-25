@@ -60,7 +60,7 @@ export function paidModelReason(models: Partial<Record<AgentRole, ModelRef>> | u
  * Independent review (R3): a zero (or missing, negative, non-finite) price let a paid run pass the policy while the guard charged nothing, so the ceiling never bound.
  * A paid run's ceiling must be a positive amount and its input and output prices positive; optional cache prices must be non-negative and long-context prices positive.
  */
-export function pricingProblem(budget: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing">>): string | undefined {
+export function pricingProblem(budget: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing" | "additionalPricing">>): string | undefined {
   const positive = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0;
   const nonNegative = (v: unknown) => v === undefined || (typeof v === "number" && Number.isFinite(v) && v >= 0);
   if (!positive(budget.maxCostUsd)) return "the spending ceiling must be a positive amount";
@@ -69,22 +69,37 @@ export function pricingProblem(budget: Partial<Pick<BudgetOptions, "maxCostUsd" 
   if (!nonNegative(p.cachedInputPer1M) || !nonNegative(p.cacheWritePer1M)) return "cache prices must be non-negative numbers";
   for (const v of [p.longInputPer1M, p.longOutputPer1M]) if (v !== undefined && !positive(v)) return "long-context prices must be positive";
   if (p.longContextThreshold !== undefined && !positive(p.longContextThreshold)) return "the long-context threshold must be a positive token count";
+  for (const [identity, extra] of Object.entries(budget.additionalPricing ?? {})) {
+    const problem = pricingProblem({ maxCostUsd: budget.maxCostUsd, pricing: extra });
+    if (problem) return `${identity}: ${problem}`;
+  }
   return undefined;
 }
 
 /** Throw unless the run has a spending ceiling with reliable pricing or is provably offline. */
-export function assertSpendingPolicy(options: { budget?: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing">>; agentFactory?: unknown; models?: Partial<Record<AgentRole, ModelRef>> }, homeDir?: string): void {
+export function assertSpendingPolicy(options: { budget?: Partial<Pick<BudgetOptions, "maxCostUsd" | "pricing" | "additionalPricing">>; agentFactory?: unknown; models?: Partial<Record<AgentRole, ModelRef>> }, homeDir?: string): void {
   if (options.agentFactory) return;
   const reason = paidModelReason(options.models, homeDir);
   if (!reason) return;
   if (!options.budget) throw new SpendingPolicyError(`refusing a paid run without a spending ceiling: ${reason}. Pass --max-cost-usd with --price-input and --price-output (USD per 1M tokens), or use an offline mock/loopback provider for every role.`);
   const problem = pricingProblem(options.budget);
   if (problem) throw new SpendingPolicyError(`refusing a paid run without reliable pricing: ${problem}; ${reason}.`);
-  const identities = new Set(ROLES.map((role) => {
+  /*
+  FNXC:AutonomousRunBudget 2026-12-25-21:04:
+  The planner's model is priced by --price-*; any role on another provider/model needs its own explicit schedule (additionalPricing, e.g. --reviewer-price-*), so every reservation is still priced against an authorized identity.
+  */
+  const identity = (role: AgentRole) => {
     const model = options.models?.[role];
     return model ? `${model.provider}/${model.modelId}` : "";
-  }));
-  if (identities.size !== 1 || identities.has("")) {
-    throw new SpendingPolicyError("one explicit price schedule is configured for this run; planner, coder, and reviewer must use the same provider/model so every reservation is priced against the authorized identity");
+  };
+  const primary = identity("planner");
+  const extra = options.budget.additionalPricing ?? {};
+  for (const role of ROLES) {
+    const id = identity(role);
+    if (!id || (id !== primary && !Object.hasOwn(extra, id))) {
+      throw new SpendingPolicyError(`the ${role} model ${id || "(default)"} has no explicit price schedule; one schedule covers the planner's model ${primary || "(default)"}, and every other role model needs its own (for the reviewer, --reviewer-price-input and --reviewer-price-output)`);
+    }
   }
+  const unused = Object.keys(extra).filter(id => id === primary || !ROLES.some(role => identity(role) === id));
+  if (unused.length) throw new SpendingPolicyError(`additional price schedules must name a non-planner role model in this run: ${unused.join(", ")}`);
 }

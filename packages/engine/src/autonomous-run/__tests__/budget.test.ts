@@ -134,4 +134,37 @@ describe("operator recovery for abandoned budget break locks", () => {
     expect(() => recoverAbandonedBudgetBreakLock(ledger, "operator-confirmed" as never)).toThrow(/requires confirmation/);
     expect(existsSync(breaker)).toBe(true);
   });
+
+});
+
+describe("BudgetGuard per-model pricing", () => {
+  // FNXC:AutonomousRunBudget 2026-12-25-21:05: per-identity pricing for a stronger reviewer; every identity outside the authorized set is still refused, and each request is reserved and settled at its own identity's prices.
+  it("prices each authorized identity by its own schedule and refuses any other", () => {
+    const strong = { inputPer1M: 2, outputPer1M: 8 };
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1000, authorizedModel: "openai/small", additionalPricing: { "openai/strong": strong } }, "r-multi");
+    const small = guard.guardRequest({ model: "small", messages: [] }, "openai/small");
+    const big = guard.guardRequest({ model: "strong", messages: [] }, "openai/strong");
+    expect(() => guard.guardRequest({ model: "strong", messages: [] }, "openai/small")).toThrow(/outgoing request model/);
+    expect(() => guard.guardRequest({ model: "other", messages: [] }, "openai/other")).toThrow(/authorized model/);
+    expect(guard.settle({ input: 1000, output: 100 }, big.reservationId, "openai/strong")).toBeCloseTo((1000 * 2 + 100 * 8) / 1e6, 12);
+    expect(guard.settle({ input: 1000, output: 100 }, small.reservationId, "openai/small")).toBeCloseTo((1000 * 0.1 + 100 * 0.5) / 1e6, 12);
+    const again = guard.guardRequest({ model: "strong", messages: [] }, "openai/strong");
+    expect(() => guard.settle({ input: 1, output: 1 }, again.reservationId, "openai/small")).toThrow(/reservation .* was made for openai\/strong/);
+    expect(() => guard.settle({ input: 1, output: 1 }, again.reservationId, "openai/other")).toThrow(/refused settlement/);
+  });
+
+  it("reserves a stronger identity's worst case at its own (higher) rates", () => {
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 1000, authorizedModel: "openai/small", additionalPricing: { "openai/strong": { inputPer1M: 2, outputPer1M: 8 } } }, "r-multi-reserve");
+    expect(guard.reserve(1000, 1000, "openai/strong").usd).toBeCloseTo((1000 * 2.5 + 1000 * 8) / 1e6, 12); // input at the 1.25x cache-write default
+    expect(guard.reserve(1000, 1000, "openai/small").usd).toBeCloseTo((1000 * 0.125 + 1000 * 0.5) / 1e6, 12);
+  });
+
+  it("refuses unreliable or unanchored additional schedules and a mutated one", () => {
+    expect(() => new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, authorizedModel: "openai/small", additionalPricing: { "openai/strong": { inputPer1M: 0, outputPer1M: 1 } } }, "r-bad1")).toThrow(/reliable pricing for openai\/strong/);
+    expect(() => new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, additionalPricing: { "openai/strong": { inputPer1M: 1, outputPer1M: 1 } } }, "r-bad2")).toThrow(/requires an authorized primary model/);
+    const mutable = { inputPer1M: 1, outputPer1M: 1 };
+    const guard = new BudgetGuard({ maxCostUsd: 1, pricing, maxOutputTokensPerCall: 10, authorizedModel: "openai/small", additionalPricing: { "openai/strong": mutable } }, "r-bad3");
+    mutable.outputPer1M = 0.0001;
+    expect(() => guard.guardRequest({ model: "strong", messages: [] }, "openai/strong")).toThrow(/pricing identity changed/);
+  });
 });

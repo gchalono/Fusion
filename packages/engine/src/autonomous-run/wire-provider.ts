@@ -92,7 +92,7 @@ function validateToolCalls(value: unknown): asserts value is ToolCall[] {
 export function controllerTransport(model: ModelRef, guard: BudgetGuard, record: (usage: SettleUsage | undefined, cost: number) => void, recorder?: ExchangeRecorder) {
   const identity = authorizedModelIdentity(model);
   const id = model.modelId;
-  if (!["openai", "replay"].includes(model.provider) || !id || guard.options.authorizedModel !== identity) throw new Error("unsupported or unpriced provider transport");
+  if (!["openai", "replay"].includes(model.provider) || !id || !guard.options.authorizedModel || (guard.options.authorizedModel !== identity && !Object.hasOwn(guard.options.additionalPricing ?? {}, identity))) throw new Error("unsupported or unpriced provider transport");
   if (recorder && recorder.model !== id) throw new Error(`--record-exchanges records one model per file; this run also uses ${JSON.stringify(id)}`);
   const key = process.env.OPENAI_API_KEY;
   if (model.provider === "openai" && !key) throw new Error("the controller requires an explicit OpenAI API key");

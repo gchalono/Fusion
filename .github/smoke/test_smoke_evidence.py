@@ -177,5 +177,29 @@ class SmokeLogContainment(unittest.TestCase):
         self.assertNoSecret(log)
         self.assertIn("the credential scan did not complete", log)
 
+    # FNXC:SpecOnlySmoke 2026-12-25-21:12: a reviewer on another model writes ev/exchanges.<model>.json; it is restricted exactly like exchanges.json (withheld on any hit, never redacted in place) and uploaded only by the restricted recordings upload.
+    def test_every_provider_recording_is_withheld_on_any_hit(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text(f'{{"requestBody": "{SHAPED}"}}\n')
+        self.candidate("ok\n")
+        log, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertNoSecret(log)
+        self.assertFalse((ev / "exchanges.strong-model.json").exists())
+        self.assertFalse((ev / "exchanges.json").exists())
+        uploads = WORKFLOW.read_text()
+        self.assertIn("path: ${{ runner.temp }}/ev/exchanges*.json", uploads)
+
+    def test_a_clean_second_recording_is_kept_for_the_restricted_upload(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text('{"exchanges": []}\n')
+        self.candidate("ok\n")
+        _, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertTrue((ev / "exchanges.strong-model.json").exists())
+
+
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False, verbosity=2).result.wasSuccessful() else 1)

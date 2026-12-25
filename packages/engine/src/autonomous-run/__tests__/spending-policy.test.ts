@@ -48,7 +48,17 @@ describe("spending policy", () => {
   it("refuses paid role models whose costs cannot share one authorized price schedule", () => {
     const models = all("openai");
     models.reviewer.modelId = "gpt-5";
-    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing }, models }, home())).toThrow(/must use the same provider\/model/);
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing }, models }, home())).toThrow(/reviewer model openai\/gpt-5 has no explicit price schedule/);
+  });
+
+  // FNXC:AutonomousRunBudget 2026-12-25-21:05: a stronger reviewer is admitted only with its own explicit, reliable schedule; unpriced or stray schedules are still refused.
+  it("admits a reviewer on another model only with its own reliable price schedule", () => {
+    const models = all("openai");
+    models.reviewer.modelId = "gpt-5";
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing, additionalPricing: { "openai/gpt-5": { inputPer1M: 1.25, outputPer1M: 10 } } }, models }, home())).not.toThrow();
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing, additionalPricing: { "openai/gpt-5": { inputPer1M: 0, outputPer1M: 10 } } }, models }, home())).toThrow(/openai\/gpt-5: input and output prices/);
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing, additionalPricing: { "openai/other": { inputPer1M: 1, outputPer1M: 1 } } }, models }, home())).toThrow(/reviewer model openai\/gpt-5 has no explicit price schedule/);
+    expect(() => assertSpendingPolicy({ budget: { maxCostUsd: 0.1, pricing, additionalPricing: { "openai/gpt-5": { inputPer1M: 1, outputPer1M: 1 }, "openai/stray": { inputPer1M: 1, outputPer1M: 1 } } }, models }, home())).toThrow(/must name a non-planner role model/);
   });
 
   it.each([

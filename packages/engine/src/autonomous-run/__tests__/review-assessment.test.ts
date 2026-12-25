@@ -167,4 +167,17 @@ describe("multi-mode requirement evidence (L2)", () => {
     const prompt = completeReviewAssessmentPrompt([qualified], [1], [], "ok", [], new Map([[1, "the met judgement's evidence does not cover the default output"]]));
     expect(prompt).toContain("does not cover the default output");
   });
+  // FNXC:AutonomousRunReviewConvergence 2026-12-25-21:07: LV10-2 — a gap names the evidence that would settle it, in the controller's own categories; a reason with no category adds no hint.
+  it("names the probe that would settle each evidence gap", () => {
+    const reasons = new Map([
+      [1, "the cited probe does not assess the criterion's tests evidence"],
+      [2, "P3 is not recorded by this reviewer"],
+      [3, "the cited probe does not assess the criterion's documentation evidence"],
+    ]);
+    const prompt = completeReviewAssessmentPrompt(["tests cover the cases", "the program works", "README documents usage"], [1, 2, 3], [], "ok", [], reasons);
+    expect(prompt).toMatch(/1\. tests cover the cases \[controller: the cited probe does not assess the criterion's tests evidence; to settle it: run the test suite/);
+    expect(prompt).toMatch(/2\. the program works \[controller: P3 is not recorded by this reviewer; to settle it: probe ids from earlier rounds or sessions do not count/);
+    expect(prompt).toMatch(/3\. README documents usage \[controller: [^\]]*; to settle it: read the documentation file/);
+    expect(completeReviewAssessmentPrompt([qualified], [1], [], "ok", [], new Map([[1, "the met judgement's evidence does not cover the default output"]]))).not.toContain("to settle it");
+  });
 });

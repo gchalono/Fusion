@@ -224,6 +224,16 @@ describe("parseRunArgs", () => {
     expect(parseRunArgs(["--repo", "x", "--task", "y", "--budget-ledger", "/tmp/l.json"]).error).toMatch(/require --max-cost-usd/);
   });
 
+  it("prices a reviewer on a different model by its own explicit schedule", () => {
+    const base = ["--repo", "x", "--task", "y", "--model", "openai/small", "--max-cost-usd", "1", "--price-input", "0.1", "--price-output", "0.5"];
+    const parsed = parseRunArgs([...base, "--reviewer-model", "openai/strong", "--reviewer-price-input", "2", "--reviewer-price-output", "8", "--reviewer-price-cached", "0.2"]);
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options?.models?.reviewer).toEqual({ provider: "openai", modelId: "strong" });
+    expect(parsed.options?.budget?.additionalPricing).toEqual({ "openai/strong": { inputPer1M: 2, outputPer1M: 8, cachedInputPer1M: 0.2 } });
+    expect(parseRunArgs([...base, "--reviewer-price-input", "2", "--reviewer-price-output", "8"]).error).toMatch(/require --reviewer-model/);
+    expect(parseRunArgs([...base, "--reviewer-model", "openai/strong", "--reviewer-price-input", "2"]).error).toMatch(/must be given together/);
+  });
+
   it("rejects the removed unsandboxed-command escape hatch", () => {
     const parsed = parseRunArgs(["--repo", "x", "--task", "y", "--allow-unsandboxed-commands"]);
     // FNXC:AutonomousRunRecovery 2026-12-22-06:15: The refusal text has been "Unknown option for fn run: <flag>" since ae638a784; the lowercase regex never matched. Pin the exact refusal, including the rejected flag.

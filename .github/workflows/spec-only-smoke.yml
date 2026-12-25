@@ -24,6 +24,11 @@ env:
   PRICE_INPUT: "0.75"
   PRICE_CACHED: "0.075"
   PRICE_OUTPUT: "4.50"
+  # FNXC:SpecOnlySmoke 2026-12-25-21:12: optional independent reviewer/adjudicator model with its own explicit price schedule (USD per 1M tokens). Empty = every role uses MODEL (unchanged behavior).
+  REVIEWER_MODEL: ""
+  REVIEWER_PRICE_INPUT: ""
+  REVIEWER_PRICE_CACHED: ""
+  REVIEWER_PRICE_OUTPUT: ""
   MAX_COST_USD: "8"
   MAX_OUTPUT_TOKENS: "32000"
   THINKING: "off"
@@ -77,8 +82,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "${OPENAI_API_KEY:-}" && -n "${GH_TOKEN:-}" ]] || { echo "::error::OPENAI_API_KEY or TEST_APP_DELIVERY_TOKEN missing from environment m1-live"; exit 1; }
-          code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o /dev/null -w '%{http_code}' "https://api.openai.com/v1/models/${MODEL#openai/}")"
-          [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
+          for m in "$MODEL" ${REVIEWER_MODEL:+"$REVIEWER_MODEL"}; do
+            code="$(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_KEY" | curl -sS -K - -o /dev/null -w '%{http_code}' "https://api.openai.com/v1/models/${m#openai/}")"
+            [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
+          done
           gh_code() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
           [[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::delivery token cannot read $TEST_APP"; exit 1; }
           for repo in $ACCEPTANCE_REPOS; do c="$(gh_code "repos/$repo")"; [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::delivery token can read $repo; it must be scoped to $TEST_APP"; exit 1; }; done
@@ -107,6 +114,9 @@ jobs:
                 --price-input "$PRICE_INPUT" --price-cached "$PRICE_CACHED" --price-output "$PRICE_OUTPUT" --max-output-tokens "$MAX_OUTPUT_TOKENS"
                 --no-browser-review --record-exchanges "$EV/exchanges.json" --max-duration-minutes "$MAX_DURATION_MINUTES"
                 --pr --draft --runs-dir "$RUNS" --json)
+          if [[ -n "$REVIEWER_MODEL" ]]; then
+            args+=(--reviewer-model "$REVIEWER_MODEL" --reviewer-price-input "$REVIEWER_PRICE_INPUT" --reviewer-price-output "$REVIEWER_PRICE_OUTPUT" ${REVIEWER_PRICE_CACHED:+--reviewer-price-cached "$REVIEWER_PRICE_CACHED"})
+          fi
           printf '%q ' fn "${args[@]}"; echo
           # Allowlisted controller environment: no secret in argv; only PATH, HOME, LANG and the two credentials pass through.
           rc=0
@@ -248,6 +258,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fusion-smoke-exchanges-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ev/exchanges.json
+          path: ${{ runner.temp }}/ev/exchanges*.json
           if-no-files-found: warn
           retention-days: 7

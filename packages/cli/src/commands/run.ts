@@ -64,6 +64,8 @@ Options:
   --deliver-unverified      Accepted for compatibility: unverified draft delivery is now the default with --push/--pr
   --max-cost-usd <usd>      Required spending cap with explicit input and output prices
   --price-input <usd>       USD per 1M input tokens (guard pricing)
+  --reviewer-price-input/--reviewer-price-output/--reviewer-price-cached <usd>
+                            Price schedule for a --reviewer-model that differs from the planner's
   --price-output <usd>      USD per 1M output tokens (guard pricing)
   --price-cached <usd>      USD per 1M cached input tokens (default: input price)
   --price-cache-write <usd> USD per 1M cache-write input tokens (default: 1.25x input price)
@@ -93,7 +95,7 @@ export interface ParsedRunArgs {
   help?: boolean;
 }
 
-const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--base-commit", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
+const VALUE_FLAGS = new Set(["--source-scope", "--repo", "--task", "--task-file", "--model", "--planner-model", "--coder-model", "--reviewer-model", "--thinking", "--verify", "--install", "--branch", "--base", "--base-commit", "--max-repairs", "--max-review-rounds", "--runs-dir", "--resume", "--max-cost-usd", "--price-input", "--price-output", "--price-cached", "--price-cache-write", "--long-context-threshold", "--price-long-input", "--price-long-output", "--reviewer-price-input", "--reviewer-price-output", "--reviewer-price-cached", "--max-output-tokens", "--budget-ledger", "--budget-ceiling", "--max-duration-minutes", "--differential", "--decision", "--decision-file", "--thinking-ladder", "--repo-map-tokens", "--strategy", "--task-graph", "--max-replans", "--parallel-tasks", "--parent-run-id", "--record-exchanges"]);
 const BOOL_FLAGS = new Set(["--no-browser-review", "--no-repo-map", "--no-differential", "--no-review", "--static-review", "--staged-tasks", "--inherit-from-parent", "--host-python", "--push", "--pr", "--draft", "--deliver-unverified", "--verified-only", "--json", "--quiet", "--help", "-h"]);
 
 /**
@@ -200,6 +202,17 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
       const inputPer1M = num("--price-input");
       const outputPer1M = num("--price-output");
       if (inputPer1M === undefined || outputPer1M === undefined) throw new Error("--max-cost-usd requires --price-input and --price-output (USD per 1M tokens)");
+      /*
+      FNXC:AutonomousRunBudget 2026-12-25-21:04:
+      A reviewer on a different model (--reviewer-model) is priced by its own --reviewer-price-* schedule; without one, the spending policy refuses the mixed-model run.
+      */
+      const reviewerPricing = (): { additionalPricing?: Record<string, NonNullable<AutonomousRunOptions["budget"]>["pricing"]> } => {
+        const input = num("--reviewer-price-input"), output = num("--reviewer-price-output");
+        const ref = parseModelRef(values.get("--reviewer-model"));
+        if (input === undefined && output === undefined && !values.has("--reviewer-price-cached")) return {};
+        if (!ref || input === undefined || output === undefined) throw new Error("--reviewer-price-input/--reviewer-price-output require --reviewer-model and must be given together");
+        return { additionalPricing: { [`${ref.provider}/${ref.modelId}`]: { inputPer1M: input, outputPer1M: output, cachedInputPer1M: num("--reviewer-price-cached") } } };
+      };
       budget = {
         maxCostUsd: maxCost,
         pricing: {
@@ -211,6 +224,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
           longInputPer1M: num("--price-long-input"),
           longOutputPer1M: num("--price-long-output"),
         },
+        ...reviewerPricing(),
         maxOutputTokensPerCall: int("--max-output-tokens") ?? 16_000,
         ledgerPath: values.get("--budget-ledger"),
         ledgerCeilingUsd: num("--budget-ceiling"),
