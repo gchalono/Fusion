@@ -399,12 +399,22 @@ describe("evidence-backed reviewer findings", () => {
     expect(coderPrompts[1]).toContain("Acceptance criterion 1 judged unmet without a structured finding");
   });
 
-  it("escalates an operator judgment even when other grounds exist, instead of dropping it", async () => {
+  /*
+  FNXC:AutonomousRunReviewFindings 2026-12-25-01:36:
+  Operator ruling after live run 51699466332 (DealSpec#23 8052227106, 8052296740 L1): an unresolved operator judgment blocks approval but never preempts correction of a controller-confirmed defect.
+  The former assertion here (escalate in round 1, one coder turn) encoded exactly the preemption the ruling removes; the judgment is now held pending, the confirmed defect is repaired, and the judgment escalates once no confirmed ground remains.
+  */
+  it("holds an operator judgment pending while a confirmed defect is repaired, then escalates it instead of approving", async () => {
     const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, summary: "POLICY-CONCERN", evidence: "Conflicts with the deployment policy.", escalate: true });
-    const { state, coderPrompts } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding(), judgment]), verdict("approve", [])] });
+    const { state, coderPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding(), judgment]), justifiedApprove()] });
     expect(state.outcome).toBe("review_escalated");
-    expect(coderPrompts).toHaveLength(1);
-    expect(state.reviews[0]!.escalation).toContain("R1-F2");
+    expect(state.approval).toBeUndefined();
+    expect(coderPrompts).toHaveLength(2);
+    expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+    expect(state.reviews[0]!.escalation).toBeUndefined();
+    expect(state.reviews[0]!.pendingJudgments?.map((j) => j.id)).toEqual(["R1-F2"]);
+    expect(state.reviews[1]!.escalation).toContain("R1-F2");
+    expect(events.some((e) => e.startsWith("judgment-pending-fixes:"))).toBe(true);
     expect(renderReport(state)).toContain("POLICY-CONCERN");
   });
 
@@ -476,5 +486,105 @@ describe("evidence-backed reviewer findings", () => {
     expect(reviewerPrompts).toHaveLength(2);
     expect(coderPrompts[1]).toContain("value is 40");
     expect(state.reviews[0]!.findings).toBeUndefined();
+  });
+
+  /*
+  FNXC:AutonomousRunReviewFindings 2026-12-25-01:36:
+  L1 (DealSpec#23 8052296740): live run 51699466332 ended in round 1 because a judgment finding about test coverage (no reproduction, escalate: true) escalated beside a controller-confirmed defect, which never reached the coder.
+  Synthetic, task-neutral regressions: confirmed defects are corrected first; technically resolvable uncertainty (test coverage, unverified behavior) gets one bounded autonomous attempt per criterion; a genuine operator decision still prevents delivery.
+  */
+  describe("judgment findings: confirmed defects, resolvable uncertainty and operator decisions (L1)", () => {
+    const coverage = (over: Record<string, unknown> = {}) => finding({ id: "COVERAGE", kind: "judgment", reproduction: undefined, criteria: [3], summary: "Tests do not demonstrably cover every required negative and boundary case", evidence: "No test exercises an empty input or a malformed value.", acceptance: "Tests assert the observable result of each required boundary case.", escalate: true, ...over });
+
+    it("replays the live-run shape: the confirmed defect and the coverage concern both reach the coder in round 1, and the repaired candidate approves", async () => {
+      const { state, coderPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding(), coverage()], [1, 3]), justifiedApprove([1, 3])] });
+      expect(state.outcome).toBe("success");
+      expect(state.reviews[0]!.escalation).toBeUndefined();
+      expect(coderPrompts).toHaveLength(2);
+      expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+      expect(coderPrompts[1]).toContain("Tests do not demonstrably cover every required negative and boundary case");
+      expect(coderPrompts[1]).toContain("identify the specific missing cases");
+      expect(state.reviews[0]!.judgmentResolution).toEqual({ findings: ["R1-F2"], criteria: [3] });
+      expect(events.some((e) => e.startsWith("judgment-resolution:"))).toBe(true);
+    });
+
+    it("gives a judgment-only coverage concern one autonomous resolution attempt instead of escalating it", async () => {
+      const { state, coderPrompts, reviewerPrompts } = await run({ values: ["42", "42"], reviews: [verdict("revise", [coverage()], [3]), justifiedApprove([3])] });
+      expect(state.outcome).toBe("success");
+      expect(coderPrompts).toHaveLength(2);
+      expect(reviewerPrompts).toHaveLength(2);
+      expect(coderPrompts[1]).toContain("identify the specific missing cases");
+    });
+
+    it("bounds the attempt: the same unresolved concern on the same criterion escalates in the next round, and nothing is delivered", async () => {
+      const { state, coderPrompts } = await run({ values: ["42", "42", "42"], reviews: [verdict("revise", [coverage()], [3]), verdict("revise", [coverage({ summary: "Boundary cases are still not covered by any test" })], [3])] });
+      expect(state.outcome).toBe("review_escalated");
+      expect(state.approval).toBeUndefined();
+      expect(coderPrompts).toHaveLength(2);
+      expect(state.reviews[1]!.escalation).toContain("R2-F1");
+    });
+
+    it("negative control: a genuine operator decision with no confirmed defect still escalates in round 1 and is never delivered", async () => {
+      const decision = coverage({ summary: "Whether the export may include personal data is a product and privacy decision", evidence: "The specification is silent; both readings are plausible.", acceptance: "The operator decides." });
+      const { state, coderPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [decision], [3])] });
+      expect(state.outcome).toBe("review_escalated");
+      expect(state.approval).toBeUndefined();
+      expect(coderPrompts).toHaveLength(1);
+    });
+
+    it("negative control: coverage wording does not turn a security policy decision into resolvable uncertainty", async () => {
+      const policy = coverage({ summary: "Test coverage of the authentication bypass is a security policy decision for the operator" });
+      const { state, coderPrompts } = await run({ values: ["42"], reviews: [verdict("revise", [policy], [3])] });
+      expect(state.outcome).toBe("review_escalated");
+      expect(coderPrompts).toHaveLength(1);
+    });
+
+    it("negative control: a pending operator judgment blocks approval even when the reviewer later drops it", async () => {
+      const judgment = finding({ id: "POLICY", kind: "judgment", reproduction: undefined, criteria: [3], summary: "Retention period is a policy decision", evidence: "Not stated.", escalate: true });
+      const { state } = await run({ values: ["40", "42"], reviews: [verdict("revise", [finding(), judgment], [1, 3]), justifiedApprove([1, 3])] });
+      expect(state.outcome).toBe("review_escalated");
+      expect(state.approval).toBeUndefined();
+      expect(state.reviews[1]!.criteria?.find((c) => c.id === 3)?.met).toBe(false);
+    });
+  });
+
+  /*
+  FNXC:AutonomousRunReviewEvidence 2026-12-25-01:49:
+  L2 regression through the real pipeline: an approval whose evidence covers only the qualified mode of a multi-mode requirement is sent back for targeted completion (the existing mechanism), the reviewer's completed assessment finds the defect in the other mode, and the controller-confirmed finding is repaired before approval.
+  Synthetic value task; nothing here is specific to any evaluation application.
+  */
+  describe("multi-mode requirement evidence (L2)", () => {
+    const MODE_CRITERION = "value.txt contains exactly 42 (the number 42 in JSON)";
+    const MODE_PLAN = json({ title: "Set value to 42", summary: "Write 42.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [MODE_CRITERION], verifyCommand: null, installCommand: null, differential: null });
+    const BOTH = "Default text output: value.txt reads 42; JSON view reports the number 42.";
+    const ONLY_JSON = "JSON view reports the number 42.";
+    const matrix = (ev: string, unmet: number[] = []) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: i < 2 ? ev : "checked" }));
+    const modeVerdict = (v: "approve" | "revise", ev: string, findings: unknown[] = [], unmet: number[] = [], reversed: number[] = []) =>
+      json({ verdict: v, summary: v === "approve" ? "Correct." : "Wrong value.", criteria: matrix(ev, unmet), issues: [], findings, ...(reversed.length ? { reversals: reversed.map((criterion) => ({ criterion, evidence: REVERSAL })) } : {}) });
+
+    it("replays the live-run shape: a JSON-only approval is completed, the text-mode defect is confirmed and repaired, then approved", async () => {
+      const { state, coderPrompts, reviewerPrompts } = await run({ plan: MODE_PLAN, values: ["40", "42"], reviews: [
+        modeVerdict("approve", ONLY_JSON),
+        modeVerdict("revise", "Default text output: value.txt reads 40, not 42; JSON view reports the number 42.", [finding({ criteria: [1, 2] })], [1, 2]),
+        modeVerdict("approve", BOTH, [], [], [1, 2]),
+      ] });
+      expect(reviewerPrompts[1]).toContain("Complete these missing or unsupported assessments");
+      expect(reviewerPrompts[1]).toMatch(/output mode/);
+      expect(coderPrompts).toHaveLength(2);
+      expect(coderPrompts[1]).toContain("value.txt does not contain 42");
+      expect(state.outcome).toBe("success");
+    });
+
+    it("never approves on evidence from one mode: a reviewer that keeps citing only JSON does not deliver", async () => {
+      const { state } = await run({ plan: MODE_PLAN, values: ["42"], reviews: [modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON), modeVerdict("approve", ONLY_JSON)] });
+      expect(state.approval).toBeUndefined();
+      expect(state.outcome).not.toBe("success");
+    });
+
+    it("control: evidence covering every mode approves in one reviewer turn", async () => {
+      const { state, reviewerPrompts } = await run({ plan: MODE_PLAN, values: ["42"], reviews: [modeVerdict("approve", BOTH)] });
+      expect(state.outcome).toBe("success");
+      expect(reviewerPrompts).toHaveLength(1);
+    });
   });
 });

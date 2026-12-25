@@ -66,6 +66,10 @@ export interface ReviewFinding {
   evidence?: string;
   /** What the remediation must achieve for the finding to be resolved. */
   acceptance?: string;
+  /** Verbatim task or requirement text the expected behavior rests on, as the reviewer reads it (L3). */
+  basis?: string;
+  /** Controller's record of the normative basis, apart from reproducibility: "quoted" when `basis` is verbatim specification text, else "unestablished" (L3). */
+  normative?: "quoted" | "unestablished";
   /** A judgment the operator must make (not something the coder can settle). */
   escalate: boolean;
   /** Missing or invalid required fields. */
@@ -127,6 +131,7 @@ export function parseFindings(value: unknown, criteriaCount: number, round: numb
       ...(kind === "reproducible" && reproduction ? { reproduction } : {}),
       ...(text(record.evidence) ? { evidence: text(record.evidence) } : {}),
       ...(text(record.acceptance) ? { acceptance: text(record.acceptance) } : {}),
+      ...(text(record.basis) ? { basis: text(record.basis) } : {}),
       escalate: record.escalate === true,
       problems,
     };
@@ -312,12 +317,35 @@ export function recheckPrompt(assessment: FindingsAssessment, freeText: readonly
   }
   if (assessment.problems.length) lines.push(`- Incomplete findings: ${assessment.problems.join(" | ")}`);
   if (assessment.uncoveredCriteria.length) lines.push(`- Criteria ${assessment.uncoveredCriteria.join(", ")} are judged unmet but no finding explains why.`);
-  lines.push("Re-check each point and keep every problem that is real. Withdraw a finding only if it was wrong; correct a reproduction that tests the wrong thing or cannot run (it must exit non-zero while the defect exists, run from the repository root); report a concern that no command can show as a \"judgment\" finding with evidence (\"escalate\": true if the operator must decide it).");
+  lines.push("Re-check each point and keep every problem that is real. Withdraw a finding only if it was wrong; correct a reproduction that tests the wrong thing or cannot run (it must exit non-zero while the defect exists, run from the repository root); report a concern that no command can show as a \"judgment\" finding with evidence (\"escalate\": true only for a choice the specification leaves to the operator; missing tests or unverified behavior are not operator decisions: name the missing cases instead).");
   lines.push("Reply with your complete, final JSON verdict (verdict, summary, criteria, findings).");
   return lines.join("\n");
 }
 
 const location = (f: ReviewFinding) => (f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : "");
+
+/*
+FNXC:AutonomousRunReviewFindings 2026-12-25-01:41:
+L1 (live run 51699466332, DealSpec#23 8052296740): a reviewer's "escalate": true is a claim, not a classification. Missing tests, coverage gaps and unverified behavior are technically resolvable: the coder can identify the missing cases and verify them, so they get one bounded autonomous attempt per criterion before any operator is asked.
+Only a judgment that names a choice the specification leaves to a human (policy, security, product trade-off, conflicting or ambiguous requirements) stays an operator decision; any decision wording wins over verification wording, and a judgment naming no criterion stays a decision (fail closed).
+*/
+const VERIFICATION_CUE = /\b(tests?|tested|testing|coverage|covered|covers?|covering|boundary|boundaries|edge[- ]cases?|negative cases?|verif\w*|unverified|untested|reproduc\w*|demonstrat\w*)\b/i;
+const DECISION_CUE = /\b(polic(y|ies)|decid\w*|decisions?|product|trade-?offs?|security|legal|licen[cs]\w*|privacy|personal data|complian\w*|conflict\w*|ambigu\w*|choose|choice|approv\w*)\b/i;
+
+/** An escalated judgment the coder can settle by adding verification, as opposed to a choice only the operator can make. */
+export function isResolvableJudgment(finding: Pick<ReviewFinding, "kind" | "criteria" | "summary" | "evidence" | "acceptance">): boolean {
+  if (finding.kind !== "judgment" || !finding.criteria.length) return false;
+  const text = [finding.summary, finding.evidence ?? "", finding.acceptance ?? ""].join("\n");
+  return VERIFICATION_CUE.test(text) && !DECISION_CUE.test(text);
+}
+
+/** An operator judgment held while independently confirmed defects are corrected; it blocks approval until the operator decides it. */
+export interface PendingJudgment { id: string; round: number; criteria: number[]; summary: string }
+
+export const JUDGMENT_RESOLUTION_NOTE = "Technically resolvable without an operator decision: identify the specific missing cases (boundaries, negative or malformed inputs, every required output mode), add targeted tests that assert each observable result, or otherwise verify the behavior independently. If the specification does not require what this finding asks, dispute it instead of changing code.";
+
+/** The revision issue for a resolvable judgment: the finding plus the bounded-resolution instruction. */
+export const formatResolutionIssue = (finding: ReviewFinding): string => `${formatFindingIssue(finding)}\n${JUDGMENT_RESOLUTION_NOTE}`;
 
 /** One revision issue per ground, with the controller's own observation for reproductions. */
 export function formatFindingIssue(finding: ReviewFinding): string {
@@ -327,12 +355,19 @@ export function formatFindingIssue(finding: ReviewFinding): string {
   if (v?.status === "confirmed") parts.push(`Reproduction (confirmed by the controller, exit ${v.exitCode}): \`${v.command}\`\nOutput (untrusted command output):\n${tailText(v.outputTail ?? "", 800)}`);
   else if (v?.status === "unverified") parts.push(`Reproduction (not independently confirmed: ${v.note ?? "inconclusive"}): \`${v.command}\``);
   else if (finding.kind === "judgment") parts.push(`Reviewer judgment (not executable): ${finding.evidence ?? "no evidence given"}`);
+  /*
+  FNXC:AutonomousRunReviewFindings 2026-12-25-02:02:
+  L3: a confirmed reproduction shows observed behavior; whether that behavior violates the specification is the reviewer's reading. The coder sees which findings quote the requirement they rest on and which do not, and that a reading the task does not settle is disputed (one binding adjudication), not coded.
+  */
+  if (finding.normative === "quoted") parts.push(`Requirement it rests on (verbatim): "${finding.basis}". This is the reviewer's reading; if the task text admits a reading under which the current behavior is correct, dispute the finding instead of changing correct code.`);
+  else if (finding.normative === "unestablished") parts.push("Normative basis not established: the controller reproduced the observed behavior, but the finding quotes no requirement text that demands the expected behavior. Reproducibility is not normative correctness: correct it if the task requires it; if the task does not require it or is ambiguous on it, dispute it (an independent adjudicator decides once; a question the task does not settle goes to the operator).");
   if (finding.problems.length) parts.push(`Incomplete finding: ${finding.problems.join("; ")}.`);
   if (finding.acceptance) parts.push(`Done when: ${finding.acceptance}`);
   return parts.join("\n");
 }
 
 /** Reviewer instructions for structured findings (appended to the reviewer system prompt). */
-export const FINDINGS_GUIDE = `Report every problem as an entry of "findings" (an empty list when there is none): {"id": "<your label>", "severity": "critical" | "major" | "minor", "kind": "reproducible" | "judgment", "criteria": [<affected criterion ids>], "file": "<path>", "line": <number>, "summary": "<the defect>", "expected": "<correct behavior>", "actual": "<observed behavior>", "reproduction": "<shell command run from the repository root that EXITS NON-ZERO while the defect exists and 0 once fixed, e.g. python3 -c \\"import m; assert m.f(-1) == 0, m.f(-1)\\">", "evidence": "<what you observed or the reasoning>", "acceptance": "<what a fix must achieve>", "escalate": false}.
+export const FINDINGS_GUIDE = `Report every problem as an entry of "findings" (an empty list when there is none): {"id": "<your label>", "severity": "critical" | "major" | "minor", "kind": "reproducible" | "judgment", "criteria": [<affected criterion ids>], "file": "<path>", "line": <number>, "summary": "<the defect>", "expected": "<correct behavior>", "actual": "<observed behavior>", "reproduction": "<shell command run from the repository root that EXITS NON-ZERO while the defect exists and 0 once fixed, e.g. python3 -c \\"import m; assert m.f(-1) == 0, m.f(-1)\\">", "evidence": "<what you observed or the reasoning>", "acceptance": "<what a fix must achieve>", "basis": "<verbatim task or requirement text the expected behavior rests on>", "escalate": false}.
+A failing reproduction shows observed behavior, not that the specification forbids it: quote in "basis" the exact requirement text your expectation rests on, and say in "evidence" when the text admits another reading.
 "minor" findings are advisory and never block approval. Every criterion you mark unmet needs at least one blocking finding that names it.
-Use "reproducible" whenever behavior can be shown by a command: the controller runs that command itself on a fresh copy of the candidate, and a finding whose command exits 0 is not acted on. Use "judgment" only for concerns no command can show (architecture, security, maintainability), with concrete evidence; set "escalate": true when the operator, not the coder, must decide it.`;
+Use "reproducible" whenever behavior can be shown by a command: the controller runs that command itself on a fresh copy of the candidate, and a finding whose command exits 0 is not acted on. Use "judgment" only for concerns no command can show (architecture, security, maintainability), with concrete evidence; set "escalate": true only for a choice the specification leaves to the operator (policy, security, a product trade-off, conflicting or ambiguous requirements). Missing or insufficient tests, coverage gaps and unverified behavior are never operator decisions: report them with "escalate": false and name the specific missing cases.`;

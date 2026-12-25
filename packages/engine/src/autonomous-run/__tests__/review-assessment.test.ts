@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reviewAssessmentGaps } from "../review-assessment.js";
+import { assessmentEvidenceGap, reviewAssessmentGaps } from "../review-assessment.js";
 import { completeReviewAssessmentPrompt, STANDARD_CRITERIA } from "../prompts.js";
 
 const tree = "a".repeat(40);
@@ -124,5 +124,42 @@ describe("criterion-specific review evidence recovery", () => {
     const criteria = ["Tests cover edge cases"];
     const base = { id: "P1", command: "python3 -m unittest discover -v", exitCode: 0, timedOut: false, workspace: { kind: "base_reference" as const, tree } };
     expect(reviewAssessmentGaps(criteria, [{ id: 1, met: true, evidence: "P1: tests passed" }], [base], tree)).toEqual([1]);
+  });
+});
+
+/*
+FNXC:AutonomousRunReviewEvidence 2026-12-25-01:49:
+L2 (DealSpec#23 8052296740): live run 51699466332 judged a requirement met on evidence from one output mode (the JSON view) while the other mode (the default text view) printed the wrong thing.
+Synthetic, task-neutral cases: a met judgement on a requirement that names several output modes, or qualifies one mode in a parenthetical (so the main clause covers the default output too), must cite evidence for every mode; an unmet judgement needs only one failing mode.
+*/
+describe("multi-mode requirement evidence (L2)", () => {
+  const met = (evidence: string) => ({ id: 1, met: true, evidence });
+  const qualified = "An empty input reports a count of 0 and no average (null in JSON)";
+  it("does not accept evidence from the qualified mode alone for a requirement whose main clause covers the default output", () => {
+    expect(assessmentEvidenceGap(qualified, met("JSON output for an empty file shows count 0 and average null"), [], tree)).toMatch(/output mode/);
+  });
+  it("accepts evidence that covers the default output and the qualified mode", () => {
+    expect(assessmentEvidenceGap(qualified, met("Default text output prints count 0 with no average line; JSON output shows average null"), [], tree)).toBeUndefined();
+  });
+  it("accepts a cited probe of the default output beside the qualified-mode evidence", () => {
+    const probes = [candidate("P1", "python3 -m tool empty.csv"), candidate("P2", "python3 -m tool --json empty.csv")];
+    expect(assessmentEvidenceGap(qualified, met("P1 shows count 0 and no average; P2 JSON shows average null"), probes, tree)).toBeUndefined();
+    expect(assessmentEvidenceGap(qualified, met("P2 JSON shows count 0 and average null"), probes, tree)).toMatch(/output mode/);
+  });
+  it("requires each explicitly named mode: error stream and exit status", () => {
+    const criterion = "A missing file prints an error to stderr and exits with status 2";
+    expect(assessmentEvidenceGap(criterion, met("stderr shows 'file not found'"), [], tree)).toMatch(/exit status/);
+    expect(assessmentEvidenceGap(criterion, met("stderr shows 'file not found' and the exit status is 2"), [], tree)).toBeUndefined();
+  });
+  it("lets an unmet judgement rest on one failing mode", () => {
+    expect(assessmentEvidenceGap(qualified, { id: 1, met: false, evidence: "Text output prints 'average: null' instead of omitting it" }, [], tree)).toBeUndefined();
+  });
+  it("leaves single-mode requirements and the standard criteria unchanged", () => {
+    expect(assessmentEvidenceGap("The --json flag prints a JSON object with count and average", met("JSON object has both keys"), [], tree)).toBeUndefined();
+    for (const criterion of STANDARD_CRITERIA) expect(assessmentEvidenceGap(criterion, met("checked"), [], tree)).toBeUndefined();
+  });
+  it("tells the reviewer why a criterion needs completion", () => {
+    const prompt = completeReviewAssessmentPrompt([qualified], [1], [], "ok", [], new Map([[1, "the met judgement's evidence does not cover the default output"]]));
+    expect(prompt).toContain("does not cover the default output");
   });
 });

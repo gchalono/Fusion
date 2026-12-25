@@ -28,6 +28,9 @@ export interface DisputedFinding {
   reproduction?: string;
   /** Controller-confirmed reproduction output (untrusted), when there was one. */
   reproductionOutput?: string;
+  /** The reviewer's quoted requirement and the controller's normative record (L3), so the adjudicator sees whether the expectation was grounded in the task text. */
+  basis?: string;
+  normative?: "quoted" | "unestablished";
   criteria: number[];
   /** Settlement identities: the stagnation key and a file+expectation key, so relabelling the same finding cannot reopen it. */
   keys: string[];
@@ -131,6 +134,8 @@ export function freezeFinding(finding: ReviewFinding): DisputedFinding {
     ...(finding.file ? { file: finding.file } : {}), ...(finding.expected ? { expected: finding.expected } : {}), ...(finding.actual ? { actual: finding.actual } : {}),
     ...(finding.acceptance ? { acceptance: finding.acceptance } : {}), ...(finding.reproduction ? { reproduction: finding.reproduction } : {}),
     ...(finding.validation?.status === "confirmed" && finding.validation.outputTail ? { reproductionOutput: finding.validation.outputTail.slice(-1500) } : {}),
+    ...(finding.basis ? { basis: finding.basis } : {}),
+    ...(finding.normative ? { normative: finding.normative } : {}),
     criteria: finding.criteria, keys: settlementKeys(finding),
   };
 }
@@ -209,6 +214,8 @@ export function adjudicationRequest(task: string, criteria: readonly string[], d
     f.acceptance ? `Reviewer's done-condition: ${f.acceptance}` : "",
     f.criteria.length ? `Claimed acceptance criteria: ${f.criteria.join(", ")}` : "",
     f.reproduction ? `Reviewer's reproduction: \`${f.reproduction}\`${f.reproductionOutput ? `\nIts output on the candidate (untrusted):\n${f.reproductionOutput}` : ""}` : "",
+    // FNXC:AutonomousRunDispute 2026-12-25-02:02: L3, the reproduction shows observed behavior; the adjudicator is told whether the reviewer grounded the expectation in task text.
+    f.normative === "quoted" ? `Requirement the reviewer cites (verbatim): "${f.basis}"` : f.normative === "unestablished" ? "The reviewer quoted no requirement text for this expectation; the reproduction shows only the observed behavior." : "",
   ].filter(Boolean).join("\n")).join("\n\n");
   return [
     "Dispute adjudication.",

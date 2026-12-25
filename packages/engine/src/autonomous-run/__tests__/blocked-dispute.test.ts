@@ -422,3 +422,43 @@ describe("interrupted adjudication", () => {
     expect(second.events.some((e) => e.type === "prior-findings-unverifiable")).toBe(true);
   });
 });
+
+/*
+FNXC:AutonomousRunDispute 2026-12-25-02:00:
+L3 (DealSpec#23 8052296740; live run 51699466332 R1r-F1): a controller-confirmed reproduction showed observed behavior whose violation of the specification was a matter of reading. Synthetic shape: a finding demands a format the task never states (zero padding).
+Reproducibility is recorded apart from normative basis; an unquoted expectation is labelled for the coder and the adjudicator, and the existing single binding adjudication resolves the reading autonomously. A reading the task does not settle still escalates without delivery, and an undisputed finding stays binding (D2-R).
+*/
+describe("reproducibility versus normative correctness (L3)", () => {
+  const PADDED = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt is not zero-padded to three digits",
+    expected: "042", actual: "42", reproduction: "grep -qx 042 value.txt", acceptance: "value.txt contains 042" };
+  const QUOTED = { ...REAL, basis: CRITERION };
+  const padDispute = `The value is correct.\n${json({ dispute: { findings: ["F1"], objection: "The task states exactly 42 and never asks for padding.", specQuote: CRITERION, evidence: ["cat value.txt printed 42"] } })}\nSTATUS: BLOCKED: disputed finding`;
+
+  it("records an unquoted expectation as reproduced but normatively unestablished, labels it for the coder and the adjudicator, and a dismissal delivers the correct candidate", async () => {
+    const { state, coderPrompts, adjudications } = await run({ coder: [DONE, padDispute], reviews: [revise(PADDED), approveAfterDismissal], rulings: [ruling("dismiss")] });
+    expect(state.reviews[0]!.findings![0]).toMatchObject({ validation: { status: "confirmed" }, normative: "unestablished" });
+    expect(coderPrompts[1]).toContain("Reproducibility is not normative correctness");
+    expect(adjudications[0]).toContain("The reviewer quoted no requirement text for this expectation");
+    expect(state.outcome).toBe("success");
+  });
+
+  it("records a verbatim basis as quoted and shows it to the coder", async () => {
+    const { state, coderPrompts } = await run({ verify: "grep -q 42 value.txt", values: ["42 extra", "42"], coder: [DONE, DONE], reviews: [revise(QUOTED), approve] });
+    expect(state.reviews[0]!.findings![0]).toMatchObject({ normative: "quoted", basis: CRITERION });
+    expect(coderPrompts[1]).toContain(`Requirement it rests on (verbatim): "${CRITERION}"`);
+    expect(state.outcome).toBe("success");
+  });
+
+  it("negative control: a reading the task does not settle (unresolved ruling) escalates without delivery", async () => {
+    const { state } = await run({ coder: [DONE, padDispute], reviews: [revise(PADDED)], rulings: [ruling("unresolved", undefined)] });
+    expect(state.outcome).toBe("review_escalated");
+    expect(state.approval).toBeUndefined();
+  });
+
+  it("negative control: an undisputed unquoted finding is not dropped; the later approval is blocked while its reproduction still fails (D2-R)", async () => {
+    const { state } = await run({ coder: [DONE, DONE, DONE, DONE], reviews: [revise(PADDED), approveAfterDismissal, approveAfterDismissal, approveAfterDismissal] });
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).not.toBe("success");
+  });
+});
+

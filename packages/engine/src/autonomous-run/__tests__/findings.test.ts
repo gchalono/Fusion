@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assessFindings, formatFindingIssue, needsRecheck, parseFindings, recheckPrompt, validateFindings, type ReviewFinding } from "../findings.js";
+import { assessFindings, FINDINGS_GUIDE, formatFindingIssue, isResolvableJudgment, needsRecheck, parseFindings, recheckPrompt, validateFindings, type ReviewFinding } from "../findings.js";
 
 /**
  * FNXC:AutonomousRunSandbox 2026-12-21-19:14:
@@ -207,4 +207,59 @@ describe("prompts", () => {
     expect(issue).toContain("AssertionError");
     expect(issue).toContain("Done when: add(-1,1)==0");
   });
+});
+
+/*
+FNXC:AutonomousRunReviewFindings 2026-12-25-01:42:
+L1 classifier: verification wording (tests, coverage, boundary cases, unverified behavior) makes an escalated judgment technically resolvable; any decision wording keeps it an operator decision, and a judgment naming no criterion stays one (fail closed).
+*/
+describe("isResolvableJudgment (L1)", () => {
+  const j = (summary: string, over: Partial<ReviewFinding> = {}) => ({ kind: "judgment" as const, criteria: [3], summary, evidence: undefined, acceptance: undefined, ...over });
+  it.each([
+    "Tests do not cover every required negative and boundary case",
+    "The empty-input path is untested",
+    "Edge cases for malformed rows are not verified",
+    "No test demonstrates the error exit code",
+  ])("treats %j as technically resolvable", (summary) => expect(isResolvableJudgment(j(summary))).toBe(true));
+  it.each([
+    "Storing the value in plain text conflicts with the deployment policy",
+    "Test coverage of the authentication bypass is a security decision",
+    "Whether to include personal data in the export is a product choice",
+    "The two requirements are ambiguous about rounding; the operator must decide",
+    "The architecture is hard to maintain",
+  ])("keeps %j an operator decision", (summary) => expect(isResolvableJudgment(j(summary))).toBe(false));
+  it("fails closed without criteria and for reproducible findings", () => {
+    expect(isResolvableJudgment(j("Tests are missing", { criteria: [] }))).toBe(false);
+    expect(isResolvableJudgment(j("Tests are missing", { kind: "reproducible" }))).toBe(false);
+  });
+  it("reads decision wording in the evidence and acceptance too", () => {
+    expect(isResolvableJudgment(j("Tests are missing", { evidence: "Which inputs to reject is a policy question." }))).toBe(false);
+  });
+  it("tells the reviewer that missing tests are not operator decisions", () => {
+    expect(FINDINGS_GUIDE).toContain("Missing or insufficient tests, coverage gaps and unverified behavior are never operator decisions");
+  });
+});
+
+/*
+FNXC:AutonomousRunReviewFindings 2026-12-25-02:00:
+L3 (DealSpec#23 8052296740): a reviewer's executable check establishes observed behavior, not that the behavior violates the specification. The reviewer states the verbatim requirement its expectation rests on ("basis"); the coder is told which findings quote one and which do not, and that a reading the task does not settle is disputed, not coded.
+*/
+describe("normative basis of a confirmed finding (L3)", () => {
+  const confirmed = (over: Partial<ReviewFinding> = {}): ReviewFinding => ({ id: "R1-F1", severity: "major", kind: "reproducible", criteria: [1], file: "m.py", summary: "mean not rounded", expected: "1.50", actual: "1.5", reproduction: "false", acceptance: "two decimals", escalate: false, problems: [], validation: { status: "confirmed", command: "false", exitCode: 1, outputTail: "" }, ...over });
+  it("parses the reviewer's verbatim basis", () => {
+    const [f] = parseFindings([{ ...full(), basis: "Print the mean rounded to two decimals." }], 1, 3) ?? [];
+    expect(f!.basis).toBe("Print the mean rounded to two decimals.");
+  });
+  it("tells the coder a confirmed finding without a quoted requirement is reproduced behavior, not an established violation", () => {
+    const issue = formatFindingIssue(confirmed({ normative: "unestablished" }));
+    expect(issue).toContain("Reproducibility is not normative correctness");
+    expect(issue).toContain("quotes no requirement text");
+    expect(issue).toContain("dispute it");
+  });
+  it("shows the quoted requirement as the reviewer's reading, still disputable", () => {
+    const issue = formatFindingIssue(confirmed({ basis: "Print the mean rounded to two decimals.", normative: "quoted" }));
+    expect(issue).toContain('Requirement it rests on (verbatim): "Print the mean rounded to two decimals."');
+    expect(issue).not.toContain("quotes no requirement text");
+  });
+  it("asks the reviewer for the basis", () => expect(FINDINGS_GUIDE).toContain('"basis"'));
 });
