@@ -79,6 +79,9 @@ export function priorFindingNote(checks: ReadonlyArray<PriorFindingCheck & { sum
 }
 
 export interface ReviewVerdict {
+  /** FNXC:FailFirstControl 2026-12-25-02:25: successor-8 fail-first control only. Claude 1's L1/L2/L3/A6 behaviour is reverted to 360bd18c; this keeps successor-8's type surface so the run reaches the tests (a typecheck stop voids it). Never integrate. */
+  pendingJudgments?: PendingJudgment[];
+  judgmentResolution?: { findings: string[]; criteria: number[] };
   verdict: "approve" | "revise" | "tradeoff";
   /** Present when verdict is "tradeoff": a validated requirement-conflict claim. */
   tradeoff?: TradeoffClaim;
@@ -111,10 +114,6 @@ export interface ReviewVerdict {
   incompleteAssessment?: IncompleteAssessment;
   /** Controller re-runs of earlier confirmed reproductions on this round's candidate (see AutonomousRun.recheckPriorFindings). */
   priorFindingChecks?: PriorFindingCheck[];
-  /** Operator judgments held while confirmed defects are corrected (L1); they block approval. */
-  pendingJudgments?: PendingJudgment[];
-  /** Escalated judgments routed to the coder for their one bounded autonomous resolution attempt (L1). */
-  judgmentResolution?: { findings: string[]; criteria: number[] };
   /** Set by the controller when a verdict that stayed malformed still carried controller-confirmed findings, which were routed to the coder (see AutonomousRun.routeConfirmedFindings). */
   malformedRepair?: { problems: string[]; routedFindings: string[] };
   /** Set by the controller when the verdict judged one inventory requirement both met and unmet (spec-fidelity.ts); "inconsistent" when that stayed unresolved. */
@@ -711,9 +710,8 @@ export function reviewAssessmentCompletionPrompt(criteria: readonly string[], mi
 }
 
 /** Final completion request; the reviewer must return the whole matrix so approval remains an explicit reviewer decision. */
-export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[], reasons: ReadonlyMap<number, string> = new Map()): string {
-  // FNXC:AutonomousRunReviewEvidence 2026-12-25-01:51: each criterion carries the controller's reason, so a multi-mode gap (L2) tells the reviewer which mode still needs evidence.
-  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}${reasons.get(id) ? ` [controller: ${reasons.get(id)}]` : ""}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
+export function completeReviewAssessmentPrompt(criteria: readonly string[], missing: readonly number[], files: readonly string[], verification: string, preserved: readonly CriterionResult[], _reasons: ReadonlyMap<number, string> = new Map()): string {
+  const target = missing.length ? missing.map((id) => `${id}. ${criteria[id - 1] ?? "?"}`).join("\n") : "No criterion remains missing; state your final verdict against the complete matrix.";
   const prior = preserved.map((entry) => `${entry.id}. ${entry.met ? "met" : "unmet"}: ${entry.evidence}`).join("\n") || "(none)";
   return [
     `Complete these missing or unsupported assessments: ${target}`,
