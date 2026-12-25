@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           sudo sh -c 'printf "%s\n" "$1" > /sys/fs/cgroup/fusion-workers/controller/cgroup.procs' sh "$$"
           cd packages/engine
-          npx vitest run --project engine-default src/autonomous-run/__tests__/finding-spec-validity.test.ts
+          npx vitest run --project engine-default src/autonomous-run/__tests__/finding-spec-validity.test.ts src/autonomous-run/__tests__/role-model-config.test.ts
       - name: Existing review positive controls
         if: ${{ !cancelled() }}
         run: |

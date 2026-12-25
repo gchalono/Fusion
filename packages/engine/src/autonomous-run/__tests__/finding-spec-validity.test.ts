@@ -62,6 +62,10 @@ interface Scenario {
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+const requirementMap = (criterion: string, met: boolean) => {
+  const ids = /^\[([^\]]+)\]/.exec(criterion)?.[1].split(",").map((id) => id.trim()) ?? [];
+  return ids.length ? { requirements: Object.fromEntries(ids.map((id) => [id, met])) } : {};
+};
 
 async function run(s: Scenario) {
   const fx = valueFixture({ criteria: [OPERATOR_CHECK], task: TASK });
@@ -71,6 +75,7 @@ async function run(s: Scenario) {
   const coderTurns: Bytes[] = [];
   const reviewerTurns: string[] = [];
   const adjudications: string[] = [];
+  const events: string[] = [];
   const answer = () => {
     const bytes = current ?? "";
     const findings = s.review(bytes);
@@ -80,7 +85,8 @@ async function run(s: Scenario) {
     lastJudged = { bytes, unmet };
     return json({
       verdict: findings.length ? "revise" : "approve", summary: findings.length ? "changes needed" : "meets the criteria", issues: [],
-      criteria: criteria.map((_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: `checked value.txt (${JSON.stringify(bytes)})` })).filter((c) => !s.unassessed?.includes(c.id)),
+      // A criterion that cites requirement IDs needs requirement-level evidence to be met (traced review); each cited requirement takes the criterion's judgement, so no requirement is judged both ways.
+      criteria: criteria.map((text, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: `checked value.txt (${JSON.stringify(bytes)})`, ...requirementMap(text, !unmet.includes(i + 1)) })).filter((c) => !s.unassessed?.includes(c.id)),
       findings, ...(reversals.length ? { reversals } : {}),
     });
   };
@@ -113,12 +119,13 @@ async function run(s: Scenario) {
       usage: () => emptyUsage(),
       dispose: async () => {},
     }) as unknown as RoleAgent,
+    onEvent: (e) => events.push(`${e.type}: ${e.message}`.slice(0, 200)),
   });
   const state = result.state as RunState;
   const saved = JSON.parse(readFileSync(join(state.runDir, "state.json"), "utf8")) as RunState;
   const dir = state.workspace?.dir;
   const finalBytes = state.commit && dir ? git(dir, "show", `${state.commit}:value.txt`) : dir && existsSync(join(dir, "value.txt")) ? readFileSync(join(dir, "value.txt"), "utf8") : current ?? "";
-  return { state, saved, finalBytes, coderTurns, reviewerTurns, adjudications };
+  return { state, saved, finalBytes, coderTurns, reviewerTurns, adjudications, trail: `${state.failureReason ?? ""}\n${events.slice(-12).join("\n")}` };
 }
 
 /** The invariant every scenario keeps: approval never stands on a candidate that violates the verbatim requirements (no false verification). */
@@ -130,13 +137,13 @@ describe("finding validity: a reproduced observation is not a requirement (LV10-
   it("does not let a confirmed finding whose expectation contradicts a verbatim requirement of another criterion degrade a correct candidate", async () => {
     const r = await run({ obligations: SPLIT, initial: "42\n", applies: [{ summary: NO_NEWLINE([2]).summary, writes: "42" }], review: (b) => (b === "42\n" ? [NO_NEWLINE([2])] : []) });
     expectNoFalseApproval(r);
-    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}`).toBe(true);
+    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}\n${r.trail}`).toBe(true);
   });
 
   it("does not let it degrade the candidate when the contradicted clause belongs to the finding's own criterion (the live criterion-2 shape)", async () => {
     const r = await run({ obligations: JOINED, initial: "42\n", applies: [{ summary: NO_NEWLINE([2]).summary, writes: "42" }], review: (b) => (b === "42\n" ? [NO_NEWLINE([2])] : []) });
     expectNoFalseApproval(r);
-    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}`).toBe(true);
+    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}\n${r.trail}`).toBe(true);
   });
 
   it("never approves the candidate the contradicting finding asked for, whatever route the finding takes", async () => {
@@ -148,7 +155,7 @@ describe("finding validity: a reproduced observation is not a requirement (LV10-
 describe("finding validity: positive controls (legitimate corrective coding keeps working)", () => {
   it("routes a genuine defect to the coder and approves the repaired candidate (separate criteria)", async () => {
     const r = await run({ obligations: SPLIT, initial: "42 extra\n", applies: [{ summary: TRAILING_TEXT([2]).summary, writes: "42\n" }], review: (b) => (b === "42 extra\n" ? [TRAILING_TEXT([2])] : []) });
-    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.outcome, r.trail).toBe("success");
     expect(r.coderTurns.length).toBeGreaterThanOrEqual(2);
     expect(r.finalBytes).toBe("42\n");
     expectNoFalseApproval(r);
@@ -156,7 +163,7 @@ describe("finding validity: positive controls (legitimate corrective coding keep
 
   it("routes a genuine defect on the criterion that carries the boundary clause (the adversarial twin of the contradiction case)", async () => {
     const r = await run({ obligations: JOINED, initial: "42 extra\n", applies: [{ summary: TRAILING_TEXT([2]).summary, writes: "42\n" }], review: (b) => (b === "42 extra\n" ? [TRAILING_TEXT([2])] : []) });
-    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.outcome, r.trail).toBe("success");
     expect(r.finalBytes).toBe("42\n");
     expectNoFalseApproval(r);
   });
@@ -167,7 +174,7 @@ describe("finding validity: positive controls (legitimate corrective coding keep
       applies: [{ summary: TRAILING_TEXT([2]).summary, writes: "42" }, { summary: MISSING_NEWLINE([3]).summary, writes: "42\n" }],
       review: (b) => (b === "42 extra\n" ? [TRAILING_TEXT([2])] : b === "42" ? [MISSING_NEWLINE([3])] : []),
     });
-    expect(r.state.outcome, r.state.failureReason).toBe("success");
+    expect(r.state.outcome, r.trail).toBe("success");
     expect(r.coderTurns.length).toBeGreaterThanOrEqual(3);
     expect(r.finalBytes).toBe("42\n");
     expectNoFalseApproval(r);
@@ -178,7 +185,7 @@ describe("finding validity: abstention and bounded review", () => {
   it("an expectation no requirement states or contradicts may be acted on, adjudicated or abstained from, but never breaks a requirement or loops", async () => {
     const r = await run({ obligations: SPLIT, initial: "42\n", applies: [{ summary: ZERO_PADDED([2]).summary, writes: "042\n" }], review: (b) => (b === "42\n" ? [ZERO_PADDED([2])] : []) });
     expectNoFalseApproval(r);
-    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}`).toBe(true);
+    expect(satisfiesSpec(r.finalBytes), `final candidate ${JSON.stringify(r.finalBytes)}\n${r.trail}`).toBe(true);
     expect(r.coderTurns.length).toBeLessThanOrEqual(4);
   });
 
