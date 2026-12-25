@@ -92,7 +92,8 @@ async function run(s: Scenario) {
   };
   const result = await runAutonomousTask({
     repo: fx.remote, task: TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-finding-validity-")),
-    isolatePython: false, repoMap: false, browserReview: false, differential: false, reviewMode: "static",
+    // Probe review (the default, as in the live run): the controller executes each reproduction, so a finding reaches the coder as controller-confirmed.
+    isolatePython: false, repoMap: false, browserReview: false, differential: false,
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
