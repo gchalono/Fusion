@@ -9,6 +9,10 @@ FNXC:SpecOnlySmoke 2026-12-24-22:11:
 Operator directive (manual dispatch): the workflow starts only from a manual dispatch, runs a free preflight by default, and runs the billable job only in billable mode, from main, after preflight, behind m1-live approval, on a candidate whose commit and tree match the accepted identity.
 DispatchGuards below executes the input-validation and identity scripts and checks the trigger and job gating, so a workflow edit that reopens an automatic or unguarded billable path fails here.
 
+FNXC:SpecOnlySmoke 2026-12-25-06:15:
+Operator directive (successor-9 delivery contract): the smoke job result follows the candidate's delivery status. DeliveryOutcome below runs the workflow's own "Smoke evidence" step against fake run states:
+verified delivery passes; an unverified draft delivery passes with a warning and its outstanding items and is never shown as approved; an execution failure or a run that delivered nothing fails; a state without "status" keeps the former outcome-success rule; a status that claims more than the state's own delivery fields fails.
+
 Run: python3 -I .github/smoke/test_smoke_evidence.py
 """
 import os
@@ -330,6 +334,107 @@ class DispatchGuards(unittest.TestCase):
         self.assertIn(steps_text.rstrip("\n"), layout, "smoke-workflow-check preflight-layout must run exactly the dispatch preflight steps")
         self.assertNotIn("secrets.", check)
         self.assertNotIn("environment:", check)
+
+
+EVIDENCE_STEP = "Smoke evidence (printed into the log)"
+APPROVAL = {"round": 1, "diffSha256": "fp2:sha256:" + "0" * 64}
+PR = "https://github.com/example/test-app/pull/7"
+
+
+def status(outcome: str, review: str, delivery: str, outstanding: list[str] | None = None, execution: str = "completed", verification: str = "passed") -> dict:
+    return {"execution": execution, "verification": verification, "review": review, "delivery": delivery, "outcome": outcome, "outstanding": outstanding or []}
+
+
+class DeliveryOutcome(unittest.TestCase):
+    """The job's last check, executed through the workflow's own evidence step (no paid inference, no credentials)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        (self.root / "ev").mkdir()
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        self.summary = self.root / "summary.md"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_state(self, state: dict) -> subprocess.CompletedProcess:
+        import json
+        (self.run_dir / "state.json").write_text(json.dumps(state))
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "RUNNER_TEMP": str(self.root), "RUN_DIR": str(self.run_dir),
+               "SMOKE_CONTROL": str(ROOT / ".github/smoke"), "GITHUB_STEP_SUMMARY": str(self.summary)}
+        return subprocess.run(["bash", "-c", steps()[EVIDENCE_STEP]["run"]], cwd=self.root, env=env, capture_output=True, text=True)
+
+    def summary_text(self) -> str:
+        return self.summary.read_text() if self.summary.exists() else ""
+
+    def test_the_evidence_step_ends_with_the_control_owned_outcome_check(self) -> None:
+        body = steps()[EVIDENCE_STEP]["run"].rstrip("\n").splitlines()
+        self.assertEqual(body[-1].strip(), 'python3 -I "$SMOKE_CONTROL/delivery-outcome.py" "$s"')
+        self.assertNotIn('st.get("outcome")=="success" else 1', WORKFLOW.read_text(), "the legacy rule lives only in delivery-outcome.py")
+
+    def test_verified_delivery_passes(self) -> None:
+        r = self.run_state({"outcome": "success", "approval": APPROVAL, "deliveredAs": "verified", "pushed": True, "prUrl": PR,
+                            "status": status("verified_delivery", "approved", "verified")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Verified delivery", r.stdout)
+        self.assertNotIn("::warning", r.stdout)
+        self.assertIn("VERIFIED delivery", self.summary_text())
+
+    def test_unverified_draft_delivery_passes_with_a_warning_and_its_outstanding_items_never_as_approved(self) -> None:
+        items = ["criterion 4 not met: header-only text output", "finding R1-F1 open (controller-confirmed)"]
+        r = self.run_state({"outcome": "review_escalated", "deliveredAs": "unverified", "pushed": True, "prUrl": PR,
+                            "status": status("unverified_delivery", "incomplete", "unverified_draft_pr", items)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning title=Unverified draft delivery::", r.stdout)
+        self.assertIn("NOT approved and NOT verified", r.stdout)
+        text = self.summary_text()
+        self.assertIn("UNVERIFIED draft delivery (not approved)", text)
+        for item in items:
+            self.assertIn(f"- {item}", text)
+        self.assertNotIn("VERIFIED delivery", text.replace("UNVERIFIED", ""))
+
+    def test_execution_failure_and_nothing_delivered_fail(self) -> None:
+        for outcome, delivery in (("execution_failure", "refused"), ("not_delivered", "withheld")):
+            with self.subTest(outcome=outcome):
+                r = self.run_state({"outcome": "failed", "status": status(outcome, "not_reached", delivery, ["publication did not complete"], execution="failed")})
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("::error title=Not delivered::", r.stdout)
+                self.assertNotIn("::warning", r.stdout)
+
+    def test_a_legacy_state_without_status_keeps_the_former_rule(self) -> None:
+        self.assertEqual(self.run_state({"outcome": "success", "approval": APPROVAL}).returncode, 0)
+        for outcome in ("review_escalated", "unapproved", "stalled", "failed", None):
+            with self.subTest(outcome=outcome):
+                # An unverified push by a pre-contract engine stays a failure: no status, no new rule.
+                r = self.run_state({"outcome": outcome, "deliveredAs": "unverified", "pushed": True, "prUrl": PR})
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.summary_text(), "", "a legacy state writes no contract summary")
+
+    def test_a_status_claiming_more_than_the_delivery_record_fails(self) -> None:
+        cases = {
+            "verified without approval": {"outcome": "success", "deliveredAs": "verified", "prUrl": PR, "status": status("verified_delivery", "approved", "verified")},
+            "verified with a failed run outcome": {"outcome": "unapproved", "approval": APPROVAL, "deliveredAs": "verified", "prUrl": PR, "status": status("verified_delivery", "approved", "verified")},
+            "verified without a pull request": {"outcome": "success", "approval": APPROVAL, "deliveredAs": "verified", "pushed": True, "status": status("verified_delivery", "approved", "verified")},
+            "unverified but approved": {"outcome": "stalled", "approval": APPROVAL, "deliveredAs": "unverified", "prUrl": PR, "status": status("unverified_delivery", "incomplete", "unverified_draft_pr")},
+            "unverified with review approved": {"outcome": "stalled", "deliveredAs": "unverified", "prUrl": PR, "status": status("unverified_delivery", "approved", "unverified_draft_pr")},
+            "unverified branch without a draft pull request": {"outcome": "stalled", "deliveredAs": "unverified", "pushed": True, "status": status("unverified_delivery", "incomplete", "unverified_branch")},
+            "unverified with success outcome": {"outcome": "success", "deliveredAs": "unverified", "prUrl": PR, "status": status("unverified_delivery", "changes_requested", "unverified_draft_pr")},
+            "malformed status": {"outcome": "success", "status": "verified_delivery"},
+            "unknown outcome": {"outcome": "success", "approval": APPROVAL, "status": status("delivered", "approved", "verified")},
+        }
+        for name, state in cases.items():
+            with self.subTest(case=name):
+                r = self.run_state(state)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("::error", r.stdout)
+
+    def test_a_missing_state_fails(self) -> None:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "RUNNER_TEMP": str(self.root), "RUN_DIR": str(self.root / "absent"),
+               "SMOKE_CONTROL": str(ROOT / ".github/smoke")}
+        r = subprocess.run(["bash", "-c", steps()[EVIDENCE_STEP]["run"]], cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
 
 
 if __name__ == "__main__":
