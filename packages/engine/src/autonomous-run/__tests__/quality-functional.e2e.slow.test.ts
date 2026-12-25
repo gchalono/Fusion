@@ -409,16 +409,17 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toEqual([
       "review-assessment-incomplete:criteria 5 lack an explicit criterion-specific assessment; asking for targeted completion 1/2",
       "review-assessment-incomplete:criteria 5 lack an explicit criterion-specific assessment; asking for targeted completion 2/2",
-      // Successor D3: the closed matrix earns one final-verdict request.
-      "review-assessment-incomplete:a complete final verdict is missing; asking for targeted completion 3/3",
     ]);
-    expect(r.events.find((e: string) => e.startsWith("review-assessment-escalated:"))).toContain("no complete final reviewer verdict was obtained");
+    // FNXC:AutonomousRunReview 2026-12-25-04:34: no final-verdict turn exists any more; the round stays incomplete because criterion 5 is still unassessed after both completion turns.
+    expect(r.events.find((e: string) => e.startsWith("review-assessment-escalated:"))).toContain("criteria 5 remained unassessed");
+    expect(r.events.some((e: string) => e.startsWith("review-verdict-assembled:"))).toBe(false);
     expect(r.events.filter((e: string) => e.startsWith("review-incomplete-repair:"))).toHaveLength(1);
     expect(r.events.some((e: string) => e.startsWith("review-escalated:"))).toBe(false);
     const [first, second] = r.state.reviews;
     expect(r.state.reviews.map((x: { verdict: string }) => x.verdict)).toEqual(["revise", "approve"]);
     expect(first.findings[0]).toMatchObject({ id: "R1-F1", validation: { status: "confirmed", exitCode: 1 } });
-    expect(first.incompleteAssessment).toEqual({ gaps: [], noFinalVerdict: true, routedFindings: ["R1-F1"] });
+    expect(first.incompleteAssessment).toMatchObject({ noFinalVerdict: false, routedFindings: ["R1-F1"] });
+    expect(first.incompleteAssessment.gaps.map((g: { criterion: number }) => g.criterion)).toEqual([5]);
     expect(first.issues).toHaveLength(1);
     expect(first.issues[0]).toContain("[R1-F1 major, criteria 1] calc.py:5 subtract(7, 0) returns 0 instead of 7");
     expect(first.criteria.find((c: { id: number }) => c.id === 1).met).toBe(false);
@@ -439,10 +440,12 @@ describe("quality integration: controller-level acceptance and refusal", () => {
     expect(r.leftover).toMatchObject({ planner: 0, coder: 0, reviewer: 0 });
   });
 
-  it("asks the reviewer for its final verdict once the matrix is complete, then repairs the confirmed defect on the ordinary path", () => {
-    const r = runScenario("review-final-verdict");
+  // FNXC:AutonomousRunReview 2026-12-25-04:34: formerly the D3 final-verdict request; the controller now assembles the verdict from the completed matrix without asking the reviewer again.
+  it("assembles the verdict once the matrix is complete, without a further reviewer turn, then repairs the confirmed defect on the ordinary path", () => {
+    const r = runScenario("review-assembled-verdict");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
-    expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(3);
+    expect(r.events.filter((e: string) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(2);
+    expect(r.events.filter((e: string) => e.startsWith("review-verdict-assembled:"))[0]).toContain('assembled the final verdict "revise"');
     expect(r.events.some((e: string) => e.startsWith("review-assessment-escalated:"))).toBe(false);
     expect(r.events.some((e: string) => e.startsWith("review-incomplete-repair:"))).toBe(false);
     const [first, second] = r.state.reviews;

@@ -84,18 +84,24 @@ describe("reviewer decision evidence in a traced probe review", () => {
   Review successor D3 (DealSpec#23 comment 8028572582) adds a third completion turn that asks only for the final verdict once no gap is left.
   Its decisions are persisted as their own "completion-3" pass, so an evaluator can see that the verdict came from that turn rather than from an earlier pass.
   */
-  it("records the final-verdict completion turn as its own pass, and the round-2 prior-finding check on the repaired candidate", () => {
-    const r = runScenario("review-final-verdict");
+  /*
+  FNXC:AutonomousRunReview 2026-12-25-04:34:
+  Review simplification (DealSpec#23): the D3 final-verdict turn is removed. Once the completion turns fill the matrix the controller assembles the verdict, so round 1 has no "completion-3" pass: it closes with the final disposition right after the completion that filled the matrix.
+  */
+  it("closes the round with the controller-assembled verdict right after the completion that fills the matrix, and records the round-2 prior-finding check on the repaired candidate", () => {
+    const r = runScenario("review-assembled-verdict");
     expect(r.state.outcome, r.state.failureReason).toBe("success");
     const decisions = r.state.reviewDecisions as DecisionEntry[];
     const [first, second] = r.state.reviews as Array<{ diffSha256: string }>;
     const passes1 = decisions.filter((d) => d.round === 1).map((d) => d.pass);
-    expect(passes1.slice(0, 4)).toEqual(["initial", "completion-1", "completion-2", "completion-3"]);
-    expect(passes1.filter((p) => p === "final")).toHaveLength(1);
+    // "evidence-check" is the controller's own probe-citation check of the assembled matrix (no reviewer turn); no completion-3 or evidence-retry turn follows.
+    expect(passes1).toEqual(["initial", "completion-1", "completion-2", "evidence-check", "final"]);
     for (const d of decisions.filter((e) => e.round === 1)) expect(d.candidateFingerprint).toBe(first!.diffSha256);
-    // The final-verdict turn re-asks no criterion: every criterion was already assessed.
-    expect(decisions.find((d) => d.round === 1 && d.pass === "completion-3")!.criteria.filter((c) => c.asked)).toEqual([]);
-    expect(decisions.find((d) => d.round === 1 && d.pass === "final")).toMatchObject({ outcome: "revise" });
+    for (const pass of ["completion-1", "completion-2"]) expect(decisions.find((d) => d.round === 1 && d.pass === pass)!.criteria.filter((c) => c.asked).map((c) => c.criterion)).toEqual([5]);
+    // The confirmed finding takes the ordinary path (issues to the coder), not the incomplete-assessment routing, so the final record names no routed finding.
+    const final1 = decisions.find((d) => d.round === 1 && d.pass === "final")!;
+    expect(final1).toMatchObject({ outcome: "revise" });
+    expect(final1.routedFindings).toBeUndefined();
     expect(decisions.find((d) => d.round === 2 && d.pass === "final")).toMatchObject({ outcome: "approve", candidateFingerprint: second!.diffSha256 });
     expect(second!.diffSha256).toBe(r.state.approval.diffSha256);
   });
