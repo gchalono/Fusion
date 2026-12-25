@@ -16,6 +16,7 @@ import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+import { upholdSpecCheck } from "./fixtures/spec-check.js";
 
 /*
 FNXC:AutonomousRunReview 2026-12-23-22:59:
@@ -60,6 +61,8 @@ async function run(script: { values: string[]; reviews: string[]; verify?: strin
       const agent = {
         role: options.role,
         prompt: async (text: string) => {
+          const specCheck = upholdSpecCheck(text);
+          if (specCheck) return { text: specCheck, stopReason: "stop", toolCalls: 0, continuations: 0 };
           if (options.role === "planner") return { text: plan(script.verify ?? null, script.criteria), stopReason: "stop", toolCalls: 0, continuations: 0 };
           if (options.role === "coder") {
             const turn = coderPrompts.push(text) - 1;

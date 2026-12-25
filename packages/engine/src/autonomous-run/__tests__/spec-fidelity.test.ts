@@ -15,6 +15,7 @@ import { parseReview, REQUIREMENT_REVIEW_NOTE, STANDARD_CRITERIA } from "../prom
 import { inventoryPlanningSection, buildRequirementInventory } from "../requirement-inventory.js";
 import { consistencyNote, parseDistinctions, requirementConflicts, settledJudgements } from "../spec-fidelity.js";
 import { valueFixture } from "./value-cli-fixture.js";
+import { upholdSpecCheck } from "./fixtures/spec-check.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const OPERATOR_CHECK = "value.txt contains 42";
@@ -65,6 +66,8 @@ async function run(script: Script, fx = valueFixture({ criteria: [OPERATOR_CHECK
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
+        const specCheck = upholdSpecCheck(text);
+        if (specCheck) return { text: specCheck, stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "planner") {
           plannerPrompts.push(text);
           return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: script.obligations ?? OBLIGATIONS, verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };

@@ -85,7 +85,7 @@ import { appendEventLine, replaceCheckpoint } from "./checkpoint-store.js";
 import { persistCandidateSnapshot, type CandidateDelivery, type CandidateDisposition } from "./candidate-store.js";
 import { acquireRunLease, type RunLease } from "./run-lease.js";
 import { partitionReviewDiff } from "./review-diff.js";
-import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, quotesSpecification, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, type DisputeRecord } from "./disputes.js";
+import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, quotesSpecification, DISPUTE_GUIDE, disputeChallengePrompt, freezeFinding, MAX_DISPUTES, parseDisputeClaim, parseRulings, settledFindingsNote, settledRuling, upheldCorrectionPrompt, SPEC_CHECK_OBJECTION, isSpecCheck, coderDisputes, type DisputeRecord, type SpecCheckResume } from "./disputes.js";
 import { consistencyNote, contestedCriteria, isDistinguished, parseDistinctions, reconciliationRequest, requirementConflicts, settledJudgements, type RequirementConsistency } from "./spec-fidelity.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { detectUnchangedFailingRepair } from "./redundant-repair.js";
@@ -2329,7 +2329,7 @@ class AutonomousRun {
      * It is an unresolved dispute: the operator decides and nothing is delivered (review_escalated). The budget still bounds adjudications per run; only the outcome is corrected.
      * An invalid or absent claim, and a dispute of an already settled finding, stay BLOCKED as before.
      */
-    if (disputes.length >= MAX_DISPUTES) {
+    if (coderDisputes(disputes).length >= MAX_DISPUTES) {
       throw new RunFailure(`${reason}; the coder raised a valid objection to ${check.findings.map((f) => f.id).join(", ")}, but the run already used its ${MAX_DISPUTES} disputes, so the objection is unresolved and escalated to the operator; nothing is delivered`, "review_escalated");
     }
     const record: DisputeRecord = {
@@ -2348,6 +2348,35 @@ class AutonomousRun {
    * A provider failure leaves the record pending, so retries and restarts adjudicate the same dispute exactly once; a settled ruling is final.
    * Upheld: a correction turn for the upheld findings. Dismissed only: the findings are retired and verification and the ordinary review resume (a dismissal never approves). Any unresolved: review_escalated, no delivery.
    */
+  /** The coder instruction for a review's revision or redesign (also rebuilt after a specification check, without its dismissed findings). */
+  private resumeCursor(ws: Workspace, resume: SpecCheckResume, removed: readonly string[] = [], note = ""): NonNullable<RunState["cursor"]> {
+    const keep = (issues: readonly string[]) => issues.filter((issue) => !removed.some((id) => issue.startsWith(`[${id} `)));
+    if (resume.kind === "redesign") {
+      const rounds = (resume.rounds ?? []).map((r) => ({ ...r, issues: keep(r.issues) }));
+      return { step: "code", kind: "redesign", prompt: `${resume.lead}${note}${redesignPrompt(rounds, ws.baseCommit, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
+    }
+    return { step: "code", kind: "revision", prompt: `${resume.lead}${note}${revisionPrompt(keep(resume.issues ?? []), resume.summary ?? "", this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
+  }
+
+  /*
+  FNXC:AutonomousRunSpecCheck 2026-12-25-20:37:
+  LV10-1 (disputes.ts SPEC_CHECK_OBJECTION): before the coder acts on a review, every blocking finding of that review that the controller confirmed but whose expectation quotes no task text, and that no adjudication has settled, goes to the single binding adjudication as one controller-opened check.
+  No extra reviewer turn and no new layer: one adjudicator call per review round that has such findings, at most once per finding (a settled finding is never checked again), within the existing round limits.
+  */
+  private async openSpecCheck(resume: SpecCheckResume): Promise<void> {
+    const review = this.state.reviews.at(-1);
+    const disputes = this.state.disputes ?? [];
+    const unchecked = (review?.findings ?? []).filter((f) => isBlocking(f) && f.kind === "reproducible" && f.validation?.status === "confirmed" && f.normative === "unestablished" && !settledRuling(disputes, f));
+    if (!review || !unchecked.length) return;
+    const record: DisputeRecord = {
+      id: `D${disputes.length + 1}`, round: review.round, findings: unchecked.map(freezeFinding), objection: SPEC_CHECK_OBJECTION, specQuote: "", evidence: [],
+      status: "pending", at: new Date().toISOString(), origin: "controller", resume,
+    };
+    (this.state.disputes ??= []).push(record);
+    await this.save();
+    await this.emit("spec-check-requested", `${record.id}: finding(s) ${unchecked.map((f) => f.id).join(", ")} reproduce, but their expectation quotes no task requirement; checking them against the specification before any coder turn`, "reviewer");
+  }
+
   private async adjudicateDispute(ws: Workspace): Promise<"continue" | "escalated"> {
     const dispute = this.pendingDispute()!;
     await this.emit("dispute-adjudication", `${dispute.id}: independent adjudication of ${dispute.findings.map((f) => f.id).join(", ")}`, "reviewer");
@@ -2368,8 +2397,21 @@ class AutonomousRun {
       this.state.cursor = undefined;
       if (!this.done("coding")) await this.complete("coding");
       await this.save();
-      await this.emit("review-escalated", `${dispute.id} unresolved (${summary}); an operator must decide; changes are committed locally but not pushed`, "reviewer");
+      await this.emit("review-escalated", isSpecCheck(dispute)
+        ? `${dispute.id} specification check unresolved (${summary}); the finding(s) are withheld from the coder and an operator must decide; the candidate is not approved`
+        : `${dispute.id} unresolved (${summary}); an operator must decide; the candidate is not approved`, "reviewer");
       return "escalated";
+    }
+    if (isSpecCheck(dispute) && dispute.resume) {
+      const dismissed = dispute.rulings.filter((r) => r.decision === "dismiss").map((r) => r.findingId);
+      const upheld = dispute.rulings.filter((r) => r.decision === "uphold");
+      const note = upheld.length ? `The controller checked ${upheld.map((r) => r.findingId).join(", ")} against the specification; an independent adjudicator upheld ${upheld.length === 1 ? "it" : "them"}: ${upheld.map((r) => `${r.findingId} rests on "${r.basis}"`).join("; ")}. Correct ${upheld.length === 1 ? "it" : "them"} without breaking any other stated requirement.\n\n` : "";
+      const cursor = this.resumeCursor(ws, dispute.resume, dismissed, note);
+      const remaining = dispute.resume.kind === "redesign" ? (dispute.resume.rounds ?? []).some((r) => r.issues.some((i) => !dismissed.some((id) => i.startsWith(`[${id} `)))) : (dispute.resume.issues ?? []).some((i) => !dismissed.some((id) => i.startsWith(`[${id} `)));
+      this.state.cursor = remaining ? cursor : { step: "verify" };
+      await this.save();
+      await this.emit("spec-check-settled", `${dispute.id}: ${summary}; ${remaining ? `the coder gets the review's remaining issues${dismissed.length ? ` without dismissed ${dismissed.join(", ")}` : ""}` : "every issue was dismissed; verification and a fresh review resume without a coder turn"}`, "reviewer");
+      return "continue";
     }
     this.state.cursor = dispute.rulings.some((r) => r.decision === "uphold")
       ? { step: "code", kind: "revision", prompt: upheldCorrectionPrompt(dispute) }
@@ -3049,7 +3091,7 @@ class AutonomousRun {
       if (escalation && !(confirmed && onlyConflictUnmet(claim))) {
         settle("review_escalated");
         this.state.outcome = "review_escalated";
-        await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; changes are committed locally but not pushed`, "reviewer");
+        await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; the candidate is not approved (any delivery is an unverified draft)`, "reviewer");
         break;
       }
       const judged = this.state.reviews.at(-1)!;
@@ -3076,7 +3118,7 @@ class AutonomousRun {
         settle("stalled");
         this.state.stagnation = reviewStall;
         this.state.outcome = "stalled";
-        await this.emit("stalled", `${reviewStall.kind}: ${reviewStall.message}; changes are committed locally but not pushed`, "reviewer");
+        await this.emit("stalled", `${reviewStall.kind}: ${reviewStall.message}; the candidate is not approved (any delivery is an unverified draft)`, "reviewer");
         break;
       }
       let otherDefects = false;
@@ -3121,18 +3163,22 @@ class AutonomousRun {
         this.state.outcome = heldAtCap?.length ? "review_escalated" : "unapproved";
         if (heldAtCap?.length) await this.emit("review-escalated", `judgment finding(s) ${heldAtCap.map((j) => j.id).join(", ")} still need an operator decision at the round limit`, "reviewer");
         if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
-        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
+        await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); the candidate is not approved (any delivery is an unverified draft)`);
         break;
       }
+      let resume: SpecCheckResume;
       if (redesign) {
         this.state.redesignRounds = (this.state.redesignRounds ?? 0) + 1;
         // Dismissed findings are retired: the redesign constraint set never replays them.
         const dismissed = (this.state.disputes ?? []).flatMap((d) => (d.rulings ?? []).filter((r) => r.decision === "dismiss").map((r) => r.findingId));
         const findings = reviews.filter((r) => r.verdict === "revise").map((r) => ({ round: r.round, summary: r.summary, issues: r.issues.filter((issue) => !dismissed.some((id) => issue.startsWith(`[${id} `))) }));
-        this.state.cursor = { step: "code", kind: "redesign", prompt: `${lead}${redesignPrompt(findings, ws.baseCommit, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
+        resume = { kind: "redesign", lead, rounds: findings };
       } else {
-        this.state.cursor = { step: "code", kind: "revision", prompt: `${lead}${revisionPrompt(verdict.issues, verdict.summary, this.state.baseSnapshot)}\n\n${DISPUTE_GUIDE}` };
+        resume = { kind: "revision", lead, summary: verdict.summary, issues: verdict.issues };
       }
+      this.state.cursor = this.resumeCursor(ws, resume);
+      // LV10-1: confirmed findings whose expectation quotes no task text are checked against the specification before any coder turn (the pending check blocks the coder; see adjudicateDispute).
+      await this.openSpecCheck(resume);
       if (stalled) await this.escalate("review-stall", `review findings ${trend}`);
       await this.save();
       if (round >= maxRounds) await this.emit("review-grace", afterDismissal && !converging && !redesign ? "the previous round was spent on a finding the adjudicator dismissed; granting one extra revision round" : converging ? `review findings are converging (${trend} issues${reviews.length >= 2 && criteriaProgress(reviews.at(-2)!, reviews.at(-1)!) ? "; more criteria met, none newly unmet" : ""}); granting one extra revision round` : `review stalled (${trend} issues); granting one redesign round`);

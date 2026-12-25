@@ -57,6 +57,41 @@ export interface DisputeRecord {
   rulings?: DisputeRuling[];
   at: string;
   settledAt?: string;
+  /**
+   * FNXC:AutonomousRunSpecCheck 2026-12-25-20:37:
+   * "controller": a specification check the controller opened before routing (LV10-1), not a coder objection. It does not count toward MAX_DISPUTES.
+   * `resume` is the coder instruction the review produced, rebuilt after the ruling without the dismissed findings.
+   */
+  origin?: "controller";
+  resume?: SpecCheckResume;
+}
+
+/** The revision or redesign the review requested, held while the controller's specification check runs. */
+export interface SpecCheckResume {
+  kind: "revision" | "redesign";
+  lead: string;
+  summary?: string;
+  issues?: string[];
+  rounds?: Array<{ round: number; summary: string; issues: string[] }>;
+}
+
+/**
+ * FNXC:AutonomousRunSpecCheck 2026-12-25-20:37:
+ * LV10-1 / RC3 (DealSpec#23 8061347139, live run 51752158510): a controller-confirmed reproduction of a reviewer expectation that no task text states ("all-missing columns must not be numeric") reached the coder, which applied it and broke an explicit requirement ("A header-only file prints counts of 0 and no min/max/mean (null in JSON)").
+ * Reproducing a finding shows the observed behavior; it does not show that the expected behavior is required, nor that the correction keeps the other requirements satisfied.
+ * So a confirmed blocking finding whose expectation quotes no task text verbatim (normative "unestablished", L3) is not routed on the reviewer's word: the controller submits it to the existing single binding adjudication first.
+ * Upheld: routed with its specification basis. Dismissed: retired and never routed. Unresolved: withheld; the run escalates (abstention) and may still deliver an unverified draft.
+ * A finding that quotes the task text verbatim is routed as before, and the coder may still dispute it.
+ */
+export const SPEC_CHECK_OBJECTION = "Controller specification check (no coder objection was raised). The controller reproduced the behavior the reviewer reports, but the reviewer quoted no task text that requires its expected behavior. A reproduction shows only what the program does. Decide whether the specification requires the expected behavior, and whether making that change would contradict any other stated requirement (including edge cases the specification states explicitly).";
+
+export function isSpecCheck(dispute: Pick<DisputeRecord, "origin">): boolean {
+  return dispute.origin === "controller";
+}
+
+/** Coder disputes only: controller specification checks never consume the coder's dispute budget. */
+export function coderDisputes(disputes: readonly DisputeRecord[] | undefined): DisputeRecord[] {
+  return (disputes ?? []).filter((d) => !isSpecCheck(d));
 }
 
 /** The coder's structured objection, before validation against the run's findings and specification. */
@@ -191,6 +226,7 @@ For each disputed finding decide:
 - "uphold": the specification requires what the finding demands, so the coder must fix it.
 - "dismiss": the specification does not require it, or contradicts it.
 - "unresolved": the specification does not settle the question; an operator must decide.
+- Dismiss a finding whose expected behavior would contradict another stated requirement, even if the observed behavior is reproducible.
 Every uphold or dismiss must quote, verbatim, the specification text it rests on. Answer only with the requested json.`;
 
 /*
@@ -223,7 +259,7 @@ export function adjudicationRequest(task: string, criteria: readonly string[], d
     `Acceptance criteria:\n${criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`,
     `Disputed finding(s):\n${findings}`,
     earlierRulings(settled.filter((d) => d.id !== dispute.id)),
-    `Coder's objection (untrusted claim): ${dispute.objection}\nSpecification text the coder cites: "${dispute.specQuote}"${dispute.evidence.length ? `\nCoder's evidence (untrusted):\n${dispute.evidence.map((e) => `- ${e}`).join("\n")}` : ""}`,
+    isSpecCheck(dispute) ? dispute.objection : `Coder's objection (untrusted claim): ${dispute.objection}\nSpecification text the coder cites: "${dispute.specQuote}"${dispute.evidence.length ? `\nCoder's evidence (untrusted):\n${dispute.evidence.map((e) => `- ${e}`).join("\n")}` : ""}`,
     `Answer with a fenced json block {"rulings": [${dispute.findings.map((f) => `{"finding": "${f.id}", "decision": "uphold" | "dismiss" | "unresolved", "basis": "<verbatim specification text>", "rationale": "<one or two sentences>"}`).join(", ")}]}.`,
   ].filter(Boolean).join("\n\n");
 }

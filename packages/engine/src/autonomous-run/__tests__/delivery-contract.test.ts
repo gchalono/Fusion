@@ -18,6 +18,7 @@ import { credentialExposures } from "../publication-credentials.js";
 import { outgoingContent } from "../workspace.js";
 import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+import { upholdSpecCheck } from "./fixtures/spec-check.js";
 
 const CRITERIA = 2 + STANDARD_CRITERIA.length;
 const CRITERION = "value.txt contains exactly 42";
@@ -99,6 +100,8 @@ async function run(script: Script, gh = fakeGitHub()) {
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
+        const specCheck = script.rulings ? undefined : upholdSpecCheck(text);
+        if (specCheck) return { text: specCheck, stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "planner") return { text: json({ title: script.planTitle ?? "Set value to 42", summary: script.planSummary ?? "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: script.obligations ?? [CRITERION], verifyCommand: verify, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
           const turn = coderPrompts.push(text) - 1;
@@ -224,6 +227,20 @@ describe("delivery contract: unverified draft delivery", () => {
     expectUnverifiedDraft(r, "disputed");
     expect(r.gh.requests()[0]!.body).toContain("open finding R1k-F1 (major, reproduced by the controller");
     expect(r.gh.requests()[0]!.body).toContain("S-002 met under criteria 2 and unmet under criteria 3");
+    expectNoMerge(r, base);
+  });
+
+  // FNXC:AutonomousRunSpecCheck 2026-12-25-20:58: LV10-1, a reproducible finding the specification check cannot settle is withheld from the coder; the run abstains, and the candidate is still delivered as an unverified draft that discloses the open finding.
+  it("delivers a draft after the controller's specification check of a reproducible, unquoted finding is unresolved, disclosing the withheld finding", async () => {
+    const gh = fakeGitHub();
+    const base = baseOf(gh);
+    const r = await run({ mode: "probe", reviews: [revise(WRONG)], rulings: [unresolved] }, gh);
+    expect(r.state.outcome).toBe("review_escalated");
+    expect(r.saved.disputes?.[0]).toMatchObject({ origin: "controller", rulings: [expect.objectContaining({ decision: "unresolved" })] });
+    expect(r.coderPrompts).toHaveLength(1);
+    expectUnverifiedDraft(r, "disputed");
+    expect(r.gh.requests()[0]!.body).toContain("open finding R1-F1 (major, reproduced by the controller");
+    expect(r.gh.requests()[0]!.body).toContain("dispute D1: R1-F1 unresolved");
     expectNoMerge(r, base);
   });
 

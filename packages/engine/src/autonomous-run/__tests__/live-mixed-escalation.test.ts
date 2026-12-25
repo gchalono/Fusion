@@ -14,6 +14,7 @@ import { emptyUsage, type RoleAgent } from "../agents.js";
 import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+import { upholdSpecCheck } from "./fixtures/spec-check.js";
 
 /** Plan matrix for the one-criterion plan: 1 operator check, 2 the planner's obligation, then the standard criteria (3 = Tests, 4 = Maintainability). */
 const CRITERIA = 2 + STANDARD_CRITERIA.length;
@@ -61,6 +62,8 @@ async function run(script: { values: string[]; reviews: string[]; fallback: stri
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
+        const specCheck = upholdSpecCheck(text);
+        if (specCheck) return { text: specCheck, stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "planner") return { text: PLAN, stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
           const turn = coderPrompts.push(text) - 1;

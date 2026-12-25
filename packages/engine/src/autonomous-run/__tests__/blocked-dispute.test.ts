@@ -21,12 +21,16 @@ const STRICT = "grep -qx 42 value.txt";
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const plan = (verify: string) => json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [CRITERION], verifyCommand: verify, installCommand: null, differential: null });
 const criteria = (unmet: number[]) => Array.from({ length: CRITERIA }, (_, i) => ({ id: i + 1, met: !unmet.includes(i + 1), evidence: "checked" }));
-/** Reproducible finding whose expectation (43) contradicts the task (42); its reproduction fails on the correct candidate, so the controller confirms it. Confirmation is not proof of a requirement. */
+/*
+FNXC:AutonomousRunSpecCheck 2026-12-25-20:51:
+LV10-1: a confirmed finding that quotes no task text is now checked by the controller (single binding adjudication) before the coder sees it, so a coder dispute arises only for findings that quote task text, possibly misapplied. These fixtures therefore quote the criterion verbatim ("basis"); the unquoted path is the L3 block below and spec-check.test.ts.
+*/
+/** Reproducible finding whose expectation (43) contradicts the task (42) while quoting the requirement it misreads; its reproduction fails on the correct candidate, so the controller confirms it. Confirmation is not proof of a requirement. */
 const WRONG = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt must contain 43",
-  expected: "43", actual: "42", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" };
+  expected: "43", actual: "42", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43", basis: CRITERION };
 /** A genuine defect: extra text after 42 violates "exactly 42". */
 const REAL = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt has text after 42",
-  expected: "42", actual: "42 extra", reproduction: STRICT, acceptance: CRITERION };
+  expected: "42", actual: "42 extra", reproduction: STRICT, acceptance: CRITERION, basis: CRITERION };
 const revise = (...findings: unknown[]) => json({ verdict: "revise", summary: "Wrong value.", criteria: criteria([1]), issues: [], findings });
 const approve = json({ verdict: "approve", summary: "Correct.", criteria: criteria([]), issues: [], findings: [] });
 /** Approval of the byte-identical diff an earlier round rejected: the reversal guard requires explicit evidence, here the binding dismissal. */
@@ -187,7 +191,7 @@ describe("execution after a dismissal", () => {
  * Reconsideration stays bounded: once MAX_DISPUTES are used, a further valid objection is an unresolved dispute and escalates to the operator (no delivery), rather than a premature terminal BLOCKED.
  */
 describe("repeated dispute versus new defect (round 6)", () => {
-  const generic = { severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, expected: "exit status 0", actual: "exit status 1" };
+  const generic = { severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, expected: "exit status 0", actual: "exit status 1", basis: CRITERION };
   const NEWLINE = { ...generic, id: "F1", summary: "value.txt must not end with a newline", reproduction: "test $(wc -c < value.txt) -eq 2", acceptance: "value.txt has no trailing newline" };
   const TRAILING = { ...generic, id: "F1", summary: "value.txt has text after 42", reproduction: STRICT, acceptance: CRITERION };
 
@@ -432,13 +436,21 @@ describe("reproducibility versus normative correctness (L3)", () => {
   const PADDED = { id: "F1", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt is not zero-padded to three digits",
     expected: "042", actual: "42", reproduction: "grep -qx 042 value.txt", acceptance: "value.txt contains 042" };
   const QUOTED = { ...REAL, basis: CRITERION };
-  const padDispute = `The value is correct.\n${json({ dispute: { findings: ["F1"], objection: "The task states exactly 42 and never asks for padding.", specQuote: CRITERION, evidence: ["cat value.txt printed 42"] } })}\nSTATUS: BLOCKED: disputed finding`;
 
-  it("records an unquoted expectation as reproduced but normatively unestablished, labels it for the coder and the adjudicator, and a dismissal delivers the correct candidate", async () => {
-    const { state, coderPrompts, adjudications } = await run({ coder: [DONE, padDispute], reviews: [revise(PADDED), approveAfterDismissal], rulings: [ruling("dismiss")] });
+  /*
+  FNXC:AutonomousRunSpecCheck 2026-12-25-20:51:
+  LV10-1 supersedes the L3 routing of an unquoted expectation: it is no longer handed to the coder with a label to dispute (the live 51752158510 coder applied such a finding and broke an explicit requirement). The controller checks it first through the same single binding adjudication.
+  */
+  it("records an unquoted expectation as reproduced but normatively unestablished, checks it against the specification before any coder turn, and a dismissal delivers the correct candidate", async () => {
+    const { state, coderPrompts, adjudications, events } = await run({ coder: [DONE, DONE], reviews: [revise(PADDED), approveAfterDismissal], rulings: [ruling("dismiss")] });
     expect(state.reviews[0]!.findings![0]).toMatchObject({ validation: { status: "confirmed" }, normative: "unestablished" });
-    expect(coderPrompts[1]).toContain("Reproducibility is not normative correctness");
+    expect(adjudications).toHaveLength(1);
+    expect(adjudications[0]).toContain("Controller specification check");
     expect(adjudications[0]).toContain("The reviewer quoted no requirement text for this expectation");
+    expect(events.some((e) => e.type === "spec-check-settled")).toBe(true);
+    // The dismissed expectation never reaches the coder: no coder turn follows the review.
+    expect(coderPrompts).toHaveLength(1);
+    expect(state.disputes?.[0]).toMatchObject({ origin: "controller", status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] });
     expect(state.outcome).toBe("success");
   });
 
@@ -449,14 +461,17 @@ describe("reproducibility versus normative correctness (L3)", () => {
     expect(state.outcome).toBe("success");
   });
 
-  it("negative control: a reading the task does not settle (unresolved ruling) escalates without delivery", async () => {
-    const { state } = await run({ coder: [DONE, padDispute], reviews: [revise(PADDED)], rulings: [ruling("unresolved", undefined)] });
+  it("negative control: a reading the task does not settle (unresolved ruling) withholds the finding from the coder and escalates without approval", async () => {
+    const { state, coderPrompts } = await run({ coder: [DONE, DONE], reviews: [revise(PADDED)], rulings: [ruling("unresolved", undefined)] });
     expect(state.outcome).toBe("review_escalated");
     expect(state.approval).toBeUndefined();
+    expect(coderPrompts).toHaveLength(1);
   });
 
-  it("negative control: an undisputed unquoted finding is not dropped; the later approval is blocked while its reproduction still fails (D2-R)", async () => {
-    const { state } = await run({ coder: [DONE, DONE, DONE, DONE], reviews: [revise(PADDED), approveAfterDismissal, approveAfterDismissal, approveAfterDismissal] });
+  it("negative control: an upheld unquoted finding reaches the coder with its basis and stays binding; the later approval is blocked while its reproduction still fails (D2-R)", async () => {
+    const { state, coderPrompts } = await run({ coder: [DONE, DONE, DONE, DONE], reviews: [revise(PADDED), approveAfterDismissal, approveAfterDismissal, approveAfterDismissal], rulings: [ruling("uphold")] });
+    expect(coderPrompts[1]).toContain("value.txt is not zero-padded to three digits");
+    expect(coderPrompts[1]).toContain(`rests on "${CRITERION}"`);
     expect(state.approval).toBeUndefined();
     expect(state.outcome).not.toBe("success");
   });

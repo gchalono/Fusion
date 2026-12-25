@@ -11,6 +11,7 @@ import { resumeDisposition, runAutonomousTask, type RunState } from "../pipeline
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
+import { upholdSpecCheck } from "./fixtures/spec-check.js";
 
 /*
 FNXC:AutonomousRunReview 2026-12-23-22:59:
@@ -62,6 +63,8 @@ async function run(script: { values: string[]; reviews: string[]; reviewMode?: "
       const agent = {
         role: options.role,
         prompt: async (text: string) => {
+          const specCheck = upholdSpecCheck(text);
+          if (specCheck) return { text: specCheck, stopReason: "stop", toolCalls: 0, continuations: 0 };
           if (options.role === "planner") return { text: script.plan ?? PLAN, stopReason: "stop", toolCalls: 0, continuations: 0 };
           if (options.role === "coder") {
             const turn = coderPrompts.push(text) - 1;
@@ -268,7 +271,8 @@ describe("evidence-backed reviewer findings", () => {
   The approval becomes a revision without a re-check turn; the finding is carried on the round with the reviewer's stated reason so the coder can dispute it (blocked-dispute.test.ts covers the dismissal path that keeps a wrong finding withdrawable).
   */
   it("does not accept a reviewer reversal of an earlier finding whose controller re-run still fails (D2-R)", async () => {
-    const wrong = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43" });
+    // FNXC:AutonomousRunSpecCheck 2026-12-25-20:56: the wrong finding quotes (and misreads) the criterion, so it reaches the coder undisputed as before; an unquoted one is checked against the specification first (spec-check.test.ts).
+    const wrong = finding({ summary: "value.txt does not contain 43", expected: "43", reproduction: "grep -qx 43 value.txt", acceptance: "value.txt contains exactly 43", basis: "value.txt contains exactly 42" });
     const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["40", "42"], reviews: [verdict("revise", [wrong]), justifiedApprove()] });
     expect(state.reviews[1]!.verdict).toBe("revise");
     expect(state.reviews[1]!.priorFindingChecks).toEqual([{ id: "R1-F1", round: 1, status: "still_failing" }]);
