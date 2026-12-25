@@ -8,13 +8,24 @@ It reuses evidence the engine and the smoke workflow already produce and never b
   - optionally GitHub run metadata and environment approvals (`gh api .../runs/<id>` and `.../runs/<id>/approvals`) for human interventions.
 It never reads exchanges.json (private provider exchanges) or sealed acceptance material, and it redacts token-shaped strings from every text field.
 Independent correctness is not computed here: it is a field the independent evaluator fills (Claude 4), so workflow success is never presented as acceptance.
+
+FNXC:ArtifexEvidence 2026-12-25-22:45:
+Operator-authorized correction before the paid RC2 smoke (reviewer and adjudicator on a separately priced stronger model):
+  - planner, coder and reviewer models are recorded separately, each with its source: the run state (`state.models`), the executed `fn run` command
+    printed in the job log (`--model` applies to every role; `--planner-model`/`--coder-model`/`--reviewer-model` override), or, as a flagged
+    last resort, the workflow env block (configured, not executed);
+  - each role's configured input, cached-input and output prices (and the long-context tier, where one exists) are recorded per model identity;
+  - per-role token usage (run state) and settled cost are preserved, and settled cost is checked against token-based bounds at the role's prices;
+  - a missing reviewer model is never filled with the coder's or the planner's; it stays null and is listed in `evidenceProblems`;
+  - every missing or inconsistent item is listed in `evidenceProblems` with kind "missing", "inconsistent" or "warning".
 Standard library only. Usage:
-  evidence_record.py --job-log run.log [--run-meta run.json] [--approvals approvals.json] [--json out.json] [--markdown out.md]
-  evidence_record.py --run-dir <dir> [...]
+  evidence_record.py --job-log run.log [--run-meta run.json] [--approvals approvals.json] [--pr-meta pr.json] [--json out.json] [--markdown out.md]
+  evidence_record.py --run-dir <dir> [--job-log run.log] [...]   (run state for models and tokens; job log for the executed command and env)
 """
 import argparse
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -37,7 +48,8 @@ def redact(value):
     if isinstance(value, list):
         return [redact(v) for v in value]
     if isinstance(value, dict):
-        return {k: redact(v) for k, v in value.items()}
+        # FNXC:ArtifexEvidence 2026-12-25-22:45: keys are redacted too; price schedules are keyed by model identity, which comes from run inputs.
+        return {redact(k): redact(v) for k, v in value.items()}
     return value
 
 
@@ -82,14 +94,40 @@ def from_job_log(path):
             pass
     report = "\n".join(group(lines, "report.md"))
     env = {}
-    for key in ("MODEL", "THINKING", "MAX_COST_USD", "PRICE_INPUT", "PRICE_OUTPUT", "PRICE_CACHED", "CANDIDATE_COMMIT", "CANDIDATE_TREE"):
-        m = re.search(rf"^\s+{key}: (\S+)$", text, re.M)
+    for key in ENV_KEYS:
+        # A key printed with no value (e.g. `REVIEWER_MODEL: ""` -> `REVIEWER_MODEL: `) is recorded as "" so "configured empty" differs from "absent".
+        m = re.search(rf"^\s+{key}:[ \t]*(\S*)[ \t]*$", text, re.M)
         if m:
-            env[key] = m.group(1)
+            env[key] = m.group(1).strip('"')
     m = re.search(r"workflow-ref=(\S+) workflow-commit=([0-9a-f]{40})", text)
     if m:
         env["WORKFLOW_REF"], env["WORKFLOW_COMMIT"] = m.group(1), m.group(2)
+    env["FN_COMMAND"] = fn_command(lines)
     return summary or {}, events, report, env
+
+
+ENV_KEYS = ("MODEL", "REVIEWER_MODEL", "THINKING", "MAX_COST_USD", "PRICE_INPUT", "PRICE_OUTPUT", "PRICE_CACHED", "PRICE_CACHE_WRITE",
+            "LONG_CONTEXT_THRESHOLD", "PRICE_LONG_INPUT", "PRICE_LONG_OUTPUT", "REVIEWER_PRICE_INPUT", "REVIEWER_PRICE_OUTPUT", "REVIEWER_PRICE_CACHED",
+            "CANDIDATE_COMMIT", "CANDIDATE_TREE")
+
+
+def fn_command(lines):
+    """Flags of the last executed `fn run ...` line the smoke workflow prints (`printf '%q ' fn "${args[@]}"`), or None when it is absent."""
+    found = None
+    for line in lines:
+        if line.startswith("fn run "):
+            found = line
+    if found is None:
+        return None
+    try:
+        words = shlex.split(found)
+    except ValueError:
+        return {"__unparsed__": True}
+    flags = {}
+    for i, w in enumerate(words):
+        if w.startswith("--"):
+            flags[w] = words[i + 1] if i + 1 < len(words) and not words[i + 1].startswith("--") else True
+    return flags
 
 
 def from_run_dir(path):
@@ -108,6 +146,7 @@ def from_run_dir(path):
         "commit": state.get("commit"), "pushed": state.get("pushed"), "branch": state.get("branch"), "pr": state.get("prUrl") or state.get("pr"),
         "deliveredAs": state.get("deliveredAs"), "repairIterations": state.get("repairIterations"),
         "modelCalls": {k: v.get("modelCalls") for k, v in usage.items()}, "costUsd": {k: v.get("costUsd") for k, v in usage.items()},
+        "usage": usage,
         "budget": {k: state.get("budget", {}).get(k) for k in ("limitUsd", "committedUsd", "refused")},
         "models": state.get("models"), "baseCommit": state.get("baseCommit"), "repo": state.get("repo"), "durationMs": state.get("durationMs"),
     }
@@ -122,6 +161,139 @@ def section(report, heading):
 def bullet(report, label):
     m = re.search(rf"^- \*\*{re.escape(label)}:\*\* (.+)$", report, re.M)
     return m.group(1).strip() if m else None
+
+
+ROLES = ("planner", "coder", "reviewer")
+
+
+def number(value):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+def role_models(state_models, cmd, env, problems):
+    """Per-role model identity with its source. Precedence: run state, executed command, workflow env (flagged). Disagreements are flagged; nothing is substituted across roles."""
+    sources = {}
+    if isinstance(state_models, dict):
+        sources["run state"] = {r: state_models.get(r) for r in ROLES if isinstance(state_models.get(r), str) and state_models.get(r) not in ("", "default")}
+    if cmd and not cmd.get("__unparsed__"):
+        every = cmd.get("--model") if isinstance(cmd.get("--model"), str) else None
+        sources["executed command"] = {r: v for r in ROLES if isinstance(v := (cmd.get(f"--{r}-model") if isinstance(cmd.get(f"--{r}-model"), str) else every), str)}
+    elif cmd and cmd.get("__unparsed__"):
+        problems.append({"kind": "inconsistent", "field": "fnCommand", "problem": "the executed fn command line could not be parsed"})
+    if env.get("MODEL"):
+        configured = {"planner": env["MODEL"], "coder": env["MODEL"]}
+        if env.get("REVIEWER_MODEL"):
+            configured["reviewer"] = env["REVIEWER_MODEL"]
+        elif "REVIEWER_MODEL" in env:  # configured empty: the workflow then passes no --reviewer-model and --model applies to the reviewer
+            configured["reviewer"] = env["MODEL"]
+        sources["workflow env (configured)"] = configured
+    out = {}
+    for role in ROLES:
+        values = {src: m[role] for src, m in sources.items() if m.get(role)}
+        chosen = next(((src, values[src]) for src in ("run state", "executed command", "workflow env (configured)") if src in values), None)
+        if len(set(values.values())) > 1:
+            problems.append({"kind": "inconsistent", "field": f"models.{role}", "problem": f"sources disagree on the {role} model: {json.dumps(values, sort_keys=True)}"})
+        if chosen is None:
+            problems.append({"kind": "missing", "field": f"models.{role}", "problem": f"no {role} model is recorded (no run state, no executed command, no workflow configuration for this role); it is left null, not substituted"})
+            out[role] = {"model": None, "source": None}
+            continue
+        if chosen[0] == "workflow env (configured)":
+            problems.append({"kind": "warning", "field": f"models.{role}", "problem": f"the {role} model comes from the workflow configuration only; the executed command and run state were not available to confirm it"})
+        out[role] = {"model": chosen[1], "source": chosen[0]}
+    return out
+
+
+def price_schedules(cmd, env, models, problems):
+    """Configured price schedules (USD per 1M tokens) per model identity, and each role's schedule. Executed command first, workflow env second (flagged)."""
+    use_cmd = bool(cmd) and not cmd.get("__unparsed__")
+    def get(flag, key):
+        if use_cmd:
+            return number(cmd.get(flag)) if flag in cmd else None
+        return number(env.get(key)) if env.get(key) not in (None, "") else None
+    if not use_cmd and any(env.get(k) for k in ("PRICE_INPUT", "REVIEWER_PRICE_INPUT")):
+        problems.append({"kind": "warning", "field": "pricing", "problem": "prices come from the workflow configuration only; the executed command was not available to confirm them"})
+    primary_model = (models.get("planner") or {}).get("model")
+    schedules = {}
+    primary = {"inputPer1M": get("--price-input", "PRICE_INPUT"), "cachedInputPer1M": get("--price-cached", "PRICE_CACHED"),
+               "outputPer1M": get("--price-output", "PRICE_OUTPUT"), "cacheWritePer1M": get("--price-cache-write", "PRICE_CACHE_WRITE")}
+    threshold = get("--long-context-threshold", "LONG_CONTEXT_THRESHOLD")
+    long_in, long_out = get("--price-long-input", "PRICE_LONG_INPUT"), get("--price-long-output", "PRICE_LONG_OUTPUT")
+    primary["longContext"] = {"thresholdInputTokens": threshold, "inputPer1M": long_in if long_in is not None else primary["inputPer1M"],
+                              "outputPer1M": long_out if long_out is not None else primary["outputPer1M"]} if threshold is not None else None
+    if primary["inputPer1M"] is not None or primary["outputPer1M"] is not None:
+        schedules[primary_model or "(planner model unknown)"] = {**primary, "appliesTo": "planner model (--price-*)"}
+    reviewer = {"inputPer1M": get("--reviewer-price-input", "REVIEWER_PRICE_INPUT"), "cachedInputPer1M": get("--reviewer-price-cached", "REVIEWER_PRICE_CACHED"),
+                "outputPer1M": get("--reviewer-price-output", "REVIEWER_PRICE_OUTPUT"), "cacheWritePer1M": None,
+                "longContext": None, "note": "no long-context tier: the configured rates apply to every request of this model"}
+    reviewer_model = (models.get("reviewer") or {}).get("model")
+    if reviewer["inputPer1M"] is not None or reviewer["outputPer1M"] is not None:
+        if reviewer_model is None:
+            problems.append({"kind": "inconsistent", "field": "pricing.reviewer", "problem": "a reviewer price schedule is configured but the reviewer model is not recorded"})
+        elif reviewer_model == primary_model:
+            problems.append({"kind": "inconsistent", "field": "pricing.reviewer", "problem": f"a separate reviewer price schedule is configured but the reviewer uses the planner's model {reviewer_model}"})
+        else:
+            schedules[reviewer_model] = {**reviewer, "appliesTo": "reviewer model (--reviewer-price-*)"}
+    for sched in schedules.values():
+        for k in ("inputPer1M", "outputPer1M"):
+            if sched[k] is None:
+                problems.append({"kind": "missing", "field": "pricing", "problem": f"{sched['appliesTo']}: {k} is not recorded"})
+    by_role = {}
+    for role in ROLES:
+        m = (models.get(role) or {}).get("model")
+        if m is None:
+            by_role[role] = None
+        elif m in schedules:
+            by_role[role] = m
+        else:
+            by_role[role] = None
+            if schedules:
+                problems.append({"kind": "missing", "field": f"pricing.{role}", "problem": f"no price schedule is recorded for the {role} model {m}"})
+    if not schedules:
+        problems.append({"kind": "missing", "field": "pricing", "problem": "no price schedule is recorded (no executed command or workflow price configuration)"})
+    return schedules, by_role
+
+
+def role_usage(summary, schedules, by_role, problems):
+    """Per-role calls, tokens and settled cost; settled cost is checked against token-based bounds at the role's own prices."""
+    usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else None
+    calls, costs = summary.get("modelCalls") or {}, summary.get("costUsd") or {}
+    if usage is None:
+        problems.append({"kind": "missing", "field": "usage.tokens", "problem": "per-role token usage is not in this evidence (the job log prints calls and settled cost only); pass --run-dir with the run state for tokens"})
+    out = {}
+    for role in sorted(set(ROLES) | set(calls) | set(costs) | set(usage or {})):
+        u = (usage or {}).get(role) or {}
+        tokens = None
+        if usage is not None and u:
+            total_in, cached, write = (int(u.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteTokens"))
+            tokens = {"inputTotal": total_in, "uncachedInput": total_in - cached - write, "cachedInput": cached, "cacheWrite": write, "output": int(u.get("outputTokens") or 0)}
+        settled = number(u.get("costUsd")) if u else None
+        settled = settled if settled is not None else number(costs.get(role))
+        entry = {"model": None, "modelCalls": u.get("modelCalls", calls.get(role)) if u else calls.get(role), "tokens": tokens, "settledCostUsd": settled}
+        sched = schedules.get(by_role.get(role)) if by_role.get(role) else None
+        if tokens and sched and sched.get("inputPer1M") is not None and sched.get("outputPer1M") is not None and settled is not None:
+            entry["costBoundsUsd"] = bounds = cost_bounds(tokens, sched)
+            if settled < bounds["low"] - 1e-9:
+                problems.append({"kind": "inconsistent", "field": f"usage.{role}", "problem": f"settled cost ${settled:.6f} is below the token-based minimum ${bounds['low']:.6f} at the {role} model's configured prices"})
+            elif settled > bounds["high"] + 1e-9:
+                problems.append({"kind": "warning", "field": f"usage.{role}", "problem": f"settled cost ${settled:.6f} exceeds the token-based maximum ${bounds['high']:.6f}; a request without usage is charged its full reservation, or the provider reported a higher cost"})
+        out[role] = entry
+    return out
+
+
+def cost_bounds(tokens, sched):
+    """Cost of the role's token totals at standard rates (low) and, where a long-context tier exists, entirely at long rates (high); per-request tier membership is not in the totals."""
+    def at(input_rate, output_rate, scale):
+        cached = (sched["cachedInputPer1M"] if sched.get("cachedInputPer1M") is not None else sched["inputPer1M"]) * scale
+        write = (sched["cacheWritePer1M"] if sched.get("cacheWritePer1M") is not None else sched["inputPer1M"] * 1.25) * scale
+        return (tokens["uncachedInput"] * input_rate + tokens["cachedInput"] * cached + tokens["cacheWrite"] * write + tokens["output"] * output_rate) / 1e6
+    low = at(sched["inputPer1M"], sched["outputPer1M"], 1.0)
+    lc = sched.get("longContext")
+    high = at(lc["inputPer1M"], lc["outputPer1M"], lc["inputPer1M"] / sched["inputPer1M"]) if lc and sched["inputPer1M"] else low
+    return {"low": round(low, 9), "high": round(max(low, high), 9)}
 
 
 def build(summary, events, report, env, run_meta, approvals, pr_meta=None):
@@ -140,15 +312,27 @@ def build(summary, events, report, env, run_meta, approvals, pr_meta=None):
         interventions.append({"kind": "dispatch", "by": run_meta.get("triggering_actor", {}).get("login") or run_meta.get("actor", {}).get("login"), "at": run_meta.get("created_at"), "event": run_meta.get("event")})
     for a in approvals or []:
         interventions.append({"kind": "environment approval", "by": (a.get("user") or {}).get("login"), "state": a.get("state"), "environments": [x.get("name") for x in a.get("environments", [])]})
+    problems = []
+    models = role_models(summary.get("models"), env.get("FN_COMMAND"), env, problems)
+    schedules, by_role = price_schedules(env.get("FN_COMMAND"), env, models, problems)
+    usage = role_usage(summary, schedules, by_role, problems)
+    for role, entry in usage.items():
+        entry["model"] = (models.get(role) or {}).get("model")
+        entry["priceSchedule"] = by_role.get(role)
+    role_costs = [e["settledCostUsd"] for r, e in usage.items() if r in ROLES and e["settledCostUsd"] is not None]
+    committed = number((summary.get("budget") or {}).get("committedUsd"))
+    if role_costs and committed is not None and abs(sum(role_costs) - committed) > 1e-6:
+        problems.append({"kind": "inconsistent", "field": "cost", "problem": f"per-role settled costs sum to ${sum(role_costs):.6f} but the budget guard committed ${committed:.6f}"})
     record = {
-        "schema": "artifex-evidence/1",
+        "schema": "artifex-evidence/2",
         "task": {"specification": section(report, "Assignment"), "title": (re.search(r"^# Fusion run report: (.+)$", report, re.M) or [None, None])[1]},
         "repository": {"name": bullet(report, "Repository") or summary.get("repo"), "baseBranchLine": bullet(report, "Branch"),
                        "baseCommit": summary.get("baseCommit") or ((pr_meta or {}).get("base") or {}).get("sha")},
         "engine": {"provenance": bullet(report, "Provenance"), "candidateCommit": env.get("CANDIDATE_COMMIT"), "candidateTree": env.get("CANDIDATE_TREE"),
                    "workflowRef": env.get("WORKFLOW_REF"), "workflowCommit": env.get("WORKFLOW_COMMIT"), "thinking": env.get("THINKING")},
-        "models": summary.get("models") or ({"all roles": env["MODEL"]} if env.get("MODEL") else None),
-        "pricing": {k: env[k] for k in ("PRICE_INPUT", "PRICE_OUTPUT", "PRICE_CACHED", "MAX_COST_USD") if k in env} or None,
+        "models": models,
+        "pricing": {"schedulesUsdPer1M": schedules or None, "scheduleByRole": by_role, "maxCostUsd": number((env.get("FN_COMMAND") or {}).get("--max-cost-usd")) or number(env.get("MAX_COST_USD"))},
+        "usageByRole": usage,
         "cost": {"byRoleUsd": summary.get("costUsd"), "totalUsd": round(sum(v or 0 for v in (summary.get("costUsd") or {}).values()), 6), "budget": summary.get("budget")},
         "duration": {"engineReported": duration, "engineMs": summary.get("durationMs"), "firstEvent": times[0] if times else None, "lastEvent": times[-1] if times else None},
         "calls": {"modelCallsByRole": summary.get("modelCalls"), "toolCallsByRole": tool_calls or None},
@@ -164,6 +348,7 @@ def build(summary, events, report, env, run_meta, approvals, pr_meta=None):
                                     "review": status.get("review"), "approved": bool(summary.get("approval")), "verificationBasis": bullet(report, "Verification basis")},
         "unresolvedFindings": status.get("outstanding"),
         "independentAcceptance": {"note": "filled by the independent evaluator; not derived from the run", "correctness": None, "verdict": None, "reference": None},
+        "evidenceProblems": problems,
     }
     return redact(record)
 
@@ -172,7 +357,8 @@ def markdown(r):
     v, d, c = r["verificationAndApproval"], r["delivery"], r["cost"]
     rows = [
         ("Task", r["task"]["title"]), ("Repository", r["repository"]["name"]), ("Engine", r["engine"]["provenance"] or r["engine"]["candidateCommit"]),
-        ("Candidate commit / tree", f'{r["engine"]["candidateCommit"]} / {r["engine"]["candidateTree"]}'), ("Models", json.dumps(r["models"])),
+        ("Candidate commit / tree", f'{r["engine"]["candidateCommit"]} / {r["engine"]["candidateTree"]}'),
+        *[(f"{role.capitalize()} model", role_line(r, role)) for role in ROLES],
         ("Cost (USD)", f'{c["totalUsd"]} (by role {json.dumps(c["byRoleUsd"])}; budget {json.dumps(c["budget"])})'),
         ("Duration", r["duration"]["engineReported"]), ("Model calls", json.dumps(r["calls"]["modelCallsByRole"])), ("Tool calls", json.dumps(r["calls"]["toolCallsByRole"])),
         ("Review rounds", f'{r["review"]["rounds"]} (grace {r["review"]["graceRounds"]})'), ("Verifications passed", f'{r["tests"]["passed"]}/{r["tests"]["total"]}'),
@@ -182,23 +368,41 @@ def markdown(r):
         ("Independent acceptance", "pending: filled by the independent evaluator"),
     ]
     out = ["| Field | Value |", "|---|---|"] + [f"| {k} | {str(val).replace('|', '/')} |" for k, val in rows]
+    if r["evidenceProblems"]:
+        out += ["", "**Missing or inconsistent evidence:**"] + [f"- {p['kind']}: {p['field']}: {p['problem']}" for p in r["evidenceProblems"]]
     if r["unresolvedFindings"]:
         out += ["", "**Unresolved at delivery:**"] + [f"- {x}" for x in r["unresolvedFindings"]]
     return "\n".join(out) + "\n"
 
 
+def role_line(r, role):
+    m = r["models"].get(role) or {}
+    u = r["usageByRole"].get(role) or {}
+    sched = (r["pricing"]["schedulesUsdPer1M"] or {}).get(r["pricing"]["scheduleByRole"].get(role) or "")
+    prices = (f'in ${sched["inputPer1M"]} / cached ${sched["cachedInputPer1M"] if sched["cachedInputPer1M"] is not None else sched["inputPer1M"]} / out ${sched["outputPer1M"]} per 1M'
+              + (f'; above {int(sched["longContext"]["thresholdInputTokens"])} input tokens in ${sched["longContext"]["inputPer1M"]} / out ${sched["longContext"]["outputPer1M"]}' if sched.get("longContext") else "")) if sched else "prices not recorded"
+    tokens = f'; tokens {json.dumps(u["tokens"])}' if u.get("tokens") else ""
+    return f'{m.get("model") or "NOT RECORDED"} ({m.get("source") or "no source"}); {prices}; calls {u.get("modelCalls")}; settled ${u.get("settledCostUsd")}{tokens}'
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--job-log")
-    src.add_argument("--run-dir")
+    p.add_argument("--job-log")
+    p.add_argument("--run-dir")
     p.add_argument("--run-meta")
     p.add_argument("--approvals")
     p.add_argument("--pr-meta", help="gh api repos/<owner>/<repo>/pulls/<n> output: base commit, head, draft and merged state")
     p.add_argument("--json")
     p.add_argument("--markdown")
     a = p.parse_args(argv)
-    summary, events, report, env = from_job_log(a.job_log) if a.job_log else from_run_dir(a.run_dir)
+    if not (a.job_log or a.run_dir):
+        p.error("pass --job-log, --run-dir, or both")
+    summary, events, report, env = from_run_dir(a.run_dir) if a.run_dir else ({}, [], "", {})
+    if a.job_log:
+        log_summary, log_events, log_report, env = from_job_log(a.job_log)
+        # The run state is authoritative for what it holds; the job log adds the executed command, the env block and anything the state lacks.
+        summary = {**log_summary, **{k: v for k, v in summary.items() if v is not None}}
+        events, report = events or log_events, report or log_report
     meta = json.loads(Path(a.run_meta).read_text()) if a.run_meta else None
     approvals = json.loads(Path(a.approvals).read_text()) if a.approvals else None
     pr_meta = json.loads(Path(a.pr_meta).read_text()) if a.pr_meta else None
