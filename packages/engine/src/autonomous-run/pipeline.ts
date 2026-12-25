@@ -945,8 +945,9 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
   if (decision?.choice !== "reject") {
     assertSpendingPolicy(options);
     if (!options.agentFactory && (!options.budget || [options.models?.planner, options.models?.coder, options.models?.reviewer]
-      .some(m => !m || !["openai", "replay"].includes(m.provider) || !m.modelId.trim() ||
-        m.modelId !== options.models?.planner?.modelId || m.provider !== options.models?.planner?.provider) ||
+      .some(m => !m || !["openai", "replay"].includes(m.provider) || !m.modelId.trim() || m.provider !== options.models?.planner?.provider ||
+        // FNXC:AutonomousRunBudget 2026-12-25-21:51: a role on another model of the same provider is admitted only with its own price schedule (additionalPricing, checked by assertSpendingPolicy and the guard); a replay run stays single-model (one recording).
+        (m.modelId !== options.models?.planner?.modelId && (m.provider === "replay" || !Object.hasOwn(options.budget?.additionalPricing ?? {}, `${m.provider}/${m.modelId}`)))) ||
       (options.models?.planner?.provider === "replay" &&
         (process.env.FUSION_ENABLE_REPLAY !== "1" || !process.env.FUSION_REPLAY_FILE ||
          !process.env.FUSION_REPLAY_CURSOR_FILE)))) {

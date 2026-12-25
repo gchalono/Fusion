@@ -85,6 +85,20 @@ describe("spending policy", () => {
     expect(readdirSync(runsRoot)).toEqual([]);
   });
 
+  // FNXC:AutonomousRunBudget 2026-12-25-21:51: the run-level provider guard admits a separately priced reviewer model end to end (it fails later, at the nonexistent repository), and still refuses an unpriced one before preparing anything.
+  it("admits a separately priced reviewer model through runAutonomousTask and refuses an unpriced one", async () => {
+    const runsRoot = mkdtempSync(join(tmpdir(), "fusion-spend-runs-"));
+    const models = { ...all("openai", "small"), reviewer: { provider: "openai", modelId: "strong" } };
+    const budget = { maxCostUsd: 0.1, pricing, maxOutputTokensPerCall: 100 };
+    await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models, budget })).rejects.toThrow(/reviewer model openai\/strong has no explicit price schedule/);
+    expect(readdirSync(runsRoot)).toEqual([]);
+    // Past both policy checks the run starts and fails on the missing repository instead (no policy refusal).
+    const priced = await runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models, budget: { ...budget, additionalPricing: { "openai/strong": { inputPer1M: 1, outputPer1M: 4 } } } }).then((r) => r.state.failureReason ?? r.state.outcome, (error: unknown) => String(error));
+    expect(priced).not.toMatch(/price schedule|explicitly priced|refusing a paid run/);
+    const replay = { planner: { provider: "replay", modelId: "a" }, coder: { provider: "replay", modelId: "a" }, reviewer: { provider: "replay", modelId: "b" } };
+    await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models: replay, budget: { ...budget, additionalPricing: { "replay/b": { inputPer1M: 1, outputPer1M: 4 } } } })).rejects.toThrow(/one explicitly priced model for every role/);
+  });
+
   it("keeps a run directory it did not create when a refusal happens there", async () => {
     const runsRoot = mkdtempSync(join(tmpdir(), "fusion-spend-runs-"));
     mkdirSync(join(runsRoot, "existing-run"));
