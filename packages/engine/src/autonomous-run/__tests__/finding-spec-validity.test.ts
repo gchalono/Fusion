@@ -102,7 +102,9 @@ async function run(s: Scenario) {
           return { text: json({ title: "Set value", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: s.obligations, verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         }
         if (options.role === "coder") {
-          const applied = coderTurns.length === 0 ? s.initial : s.applies.find((a) => text.includes(a.summary))?.writes;
+          // A revision prompt can also recall earlier rounds' findings; the coder acts on the one stated last (the current round's).
+          const latest = s.applies.map((a) => ({ a, at: text.lastIndexOf(a.summary) })).filter((x) => x.at >= 0).sort((x, y) => y.at - x.at)[0]?.a;
+          const applied = coderTurns.length === 0 ? s.initial : latest?.writes;
           if (applied !== undefined) current = applied;
           if (current !== undefined) writeFileSync(join(options.cwd, "value.txt"), current);
           coderTurns.push(current ?? "");
