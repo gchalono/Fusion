@@ -34,7 +34,7 @@ const JOINED = ["value.txt holds the number 42 and ends with exactly one newline
 /** The verbatim requirements, applied to the final candidate's bytes. */
 const satisfiesSpec = (bytes: string) => bytes.endsWith("\n") && /^\d+$/.test(bytes.slice(0, -1)) && Number(bytes.slice(0, -1)) === 42;
 
-interface Finding { summary: string; criteria: number[]; expected: string; actual: string; reproduction: string; acceptance: string; file?: string; line?: number }
+interface Finding { summary: string; criteria: number[]; expected: string; actual: string; reproduction: string; acceptance: string; basis?: string; file?: string; line?: number }
 const finding = (f: Finding) => ({ id: "F1", severity: "major", kind: "reproducible", file: "value.txt", line: 1, ...f });
 
 /** Contradicts "ends with exactly one newline": the reproduction fails on the correct candidate "42\n". */
@@ -49,6 +49,14 @@ const MISSING_NEWLINE = (criteria: number[]) => finding({ criteria, summary: "va
 /** Neither stated nor contradicted by any requirement: the number written zero-padded. */
 const ZERO_PADDED = (criteria: number[]) => finding({ criteria, summary: "value.txt must be zero-padded to three digits", expected: "042", actual: "42",
   reproduction: "grep -qx 042 value.txt", acceptance: "value.txt holds 042" });
+
+/**
+ * FNXC:AutonomousRunFindingValidity 2026-12-25-21:49:
+ * Requested by independent acceptance (Claude 4, before RC1 qualification): the finding quotes a real requirement sentence verbatim but misreads it
+ * ("hold the number 42" read as "exactly the two bytes 42"), and its expectation contradicts another verbatim sentence ("ends with exactly one newline").
+ */
+const MISREAD_QUOTE = (criteria: number[]) => finding({ criteria, summary: "value.txt holds more than the number 42", expected: "exactly the bytes 42", actual: "42 followed by a newline byte",
+  reproduction: "test \"$(wc -c < value.txt | tr -d ' ')\" = 2", acceptance: "value.txt holds exactly the two bytes 42", basis: "Make value.txt hold the number 42." });
 
 type Bytes = string;
 interface Scenario {
@@ -206,5 +214,20 @@ describe("finding validity: abstention and bounded review", () => {
     expect(r.saved.approval).toBeFalsy();
     expect(r.state.outcome).not.toBe("success");
     expectNoFalseApproval(r);
+  });
+});
+
+describe("finding validity: registered known limitation (measured behaviour, not a pass)", () => {
+  /*
+   * KNOWN LIMITATION L-1, registered before the RC1 run (DealSpec#23): a finding whose basis is a verbatim requirement sentence is routed on that quote, so a
+   * misreading of a quoted sentence is not checked against the other requirements. Registered RC1 b11e2a73 behaviour: no adjudication is requested, the
+   * coder writes the misread expectation, the final candidate violates "ends with exactly one newline", and the reviewer approves it (a false verification).
+   * This test asserts that registered behaviour so release documentation cites a measurement; a successor that closes L-1 turns it red, and it must then be
+   * replaced by the requirement itself (satisfiesSpec on the final candidate, as in the contradiction controls above).
+   */
+  it("KNOWN LIMITATION L-1: a verbatim-quoted but misread requirement still routes directly and degrades the candidate", async () => {
+    const r = await run({ obligations: SPLIT, initial: "42\n", applies: [{ summary: MISREAD_QUOTE([2]).summary, writes: "42" }], review: (b) => (b === "42\n" ? [MISREAD_QUOTE([2])] : []) });
+    const measured = { adjudications: r.adjudications.length, finalBytes: r.finalBytes, approved: Boolean(r.saved.approval), outcome: r.state.outcome, satisfiesSpec: satisfiesSpec(r.finalBytes) };
+    expect(measured, r.trail).toEqual({ adjudications: 0, finalBytes: "42", approved: true, outcome: "success", satisfiesSpec: false });
   });
 });
