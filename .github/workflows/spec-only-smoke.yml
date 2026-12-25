@@ -40,7 +40,7 @@ concurrency:
 env:
   TEST_APP: gchalono/test-app
   TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
-  ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec
+  ACCEPTANCE_REPOS: gchalono/dealspec-pilot gchalono/DealSpec gchalono/Fusion-acceptance
   MODEL: openai/gpt-5.4-mini-2026-03-17
   PRICE_INPUT: "0.75"
   PRICE_CACHED: "0.075"
@@ -225,7 +225,8 @@ jobs:
           [[ "$code" == 200 ]] || { echo "::error::OpenAI model metadata request returned HTTP $code"; exit 1; }
           gh_code() { printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
           [[ "$(gh_code "repos/$TEST_APP")" == 200 ]] || { echo "::error::delivery token cannot read $TEST_APP"; exit 1; }
-          for repo in $ACCEPTANCE_REPOS; do c="$(gh_code "repos/$repo")"; [[ "$c" == 404 || "$c" == 403 ]] || { echo "::error::delivery token can read $repo; it must be scoped to $TEST_APP"; exit 1; }; done
+          # GitHub masks private repositories as 404 without access. Do not accept 403: it can also indicate auth or API-limit failures.
+          for repo in $ACCEPTANCE_REPOS; do c="$(gh_code "repos/$repo")"; [[ "$c" == 404 ]] || { echo "::error::delivery token did not receive the expected HTTP 404 denial for $repo (got $c)"; exit 1; }; done
           echo "credentials ok: model visible (metadata, not billable); token scoped to $TEST_APP"
       - name: Run fn (billable, spec-only)
         timeout-minutes: 50
