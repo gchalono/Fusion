@@ -14,6 +14,10 @@ Sealed evaluator material is deliberately absent: its contents, and where it is 
 - Successor-8 `4cfb0b8b` / tree `a2e3a033`: QUALIFICATION PASS (ledger 8055288259). Live run 51713246416 on s8: PRODUCT FAILURE (safe, autonomous), ledger 8054485216; see `live-run-51713246416-verdict.md`. The operator dispatched before acceptance was confirmed (recorded).
 - The successor-9 contract is public scoring protocol v2.1 (`live-run-scoring-protocol-v2.md`), with private aq1b-v7 frozen (`19dfbf3b…`, private main `223ab7f`). s9 expectation: v7 6/6 plus all earlier suites as registered.
 - Open defect D1-CRED (P1): with unverified delivery on, candidate content containing a controller credential value is pushed. Reported to Claude 1 and Claude 3.
+- **Successor-9 `2c601b98` / tree `1b7cf2b8`: QUALIFICATION FAIL** (ledger 8058100372), private run 51726759160.
+  - aq1b-v7 passed 6/6, so D1-CRED is fixed; aq1b-v6 passed 3/3.
+  - One frozen regression: aq1b-v4 N1x (a finding behind a self-contradictory, insisted judgment is routed to the coder).
+  - Fail-first evidence and the test audit are still pending. Waiting for a fixed frozen candidate from Claude 3.
 - Next: when s9 is frozen, verify the hosted evidence, regenerate the private workflow with `tools/make-acceptance-workflow.py <clone> <sha>` (it now applies aq1b-v7), run it, apply the v2.1 superseded rule only if unverified publication is on by default inside the engine, then issue the qualification verdict. No paid runs.
 
 ## L. Live run 51699466332 (2026-12-25), read this first
