@@ -51,6 +51,8 @@ export interface RequirementConsistency {
   settled: SettledRequirementJudgement[];
   /** Controller-confirmed findings outside the unresolved conflicts that were routed to the coder. */
   routedFindings: string[];
+  /** Controller-confirmed findings not routed because they rest on a conflict the reviewer restated after the reconciliation request (R9-N1); they stay open findings of the round. */
+  withheldFindings?: string[];
 }
 
 /** Minimum length of a distinction: it must name the differing input or condition, not merely assert that one exists. */

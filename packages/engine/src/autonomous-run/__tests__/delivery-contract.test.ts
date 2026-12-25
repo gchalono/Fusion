@@ -58,8 +58,8 @@ interface GitHub { remote: string; scope: SourceScope; argv: () => string[][]; r
 const restores: Array<() => void> = [];
 afterEach(() => { while (restores.length) restores.pop()!(); });
 
-function fakeGitHub(drift: Record<string, unknown> = {}): GitHub {
-  const fx = valueFixture({ criteria: [CRITERION] });
+function fakeGitHub(drift: Record<string, unknown> = {}, task?: string): GitHub {
+  const fx = valueFixture({ criteria: [CRITERION], ...(task ? { task } : {}) });
   const root = mkdtempSync(join(tmpdir(), "fusion-contract-gh-"));
   const remote = join(root, "github.com", "acme", "app.git");
   mkdirSync(dirname(remote), { recursive: true });
@@ -81,6 +81,8 @@ interface Script {
   values?: string[]; coder?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; maxRepairs?: number;
   /** Extra files the coder writes on every turn (each must be authorized in `changes` unless the case tests containment). */
   files?: Record<string, string | Buffer>; changes?: SourceScope["changes"]; deliverUnverified?: boolean; draftPr?: boolean; planTitle?: string; planSummary?: string;
+  /** A task with a requirement list (traced inventory), its planner obligations, and the review mode (probe re-runs reproductions). */
+  task?: string; obligations?: string[]; mode?: "static" | "probe";
 }
 
 async function run(script: Script, gh = fakeGitHub()) {
@@ -90,14 +92,14 @@ async function run(script: Script, gh = fakeGitHub()) {
   const verify = script.verify ?? STRICT;
   const values = script.values ?? ["42"];
   const result = await runAutonomousTask({
-    repo: gh.remote, task: VALUE_TASK, sourceScope: { ...gh.scope, changes: { ...gh.scope.changes, ...script.changes } }, runsRoot: mkdtempSync(join(tmpdir(), "fusion-contract-runs-")),
-    isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: verify, reviewMode: "static",
+    repo: gh.remote, task: script.task ?? VALUE_TASK, sourceScope: { ...gh.scope, changes: { ...gh.scope.changes, ...script.changes } }, runsRoot: mkdtempSync(join(tmpdir(), "fusion-contract-runs-")),
+    isolatePython: false, repoMap: false, browserReview: false, differential: false, verifyCommand: verify, reviewMode: script.mode ?? "static",
     push: true, pr: true, draftPr: script.draftPr ?? false, ...(script.deliverUnverified === false ? {} : { deliverUnverified: true }),
     ...(script.maxRepairs !== undefined ? { maxRepairIterations: script.maxRepairs } : {}),
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: script.planTitle ?? "Set value to 42", summary: script.planSummary ?? "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [CRITERION], verifyCommand: verify, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "planner") return { text: json({ title: script.planTitle ?? "Set value to 42", summary: script.planSummary ?? "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: script.obligations ?? [CRITERION], verifyCommand: verify, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
           const turn = coderPrompts.push(text) - 1;
           writeFileSync(join(options.cwd, "value.txt"), `${values[Math.min(turn, values.length - 1)]}\n`);
@@ -200,6 +202,28 @@ describe("delivery contract: unverified draft delivery", () => {
     expect(r.state.outcome).toBe("review_escalated");
     expectUnverifiedDraft(r, "disputed");
     expect(r.saved.status!.outstanding.some((item) => item.includes("R1-F1 unresolved"))).toBe(true);
+    expectNoMerge(r, base);
+  });
+
+  /*
+  FNXC:AutonomousRunDeliveryContract 2026-12-25-06:18:
+  R9-N1: a confirmed finding withheld because it rests on a contradiction the reviewer insisted on is not an execution failure; the candidate is still delivered as an unverified draft that discloses the open finding and the contradiction, and nothing is approved.
+  */
+  it("delivers a draft after the reviewer insists on a contradictory requirement judgement, disclosing the withheld finding", async () => {
+    const task = "Make value.txt contain 42.\n\n- value.txt holds the number 42.\n- value.txt ends with exactly one newline.";
+    const gh = fakeGitHub({}, task);
+    const base = baseOf(gh);
+    const obligations = ["[S-001, S-002] value.txt holds the number 42", "[S-002, S-003] value.txt holds 42 followed by exactly one newline"];
+    const finding = { ...REAL, criteria: [2, 3] };
+    const contradictory = json({ verdict: "revise", summary: "Wrong value.", issues: [], findings: [finding],
+      criteria: criteria([3], 1 + obligations.length + STANDARD_CRITERIA.length).map((c) => ({ ...c, ...(c.id === 2 ? { requirements: { "S-001": true, "S-002": true } } : c.id === 3 ? { requirements: { "S-002": false, "S-003": true } } : {}) })) });
+    const r = await run({ task, obligations, mode: "probe", values: ["42 extra"], verify: "grep -q 42 value.txt", reviews: [contradictory, contradictory] }, gh);
+    expect(r.state.outcome, r.state.failureReason).toBe("review_escalated");
+    expect(r.saved.reviews[0]!.requirementConsistency).toMatchObject({ restated: true, withheldFindings: ["R1k-F1"] });
+    expect(r.coderPrompts).toHaveLength(1);
+    expectUnverifiedDraft(r, "disputed");
+    expect(r.gh.requests()[0]!.body).toContain("open finding R1k-F1 (major, reproduced by the controller");
+    expect(r.gh.requests()[0]!.body).toContain("S-002 met under criteria 2 and unmet under criteria 3");
     expectNoMerge(r, base);
   });
 

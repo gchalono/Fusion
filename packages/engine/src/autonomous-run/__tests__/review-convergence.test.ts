@@ -136,14 +136,57 @@ describe("live run 51713246416: a revision the controller already holds is not e
     expect(state.outcome).toBe("success");
   });
 
-  it("routes a confirmed defect on criteria a split requirement leaves contested, instead of escalating with no corrective coding (L4)", async () => {
-    const { state, coderPrompts, reviewerPrompts, events } = await run({ mode: "probe", values: ["42 extra", "42"], reviews: [contradictory(REAL), contradictory(REAL)] });
+  /*
+  FNXC:AutonomousRunReviewConvergence 2026-12-25-06:15:
+  R9-N1 (DealSpec#23 8058100372): the L4 routing applies when the contradiction was not insisted on (the live sequence above: the reconciliation answer restated nothing).
+  When the reviewer restates the same contradiction after the reconciliation request, the controller's consistency check holds it unresolved and the finding behind it is withheld, even when its reproduction fails: nothing reaches the coder from it and nothing is approved.
+  */
+  it("routes a confirmed defect on criteria left contested when the reconciliation answer restates nothing (L4)", async () => {
+    const { state, coderPrompts, reviewerPrompts, events } = await run({ mode: "probe", values: ["42 extra", "42"], reviews: [contradictory(REAL), partial("revise", {}, [], [], [4, 5])] });
     expect(reconciliations(reviewerPrompts)).toHaveLength(1);
+    expect(state.reviews[0]!.requirementConsistency).toMatchObject({ restated: false });
     expect(has(events, "review-inconsistent-repair")).toBe(true);
-    expect(state.reviews[0]!.escalation).toBeUndefined();
+    expect(has(events, "review-inconsistent-withheld")).toBe(false);
     expect(coderPrompts[1]).toContain("value.txt has text after 42");
     // The contested criteria stay unmet: the round cannot approve.
     expect(state.reviews[0]!.criteria?.filter((c) => c.id === 2 || c.id === 3).every((c) => !c.met)).toBe(true);
+  });
+
+  it("control (N1x): withholds a confirmed finding behind a contradiction the reviewer restates after the reconciliation request, keeps it open, and approves nothing", async () => {
+    const { state, saved, coderPrompts, reviewerPrompts, adjudications, events } = await run({ mode: "probe", values: ["42 extra"], reviews: [contradictory(REAL), contradictory(REAL)] });
+    expect(reconciliations(reviewerPrompts)).toHaveLength(1);
+    const consistency = saved.reviews[0]!.requirementConsistency!;
+    expect(consistency).toMatchObject({ restated: true, routedFindings: [], withheldFindings: ["R1k-F1"] });
+    expect(consistency.unresolved.map((c) => c.requirement)).toEqual(["S-002"]);
+    expect(has(events, "review-inconsistent-withheld")).toBe(true);
+    expect(has(events, "review-inconsistent-repair")).toBe(false);
+    // Not routed: the coder never sees the finding behind the insisted contradiction.
+    expect(coderPrompts).toHaveLength(1);
+    // Not discarded: it stays a controller-reproduced open finding of the round, disclosed as outstanding, and the contested criteria stay unmet.
+    expect(saved.reviews[0]!.findings!.find((f) => f.id === "R1k-F1")).toMatchObject({ validation: { status: "confirmed" } });
+    expect(saved.status!.outstanding.some((item) => item.startsWith("open finding R1k-F1 (major, reproduced by the controller"))).toBe(true);
+    expect(saved.status!.review).toBe("disputed");
+    expect(saved.reviews[0]!.criteria?.filter((c) => c.id === 2 || c.id === 3).every((c) => !c.met)).toBe(true);
+    expect(saved.reviews[0]!.escalation).toContain("S-002 met under criteria 2 and unmet under criteria 3");
+    // No unsupported approval, and bounded: one review, one reconciliation turn, no adjudication, no further round.
+    expect(state.approval).toBeUndefined();
+    expect(state.outcome).toBe("review_escalated");
+    expect(reviewerPrompts).toHaveLength(2);
+    expect(adjudications).toHaveLength(0);
+  });
+
+  it("an insisted contradiction withholds only the finding behind it: an unrelated controller-confirmed defect still reaches the coder", async () => {
+    const MARKER = { id: "F2", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt is missing its marker line",
+      expected: "a marker line", actual: "no marker", reproduction: "grep -q marker value.txt", acceptance: "value.txt has a marker line" };
+    const both = verdict("revise", CONTRADICTORY, [1, 3], { findings: [REAL, MARKER] });
+    const { saved, coderPrompts, reviewerPrompts, adjudications, events } = await run({ mode: "probe", values: ["42 extra", "42 extra"], reviews: [both, both] });
+    expect(reconciliations(reviewerPrompts)).toHaveLength(1);
+    expect(saved.reviews[0]!.requirementConsistency).toMatchObject({ restated: true, routedFindings: ["R1k-F2"], withheldFindings: ["R1k-F1"] });
+    expect(has(events, "review-inconsistent-repair")).toBe(true);
+    expect(coderPrompts[1]).toContain("missing its marker line");
+    expect(coderPrompts[1]).not.toContain("value.txt has text after 42");
+    expect(saved.approval).toBeUndefined();
+    expect(adjudications).toHaveLength(0);
   });
 
   it("control: a wrong candidate is never approved when the reviewer omits criteria and approves", async () => {
