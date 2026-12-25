@@ -9,7 +9,7 @@ import { formatInspection, type RepoInspection } from "./inspect.js";
 import { REVIEW_OBLIGATION_GUIDE } from "./plan-quality.js";
 import { EVIDENCE_WORDS_PER_REQUIREMENT, MAX_REVIEW_FINDINGS } from "./review-capacity.js";
 import { citedRequirements, formatInventory, inventoryPlanningSection, isTraced, type InventoryItem } from "./requirement-inventory.js";
-import { FINDINGS_GUIDE, isBlocking, parseFindings, type ReviewFinding } from "./findings.js";
+import { FINDINGS_GUIDE, isBlocking, parseFindings, type PendingJudgment, type ReviewFinding } from "./findings.js";
 import { parseTradeoffClaim, type TradeoffClaim, type TradeoffReport, type OperatorDecision } from "./tradeoff.js";
 import { formatTasks, type PlanTask } from "./task-graph.js";
 import type { RequirementConsistency } from "./spec-fidelity.js";
@@ -111,6 +111,10 @@ export interface ReviewVerdict {
   incompleteAssessment?: IncompleteAssessment;
   /** Controller re-runs of earlier confirmed reproductions on this round's candidate (see AutonomousRun.recheckPriorFindings). */
   priorFindingChecks?: PriorFindingCheck[];
+  /** Operator judgments held while confirmed defects are corrected (L1); they block approval. */
+  pendingJudgments?: PendingJudgment[];
+  /** Escalated judgments routed to the coder for their one bounded autonomous resolution attempt (L1). */
+  judgmentResolution?: { findings: string[]; criteria: number[] };
   /** Set by the controller when a verdict that stayed malformed still carried controller-confirmed findings, which were routed to the coder (see AutonomousRun.routeConfirmedFindings). */
   malformedRepair?: { problems: string[]; routedFindings: string[] };
   /** Set by the controller when the verdict judged one inventory requirement both met and unmet (spec-fidelity.ts); "inconsistent" when that stayed unresolved. */

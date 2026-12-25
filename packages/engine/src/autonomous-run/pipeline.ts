@@ -87,7 +87,7 @@ import { ADJUDICATOR_SYSTEM_PROMPT, adjudicationRequest, checkClaim, DISPUTE_GUI
 import { consistencyNote, contestedCriteria, isDistinguished, parseDistinctions, reconciliationRequest, requirementConflicts, settledJudgements, type RequirementConsistency } from "./spec-fidelity.js";
 import { detectRepairStagnation, detectReviewStagnation, measureFailure, failureSignature, findingKey, type RepairAttempt, type ReviewRoundSnapshot, type StagnationDiagnostic } from "./stagnation.js";
 import { detectUnchangedFailingRepair } from "./redundant-repair.js";
-import { assessFindings, formatFindingIssue, isBlocking, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type ReviewFinding } from "./findings.js";
+import { assessFindings, formatFindingIssue, formatResolutionIssue, isBlocking, isResolvableJudgment, needsRecheck, recheckPrompt, validateFindings, type FindingsAssessment, type PendingJudgment, type ReviewFinding } from "./findings.js";
 import { classifyProviderError, providerFailureNeedsCorrection, type ProviderFailureBasis, type ProviderFailureClass } from "./provider-errors.js";
 import { canonicalJson, collectProvenance, commitTrailers, engineRevision, type EngineBuildStamp, type InvokerIdentity, type ProvenanceManifest } from "./provenance.js";
 import { closePendingEscalations, currentLevel, escalationIsNoop, initialReasoningState, nextRung, noteEscalationOutcomes, pendingEscalation, persistentRegression, policyDiffers, type EscalationTrigger, type LevelUsage, type ReasoningState } from "./reasoning.js";
@@ -273,6 +273,10 @@ export interface ReviewRecord {
   requirementConsistency?: RequirementConsistency;
   /** Controller re-runs of earlier confirmed reproductions on this round's candidate. */
   priorFindingChecks?: PriorFindingCheck[];
+  /** Operator judgments held, unmet, while this round's confirmed defects go to the coder; they block approval and escalate once no confirmed defect remains (L1). */
+  pendingJudgments?: PendingJudgment[];
+  /** Escalated judgments given their one bounded autonomous resolution attempt this round, and the criteria that attempt covers (L1). */
+  judgmentResolution?: { findings: string[]; criteria: number[] };
 }
 
 /** One controller-recorded reviewer probe as persisted for evidence audit (see RunState.reviewProbes). */
@@ -979,7 +983,7 @@ export async function runAutonomousTask(requested: AutonomousRunOptions): Promis
       if (last) last.approvalInvalidated = { round: invalidatedRound, reason: "legacy_fingerprint_format" };
     }
     // FNXC:AutonomousRunRecovery 2026-12-21-04:26: review finished without a recorded approval means the run ended unapproved; a later recoverable failure must not erase that, or a resume would push unapproved work.
-    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation || state.disputes?.some((d) => d.rulings?.some((r) => r.decision === "unresolved")) ? "review_escalated" : "unapproved";
+    if (state.completedPhases.includes("reviewing") && !state.approval) state.outcome = state.stagnation?.phase === "review" ? "stalled" : state.reviews.at(-1)?.escalation || state.reviews.at(-1)?.pendingJudgments?.length || state.disputes?.some((d) => d.rulings?.some((r) => r.decision === "unresolved")) ? "review_escalated" : "unapproved";
   }
   return await new AutonomousRun(options, state, existing, lease).execute();
   } finally {
@@ -2962,6 +2966,21 @@ class AutonomousRun {
         // A failing differential is a controller-observed ground, so it overrides an unsubstantiated-rejection escalation; a judgment escalation still goes to the operator.
         verdict = { ...verdict, verdict: "revise", ...clearUnsubstantiated(verdict), issues: [...verdict.issues, "The controller's behavioral differential still fails; every difference must be removed or the conflict independently confirmed."] };
       }
+      /*
+      FNXC:AutonomousRunReviewFindings 2026-12-25-01:41:
+      L1: an operator judgment held by an earlier round stays unmet and blocks approval (fail closed). It is carried while controller-confirmed defects are still open, and escalates as soon as none is: an approval, a round with nothing confirmed left to fix, or another escalation.
+      */
+      const held = this.state.reviews.at(-1)?.pendingJudgments;
+      if (held?.length) {
+        const heldCriteria = new Set(held.flatMap((j) => j.criteria));
+        const criteria = verdict.criteria.map((c) => (heldCriteria.has(c.id) ? { ...c, met: false } : c));
+        const openConfirmed = differentialFailing || (verdict.findings ?? []).some((f) => isBlocking(f) && !f.escalate && f.validation?.status === "confirmed");
+        const pending = [...held, ...(verdict.pendingJudgments ?? []).filter((j) => !held.some((h) => h.id === j.id))];
+        const named = `judgment finding(s) ${pending.map((j) => `${j.id} (round ${j.round}: ${j.summary})`).join(", ")} need an operator decision`;
+        verdict = verdict.verdict === "approve" || verdict.escalation || !openConfirmed
+          ? { ...verdict, verdict: "revise", criteria, pendingJudgments: undefined, escalation: verdict.escalation ? `${verdict.escalation}; ${named}` : `${named}; the confirmed defects were corrected first`, escalationKind: verdict.escalationKind ?? "judgment" }
+          : { ...verdict, criteria, pendingJudgments: pending };
+      }
       const roundNumber = this.state.reviews.length + 1;
       this.state.reviews.push({
         round: roundNumber, verdict: verdict.verdict, summary: verdict.summary, issues: verdict.issues, criteria: verdict.criteria, diffSha256: await diffFingerprint(ws),
@@ -2973,6 +2992,8 @@ class AutonomousRun {
         ...(verdict.malformedRepair ? { malformedRepair: verdict.malformedRepair } : {}),
         ...(verdict.requirementConsistency ? { requirementConsistency: verdict.requirementConsistency } : {}),
         ...(verdict.priorFindingChecks ? { priorFindingChecks: verdict.priorFindingChecks } : {}),
+        ...(verdict.pendingJudgments?.length && !verdict.escalation ? { pendingJudgments: verdict.pendingJudgments } : {}),
+        ...(verdict.judgmentResolution ? { judgmentResolution: verdict.judgmentResolution } : {}),
       });
       if (this.state.requirements) {
         this.state.requirements = withReviewAssessments(this.state.requirements, roundNumber, verdict.criteria);
@@ -3003,6 +3024,9 @@ class AutonomousRun {
         await this.emit("review-escalated", `round ${roundNumber}: ${escalation}; changes are committed locally but not pushed`, "reviewer");
         break;
       }
+      const judged = this.state.reviews.at(-1)!;
+      if (judged.pendingJudgments?.length) await this.emit("judgment-pending-fixes", `judgment finding(s) ${judged.pendingJudgments.map((j) => j.id).join(", ")} await an operator decision and block approval; the controller-confirmed defects go to the coder first`, "reviewer");
+      if (judged.judgmentResolution) await this.emit("judgment-resolution", `judgment finding(s) ${judged.judgmentResolution.findings.join(", ")} are technically resolvable: one autonomous verification attempt for criteria ${judged.judgmentResolution.criteria.join(", ")} before any operator decision`, "reviewer");
       /*
       FNXC:AutonomousRunStagnation 2026-12-21-09:56:
       A round that judged a conflict claim is never a stall: a refutation is new information the coder has not seen yet, even when it left the patch unchanged while claiming.
@@ -3064,7 +3088,10 @@ class AutonomousRun {
       const withinGraceCap = reviews.length < maxRounds + MAX_GRACE_REVIEW_ROUNDS;
       // FNXC:AutonomousRunDispute 2026-12-24-10:59: a round spent on a finding the adjudicator dismissed was the reviewer's error, so the next round may use the existing grace round (same cap) to let the coder fix a genuinely new defect.
       if (round >= maxRounds && !converging && !(redesign && withinGraceCap) && !(afterDismissal && withinGraceCap)) {
-        this.state.outcome = "unapproved";
+        // FNXC:AutonomousRunReviewFindings 2026-12-25-01:41: an operator judgment still held at the round limit is an escalation, not a silent unapproved ending (L1).
+        const heldAtCap = this.state.reviews.at(-1)!.pendingJudgments;
+        this.state.outcome = heldAtCap?.length ? "review_escalated" : "unapproved";
+        if (heldAtCap?.length) await this.emit("review-escalated", `judgment finding(s) ${heldAtCap.map((j) => j.id).join(", ")} still need an operator decision at the round limit`, "reviewer");
         if (otherDefects) await this.emit("conflict-unresolved", "a requirement conflict was confirmed but other criteria were still unmet at the round limit; see the review section of the report");
         await this.emit("unapproved", `reviewer did not approve after ${round} rounds (limit ${maxRounds}${round > maxRounds ? ` plus ${round - maxRounds} grace` : ""}); changes are committed locally but not pushed`);
         break;
@@ -3670,9 +3697,30 @@ class AutonomousRun {
     // Unmet criteria that no finding explains stay grounds (fail closed), stated as the reviewer's unexplained judgment.
     const uncovered = assessment.uncoveredCriteria.map((id) => `Acceptance criterion ${id} judged unmet without a structured finding (reviewer judgment, not independently validated): ${criteria[id - 1] ?? ""}`);
     const issues = [...assessment.grounds.map(formatFindingIssue), ...uncovered];
-    // A judgment the operator must decide always escalates, even beside other grounds: fixing the other grounds cannot settle it.
+    /*
+    FNXC:AutonomousRunReviewFindings 2026-12-25-01:41:
+    Operator ruling after live run 51699466332 (L1): unresolved judgment findings block approval but never preempt correction of independently confirmed defects, and technically resolvable judgments get a bounded autonomous attempt first.
+    - Confirmed defects requiring correction: always reach the coder.
+    - Technically resolvable uncertainty (isResolvableJudgment): routed to the coder with the resolution instruction, once per criterion (counted from persisted rounds, so restart-safe); a repeat on an attempted criterion is an operator decision.
+    - Genuine operator decisions: escalate when nothing confirmed is left to fix; beside a confirmed defect they are held pending, their criteria unmet, and escalate in the round no confirmed defect remains (review loop).
+    */
     if (assessment.escalations.length) {
-      return { ...base, verdict: "revise", issues: [...assessment.escalations.map(formatFindingIssue), ...issues], escalation: `judgment finding(s) ${assessment.escalations.map((f) => f.id).join(", ")} need an operator decision${issues.length ? ` (${issues.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
+      const attempted = new Set(this.state.reviews.flatMap((r) => r.judgmentResolution?.criteria ?? []));
+      const resolvable = assessment.escalations.filter((f) => isResolvableJudgment(f) && !f.criteria.some((id) => attempted.has(id)));
+      const decisions = assessment.escalations.filter((f) => !resolvable.includes(f));
+      const confirmedGrounds = assessment.grounds.filter((f) => f.validation?.status === "confirmed");
+      const resolution = resolvable.length ? { judgmentResolution: { findings: resolvable.map((f) => f.id), criteria: [...new Set(resolvable.flatMap((f) => f.criteria))].sort((a, b) => a - b) } } : {};
+      const routed = [...assessment.grounds.map(formatFindingIssue), ...resolvable.map(formatResolutionIssue), ...uncovered];
+      if (decisions.length && !confirmedGrounds.length) {
+        const retried = decisions.filter((f) => isResolvableJudgment(f));
+        return { ...base, verdict: "revise", issues: [...decisions.map(formatFindingIssue), ...routed], escalation: `judgment finding(s) ${decisions.map((f) => f.id).join(", ")} need an operator decision${retried.length ? ` (autonomous resolution already attempted for criteria ${[...new Set(retried.flatMap((f) => f.criteria))].join(", ")})` : ""}${routed.length ? ` (${routed.length} other ground(s) also recorded)` : ""}`, escalationKind: "judgment" };
+      }
+      const round = this.state.reviews.length + 1;
+      const held = new Set(decisions.flatMap((f) => f.criteria));
+      return {
+        ...base, verdict: "revise", issues: routed, ...resolution,
+        ...(decisions.length ? { pendingJudgments: decisions.map((f) => ({ id: f.id, round, criteria: f.criteria, summary: f.summary })), criteria: verdict.criteria.map((c) => (held.has(c.id) ? { ...c, met: false } : c)) } : {}),
+      };
     }
     /*
     FNXC:AutonomousRunReviewFindings 2026-12-23-22:59:
