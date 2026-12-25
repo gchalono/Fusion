@@ -25,6 +25,7 @@ describe("per-role model configuration", () => {
     const seen: Array<{ role: string; model?: string }> = [];
     const criteria = [OPERATOR_CHECK, ...OBLIGATIONS, ...STANDARD_CRITERIA];
     let reviews = 0;
+    let coderTurns = 0;
     const result = await runAutonomousTask({
       repo: fx.remote, task: TASK, sourceScope: fx.scope, runsRoot: mkdtempSync(join(tmpdir(), "fusion-role-models-")), models: MODELS,
       isolatePython: false, repoMap: false, browserReview: false, differential: false, reviewMode: "static",
@@ -35,6 +36,7 @@ describe("per-role model configuration", () => {
           prompt: async () => {
             if (options.role === "planner") return { text: json({ title: "Set value", summary: "s", steps: ["w"], files: ["value.txt"], acceptanceCriteria: OBLIGATIONS, verifyCommand: null, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
             if (options.role === "coder") {
+              coderTurns++;
               const { writeFileSync } = await import("node:fs");
               writeFileSync(join(options.cwd, "value.txt"), reviews === 0 ? "41\n" : "42\n");
               return { text: "Done.\nSTATUS: DONE", stopReason: "stop", toolCalls: 1, continuations: 0 };
@@ -60,7 +62,8 @@ describe("per-role model configuration", () => {
       expect([...models], role).toEqual([`${MODELS[role].provider}/${MODELS[role].modelId}`]);
     }
     expect(saved.approval).toBeTruthy();
-    expect(seen.filter((s) => s.role === "coder").length).toBeGreaterThanOrEqual(2);
+    // The coder agent is created once and prompted again for the repair; the defect the stronger reviewer found was corrected.
+    expect(coderTurns).toBeGreaterThanOrEqual(2);
   });
 
   it("refuses a paid run with mixed role models before preparing anything, even with a priced ceiling", async () => {
