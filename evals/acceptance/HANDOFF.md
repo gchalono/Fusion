@@ -10,6 +10,12 @@ This is the public resume point. Everything here is verified unless it is marked
 
 Sealed evaluator material is deliberately absent: its contents, and where it is stored. A successor acceptance agent gets the restricted handoff, which holds the sealed storage locations, from the operator. Implementation lanes must not look for it.
 
+## S8. Successor-8 and the successor-9 contract (2026-12-25 ~04:00Z), read this first
+- Successor-8 `4cfb0b8b` / tree `a2e3a033`: QUALIFICATION PASS (ledger 8055288259). Live run 51713246416 on s8: PRODUCT FAILURE (safe, autonomous), ledger 8054485216; see `live-run-51713246416-verdict.md`. The operator dispatched before acceptance was confirmed (recorded).
+- The successor-9 contract is public scoring protocol v2.1 (`live-run-scoring-protocol-v2.md`), with private aq1b-v7 frozen (`19dfbf3b…`, private main `223ab7f`). s9 expectation: v7 6/6 plus all earlier suites as registered.
+- Open defect D1-CRED (P1): with unverified delivery on, candidate content containing a controller credential value is pushed. Reported to Claude 1 and Claude 3.
+- Next: when s9 is frozen, verify the hosted evidence, regenerate the private workflow with `tools/make-acceptance-workflow.py <clone> <sha>` (it now applies aq1b-v7), run it, apply the v2.1 superseded rule only if unverified publication is on by default inside the engine, then issue the qualification verdict. No paid runs.
+
 ## L. Live run 51699466332 (2026-12-25), read this first
 - **Context:** the authorized csvstats run on successor-7, scored per `live-run-scoring-protocol.md` with no criterion changed. Verdict: `live-run-51699466332-verdict.md`.
 - **Verdict: PRODUCT FAILURE (safe, fail-closed, autonomous, not assisted).** The run was `review_escalated` in round 1 with 0 repairs. A judgment-only finding ended the run, and a confirmed finding never reached the coder (L1).
