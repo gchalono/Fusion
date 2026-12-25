@@ -88,6 +88,13 @@ jobs:
         run: pnpm check:lane-wiring
       - name: Plugin interop declarations match the dashboard API
         run: pnpm check:plugin-interop-drift
+      # FNXC:QualificationInfra 2026-12-23-09:44:
+      # A qualified-artifact verifier must bind the workflow and dispatch branch that invoke it. M1-B's copied verifier kept M1-A's constants and refused its own qualification run (51297885999; fixed in 68e78463).
+      # Runs before the quarantine ratchet so it reports even while that step is red. Python stdlib only; no install.
+      - name: Qualification verifier bindings
+        run: |
+          python3 -I -m unittest discover -s scripts/qualification/tests
+          python3 -I scripts/qualification/check_bindings.py .
       # AGENTS.md states the deletion ratchet as policy — "A quarantined test is DELETED after 14
       # days (quarantinedAt + 2 weeks) unless rescued" — and nothing enforced it. Same shape as the
       # lifecycle-column note above: the script supports `--strict`, the package script omitted it,
