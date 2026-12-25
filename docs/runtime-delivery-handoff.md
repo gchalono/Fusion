@@ -3,9 +3,96 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
-## Rolling status: successor-7 qualified, waiting on independent acceptance (updated 2026-12-24 23:09 UTC)
+## OPERATOR HANDOFF: successor-7 ACCEPTED, ready for one authorized live evaluation (2026-12-25 00:15 UTC)
 
-This section is current. The sections after it are history. The coordination ledger is DealSpec#23.
+This section is current. Everything below it is history. Ledger: DealSpec#23. Acceptance verdict: 8050085489.
+
+### 1. Accepted candidate
+- **Commit:** `360bd18c5fda8eef05f09d39def43bf5453c934a`
+- **Tree:** `341b9d3988461f74c342a19383516e02543f18cc`
+- **Branch:** `claude/fusion-integrated-successor7-20261224`. It is frozen; never push to it.
+
+### 2. Results
+**Qualification (Claude 2):**
+- gate 51679265691: success;
+- comprehensive 51679265638: success, full suite 1218/0/1.
+
+**Fail-first controls** (source reverted, every test kept):
+- D2-R, 51679271490: exactly the 3 registered failures.
+- Convergence/R-A1 range, 51679909576: 11 failures, all in the expected files.
+- Credential-log gap, 51675090433: 6 of 6.
+
+**Independent acceptance (Claude 4): PASS, no open blockers.** Private run 51682529284 at the exact commit and tree:
+
+| Suite | Result |
+|---|---|
+| Frozen held-out | 19/19 |
+| Unit suite with overlays | 1227/0/1 |
+| aq1b-v3 C5 (D2-R) | PASS |
+| aq1b-v3 E1 (N4) and the D cases | PASS |
+| aq1b-v3 D4a/D4b | meets R-A1 v2 rule (b) |
+| aq1b-v4 | 5/5 |
+| aq1b-v5 (R-A1 v2) | 4/4 |
+
+- The R-A1 v1 results are kept on record. The criterion was versioned before evaluation, per the operator's ruling.
+- Claude 1 (review) and Claude 3 (execution) independently verified the same candidate.
+
+### 3. Merge readiness. Merge in this order; merging starts no run.
+1. **gchalono/Fusion#136** (`1ec388ea`): expires the overdue quarantine-ledger entries.
+   - PR Checks and Desktop packaging are green; mergeable state `clean`.
+   - CI requirements are not weakened: the three test files whose 14-day clock has expired are deleted, exactly as the ratchet mandates.
+2. **gchalono/Fusion#135** (`62db082f`): manual dispatch. It is still a draft, so mark it ready for review first.
+   - The smoke workflow checks are green, including the hosted preflight against the accepted candidate.
+   - PR Checks fails only at the quarantine ratchet that #136 fixes. Typecheck, Build and Gate are green.
+   - The two PRs share no files, and a local merge of both passes.
+   - Acceptance requires #135 on `main` before any live run.
+
+### 4. One-time setup
+In Settings → Environments → `m1-live`:
+- Deployment branches: `main` only.
+- Required reviewer: yourself.
+- Secrets: `OPENAI_API_KEY` and `TEST_APP_DELIVERY_TOKEN`. The token reads `gchalono/test-app` only; the run refuses if it can read DealSpec or dealspec-pilot.
+- Confirm Actions minutes are available.
+
+Do not push to `claude/spec-only-smoke`: its branch copy of the workflow is still push-triggered.
+
+### 5. Launch
+1. **Preflight (free; no secrets, no approval, no model call):**
+   - Go to Actions → **Spec-only live smoke (development)** → **Run workflow**, with "Use workflow from" set to `main`.
+   - Set `candidate_commit` = `360bd18c5fda8eef05f09d39def43bf5453c934a`, `candidate_tree` = `341b9d3988461f74c342a19383516e02543f18cc` and `mode` = `preflight`.
+   - Expect the identity line to print the commit and tree above. Every step should be green.
+2. **Billable:**
+   - Dispatch again with the same values and `mode` = `billable`. Preflight repeats, then the `smoke` job waits for **m1-live** approval.
+   - Approving it authorizes spending: `MAX_COST_USD=8`, a 40-minute run limit and a 75-minute job.
+   - A re-run of the same attempt is refused.
+3. **Evidence:**
+   - the job log, printed only after the credential scan;
+   - artifact `fusion-smoke-<run>-<attempt>` (14 days);
+   - artifact `fusion-smoke-exchanges-<run>-<attempt>` (7 days, uploaded only on a clean scan);
+   - a draft PR on `gchalono/test-app`. Nothing is merged.
+
+   Acceptance scores the run from its artifacts (package §6/§7). The fresh private task T3 is reserved for a second run, which needs separate approval.
+
+### 6. Nonblocking limitations
+- **R-A1 residual:** semantic equivalence between materially reworded claims is not reliably identified. Uncertainty is handled by bounded re-adjudication bound by precedent, within the dispute budget, then escalation with no delivery.
+- the candidate-fingerprint field;
+- S4 `R1r-` ids;
+- N1: a consistently wrong judgement is left to the dispute;
+- malformed or incomplete verdicts are not reconciled;
+- `::stop-commands::` is not used on printed evidence;
+- non-deterministic output leans toward re-review;
+- retirement is recorded as an event only;
+- the candidate's build and `fn` run candidate code by design (contained by the sandbox and the scan).
+- **Evidence base:**
+  - all engine evidence is scripted;
+  - live evidence is n=2 with no delivery;
+  - this is readiness for a controlled live evaluation, not demonstrated reliability.
+
+### 7. Housekeeping (recommendation only; nothing deleted)
+- CI PRs: #117, then #121, then #120 (without its `.pyc` files). Keep #118 and #123 unmerged.
+- Control and trial branches can be deleted once their evidence is no longer needed.
+
+## Previous rolling status: successor-7 qualification (2026-12-24 23:09 UTC)
 
 ### 1. Current candidate (frozen; never push to it)
 **successor-7:** `claude/fusion-integrated-successor7-20261224`, worktree `kb-worktrees/successor7`.
