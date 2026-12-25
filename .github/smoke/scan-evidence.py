@@ -39,7 +39,8 @@ def main(secrets_file: str, ev_dir: str, runs_root: str) -> int:
     ev, runs = pathlib.Path(ev_dir), pathlib.Path(runs_root)
     secret_path = pathlib.Path(secrets_file)
     secrets = [s for s in (secret_path.read_bytes().splitlines() if secret_path.is_file() else []) if s.strip()]
-    exchanges = ev / "exchanges.json"
+    # A run whose reviewer uses another model also writes ev/exchanges.<model>.json; every recording is restricted the same way.
+    recordings = set(ev.glob("exchanges*.json"))
     withheld, redactions = [], []
 
     def label(p: pathlib.Path) -> str:
@@ -59,7 +60,7 @@ def main(secrets_file: str, ev_dir: str, runs_root: str) -> int:
         new, n = SHAPED.subn(b"[REDACTED-CREDENTIAL-SHAPED]", data)
         if not n:
             continue
-        if f == exchanges:
+        if f in recordings:
             f.unlink()
             withheld.append({"file": label(f), "reason": f"{n} credential-shaped string(s)"})
             continue
@@ -67,9 +68,10 @@ def main(secrets_file: str, ev_dir: str, runs_root: str) -> int:
         f.write_bytes(new)
 
     hit = bool(withheld or redactions)
-    if hit and exchanges.exists():
-        exchanges.unlink()
-        withheld.append({"file": label(exchanges), "reason": "withheld because the evidence contained a credential hit"})
+    for exchanges in sorted(recordings):
+        if hit and exchanges.exists():
+            exchanges.unlink()
+            withheld.append({"file": label(exchanges), "reason": "withheld because the evidence contained a credential hit"})
     ev.mkdir(parents=True, exist_ok=True)
     if redactions:
         (ev / "REDACTIONS.json").write_text(json.dumps(redactions, indent=2) + "\n")

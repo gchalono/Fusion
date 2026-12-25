@@ -11,7 +11,7 @@ on:
       - .github/workflows/spec-only-smoke.yml
       - .github/workflows/smoke-workflow-check.yml
   push:
-    branches: [claude/smoke-manual-dispatch]
+    branches: [claude/smoke-manual-dispatch, claude/artifex-live-config]
 permissions:
   contents: read
 jobs:
@@ -40,12 +40,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Compatibility fixture: successor-7, the candidate under acceptance. Any full commit/tree pair works; this one exercises the current release layout.
-      CANDIDATE_COMMIT: 360bd18c5fda8eef05f09d39def43bf5453c934a
-      CANDIDATE_TREE: 341b9d3988461f74c342a19383516e02543f18cc
+      # Compatibility fixture: the frozen Artifex final successor (RC2). Any full commit/tree pair works; this one exercises the current release layout, including the separately priced reviewer flags.
+      # FNXC:SpecOnlySmoke 2026-12-25-22:09: moved from successor-7, which predates --reviewer-price-*, so the preflight's reviewer-support check is exercised against a candidate that has it.
+      CANDIDATE_COMMIT: adddb68a8d4fc68fa7915fef911a96eeb3e6e1ab
+      CANDIDATE_TREE: adf495e1b8a88946bb0551a07dd0bd1756ed1f4e
       SMOKE_MODE: preflight
       SMOKE_CONTROL: ${{ github.workspace }}/.smoke-control/.github/smoke
       TEST_APP_BASE: a8257eec7f306e452f62bc7308f5143e72ab4f46
+      ASSIGNMENT: smoke
+      REVIEWER_MODEL: openai/gpt-5.4-2026-03-05
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - name: Validate the dispatch inputs
@@ -54,7 +57,8 @@ jobs:
           [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character lowercase commit SHA"; exit 1; }
           [[ "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_tree must be a full 40-character lowercase tree SHA"; exit 1; }
           if [[ "$SMOKE_MODE" == billable && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::billable runs must be dispatched from main (got $GITHUB_REF)"; exit 1; fi
-          echo "mode=$SMOKE_MODE candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
+          [[ "$ASSIGNMENT" =~ ^(smoke|A|B|C)$ ]] || { echo "::error::assignment must be smoke, A, B or C"; exit 1; }
+          echo "mode=$SMOKE_MODE assignment=$ASSIGNMENT candidate=$CANDIDATE_COMMIT expected-tree=$CANDIDATE_TREE workflow-ref=$GITHUB_REF workflow-commit=$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_COMMIT }}
@@ -92,6 +96,7 @@ jobs:
           pnpm build
           node packages/cli/bin.mjs run --help > "$RUNNER_TEMP/run-help.txt"
           grep -q "behavioral checks (cases plus a trusted reference property) are optional" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks spec-only support"; exit 1; }
+          if [[ -n "${REVIEWER_MODEL:-}" ]]; then grep -q -- "--reviewer-price-input" "$RUNNER_TEMP/run-help.txt" || { echo "::error::built fn lacks a separately priced reviewer model"; exit 1; }; fi
       - name: Re-verify the candidate identity after setup and build
         run: |
           set -euo pipefail
@@ -109,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/in"
-          python3 -I "$SMOKE_CONTROL/make-scope.py" "$SMOKE_CONTROL/task.md" "$TEST_APP_BASE" "$RUNNER_TEMP/in/scope.json"
+          python3 -I "$SMOKE_CONTROL/resolve-assignment.py" "$SMOKE_CONTROL" "$ASSIGNMENT" "$TEST_APP_BASE" "$RUNNER_TEMP/in" >> "$GITHUB_ENV"
           python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "checks" not in s, "smoke scope must be spec-only"' "$RUNNER_TEMP/in/scope.json"
       - name: Preflight result
         run: |

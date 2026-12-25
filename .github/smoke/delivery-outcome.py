@@ -11,7 +11,7 @@ This control file (run from .smoke-control, like the scanner, so a candidate can
 - a state without "status" (an engine before the contract): the former rule, pass only on outcome "success".
 
 The classification is cross-checked against the state's own delivery fields, so a status that claims more than the record shows fails the job:
-a verified delivery needs outcome success, an approval, deliveredAs "verified" and a pull request URL; an unverified delivery needs deliveredAs
+a verified delivery needs outcome success, an approval, deliveredAs "verified", a pull request URL, verification "passed" and review "approved"; an unverified delivery needs deliveredAs
 "unverified", a pull request URL, no approval and a non-success outcome. Exit 0 = pass, 1 = fail.
 """
 import json
@@ -38,6 +38,9 @@ def classify(st: dict) -> tuple[int, str, list[str]]:
             ("no approval is recorded", not st.get("approval")),
             ("deliveredAs is not verified", st.get("deliveredAs") != "verified"),
             ("no pull request was recorded", not pr),
+            # FNXC:SpecOnlySmoke 2026-12-25-22:09: Artifex claims review: an approved run with no verification command (verification "not_run") or with the review skipped is labelled verified by the engine; this job, like the independent scoring rule, judges it verified only with verification passed and review approved.
+            ("verification did not pass", status.get("verification") != "passed"),
+            ("review is not approved", status.get("review") != "approved"),
         ) if bad]
         if problems:
             return 1, f"::error title=Inconsistent delivery record::{line}; status claims verified delivery but {'; '.join(problems)}", outstanding

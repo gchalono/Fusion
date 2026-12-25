@@ -13,8 +13,13 @@ FNXC:SpecOnlySmoke 2026-12-25-06:15:
 Operator directive (successor-9 delivery contract): the smoke job result follows the candidate's delivery status. DeliveryOutcome below runs the workflow's own "Smoke evidence" step against fake run states:
 verified delivery passes; an unverified draft delivery passes with a warning and its outstanding items and is never shown as approved; an execution failure or a run that delivered nothing fails; a state without "status" keeps the former outcome-success rule; a status that claims more than the state's own delivery fields fails.
 
+FNXC:SpecOnlySmoke 2026-12-25-22:09:
+Operator directive (Artifex release): smoke plus three demonstrations with the same controls. Assignments below runs resolve-assignment.py: only a registered, spec-only, exactly matching control-owned assignment resolves, and nothing comes from the candidate.
+The reviewer runs on a separately priced model fixed in the workflow (not an input). Every provider recording is withheld on any credential hit. A verified result needs verification passed and review approved.
+
 Run: python3 -I .github/smoke/test_smoke_evidence.py
 """
+import json
 import os
 import pathlib
 import re
@@ -187,6 +192,29 @@ class SmokeLogContainment(unittest.TestCase):
         self.assertNoSecret(log)
         self.assertIn("the credential scan did not complete", log)
 
+    # FNXC:SpecOnlySmoke 2026-12-25-22:09: ported from the final successor's own copy: a reviewer on another model writes ev/exchanges.<model>.json; it is restricted exactly like exchanges.json.
+    def test_every_provider_recording_is_withheld_on_any_hit(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text(f'{{"requestBody": "{SHAPED}"}}\n')
+        self.candidate("ok\n")
+        log, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertNoSecret(log)
+        self.assertFalse((ev / "exchanges.strong-model.json").exists())
+        self.assertFalse((ev / "exchanges.json").exists())
+        uploads = WORKFLOW.read_text()
+        self.assertIn("path: ${{ runner.temp }}/ev/exchanges*.json", uploads)
+
+    def test_a_clean_second_recording_is_kept_for_the_restricted_upload(self) -> None:
+        ev = self.runner_temp / "ev"
+        (ev / "exchanges.json").write_text('{"exchanges": []}\n')
+        (ev / "exchanges.strong-model.json").write_text('{"exchanges": []}\n')
+        self.candidate("ok\n")
+        _, outputs = self.run_job()
+        self.assertEqual(outputs["scanned"], "true")
+        self.assertTrue((ev / "exchanges.strong-model.json").exists())
+
 
 def section(text: str, start: str, stop: str) -> str:
     """The workflow text from the line `start` up to the next line `stop` (both matched exactly at line start)."""
@@ -232,8 +260,43 @@ class DispatchGuards(unittest.TestCase):
 
     def test_spending_controls_are_fixed_not_inputs(self) -> None:
         inputs = section(self.text, "on:", "permissions:")
-        self.assertNotRegex(inputs.lower(), r"cost|budget|model|price|token|duration")
+        self.assertNotRegex(inputs.lower(), r"cost|budget|model|price|token|duration|reviewer")
         self.assertIn('  MAX_COST_USD: "8"', self.text)
+        for fixed in ("  REVIEWER_MODEL: openai/", '  REVIEWER_PRICE_INPUT: "', '  REVIEWER_PRICE_OUTPUT: "'):
+            self.assertIn(fixed, self.text)
+
+    def test_no_request_is_priced_below_its_long_context_rate(self) -> None:
+        # Long-context billing (above 272K input tokens): 2x input, 1.5x output. The reviewer schedule has no tier in fn, so it is fixed at the long rates; the coder uses fn's tier.
+        env = dict(re.findall(r'^  ([A-Z_]+): "?([^"\n]+)"?$', self.text, re.M))
+        self.assertEqual(env["LONG_CONTEXT_THRESHOLD"], "272000")
+        self.assertAlmostEqual(float(env["PRICE_LONG_INPUT"]), 2 * float(env["PRICE_INPUT"]))
+        self.assertAlmostEqual(float(env["PRICE_LONG_OUTPUT"]), 1.5 * float(env["PRICE_OUTPUT"]))
+        self.assertEqual((env["REVIEWER_PRICE_INPUT"], env["REVIEWER_PRICE_CACHED"], env["REVIEWER_PRICE_OUTPUT"]), ("5.00", "0.50", "22.50"))
+        run = steps()["Run fn (billable, spec-only)"]["run"]
+        self.assertIn('--long-context-threshold "$LONG_CONTEXT_THRESHOLD" --price-long-input "$PRICE_LONG_INPUT" --price-long-output "$PRICE_LONG_OUTPUT"', run)
+
+    def test_the_reviewer_model_is_verified_and_passed_with_its_own_prices(self) -> None:
+        st = steps()
+        self.assertIn('for m in "$MODEL" ${REVIEWER_MODEL:+"$REVIEWER_MODEL"}; do', st["Verify credentials without exposing them"]["run"])
+        run = st["Run fn (billable, spec-only)"]["run"]
+        self.assertIn('--reviewer-model "$REVIEWER_MODEL" --reviewer-price-input "$REVIEWER_PRICE_INPUT" --reviewer-price-output "$REVIEWER_PRICE_OUTPUT"', run)
+        self.assertIn('--max-cost-usd "$MAX_COST_USD"', run)
+        self.assertIn("path: ${{ runner.temp }}/ev/exchanges*.json", self.text)
+
+    def test_the_preflight_refuses_a_candidate_without_reviewer_pricing(self) -> None:
+        build = steps()["Build and confirm spec-only support (no secrets)"]["run"]
+        script = build.split("pnpm build\n", 1)[1].replace("node packages/cli/bin.mjs run --help > \"$RUNNER_TEMP/run-help.txt\"\n", "")
+        tmp = pathlib.Path(self.tmp.name)
+        help_text = "behavioral checks (cases plus a trusted reference property) are optional\n"
+        for extra, expected in (("  --reviewer-price-input/--reviewer-price-output\n", 0), ("", 1)):
+            (tmp / "run-help.txt").write_text(help_text + extra)
+            r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(tmp), "REVIEWER_MODEL": "openai/x"}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
+
+    def test_credential_scope_is_checked_before_paid_execution(self) -> None:
+        names = list(steps())
+        self.assertLess(names.index("Verify credentials without exposing them"), names.index("Run fn (billable, spec-only)"))
+        self.assertIn("gchalono/Fusion-acceptance", self.text)
 
     def test_the_billable_job_repeats_the_preflight_checks_verbatim(self) -> None:
         st = steps()
@@ -250,15 +313,18 @@ class DispatchGuards(unittest.TestCase):
     def test_control_files_come_from_the_dispatching_commit(self) -> None:
         for name, step in steps().items():
             self.assertNotRegex(step.get("run", ""), r"(?<![\w/\"])\.github/smoke/", f"step {name!r} reads a smoke control file from the candidate checkout")
-        self.assertIn('--task-file "$SMOKE_CONTROL/task.md"', steps()["Run fn (billable, spec-only)"]["run"])
+        # Task, scope and base are what resolve-assignment.py (a control file) wrote in this job's scope step.
+        self.assertIn('--base "$BASE_BRANCH" --base-commit "$BASE_COMMIT" --task-file "$TASK_FILE" --source-scope "$RUNNER_TEMP/in/scope.json"', steps()["Run fn (billable, spec-only)"]["run"])
+        self.assertIn('python3 -I "$SMOKE_CONTROL/resolve-assignment.py" "$SMOKE_CONTROL" "$ASSIGNMENT"', steps()["Spec-only source scope"]["run"])
 
     def test_dispatch_inputs_are_validated(self) -> None:
-        good = {"CANDIDATE_COMMIT": self.commit, "CANDIDATE_TREE": self.tree, "SMOKE_MODE": "billable", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "0" * 40}
+        good = {"CANDIDATE_COMMIT": self.commit, "CANDIDATE_TREE": self.tree, "SMOKE_MODE": "billable", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "0" * 40, "ASSIGNMENT": "smoke"}
         self.assertEqual(self.run_step("Validate the dispatch inputs", **good).returncode, 0)
         self.assertEqual(self.run_step("Validate the dispatch inputs", **{**good, "SMOKE_MODE": "preflight", "GITHUB_REF": "refs/heads/feature"}).returncode, 0)
         marker = pathlib.Path(self.tmp.name) / "injected"
         for bad in ({"CANDIDATE_COMMIT": self.commit[:12]}, {"CANDIDATE_COMMIT": self.commit.upper()}, {"CANDIDATE_TREE": ""},
-                    {"CANDIDATE_COMMIT": f"$(touch {marker})"}, {"GITHUB_REF": "refs/heads/feature"}):
+                    {"CANDIDATE_COMMIT": f"$(touch {marker})"}, {"GITHUB_REF": "refs/heads/feature"},
+                    {"ASSIGNMENT": "D"}, {"ASSIGNMENT": ""}, {"ASSIGNMENT": f"A$(touch {marker})"}, {"ASSIGNMENT": "../A"}):
             self.assertNotEqual(self.run_step("Validate the dispatch inputs", **{**good, **bad}).returncode, 0, bad)
         self.assertFalse(marker.exists())
         self.assertEqual(steps()["Re-validate the dispatch inputs"]["run"], steps()["Validate the dispatch inputs"]["run"])
@@ -334,6 +400,210 @@ class DispatchGuards(unittest.TestCase):
         self.assertIn(steps_text.rstrip("\n"), layout, "smoke-workflow-check preflight-layout must run exactly the dispatch preflight steps")
         self.assertNotIn("secrets.", check)
         self.assertNotIn("environment:", check)
+
+
+class DeliveryCredentialScope(unittest.TestCase):
+    """Exercise the real credential preflight with a synthetic curl executable.
+
+    FNXC:SpecOnlySmoke 2026-12-25-22:37:
+    Operator directive: retain the exact HTTP 404 denial for every acceptance repository and fail closed on any other response or a transport failure.
+    Operator review of the first version: the mock call log persisted between subtests and responses were matched by call order, so a negative case could fail for an incidental reason.
+    Each invocation now starts with an empty log, responses are keyed by URL (an unexpected URL is itself a failure), the step runs under the runner's bash flags, and every negative case asserts the exact rejection and where the step stopped.
+    """
+
+    TEST_APP = "gchalono/test-app"
+    MODEL = "openai/synthetic-coder"
+    REVIEWER = "openai/synthetic-reviewer"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.fake_bin = self.root / "bin"
+        self.fake_bin.mkdir()
+        self.calls = self.root / "calls"
+        self.responses = self.root / "responses.json"
+        fake_curl = self.fake_bin / "curl"
+        fake_curl.write_text(
+            """#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+sys.stdin.read()
+url = sys.argv[-1]
+with pathlib.Path(os.environ["CURL_CALLS"]).open("a") as stream:
+    stream.write(url + "\\n")
+responses = json.loads(pathlib.Path(os.environ["CURL_RESPONSES"]).read_text())
+if url not in responses:
+    print("synthetic curl: unexpected URL " + url, file=sys.stderr)
+    raise SystemExit(99)
+response = responses[url]
+if isinstance(response, dict):
+    print("synthetic curl transport failure", file=sys.stderr)
+    raise SystemExit(response["exit"])
+sys.stdout.write(response)
+"""
+        )
+        fake_curl.chmod(0o755)
+        self.acceptance = re.search(r"^  ACCEPTANCE_REPOS: (.+)$", ROOT.joinpath(".github/workflows/spec-only-smoke.yml").read_text(), re.M).group(1).split()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    @staticmethod
+    def gh(repo: str) -> str:
+        return f"https://api.github.com/repos/{repo}"
+
+    @staticmethod
+    def oa(model: str) -> str:
+        return f"https://api.openai.com/v1/models/{model.removeprefix('openai/')}"
+
+    def expected_urls(self) -> list[str]:
+        return [self.oa(self.MODEL), self.oa(self.REVIEWER), self.gh(self.TEST_APP), *(self.gh(r) for r in self.acceptance)]
+
+    def run_preflight(self, overrides: dict | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+        responses = {self.oa(self.MODEL): "200", self.oa(self.REVIEWER): "200", self.gh(self.TEST_APP): "200", **{self.gh(r): "404" for r in self.acceptance}, **(overrides or {})}
+        self.responses.write_text(json.dumps(responses))
+        self.calls.write_text("")  # a fresh log for every invocation, subtests included
+        env = {
+            "PATH": f"{self.fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "HOME": str(self.root),
+            "OPENAI_API_KEY": FAKE_OPENAI,
+            "GH_TOKEN": FAKE_DELIVERY,
+            "MODEL": self.MODEL,
+            "REVIEWER_MODEL": self.REVIEWER,
+            "TEST_APP": self.TEST_APP,
+            "ACCEPTANCE_REPOS": " ".join(self.acceptance),
+            "CURL_CALLS": str(self.calls),
+            "CURL_RESPONSES": str(self.responses),
+        }
+        # The runner's default shell for run steps: bash --noprofile --norc -eo pipefail.
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps()["Verify credentials without exposing them"]["run"]],
+                                cwd=ROOT, env=env, capture_output=True, text=True)
+        return result, self.calls.read_text().splitlines()
+
+    def assertRejected(self, result: subprocess.CompletedProcess, calls: list[str], message: str, stopped_at: str) -> None:
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, out)
+        self.assertIn(message, out)
+        self.assertNotIn("credentials ok", out)
+        self.assertNotIn("unexpected URL", out)
+        self.assertNotIn(FAKE_OPENAI, out)
+        self.assertNotIn(FAKE_DELIVERY, out)
+        expected = self.expected_urls()
+        self.assertEqual(calls, expected[: expected.index(stopped_at) + 1], "the step must stop at the rejected request and make no later one")
+
+    def test_the_acceptance_repository_list_is_complete(self) -> None:
+        self.assertTrue({"gchalono/DealSpec", "gchalono/dealspec-pilot", "gchalono/Fusion-acceptance"} <= set(self.acceptance), self.acceptance)
+
+    def test_permitted_test_app_access_and_denied_acceptance_access_pass(self) -> None:
+        result, calls = self.run_preflight()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("credentials ok", result.stdout)
+        self.assertEqual(calls, self.expected_urls())
+        self.assertNotIn(FAKE_OPENAI, result.stdout + result.stderr)
+        self.assertNotIn(FAKE_DELIVERY, result.stdout + result.stderr)
+
+    def test_any_response_but_404_from_any_acceptance_repository_fails_closed(self) -> None:
+        for repo in self.acceptance:
+            for response in ("200", "301", "403", "401", "429", "500", "000", "404unexpected", ""):
+                with self.subTest(repo=repo, response=response):
+                    result, calls = self.run_preflight({self.gh(repo): response})
+                    self.assertRejected(result, calls, f"did not receive the expected HTTP 404 denial for {repo} (got {response})", self.gh(repo))
+
+    def test_a_transport_failure_on_any_acceptance_repository_fails_closed(self) -> None:
+        for repo in self.acceptance:
+            with self.subTest(repo=repo):
+                result, calls = self.run_preflight({self.gh(repo): {"exit": 7}})
+                self.assertRejected(result, calls, "synthetic curl transport failure", self.gh(repo))
+                self.assertEqual(result.returncode, 7, "set -e must stop the step at the failed request itself")
+                self.assertNotIn("did not receive", result.stdout + result.stderr)
+
+    def test_the_permitted_repository_must_return_exactly_200(self) -> None:
+        for response in ("404", "403", "301", "000", {"exit": 7}):
+            with self.subTest(response=response):
+                result, calls = self.run_preflight({self.gh(self.TEST_APP): response})
+                self.assertRejected(result, calls, f"delivery token cannot read {self.TEST_APP}", self.gh(self.TEST_APP))
+
+    def test_both_models_must_be_visible_before_any_github_request(self) -> None:
+        for model in (self.MODEL, self.REVIEWER):
+            with self.subTest(model=model):
+                result, calls = self.run_preflight({self.oa(model): "404"})
+                self.assertRejected(result, calls, f"OpenAI model metadata request for {model} returned HTTP 404", self.oa(model))
+
+
+RESOLVER = ROOT / ".github/smoke/resolve-assignment.py"
+BASE_A = "1" * 40
+
+
+class Assignments(unittest.TestCase):
+    """resolve-assignment.py, run against the real control directory and against temporary copies with registered assignments."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.ctl = self.root / "control"
+        import shutil
+        shutil.copytree(ROOT / ".github/smoke", self.ctl)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def resolve(self, assignment: str, ctl: pathlib.Path | None = None) -> tuple[subprocess.CompletedProcess, pathlib.Path]:
+        out = self.root / f"in-{assignment}"
+        r = subprocess.run([sys.executable, "-I", str(RESOLVER), str(ctl or self.ctl), assignment, "a" * 40, str(out)], capture_output=True, text=True)
+        return r, out
+
+    def register(self, ident: str, task: str = "Fix the parser.", scope: dict | None = None, target: dict | None = None) -> None:
+        import json
+        d = self.ctl / "assignments" / ident
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "task.md").write_text(task + "\n")
+        base = (target or {}).get("base_commit", BASE_A)
+        (d / "scope.json").write_text(json.dumps(scope if scope is not None else {"task": task, "baseCommit": base, "baseFiles": ["lib/p.py"], "changes": {"lib/p.py": "M"}}))
+        (d / "target.json").write_text(json.dumps(target or {"base_branch": "artifex/B-base", "base_commit": BASE_A}))
+
+    def test_smoke_resolves_to_the_original_task_scope_and_base(self) -> None:
+        import json
+        r, out = self.resolve("smoke")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = dict(line.split("=", 1) for line in r.stdout.splitlines())
+        self.assertEqual((env["BASE_BRANCH"], env["BASE_COMMIT"]), ("main", "a" * 40))
+        self.assertEqual(pathlib.Path(env["TASK_FILE"]).read_text(), (ROOT / ".github/smoke/task.md").read_text())
+        expected = self.root / "expected.json"
+        subprocess.run([sys.executable, "-I", str(ROOT / ".github/smoke/make-scope.py"), str(ROOT / ".github/smoke/task.md"), "a" * 40, str(expected)], check=True, capture_output=True)
+        self.assertEqual(json.loads((out / "scope.json").read_text()), json.loads(expected.read_text()))
+
+    def test_a_registered_assignment_resolves_from_the_control_directory(self) -> None:
+        import json
+        self.register("B")
+        r, out = self.resolve("B")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = dict(line.split("=", 1) for line in r.stdout.splitlines())
+        self.assertEqual((env["BASE_BRANCH"], env["BASE_COMMIT"]), ("artifex/B-base", BASE_A))
+        self.assertEqual(json.loads((out / "scope.json").read_text())["changes"], {"lib/p.py": "M"})
+        self.assertEqual(pathlib.Path(env["TASK_FILE"]).read_text(), "Fix the parser.\n")
+
+    def test_unregistered_unknown_or_inconsistent_assignments_are_refused(self) -> None:
+        for ident in ("A", "C", "D", "../smoke", ""):
+            self.assertNotEqual(self.resolve(ident)[0].returncode, 0, ident)
+        good = {"task": "Fix the parser.", "baseCommit": BASE_A, "baseFiles": [], "changes": {"x.py": "A"}}
+        for bad_scope in ({**good, "checks": []}, {**good, "task": "Fix the parser"}, {**good, "baseCommit": "2" * 40}, {**good, "changes": {}}, {k: v for k, v in good.items() if k != "baseFiles"}):
+            self.register("B", scope=bad_scope)
+            r, _ = self.resolve("B")
+            self.assertNotEqual(r.returncode, 0, bad_scope)
+            self.assertIn("Assignment refused", r.stderr)
+        for bad_target in ({"base_branch": "main; rm -rf /", "base_commit": BASE_A}, {"base_branch": "a/../b", "base_commit": BASE_A}, {"base_branch": "main", "base_commit": "abc"}):
+            self.register("B", scope=good, target=bad_target)
+            self.assertNotEqual(self.resolve("B")[0].returncode, 0, bad_target)
+
+    def test_the_repository_registers_only_well_formed_assignments(self) -> None:
+        registered = ROOT / ".github/smoke/assignments"
+        for ident in ("A", "B", "C"):
+            if (registered / ident).exists():
+                r, _ = self.resolve(ident, ROOT / ".github/smoke")
+                self.assertEqual(r.returncode, 0, f"assignment {ident}: {r.stderr}")
 
 
 EVIDENCE_STEP = "Smoke evidence (printed into the log)"
@@ -429,6 +699,14 @@ class DeliveryOutcome(unittest.TestCase):
                 r = self.run_state(state)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("::error", r.stdout)
+
+    def test_verified_needs_verification_passed_and_review_approved(self) -> None:
+        # Artifex claims review: the engine labels an approved run verified even when no verification ran or review was skipped.
+        base = {"outcome": "success", "approval": APPROVAL, "deliveredAs": "verified", "pushed": True, "prUrl": PR}
+        for st in (status("verified_delivery", "approved", "verified", verification="not_run"), status("verified_delivery", "skipped", "verified")):
+            r = self.run_state({**base, "status": st})
+            self.assertNotEqual(r.returncode, 0, st)
+            self.assertIn("Inconsistent delivery record", r.stdout + r.stderr)
 
     def test_a_missing_state_fails(self) -> None:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "RUNNER_TEMP": str(self.root), "RUN_DIR": str(self.root / "absent"),
