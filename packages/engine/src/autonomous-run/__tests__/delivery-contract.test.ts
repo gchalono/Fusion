@@ -5,7 +5,7 @@
  * Every case also checks the four statuses, that nothing is merged, and that nothing unapproved is presented as approved.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,6 +14,8 @@ import { runAutonomousTask, type RunState } from "../pipeline.js";
 import { STANDARD_CRITERIA } from "../prompts.js";
 import { renderReport } from "../report.js";
 import { runStatus, unverifiedDeliveryEligibility } from "../run-status.js";
+import { credentialExposures } from "../publication-credentials.js";
+import { outgoingContent } from "../workspace.js";
 import type { SourceScope } from "../source-scope.js";
 import { VALUE_TASK, valueFixture } from "./value-cli-fixture.js";
 
@@ -78,7 +80,7 @@ function fakeGitHub(drift: Record<string, unknown> = {}): GitHub {
 interface Script {
   values?: string[]; coder?: string[]; reviews?: string[]; rulings?: string[]; verify?: string; maxRepairs?: number;
   /** Extra files the coder writes on every turn (each must be authorized in `changes` unless the case tests containment). */
-  files?: Record<string, string>; changes?: SourceScope["changes"]; deliverUnverified?: boolean; draftPr?: boolean;
+  files?: Record<string, string | Buffer>; changes?: SourceScope["changes"]; deliverUnverified?: boolean; draftPr?: boolean; planTitle?: string; planSummary?: string;
 }
 
 async function run(script: Script, gh = fakeGitHub()) {
@@ -95,7 +97,7 @@ async function run(script: Script, gh = fakeGitHub()) {
     agentFactory: async (options) => ({
       role: options.role,
       prompt: async (text: string) => {
-        if (options.role === "planner") return { text: json({ title: "Set value to 42", summary: "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [CRITERION], verifyCommand: verify, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
+        if (options.role === "planner") return { text: json({ title: script.planTitle ?? "Set value to 42", summary: script.planSummary ?? "Write 42 into value.txt.", steps: ["write"], files: ["value.txt"], acceptanceCriteria: [CRITERION], verifyCommand: verify, installCommand: null, differential: null }), stopReason: "stop", toolCalls: 0, continuations: 0 };
         if (options.role === "coder") {
           const turn = coderPrompts.push(text) - 1;
           writeFileSync(join(options.cwd, "value.txt"), `${values[Math.min(turn, values.length - 1)]}\n`);
@@ -271,7 +273,7 @@ describe("delivery contract: execution failures publish nothing", () => {
     expect(r.state.prUrl).toBeUndefined();
     expect(r.state.pushed).toBeFalsy();
     const refusal = r.state.failureReason ?? r.state.deliveryRefused ?? "";
-    expect(`${refusal} ${r.state.deliveryRefused ?? ""}`).toContain("refusing to publish: the candidate adds credential material (GitHub token in config.txt)");
+    expect(`${refusal} ${r.state.deliveryRefused ?? ""}`).toContain("refusing to publish: the candidate adds credential material (GitHub token in config.txt (commit ");
     expect(r.saved.status).toMatchObject({ execution: "failed", outcome: "execution_failure" });
     expect(r.report).not.toContain(GITHUB_TOKEN_SHAPE);
     expect(readFileSync(join(r.state.runDir, "state.json"), "utf8")).not.toContain(GITHUB_TOKEN_SHAPE);
@@ -289,6 +291,77 @@ describe("delivery contract: execution failures publish nothing", () => {
     expect(r.gh.argv()).toEqual([]);
     expect(r.state.failureReason).toContain(`value of the controller's ${name} in config.txt`);
     expect(r.report).not.toContain(value);
+  });
+});
+
+/*
+FNXC:AutonomousRunDeliveryContract 2026-12-25-04:18:
+D1-CRED operator ruling (DealSpec#23 8055324075): the publication gate covers everything that becomes reachable remotely (every outgoing blob as bytes, every commit message and identity) and the pull-request title and body, before anything is pushed, on both routes; diagnostics name the location and variable, never the value.
+*/
+describe("delivery contract: the whole outgoing candidate is checked for controller credentials before anything is published", () => {
+  const NAME = "FUSION_CONTRACT_SECRET_TOKEN";
+  const routes: Array<[string, Script]> = [["verified route", { reviews: [approve] }], ["unverified route", { reviews: [omitsLast, omitsLast, omitsLast] }]];
+  const withValue = () => {
+    const value = `cv-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+    process.env[NAME] = value;
+    restores.push(() => { delete process.env[NAME]; });
+    return value;
+  };
+  const expectNothingPublished = (r: Ran, value: string, where: string) => {
+    expect(r.branches).toEqual(["main"]);
+    expect(r.gh.argv()).toEqual([]);
+    expect(r.state.prUrl).toBeUndefined();
+    expect(r.state.failureReason).toContain(`value of the controller's ${NAME} in ${where}`);
+    // The refusal names the location and variable only (the planner's own text stays in the local plan record, never in a diagnostic or on the remote).
+    for (const text of [r.state.failureReason ?? "", r.state.deliveryRefused ?? "", JSON.stringify(r.saved.status), JSON.stringify(r.gh.requests())]) expect(text).not.toContain(value);
+    expect(r.saved.status).toMatchObject({ outcome: "execution_failure" });
+  };
+
+  it("scans every outgoing commit's blobs as bytes (binary, added then removed) and the base content on an empty remote", async () => {
+    const value = withValue();
+    const repo = mkdtempSync(join(tmpdir(), "fusion-contract-outgoing-"));
+    git(repo, "init", "-q", "-b", "main");
+    const commitAll = (message: string) => { git(repo, "add", "-A"); git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", message); return git(repo, "rev-parse", "HEAD"); };
+    writeFileSync(join(repo, "base.txt"), "base\n");
+    const base = commitAll("base");
+    writeFileSync(join(repo, "blob.bin"), Buffer.concat([Buffer.from([0, 255, 0, 1]), Buffer.from(value), Buffer.from([0, 0, 7])]));
+    commitAll("add binary");
+    writeFileSync(join(repo, "blob.bin"), Buffer.from([0, 1, 2]));
+    writeFileSync(join(repo, "note.txt"), `${value}\n`);
+    commitAll("replace");
+    rmSync(join(repo, "note.txt"));
+    const head = commitAll("remove the note again");
+    const found = credentialExposures(await outgoingContent(repo, base, head, false));
+    expect(found.map((f) => f.path).sort()).toEqual([expect.stringMatching(/^blob\.bin \(commit [0-9a-f]{12}\)$/), expect.stringMatching(/^note\.txt \(commit [0-9a-f]{12}\)$/)].sort());
+    expect(JSON.stringify(found)).not.toContain(value);
+    // The final tree is clean, yet history would publish both; a remote that already has the base does not re-scan base content.
+    expect(credentialExposures([{ where: "final tree", bytes: readFileSync(join(repo, "blob.bin")) }])).toEqual([]);
+    const repo2 = mkdtempSync(join(tmpdir(), "fusion-contract-outgoing-"));
+    git(repo2, "init", "-q", "-b", "main");
+    writeFileSync(join(repo2, "seed.txt"), `${value}\n`);
+    git(repo2, "add", "-A"); git(repo2, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "seed");
+    const seed = git(repo2, "rev-parse", "HEAD");
+    expect(credentialExposures(await outgoingContent(repo2, seed, seed, true)).map((f) => f.path)).toEqual([expect.stringMatching(/^seed\.txt/)]);
+    expect(credentialExposures(await outgoingContent(repo2, seed, seed, false))).toEqual([]);
+  });
+
+  it.each(routes)("%s: a value only in the commit message", async (_route, script) => {
+    const value = withValue();
+    const r = await run({ ...script, planTitle: `Set value ${value}` });
+    expectNothingPublished(r, value, "commit ");
+  });
+
+  it.each(routes)("%s: a value only in the pull-request body, refused before the branch is pushed", async (_route, script) => {
+    const value = withValue();
+    const r = await run({ ...script, planSummary: `Summary mentioning ${value}` });
+    expectNothingPublished(r, value, "pull request body");
+  });
+
+  it("control: the same runs without the value publish normally", async () => {
+    withValue();
+    const r = await run({ reviews: [approve], files: { "notes.txt": "ordinary\n" }, changes: { "notes.txt": "A" }, planSummary: "An ordinary summary" });
+    expect(r.state.outcome).toBe("success");
+    expect(r.state.prUrl).toBe("https://github.com/acme/app/pull/7");
   });
 });
 

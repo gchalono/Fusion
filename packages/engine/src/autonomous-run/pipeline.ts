@@ -99,7 +99,7 @@ import { behaviorRuntimePreflight, requiresBehaviorNodeRuntime } from "./behavio
 import { operatorEnvironments, type OperatorEnvironments } from "./operator-env.js";
 import { assertScope, checkSourceTree, sourceScopeViolations, type SourceScope } from "./source-scope.js";
 import { classifyViolations, describeExpansion, effectiveChanges, isProtectedPath, type ScopeGrant } from "./scope-policy.js";
-import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitDiffText, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
+import { approvalFingerprint, isCurrentApprovalFingerprint, stagedCandidate, binaryDiffAgainstBase, changedFiles, commitApprovedPatch, commitFingerprint, commitWorkTreeSnapshot, diffAgainstBase, diffFingerprint, git, gitOk, ignoredInputs, objectsDirOf, outgoingContent, parseGitHubRepo, prepareDeliveryClone, prepareWorkspace, mirrorDeliveredCommit, pushBranch, remoteBranchHead, reviewView, snapshotBase, treeMatchesBase, workTreeFingerprint, type IgnoredInputs, type Workspace } from "./workspace.js";
 
 export type RunPhase = "preparing" | "planning" | "coding" | "verifying" | "reviewing" | "committing" | "delivering" | "done";
 /** "tradeoff_required": paused for an operator decision on a confirmed requirement conflict (see tradeoff.ts); the candidate is preserved and resumable with --decision. */
@@ -3999,10 +3999,13 @@ class AutonomousRun {
     const commit = this.state.commit;
     if (!commit) throw new RunFailure("refusing to deliver: the run has no commit", this.state.outcome ?? "failed", false);
     // FNXC:AutonomousRunDeliveryContract 2026-12-25-03:47: every publication, verified or unverified, first scans the exact delivered diff for credentials (publication-credentials.ts); a hit is an execution failure and nothing is pushed.
-    if (!this.state.pushed) {
-      const exposures = credentialExposures(await commitDiffText(delivery.dir, ws.baseCommit, commit));
-      if (exposures.length) throw new RunFailure(`refusing to publish: the candidate adds credential material (${exposures.map((e) => `${e.kind} in ${e.path}`).join("; ")}); nothing was pushed, the candidate stays in the run directory`, "failed", false);
-    }
+    // D1-CRED ruling: the scan covers every outgoing commit, blob, message and identity, and the pull-request title and body, before anything is pushed; the PR text is checked again right before it is sent (also on resume).
+    const prTitle = this.state.plan?.title ?? "Fusion autonomous change";
+    const refuse = (exposures: ReturnType<typeof credentialExposures>) => {
+      if (exposures.length) throw new RunFailure(`refusing to publish: the candidate adds credential material (${exposures.map((e) => `${e.kind} in ${e.path}`).join("; ")}); nothing was published, the candidate stays in the run directory`, "failed", false);
+    };
+    const prText = () => [{ where: "pull request title", bytes: prTitle }, { where: "pull request body", bytes: renderReport({ ...this.state, deliveredAs: kind, pushed: true }, { forPullRequest: true }) }];
+    if (!this.state.pushed) refuse(credentialExposures([...await outgoingContent(delivery.dir, ws.baseCommit, commit, ws.remoteWasEmpty), ...(this.options.pr ? prText() : [])]));
     this.state.deliveredAs = kind;
     await this.releaseWorkers();
     if (!this.state.pushed) {
@@ -4028,10 +4031,9 @@ class AutonomousRun {
       const existingPr = this.resumed ? await findOpenPullRequest({ ...gh, head: ws.branch }, commit, delivery.dir) : undefined;
       if (existingPr) await this.emit("pr-recovered", `${existingPr.url} was opened before the run was interrupted`);
       this.lease.assertHeld();
-      const pr = existingPr ?? await createPullRequest({
-        ...gh, head: ws.branch, base: ws.baseBranch, title: this.state.plan?.title ?? "Fusion autonomous change",
-        body: renderReport(this.state, { forPullRequest: true }), draft,
-      }, delivery.dir);
+      const body = renderReport(this.state, { forPullRequest: true });
+      if (!existingPr) refuse(credentialExposures([{ where: "pull request title", bytes: prTitle }, { where: "pull request body", bytes: body }]));
+      const pr = existingPr ?? await createPullRequest({ ...gh, head: ws.branch, base: ws.baseBranch, title: prTitle, body, draft }, delivery.dir);
       // FNXC:AutonomousRunDelivery 2026-12-21-19:14: Codex acceptance F3. The run reports a pull request only when GitHub says it is exactly the delivered commit, from this repository's run branch, into the run's base, with the requested draft state; anything else fails closed and names the URL for the operator to inspect.
       const problems = pullRequestMismatch(pr, { ...gh, head: ws.branch, base: ws.baseBranch, commit, draft });
       if (problems.length > 0) throw new RunFailure(`refusing to report pull request ${pr.url}: ${problems.join("; ")}`);

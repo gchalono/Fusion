@@ -474,9 +474,36 @@ export async function binaryDiffAgainstBase(ws: Workspace): Promise<Buffer> {
 }
 
 /** Versioned fingerprint of the exact diff bytes between the base commit and `rev`, rendered like `diffFingerprint`: equal exactly when the commit holds the approved change. */
-/** The exact delivered diff as text, for the publication credential gate (publication-credentials.ts). */
-export async function commitDiffText(dir: string, baseCommit: string, rev: string): Promise<string> {
-  return (await commitDiffBytes(dir, baseCommit, rev)).toString("utf8");
+/**
+ * FNXC:AutonomousRunDeliveryContract 2026-12-25-04:17:
+ * D1-CRED operator ruling (DealSpec#23 8055324075): everything a push of `commit` makes reachable remotely, for the publication credential gate.
+ * That is every commit in base..commit (every commit reachable from `commit` when the base branch is created on an empty remote), each commit's message and identities, and every blob of those commits that the remote's base does not already hold, as raw bytes (binary included).
+ * Labels name the commit and path only.
+ */
+export async function outgoingContent(dir: string, baseCommit: string, commit: string, includeBase: boolean): Promise<Array<{ where: string; bytes: Buffer }>> {
+  const run = async (args: string[], max = 64 * 1024 * 1024): Promise<Buffer> => {
+    const result = await runProcessBytes("git", [...PINNED_CONFIG, ...args], { cwd: dir, timeoutMs: 120_000, maxStdoutBytes: max }, ["git", ...args].join(" "));
+    if (result.exitCode !== 0 || result.overflowed) throw new GitError(`git ${args[0]} failed or exceeded its output limit while reading outgoing content`, { exitCode: result.exitCode, output: "" } as CommandResult);
+    return result.stdout;
+  };
+  const blobsOf = async (rev: string) => (await run(["ls-tree", "-r", "-z", rev])).toString("utf8").split("\0").filter(Boolean).map((line) => {
+    const tab = line.indexOf("\t");
+    const [, type, sha] = line.slice(0, tab).split(" ");
+    return { type: type!, sha: sha!, path: line.slice(tab + 1) };
+  }).filter((entry) => entry.type === "blob");
+  const onRemote = new Set(includeBase ? [] : (await blobsOf(baseCommit)).map((b) => b.sha));
+  const commits = (await run(["rev-list", includeBase ? commit : `${baseCommit}..${commit}`])).toString("utf8").split("\n").filter(Boolean);
+  const out: Array<{ where: string; bytes: Buffer }> = [];
+  const seen = new Set<string>();
+  for (const c of commits) {
+    out.push({ where: `commit ${c.slice(0, 12)} message and identities`, bytes: await run(["show", "-s", "--format=%an%n%ae%n%cn%n%ce%n%B", c]) });
+    for (const blob of await blobsOf(c)) {
+      if (onRemote.has(blob.sha) || seen.has(blob.sha)) continue;
+      seen.add(blob.sha);
+      out.push({ where: `${blob.path} (commit ${c.slice(0, 12)})`, bytes: await run(["cat-file", "blob", blob.sha]) });
+    }
+  }
+  return out;
 }
 
 export async function commitFingerprint(dir: string, baseCommit: string, rev: string): Promise<string> {
