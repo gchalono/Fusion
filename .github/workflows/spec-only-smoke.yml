@@ -311,7 +311,7 @@ jobs:
           st = json.load(open(sys.argv[1]))
           u = st.get("usage", {})
           print(json.dumps({
-            "outcome": st.get("outcome"), "phase": st.get("phase"), "failureReason": st.get("failureReason"), "failureClass": st.get("failureClass"),
+            "outcome": st.get("outcome"), "status": st.get("status"), "phase": st.get("phase"), "failureReason": st.get("failureReason"), "failureClass": st.get("failureClass"),
             "filesChanged": st.get("filesChanged"), "verifications": [{"passed": v.get("passed"), "command": v.get("command")} for v in st.get("verifications", [])],
             "reviews": [{"round": r.get("round"), "verdict": r.get("verdict"), "escalation": r.get("escalation"),
                          "unmet": [c.get("id") for c in (r.get("criteria") or []) if c.get("met") is not True],
@@ -325,7 +325,7 @@ jobs:
                                  "criteria": e.get("criteria")} for e in st.get("reviewDecisions", [])],
             "approval": st.get("approval"),
             "repairIterations": st.get("repairIterations"), "commit": st.get("commit"), "pushed": st.get("pushed"), "branch": st.get("branch"),
-            "pr": st.get("pr") or st.get("pullRequest"), "deliveredAs": st.get("deliveredAs"),
+            "pr": st.get("prUrl") or st.get("pr") or st.get("pullRequest"), "deliveredAs": st.get("deliveredAs"),
             "behaviorEvidenceOracle": (st.get("behaviorEvidence") or {}).get("oracle"),
             "modelCalls": {k: v.get("modelCalls") for k, v in u.items()}, "costUsd": {k: v.get("costUsd") for k, v in u.items()},
             "budget": {k: st.get("budget", {}).get(k) for k in ("limitUsd", "committedUsd", "refused")},
@@ -337,7 +337,8 @@ jobs:
           echo "::group::candidate patch (base..HEAD, scanned)"
           if [[ -f "$EV/candidate-format.patch" ]]; then cat "$EV/candidate-format.patch"; else echo "candidate patch withheld: the credential scan removed it (see ev/WITHHELD); the candidate remains in the uploaded artifact only if its own copy was clean"; fi
           echo "::endgroup::"
-          python3 -I -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st.get("outcome")=="success" else 1)' "$s"
+          # FNXC:SpecOnlySmoke 2026-12-25-06:15: the job result follows the candidate's delivery contract (control-owned delivery-outcome.py): verified delivery passes; an unverified draft delivery passes with a warning and its outstanding items, never as approved; anything else fails; a state without "status" keeps the former outcome-success rule.
+          python3 -I "$SMOKE_CONTROL/delivery-outcome.py" "$s"
       - name: Refuse to authorise publication without a completed credential scan
         if: ${{ always() && steps.credential-scan.outputs.scanned != 'true' }}
         run: |
