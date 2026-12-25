@@ -6,15 +6,20 @@ const tree = "a".repeat(40);
 const candidate = (id: string, command: string) => ({ id, command, exitCode: 0, timedOut: false, workspace: { kind: "candidate" as const, tree } });
 
 describe("criterion-specific review evidence recovery", () => {
-  it("requests only missing assessments while requiring an explicit complete final verdict", () => {
+  /*
+  FNXC:AutonomousRunReviewConvergence 2026-12-25-03:34:
+  Review-contract simplification: the controller keeps every recorded assessment and assembles the final verdict itself, so a completion turn asks only for the missing criteria and an overall verdict; it no longer asks the reviewer to restate the full matrix.
+  */
+  it("requests only missing assessments and an overall verdict, keeping the recorded assessments without restating them", () => {
     const prompt = completeReviewAssessmentPrompt(
       ["Behavior", "Tests", "Maintainability"], [2, 3], ["tests/test_cli.py", "csvstats/cli.py"], "python3 -m unittest discover -v: passed",
       [{ id: 1, met: true, evidence: "P1: command output matched" }],
     );
     expect(prompt).toContain("2. Tests");
     expect(prompt).toContain("3. Maintainability");
-    expect(prompt).toContain("1. met: P1: command output matched");
-    expect(prompt).toContain("complete JSON review with an explicit approve or revise verdict");
+    expect(prompt).toContain("recorded your other assessments (1. met) and keeps them; do not restate them");
+    expect(prompt).toContain('"verdict": "approve" | "revise"');
+    expect(prompt).not.toContain("complete JSON review");
     expect(prompt).toContain("An evidence gap alone is not an implementation defect");
   });
   it("asks for omitted testing and maintainability assessments without treating them as defects", () => {

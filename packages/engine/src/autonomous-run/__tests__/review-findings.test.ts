@@ -112,8 +112,8 @@ describe("evidence-backed reviewer findings", () => {
     expect(reviewerPrompts).toHaveLength(2);
     expect(reviewerPrompts[1]).toContain("Complete these missing or unsupported assessments");
     expect(reviewerPrompts[1]).toContain(`${CRITERIA}. `);
-    // Every assessment the first answer gave is handed back as preserved, not re-requested.
-    for (let id = 1; id < CRITERIA; id++) expect(reviewerPrompts[1]).toContain(`${id}. met: checked`);
+    // Every assessment the first answer gave is recorded by the controller and not re-requested.
+    expect(reviewerPrompts[1]).toContain(`recorded your other assessments (${Array.from({ length: CRITERIA - 1 }, (_, i) => `${i + 1}. met`).join(", ")})`);
     expect(events.filter((e) => e.startsWith("review-assessment-incomplete:"))).toHaveLength(1);
     expect(state.reviews.map((r) => r.verdict)).toEqual(["approve"]);
   });
@@ -125,7 +125,7 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.approval).toBeUndefined();
     expect(coderPrompts).toHaveLength(1);
     expect(reviewerPrompts).toHaveLength(3);
-    expect(state.reviews[0]!.escalation).toContain(`criterion-specific final assessment for ${CRITERIA}`);
+    expect(state.reviews[0]!.escalation).toContain(`criterion-specific assessment for ${CRITERIA} after two targeted completion turns`);
   });
 
   /*
@@ -296,24 +296,32 @@ describe("evidence-backed reviewer findings", () => {
     expect(state.reviews[0]!.findings!.find((f) => f.summary === "value.txt has a trailing space")?.id).toMatch(/^R1c1-F\d+$/);
   });
 
-  it("asks once for the final verdict when the second completion closed the last gap, instead of escalating", async () => {
+  /*
+  FNXC:AutonomousRunReviewConvergence 2026-12-25-03:34:
+  Live run 51713246416 (successor-8): completion answers assessed exactly the requested criteria, the controller held the whole matrix and the reviewer's explicit verdict, yet the D3 loop demanded a restated "complete final verdict" and escalated.
+  The controller now assembles the verdict from the recorded matrix once every criterion is assessed: no final-verdict turn, at most two completion turns, and approval still needs the reviewer's explicit approve, every criterion met and no blocking finding.
+  */
+  it("assembles the final verdict from the recorded matrix when the second completion closed the last gap, without a further turn", async () => {
     const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
-    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
-    const { state, reviewerPrompts, coderPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
+    const lastOnly = (id: number, kind = "approve") => json({ verdict: kind, summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts, coderPrompts, events } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), verdict("revise", [])], reviewMode: "static" });
     expect(state.outcome).toBe("success");
-    expect(reviewerPrompts).toHaveLength(4);
-    expect(reviewerPrompts[3]).toContain("No criterion remains missing; state your final verdict against the complete matrix.");
+    expect(reviewerPrompts).toHaveLength(3);
     expect(coderPrompts).toHaveLength(1);
+    expect(events.some((e) => e.startsWith("review-verdict-assembled:"))).toBe(true);
     expect(state.reviews[0]!.incompleteAssessment).toBeUndefined();
   });
 
-  it("escalates when the final-verdict turn is still unusable, and never spends more than three completion turns", async () => {
+  it("does not approve an assembled matrix when the reviewer's explicit verdict is revise, and never spends more than two completion turns", async () => {
     const omitTwo = json({ verdict: "approve", summary: "Correct.", criteria: allMet().slice(0, CRITERIA - 2), issues: [], findings: [] });
-    const lastOnly = (id: number) => json({ verdict: "revise", summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
-    const { state, reviewerPrompts } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1), lastOnly(CRITERIA), lastOnly(CRITERIA), verdict("approve", [])], reviewMode: "static" });
-    expect(state.outcome).toBe("review_escalated");
-    expect(reviewerPrompts).toHaveLength(4);
-    expect(state.reviews[0]!.incompleteAssessment?.noFinalVerdict).toBe(true);
+    const lastOnly = (id: number, kind: string) => json({ verdict: kind, summary: "Completed.", criteria: [{ id, met: true, evidence: "checked" }], findings: [] });
+    const { state, reviewerPrompts, events } = await run({ values: ["42"], reviews: [omitTwo, lastOnly(CRITERIA - 1, "revise"), lastOnly(CRITERIA, "revise"), verdict("approve", [])], reviewMode: "static" });
+    // The reviewer's last explicit word is revise, so the complete all-met matrix is assembled as "revise"; the existing re-check of a rejection without findings then asks the reviewer, and only its explicit approval approves.
+    expect(events.find((e) => e.startsWith("review-verdict-assembled:"))).toContain('final verdict "revise"');
+    expect(reviewerPrompts[3]).toMatch(/^The controller checked your findings independently/);
+    expect(state.reviews[0]!.incompleteAssessment).toBeUndefined();
+    expect(reviewerPrompts.slice(0, 3).filter((p) => p.includes("Complete these missing or unsupported assessments"))).toHaveLength(2);
+    expect(reviewerPrompts.filter((p) => p.includes("state your final verdict against the complete matrix"))).toHaveLength(0);
   });
 
   it("does not accept a completion answer that reverses an assessment it was told to preserve", async () => {

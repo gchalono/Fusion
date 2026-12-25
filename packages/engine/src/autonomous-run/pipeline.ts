@@ -31,7 +31,7 @@ import { MAX_CONCURRENT_RUNS, RUN_LIMITS, WORKER_CGROUP_NAME, WORKER_LIMITS, adm
 import { tailText, type CommandResult } from "./process.js";
 import {
   CODER_SYSTEM_PROMPT, plannerSystemPrompt, PROBE_REVIEW_ADDENDUM, REVIEWER_SYSTEM_PROMPT, baseReferenceNote, probeLocationNote, redesignPrompt,
-  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
+  STANDARD_CRITERIA, DIFFERENTIAL_CRITERION, FRONTEND_CRITERION, differentialRepairPrompt, explicitReviewerVerdict, extractJson, conflictAssessmentRequest, conflictRefutedPrompt, decisionResumePrompt, completeReviewAssessmentPrompt,
   blockedVerificationPrompt, codingPrompt, PROBE_EVIDENCE_NOTE, probeEvidenceRequest, compactionAnchor, malformedReviewRequest, parsePlan, parseReview, parseStatus, planningPrompt, recoveryPrompt, repairPrompt, repairHistoryNote, reviewPrompt, revisionPrompt, statusNudgePrompt,
   type CriterionResult, type IncompleteAssessment, type Plan, type PriorFindingCheck, priorFindingNote, type ReversalGuard, type ReviewVerdict, reversalNote, scopeRepairPrompt, verifierCorrectionPrompt } from "./prompts.js";
 import { candidateSnippet, ensureDriverPython, formatDifferentialReport, formatDifferentialSpec, normalizeDifferentialSpec, reproCommand, runDifferential, vacuityProblem, type DifferentialSpec } from "./differential/runner.js";
@@ -3383,52 +3383,40 @@ class AutonomousRun {
     const assessmentMap = new Map(initial.criteria.map((entry) => [entry.id, entry]));
     const findings = [...(initial.findings ?? [])];
     let structuredFindings = initial.findings !== undefined;
-    const missingNow = () => reviewAssessmentGaps(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
-    let missing = missingNow();
+    const gapsNow = () => reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
+    let missing = gapsNow().map((g) => g.criterion);
     await this.recordReviewDecisions("initial", this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, reviewer.executedCommands?.() ?? []));
-    // The initial response is already the final verdict when it explicitly
-    // assesses every criterion with usable evidence. Targeted completion is
-    // only a recovery path for actual gaps; forcing it for a complete matrix
-    // adds an unnecessary reviewer turn and can exhaust bounded sessions.
-    let completedVerdict: ReviewVerdict | undefined = missing.length === 0 ? initial : undefined;
+    // A complete initial matrix is already the final verdict: no completion turn is spent.
+    if (!missing.length) return initial;
     /*
-    FNXC:AutonomousRunReview 2026-12-24-03:00:
-    Successor audit D3, the live mechanism of run 51481197233: when the second completion turn closed the last gap, the loop ended before the reviewer was asked for its final verdict, and the round escalated with every criterion assessed.
-    A third turn is spent only in exactly that state (no gap left, no complete final verdict yet); it asks for the final verdict against the complete matrix and is accepted only under the same rules (complete, evidence-backed, preserving every recorded assessment).
+    FNXC:AutonomousRunReviewConvergence 2026-12-25-03:24:
+    Live run 51713246416 (DealSpec#23 8054485216): the first completion turn closed every gap (the controller recorded all criteria supported), yet the controller then demanded a restated complete final verdict that preserved every prior assessment exactly, spent two more turns (context 107k -> 171k tokens) and escalated; the explicit "revise" and two confirmed findings never reached the coder.
+    The reviewer now assesses only what is missing, and the controller assembles the final verdict deterministically from the recorded matrix: "approve" only when the reviewer's last explicit verdict approves, every criterion is assessed met with supported evidence and no blocking finding stands; otherwise "revise".
+    Approval stays an explicit reviewer decision over an explicitly assessed matrix; nothing the reviewer did not assess is assumed, and assessments already recorded are kept by the controller instead of being restated (a completion answer cannot silently reverse them).
+    Supersedes the D3 final-verdict turn (2026-12-24-03:00): that turn existed only to obtain a restatement the controller can compute.
     */
-    const finalVerdictDue = (attempt: number) => attempt === 2 && !missing.length && !completedVerdict;
-    for (let attempt = 0; (attempt < 2 && (missing.length || !completedVerdict)) || finalVerdictDue(attempt); attempt++) {
-      await this.emit("review-assessment-incomplete", `${missing.length ? `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment` : "a complete final verdict is missing"}; asking for targeted completion ${attempt + 1}/${attempt === 2 ? 3 : 2}`, "reviewer");
+    // The reviewer's own word, not parseReview's fail-closed reading of a partial matrix; a later answer's word replaces it, and an answer that states none cannot approve.
+    let reviewerVerdict: ReviewVerdict["verdict"] = initial.verdict === "tradeoff" ? "tradeoff" : explicitReviewerVerdict(initial.raw ?? "") ?? initial.verdict;
+    for (let attempt = 0; attempt < 2 && missing.length; attempt++) {
+      await this.emit("review-assessment-incomplete", `criteria ${missing.join(", ")} lack an explicit criterion-specific assessment; asking for targeted completion ${attempt + 1}/2`, "reviewer");
       const preserved = [...assessmentMap.values()].filter((entry) => !missing.includes(entry.id));
-      const reasons = new Map(reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "").map((g) => [g.criterion, g.reason] as const));
-      const prompt = completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons);
-      const response = await this.turn(reviewer, prompt);
-      const raw = extractJson(response.text);
-      const entries = Array.isArray(raw?.criteria) ? raw.criteria : [];
+      const reasons = new Map(gapsNow().map((g) => [g.criterion, g.reason] as const));
+      const response = await this.turn(reviewer, completeReviewAssessmentPrompt(criteria, missing, this.state.plan!.files, verification, preserved, reasons));
       const commands = reviewer.executedCommands?.() ?? [];
-      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`); the former `Rcompletion-<turn>-F<n>` repeated in every round, so records and D2's prior-finding checks could not tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
+      // FNXC:AutonomousRunReview 2026-12-24-03:20: completion findings carry the round number (`R<round>c<turn>-F<n>`), like re-check ids (`R<round>r-F<n>`), so records and D2's prior-finding checks can tell rounds apart (acceptance observation O1, DealSpec#23 comment 8028591735).
       const parsed = parseReview(response.text, criteria, `${this.state.reviews.length + 1}c${attempt + 1}`, this.reviewMustInspect);
       const parsedById = new Map(parsed.criteria.map((entry) => [entry.id, entry]));
-      const preservedIntact = preserved.every((entry) => {
-        const returned = parsedById.get(entry.id);
-        return returned?.met === entry.met;
-      });
-      if (!parsed.malformed?.length && preservedIntact && reviewAssessmentGaps(criteria, parsed.criteria, commands, this.reviewedFingerprint ?? "").length === 0) completedVerdict = parsed;
-      for (const entry of entries) {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        const item = entry as Record<string, unknown>;
-        const id = typeof item.id === "number" ? item.id : Number(item.id);
-        if (!missing.includes(id) || typeof item.met !== "boolean" || typeof item.evidence !== "string" || !item.evidence.trim()) continue;
-        if (assessmentEvidenceGap(criteria[id - 1]!, { id, met: item.met, evidence: item.evidence }, commands, this.reviewedFingerprint ?? "")) continue;
+      // Only the requested criteria are taken from the answer, each only with evidence the shared rule accepts.
+      for (const id of missing) {
         const assessment = parsedById.get(id);
-        if (assessment) assessmentMap.set(id, assessment);
+        if (assessment && !assessmentEvidenceGap(criteria[id - 1]!, assessment, commands, this.reviewedFingerprint ?? "")) assessmentMap.set(id, assessment);
       }
+      if (reviewerVerdict !== "tradeoff") reviewerVerdict = explicitReviewerVerdict(response.text) ?? "revise";
       if (parsed.findings !== undefined) structuredFindings = true;
-      const completedFindings = parsed.findings ?? [];
-      // FNXC:AutonomousRunReview 2026-12-24-01:40: a completion answer that restates an earlier finding (same summary and reproduction under its own completion id) is the same defect; keeping both would hand the coder duplicate repair instructions now that confirmed findings of an incomplete round reach the coder.
-      for (const finding of completedFindings) if (!findings.some((existing) => (existing.id === finding.id || (existing.reproduction ?? "") === (finding.reproduction ?? "")) && existing.summary === finding.summary)) findings.push(finding);
+      // FNXC:AutonomousRunReview 2026-12-24-01:40: a completion answer that restates an earlier finding (same summary and reproduction under its own completion id) is the same defect; keeping both would hand the coder duplicate repair instructions.
+      for (const finding of parsed.findings ?? []) if (!findings.some((existing) => (existing.id === finding.id || (existing.reproduction ?? "") === (finding.reproduction ?? "")) && existing.summary === finding.summary)) findings.push(finding);
       const asked = missing;
-      missing = missingNow();
+      missing = gapsNow().map((g) => g.criterion);
       // A returned assessment the rule rejected is reported with its own reason; an asked criterion with no usable answer keeps the reason of the assessment it still has.
       const answered = this.assessmentDecisions(asked, parsedById, commands);
       const standing = this.assessmentDecisions(criteria.map((_, i) => i + 1), assessmentMap, commands);
@@ -3438,16 +3426,16 @@ class AutonomousRun {
         return { ...(missing.includes(d.criterion) && answered[i]!.decision === "gap" && parsedById.has(d.criterion) ? answered[i]! : d), asked: true };
       }));
     }
-    if (missing.length || !completedVerdict) {
-      const unresolved = missing.length ? missing : criteria.map((_, index) => index + 1);
-      const issues = initial.issues.filter((issue) => !unresolved.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
-      const gaps = reviewAssessmentGapReasons(criteria, [...assessmentMap.values()], reviewer.executedCommands?.() ?? [], this.reviewedFingerprint ?? "");
+    const matrix = criteria.map((_, index) => assessmentMap.get(index + 1)).filter((entry): entry is CriterionResult => Boolean(entry));
+    if (missing.length) {
+      const gaps = gapsNow();
+      const issues = initial.issues.filter((issue) => !missing.some((id) => new RegExp(`criterion ${id} (?:was not assessed|not met)`, "i").test(issue)));
       /*
       FNXC:AutonomousRunReview 2026-12-24-01:40:
       The incomplete assessment is the round's provisional disposition, not yet an escalation decision: review() still validates the findings and routes controller-confirmed defects to the coder (routeConfirmedFindings).
       The event names each unresolved criterion with the controller's reason (acceptance finding 3: reconstruct the gap decision without the transcript).
       */
-      await this.emit("review-assessment-escalated", `${missing.length ? `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns` : "no complete final reviewer verdict was obtained after the targeted completion turns and one final-verdict request"}; approval is blocked`, "reviewer");
+      await this.emit("review-assessment-escalated", `criteria ${missing.join(", ")} remained unassessed (${gaps.map((g) => `${g.criterion}: ${g.reason}`).join("; ")}) after two targeted completion turns; approval is blocked`, "reviewer");
       // Unresolved criteria are preserved explicitly as unmet (an absent row would read as "not assessed" in one place and be skipped in another).
       const gapIds = new Set(gaps.map((g) => g.criterion));
       const preservedCriteria = criteria.map((_, index) => {
@@ -3458,12 +3446,16 @@ class AutonomousRun {
       return {
         ...initial, criteria: preservedCriteria, findings: structuredFindings ? findings : undefined,
         verdict: "revise", issues, escalationKind: "incomplete_assessment",
-        escalation: `the reviewer did not provide a usable, criterion-specific final assessment${missing.length ? ` for ${missing.join(", ")}` : ""} after two targeted completion attempts`,
-        incompleteAssessment: { gaps, noFinalVerdict: !missing.length, routedFindings: [] },
+        escalation: `the reviewer did not provide a usable, criterion-specific assessment for ${missing.join(", ")} after two targeted completion turns`,
+        incompleteAssessment: { gaps, noFinalVerdict: false, routedFindings: [] },
       };
     }
-    return { ...initial, ...completedVerdict, criteria: [...assessmentMap.values()].sort((a, b) => a.id - b.id), findings: structuredFindings ? findings : undefined };
+    const approves = reviewerVerdict === "approve" && matrix.every((c) => c.met) && !findings.some(isBlocking);
+    await this.emit("review-verdict-assembled", `every criterion is assessed; the controller assembled the final verdict "${reviewerVerdict === "tradeoff" ? "tradeoff" : approves ? "approve" : "revise"}" from the recorded matrix (reviewer's explicit verdict: ${reviewerVerdict})`, "reviewer");
+    const verdict = reviewerVerdict === "tradeoff" ? "tradeoff" : approves ? "approve" : "revise";
+    return { ...initial, verdict, issues: approves ? [] : initial.issues, criteria: matrix, findings: structuredFindings ? findings : undefined, malformed: undefined };
   }
+
 
   /**
    * FNXC:AutonomousRunReview 2026-12-24-02:35:
@@ -3633,7 +3625,12 @@ class AutonomousRun {
     A finding on a criterion whose requirement judgement contradicts itself rests on that contradiction (N1: the finding behind criterion 4 demanded what no requirement text states), so it is not routed even when its reproduction fails; independently confirmed findings elsewhere still are.
     */
     const contested = contestedCriteria(verdict.requirementConsistency?.unresolved ?? requirementConflicts(verdict.criteria));
-    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable && !f.criteria.some((id) => contested.has(id)));
+    /*
+    FNXC:AutonomousRunReviewConvergence 2026-12-25-03:25:
+    L4 (live run 51713246416, DealSpec#23 8054485216): a two-clause requirement cited by a met and an unmet criterion made those criteria contested, so both controller-confirmed findings were withheld and the round escalated with no corrective coding.
+    A confirmed finding on a contested criterion now reaches the coder like any other: its criteria stay unmet (no approval), and its normative label (withNormativeBasis, L3) tells the coder to dispute it if the verbatim requirement text does not demand it, which the single binding adjudication then decides. Withholding it left only an escalation.
+    */
+    const confirmed = findings.filter((f) => isBlocking(f) && f.kind === "reproducible" && !f.escalate && !f.problems.length && f.validation?.status === "confirmed" && !f.validation.meaningless && !f.validation.unrunnable);
     const counts = findings.reduce<Record<string, number>>((acc, f) => ({ ...acc, [f.validation!.status]: (acc[f.validation!.status] ?? 0) + 1 }), {});
     await this.emit("findings", `${findings.length} finding(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`, "reviewer");
     if (!confirmed.length) return { ...verdict, findings };
@@ -3641,7 +3638,7 @@ class AutonomousRun {
     const affected = new Set(confirmed.flatMap((f) => f.criteria));
     const base = { ...verdict, findings, verdict: "revise" as const, escalation: undefined, escalationKind: undefined, issues: confirmed.map(formatFindingIssue) };
     if (verdict.escalationKind === "inconsistent") {
-      await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} outside the contradictory requirement judgements to the coder; criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
+      await this.emit("review-inconsistent-repair", `routing ${confirmed.length} controller-confirmed finding(s) ${routed.join(", ")} to the coder (disputable against the verbatim requirement text); criteria ${[...contested].join(", ")} stay unmet and approval waits for a fresh review of the repaired candidate`, "reviewer");
       return { ...base, criteria: verdict.criteria.map((c) => (affected.has(c.id) ? { ...c, met: false } : c)), requirementConsistency: { ...verdict.requirementConsistency!, routedFindings: routed } };
     }
     if (verdict.escalationKind === "malformed") {

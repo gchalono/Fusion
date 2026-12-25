@@ -209,16 +209,37 @@ describe("pipeline: contradictory requirement judgements in one verdict (N1)", (
     expect(reconciliations(r.reviewerPrompts)).toHaveLength(0);
   });
 
-  it("routes an independently confirmed finding outside the contradiction, but not the finding on the contradictory criterion", async () => {
+  /*
+  FNXC:AutonomousRunReviewConvergence 2026-12-25-03:36:
+  Live run 51713246416: a two-clause requirement marked met under one criterion and unmet under another made both criteria "contested", and the contested filter dropped every controller-confirmed finding on them, so no defect reached the coder.
+  A controller-confirmed finding now reaches the coder whether or not its criterion is contested; a finding that quotes no requirement carries the "normative basis not established" label, so the coder corrects it only if the task requires it and otherwise disputes it, and the single binding adjudication decides.
+  The contested criteria stay unmet, so nothing is approved on the contradictory verdict.
+  */
+  it("routes every independently confirmed finding, including one on the contradictory criterion, with the normative label on the unquoted one", async () => {
     const elsewhere = { id: "F2", severity: "major", kind: "reproducible", criteria: [1], file: "value.txt", line: 1, summary: "value.txt is missing its marker line",
       expected: "a marker line", actual: "no marker", reproduction: "grep -q marker value.txt", acceptance: "value.txt has a marker line" };
     const both = verdict("revise", CONTRADICTORY, [1, 3], { findings: [UNSUPPORTED, elsewhere] });
     const r = await run({ mode: "probe", reviews: [both, both] });
     expect(has(r.events, "review-inconsistent-repair")).toBe(true);
-    expect(r.state.reviews[0]?.requirementConsistency?.routedFindings).toEqual(["R1k-F2"]);
-    expect(r.saved.reviews[0]?.requirementConsistency?.routedFindings).toEqual(["R1k-F2"]);
+    expect(r.state.reviews[0]?.requirementConsistency?.routedFindings).toEqual(["R1k-F1", "R1k-F2"]);
+    expect(r.saved.reviews[0]?.requirementConsistency?.routedFindings).toEqual(["R1k-F1", "R1k-F2"]);
     expect(r.coderPrompts[1]).toContain("missing its marker line");
-    expect(r.coderPrompts[1]).not.toContain("written in words");
+    expect(r.coderPrompts[1]).toContain("written in words");
+    expect(r.coderPrompts[1]).toContain("Normative basis not established");
+    expect(r.state.approval).toBeUndefined();
+  });
+
+  it("lets the coder dispute a routed contested finding that no requirement states; the adjudicator dismisses it once and the run returns to a fresh review", async () => {
+    const dispute = `The value is correct.\n${json({ dispute: { findings: ["F1"], objection: "S-002 requires the number 42; the finding demands the words forty-two, which no requirement states.", specQuote: S002, evidence: ["cat value.txt printed 42"] } })}\nSTATUS: BLOCKED: disputed finding`;
+    const ruling = json({ rulings: [{ finding: "R1k-F1", decision: "dismiss", basis: S002, rationale: "S-002 requires the number 42, not words" }] });
+    const r = await run({ mode: "probe", reviews: [contradictory(UNSUPPORTED), contradictory(UNSUPPORTED), verdict("revise", ALL_MET, [], { findings: [UNSUPPORTED] })], coder: ["Done.\nSTATUS: DONE", dispute, "Done.\nSTATUS: DONE"], rulings: [ruling] });
+    expect(r.coderPrompts[1]).toContain("written in words");
+    expect(r.adjudications).toHaveLength(1);
+    expect(r.state.disputes?.[0]).toMatchObject({ status: "settled", rulings: [expect.objectContaining({ decision: "dismiss" })] });
+    // After the ruling a fresh review runs; the dismissed demand never reaches the coder again, even when the reviewer restates it.
+    expect(r.reviewerPrompts[2]).toMatch(/^Assignment from the operator/);
+    expect(r.coderPrompts.slice(2).some((p) => p.includes("written in words"))).toBe(false);
+    expect(r.state.approval).toBeUndefined();
   });
 });
 
