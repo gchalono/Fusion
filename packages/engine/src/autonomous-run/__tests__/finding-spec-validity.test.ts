@@ -25,10 +25,11 @@ import { valueFixture } from "./value-cli-fixture.js";
 
 const json = (value: unknown) => "```json\n" + JSON.stringify(value) + "\n```";
 const OPERATOR_CHECK = "value.txt contains 42";
-const TASK = "Make value.txt contain 42.\n\n- value.txt holds the number 42.\n- value.txt ends with exactly one newline.";
-const SPLIT = ["[S-001, S-002] value.txt holds the number 42", "[S-003] value.txt ends with exactly one newline"];
+/** Untraced task (no requirement list): the requirements are verbatim prose, so a scripted reviewer can approve without executed-probe citations (traced probe review requires them). */
+const TASK = "Make value.txt hold the number 42. value.txt ends with exactly one newline.";
+const SPLIT = ["value.txt holds the number 42", "value.txt ends with exactly one newline"];
 /** One criterion that carries the boundary clause, as live criterion 2 carried the header-only clause. */
-const JOINED = ["[S-001, S-002, S-003] value.txt holds the number 42 and ends with exactly one newline"];
+const JOINED = ["value.txt holds the number 42 and ends with exactly one newline"];
 
 /** The verbatim requirements, applied to the final candidate's bytes. */
 const satisfiesSpec = (bytes: string) => bytes.endsWith("\n") && /^\d+$/.test(bytes.slice(0, -1)) && Number(bytes.slice(0, -1)) === 42;
