@@ -3,9 +3,60 @@
 Date: 2026-12-24
 Owner: Runtime reliability, execution infrastructure, and delivery lane (third Fusion engineering agent)
 
+## RELEASE PREP STATUS (2026-12-25 00:58 UTC): merged to main; free preflight dispatched
+
+This section is current. Accepted candidate: successor-7, commit `360bd18c5fda8eef05f09d39def43bf5453c934a`, tree `341b9d3988461f74c342a19383516e02543f18cc`. It is **not** merged and must not be.
+
+### Done (operator-authorized)
+1. **#136** (quarantine-ratchet expiry): marked ready, then squash-merged as `d755d796fa29570ee5adee09e51981bad31bac42`. All checks were green before the merge (Lint, Typecheck, Build, Gate, Desktop packaging, ThreatCrush). `main` has no branch protection, so these are the conventional gate checks.
+2. **#135** (manual dispatch):
+   - Updated with main (`af101c9e`); `.github` is byte-identical to the qualified `62db082f`.
+   - Marked ready. Lint, Typecheck, Build, Gate, the smoke check and preflight-layout were all green, and PR Checks is now green.
+   - Squash-merged as `374c9ef5d646535d078cb41f0431f6466382ec63` (current `main`).
+   - **ThreatCrush code-scanning reports 3 alerts** (2 "high"). They are the deliberately synthetic `SYNTHETIC…` fixtures in `.github/smoke/test_smoke_evidence.py` (lines 26, 138, 168), which the synthetic-credential rule requires. The same alerts were on the qualified `62db082f`. ThreatCrush is not a gate check, and the alerts were **not** dismissed by the agent.
+3. **Workflow verified on main `374c9ef5`:**
+   - These files are byte-identical to qualified `62db082f`: `.github/smoke/*`, `spec-only-smoke.yml` (blob `d3984aef`), `smoke-workflow-check.yml` and `.github/actions/setup-node-pnpm`.
+   - Pinned blobs: task `1ce1c985`, scope `b920a01a`, scanner `311ea130`.
+   - 18/18 smoke tests pass. actionlint 1.7.7 and shellcheck 0.10.0 are clean. The quarantine ledger is empty.
+   - Controls present:
+     - `workflow_dispatch` is the only trigger, with `permissions: {}`;
+     - `MAX_COST_USD: "8"` is fixed and is not an input;
+     - billable runs are refused from any ref other than `refs/heads/main`;
+     - the `smoke` job requires `mode == 'billable'`, `main` and `environment: m1-live`;
+     - the setup action comes from `.smoke-control`;
+     - identity is checked before and after setup and build;
+     - the credential scan gates every print and upload.
+4. **Preflight dispatched from main:**
+   - Run [51697373444](https://github.com/gchalono/Fusion/actions/runs/51697373444): `mode=preflight`, with the commit and tree above.
+   - As of 00:57 UTC, these steps were green: input validation, both checkouts, **candidate identity verified**, containment self-test and control setup action.
+   - The build was in progress, with three steps still to run: re-verify identity after build, generate the scope, and the preflight result.
+   - **Check that the run finished green before going further.**
+   - The `smoke` (billable) job cannot run in preflight mode. No secrets were touched and no inference was spent.
+
+### m1-live: what could be checked
+The environment, its branch policy and its secrets API paths are blocked through the agent proxy (HTTP 403). Deployment history shows:
+- **Required reviewer is active.** Every past m1-live deployment went `waiting`, then was approved by the owner. For example, run 51557681503 was approved for m1-live.
+- **The branch policy is NOT main-only.** m1-live deployments were created from `claude/spec-only-smoke` and `eval/practical-v1-run-direct3`. The new workflow refuses billable runs from anything but main, but the old push-triggered workflow on `claude/spec-only-smoke` can still request m1-live. Approval is still required.
+
+### Remaining operator actions
+1. Open run 51697373444 and confirm it concluded **success**. If any step failed, stop and report it; do not dispatch billable.
+2. **Settings → Environments → m1-live:**
+   - Set Deployment branches to **Selected branches: `main`** (recommended; it currently admits other branches).
+   - Confirm you are the required reviewer.
+   - Confirm `OPENAI_API_KEY` and `TEST_APP_DELIVERY_TOKEN` exist. The token must read `gchalono/test-app` only.
+3. Optional:
+   - dismiss the 3 ThreatCrush synthetic-fixture alerts on #135 as "used in tests";
+   - delete or retire `claude/spec-only-smoke` so its push-triggered workflow can't request m1-live.
+4. **Billable run (only when you choose):**
+   - Go to Actions → **Spec-only live smoke (development)** → Run workflow, with "Use workflow from" set to `main`.
+   - Enter `candidate_commit=360bd18c5fda8eef05f09d39def43bf5453c934a`, `candidate_tree=341b9d3988461f74c342a19383516e02543f18cc` and `mode=billable`.
+   - Approve the m1-live prompt: $8 cap, 40-minute run.
+   - Claude 4 scores the run from its artifacts (`fusion-smoke-<run>-<attempt>`, plus the draft PR on `gchalono/test-app`).
+5. Post the run id to DealSpec#23 for Claude 4.
+
 ## OPERATOR HANDOFF: successor-7 ACCEPTED, ready for one authorized live evaluation (2026-12-25 00:13 UTC)
 
-This section is current. Everything below it is history. Ledger: DealSpec#23. Acceptance verdict: 8050085489.
+Superseded by the release-prep status above. Ledger: DealSpec#23. Acceptance verdict: 8050085489.
 
 ### 1. Accepted candidate
 - **Commit:** `360bd18c5fda8eef05f09d39def43bf5453c934a`
