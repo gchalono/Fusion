@@ -7,7 +7,7 @@
  * FNXC:AutonomousRunModelConfig 2026-12-25-21:49:
  * Successor RC1 (DealSpec#23 8076720595) adds per-identity price schedules. The refusal checks below assert the refusal itself (a spending-policy
  * refusal before anything is prepared), not its wording. Per-role accounting is checked on the guard with three distinct identities and a shared ceiling.
- * Known limitation L-2 is recorded as measured: a fully priced mixed-model paid run is still refused at the run level, so it fails safe but a stronger reviewer cannot yet run.
+ * L-2 (measured on RC1: a fully priced mixed-model paid run was refused at the run level) is closed in RC2; the end-to-end admission test replaces the measurement.
  */
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,13 +114,18 @@ describe("per-role model configuration", () => {
     expect(() => request("openai/planner-small")).not.toThrow();
   });
 
-  it("KNOWN LIMITATION L-2 (measured, documented; not a feature pass): a fully priced mixed-model paid run is still refused at the run level, before preparing anything", async () => {
-    // Registered expectation for RC1 b11e2a73: the spending policy admits this configuration, but runAutonomousTask's provider guard still requires every role to use the planner's model.
-    // This fails safe (nothing is prepared or spent); it means a stronger reviewer cannot yet run. When that is enabled, this test must be replaced by an admission test.
+  it("admits a fully priced three-model paid run end to end and still refuses a priced role on another provider (L-2 closed in RC2)", async () => {
+    // L-2 was measured on RC1 b11e2a73 (DealSpec#23 8077370546): this configuration was refused at the run level. Past both policy checks the run starts and fails on the missing repository instead.
     const runsRoot = mkdtempSync(join(tmpdir(), "fusion-role-models-priced-"));
-    const budget = { maxCostUsd: 1, pricing: { inputPer1M: 1, outputPer1M: 2 }, additionalPricing: { "openai/coder-medium": { inputPer1M: 3, outputPer1M: 6 }, "openai/reviewer-large": { inputPer1M: 10, outputPer1M: 40 } } };
-    await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models: MODELS, budget: budget as never })).rejects.toBeInstanceOf(SpendingPolicyError);
-    expect(readdirSync(runsRoot)).toEqual([]);
+    const pricing = { inputPer1M: 1, outputPer1M: 2 };
+    const coder = { inputPer1M: 3, outputPer1M: 6 };
+    const reviewer = { inputPer1M: 10, outputPer1M: 40 };
+    const admitted = await runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot, models: MODELS, budget: { maxCostUsd: 1, pricing, additionalPricing: { "openai/coder-medium": coder, "openai/reviewer-large": reviewer } } as never }).then((r) => r, (e: unknown) => e);
+    expect(admitted).not.toBeInstanceOf(SpendingPolicyError);
+    const otherRoot = mkdtempSync(join(tmpdir(), "fusion-role-models-provider-mix-"));
+    const crossProvider = { ...MODELS, reviewer: { provider: "replay", modelId: "reviewer-large" } };
+    await expect(runAutonomousTask({ repo: "/nonexistent/repo", task: "t", runsRoot: otherRoot, models: crossProvider, budget: { maxCostUsd: 1, pricing, additionalPricing: { "openai/coder-medium": coder, "replay/reviewer-large": reviewer } } as never })).rejects.toBeInstanceOf(SpendingPolicyError);
+    expect(readdirSync(otherRoot)).toEqual([]);
   });
 
   it("refuses a paid run with one model for every role but an unsupported provider", async () => {
