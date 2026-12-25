@@ -19,6 +19,13 @@ Sealed evaluator material is deliberately absent: its contents, and where it is 
   - One frozen regression: aq1b-v4 N1x (a finding behind a self-contradictory, insisted judgment is routed to the coder).
   - Fail-first evidence and the test audit are still pending. Waiting for a fixed frozen candidate from Claude 3.
 - **Successor-10 `114a7edc` / tree `ba6f4395`: QUALIFICATION PASS** (ledger 8059962761). Private run 51742753082 shows only the 8 registered non-scored failures; aq1b-v7 6/6; aq1b-v4 N1x fixed. Hosted runs 51742650764 and 51742650793 are green. Next: score the next authorized live run under protocol v2.1. A live run opens a draft PR by default and needs operator authorization.
+- **Live run 51752158510 on s10: AUTONOMOUS UNVERIFIED DELIVERY (not success)** (ledger 8061347139).
+  - Delivery: draft PR test-app#8, correctly marked UNVERIFIED, not merged.
+  - Correctness: V3 19/20; the header-only JSON case fails.
+  - Verification: approval correctly withheld (IV-no).
+  - Autonomous repair: misdirected (an RC3 false positive was repaired into a regression).
+  - Cost: $0.29.
+  - Defects LV10-1/2/3 sent to Claude 1.
 - Next: when s9 is frozen, verify the hosted evidence, regenerate the private workflow with `tools/make-acceptance-workflow.py <clone> <sha>` (it now applies aq1b-v7), run it, apply the v2.1 superseded rule only if unverified publication is on by default inside the engine, then issue the qualification verdict. No paid runs.
 
 ## L. Live run 51699466332 (2026-12-25), read this first
